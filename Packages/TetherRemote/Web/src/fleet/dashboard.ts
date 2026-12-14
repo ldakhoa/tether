@@ -173,6 +173,22 @@ export function failureCause({ status, failureKind }: Outcome) {
   return failureKind === 'environment' || failureKind === 'product' ? failureKind : null;
 }
 
+export function reviewFailures(flows: RunFlow[]) {
+  return flows.flatMap(flow => {
+    const cause = failureCause(flow);
+    if (flow.status !== 'failed' && !cause) return [];
+    const steps = flow.steps ?? [];
+    const index = steps.findIndex(step => step.status === 'failed' || failureCause(step) !== null);
+    const step = steps[index];
+    return [{
+      flow: flow.idx,
+      cause: cause ?? (step && failureCause(step)) ?? 'unknown',
+      target: index < 0 ? `flow-${flow.idx}` : `flow-${flow.idx}-step-${index}`,
+      label: [flow.name, step?.name].filter(Boolean).join(' · '),
+    }];
+  });
+}
+
 export function outcomeLabel(result: Outcome): string {
   const cause = failureCause(result);
   if (cause === 'environment') return 'Environment problem';

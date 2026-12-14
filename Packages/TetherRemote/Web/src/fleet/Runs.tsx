@@ -3,7 +3,7 @@ import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
 import { memo, useState } from 'react';
-import { elapsed, failureCause, outcomeLabel, requestedServices } from './dashboard.ts';
+import { elapsed, failureCause, outcomeLabel, requestedServices, reviewFailures } from './dashboard.ts';
 import type { RunDetails, RunFlow, RunResults, RunSummary } from './dashboard.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'> }) {
@@ -81,13 +81,22 @@ function Screen({ preview, name }: Pick<RunFlow, 'preview' | 'name'>) {
   </a>;
 }
 
-function Timeline({ flow }: { flow: RunFlow }) {
+function jumpToFailure(target: string) {
+  const row = document.getElementById(target);
+  if (!row) return;
+  const details = row.closest('details');
+  if (details) details.open = true;
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: 'center' });
+}
+
+function Timeline({ flow, next }: { flow: RunFlow; next?: string }) {
   const { steps = [], device, preview } = flow;
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const subtitle = [flow.file, device?.deviceName || device?.deviceId, device?.platform,
     flow.durationMs != null && elapsed(flow.durationMs), flow.skipReason].filter(Boolean).join(' · ');
   return (
-    <article className="fleet-card min-w-0 px-4 py-3 wrap-anywhere">
+    <article id={`flow-${flow.idx}`} tabIndex={-1} className="fleet-card min-w-0 px-4 py-3 wrap-anywhere focus:ring-2 focus:ring-ring">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[13px] font-semibold">{flow.idx + 1}. {flow.name}</h3>
         <Outcome result={flow} />
@@ -102,7 +111,7 @@ function Timeline({ flow }: { flow: RunFlow }) {
       {steps.length > 0 && <details open={expanded ?? flow.status === 'failed'} className="mt-2"
         onToggle={event => setExpanded(event.currentTarget.open)}>
         <summary className="text-xs font-medium text-accent-text">{steps.length} {steps.length === 1 ? 'step' : 'steps'}</summary>
-        <ol>{steps.map((step, index) => <li key={index}>
+        <ol>{steps.map((step, index) => <li key={index} id={`flow-${flow.idx}-step-${index}`} tabIndex={-1} className="rounded-md focus:ring-2 focus:ring-ring">
           <div>
             <div className="flex flex-wrap items-center justify-between gap-1.5"><span className="font-medium">{step.name}</span><Outcome result={step} /></div>
             <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
@@ -113,16 +122,28 @@ function Timeline({ flow }: { flow: RunFlow }) {
           </div>
         </li>)}</ol>
       </details>}
+      {next && <Button variant="outline" size="sm" className="mt-3" onClick={() => jumpToFailure(next)}>Next failure</Button>}
     </article>
   );
 }
 
 function Details({ run }: { run: RunDetails }) {
   const [failuresOnly, setFailuresOnly] = useState(false);
-  const failures = run.flows.filter(flow => flow.status === 'failed');
-  const flows = failuresOnly && failures.length ? failures : run.flows;
+  const failures = reviewFailures(run.flows);
+  const positions = new Map(failures.map((failure, index) => [failure.flow, index]));
+  const flows = failuresOnly && failures.length ? run.flows.filter(flow => positions.has(flow.idx)) : run.flows;
   return <div className="flex flex-col gap-3">
     <Summary run={run} expanded />
+    {failures.length > 0 && <div role="group" aria-label="Jump to first failure by cause" className="flex flex-wrap items-center gap-2">
+      <span className="text-xs text-secondary">Jump to</span>
+      {(['product', 'environment', 'unknown'] as const).map(cause => {
+        const matches = failures.filter(item => item.cause === cause);
+        if (!matches.length) return null;
+        const label = { product: 'Product', environment: 'Environment', unknown: 'Unclassified' }[cause];
+        return <Button key={cause} variant="outline" size="sm" title={matches[0].label}
+          onClick={() => jumpToFailure(matches[0].target)}>{label} <span className="text-secondary tabular-nums">{matches.length}</span></Button>;
+      })}
+    </div>}
     {!!run.live?.length && <div className="fleet-card divide-y divide-separator px-4">
       {run.live.map(device => <div key={device.href} className="flex items-center gap-3 py-3">
         <Smartphone size={18} className="shrink-0 text-secondary" aria-hidden />
@@ -148,7 +169,10 @@ function Details({ run }: { run: RunDetails }) {
         <Switch aria-label="Failures only" checked={failuresOnly} onCheckedChange={setFailuresOnly} />
       </div>}
     </div>
-    {flows.map(flow => <Timeline key={flow.idx} flow={flow} />)}
+    {flows.map(flow => {
+      const position = positions.get(flow.idx);
+      return <Timeline key={flow.idx} flow={flow} next={position === undefined ? undefined : failures[position + 1]?.target} />;
+    })}
   </div>;
 }
 

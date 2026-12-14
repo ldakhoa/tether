@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { destinations, elapsed, outcomeLabel, requestedServices } from '../../Web/src/fleet/dashboard.ts';
+import { destinations, elapsed, outcomeLabel, requestedServices, reviewFailures } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
@@ -911,6 +911,26 @@ test('service labels distinguish requests from the profile of a running simulato
     assert.equal(detail.includes('services until restart'), !!label);
     if (label) assert.ok(detail.includes(`${label} services until restart`));
   }
+});
+
+test('review jumps to the first failed step, preserving sparse flow IDs and mixed causes', () => {
+  const step = { name: 'Tap', status: 'failed', durationMs: 1, failureKind: 'product' };
+  assert.deepEqual(reviewFailures([
+    { idx: 3, name: 'Login', status: 'failed', steps: [{ ...step, status: 'passed' }, step, step] },
+    { idx: 8, name: 'Login', status: 'aborted', failureKind: 'environment', steps: [step] },
+    { idx: 9, name: 'Checkout', status: 'failed', failureKind: 'future' },
+  ]), [
+    { flow: 3, cause: 'product', target: 'flow-3-step-1', label: 'Login · Tap' },
+    { flow: 8, cause: 'environment', target: 'flow-8-step-0', label: 'Login · Tap' },
+    { flow: 9, cause: 'unknown', target: 'flow-9', label: 'Checkout' },
+  ]);
+});
+
+test('review ignores stale causes, unfinished flows and ordinary cancellations', () => {
+  assert.deepEqual(reviewFailures([]), []);
+  assert.deepEqual(reviewFailures(['passed', 'running', 'not-run', 'skipped', 'aborted'].map((status, idx) => ({
+    idx, name: 'Search', status, failureKind: status === 'aborted' ? null : 'environment',
+  }))), []);
 });
 
 test('a shared run distinguishes environment failures and presents suggestions without applying them', async () => {
