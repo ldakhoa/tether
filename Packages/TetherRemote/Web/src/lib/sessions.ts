@@ -291,7 +291,7 @@ export function sessionEndedNotice(ended: SessionEndedMessage, time: TimeFormat 
   const device = ended.deviceName || 'A device';
   switch (ended.reason.kind) {
     case 'takenOver':
-      return `${ended.reason.by} took over ${device} at ${at}, while you were away.`;
+      return `${ended.reason.by} took over ${device} at ${at}.`;
     case 'expired':
       return `Your session on ${device} ended at ${at}: you were away longer than the Mac keeps a device for you.`;
     case 'revoked':

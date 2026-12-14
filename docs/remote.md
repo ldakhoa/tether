@@ -331,7 +331,11 @@ person at a time. Without either, nothing here shows and every browser can use e
   started by that session. This does not apply to agents or local pairings.
   Admins can use **Review takeover…**
   to open an agent's or absent member's device and confirm there. This shortcut doesn't
-  change who may take control on the Mac. An occupied device with a connected person stays theirs.
+  change who may take control on the Mac. For a connected fleet member on an updated Mac,
+  an admin can choose **Take over…** in Sessions. After confirmation, the Mac notifies the
+  previous holder, disconnects their browsers from that device and reserves a new session for
+  the admin without a restart. If opening the device fails, resume it before the disconnect
+  grace period ends. The previous session link no longer works.
 - **Settings → Defaults → Disconnected sessions** lets admins reserve a device for a
   disconnected member for 10–86,400 seconds. Updated Macs apply the change to new waits
   without restarting. Existing deadlines stay fixed. Older Macs, local pairings and agent

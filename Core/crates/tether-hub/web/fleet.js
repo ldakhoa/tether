@@ -105,7 +105,7 @@ function browserName() {
   return system ? `${browser} on ${system}` : browser;
 }
 
-async function open(host, device, buildId, sessionId, automatic = false) {
+async function open(host, device, buildId, sessionId, automatic = false, transfer = false) {
   busy = true;
   try {
     const base = `/h/${encodeURIComponent(host.id)}/`;
@@ -133,6 +133,19 @@ async function open(host, device, buildId, sessionId, automatic = false) {
       }
       const { code } = await response.json();
       fragment = `#pair=${encodeURIComponent(code)}`;
+    }
+    if (transfer) {
+      const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/take-over`, { device: device.id, session: sessionId });
+      if (!response.ok) {
+        say(await errorText(response, `${host.name} did not transfer the session.`));
+        return;
+      }
+      const { session } = await response.json();
+      if (typeof session !== 'string' || !session || session === sessionId) {
+        say('Check Sessions to see who has control.');
+        return;
+      }
+      sessionId = session;
     }
     const build = buildId ? `&build=${encodeURIComponent(buildId)}` : '';
     const resume = sessionId ? `&session=${encodeURIComponent(sessionId)}` : '';
@@ -685,6 +698,9 @@ function sessionPanel(fleet, now, reported) {
       holder: mine ? 'You' : holderName(session, fleet.member_id),
       started: since === null ? '' : new Date(since * 1000).toLocaleString(),
       resume: mine ? visit : null, review: review ? visit : null,
+      transfer: !mine && !waiting && exact && visit && host.transfers_sessions === true && fleet.role === 'admin' && session.holder === 'member' && session.member?.id ? async () => {
+        if (lastFleet === fleet && !busy) await open(host, device, null, session.id, false, true);
+      } : null,
       end: host.ends_sessions === true && (mine || (exact && fleet.role === 'admin' && session.holder === 'member' && session.member?.id)) ? async control => {
         if (lastFleet === fleet && !busy) await endSession(host, device, control);
       } : null,

@@ -118,7 +118,7 @@ test('a session that ended while its person was away is told once, saying who an
   const base = { deviceId: A, deviceName: 'Test iPhone', atMs: at };
   assert.equal(
     sessionEndedNotice({ ...base, reason: { kind: 'takenOver', by: 'Test team' } }, time),
-    'Test team took over Test iPhone at 10:42, while you were away.',
+    'Test team took over Test iPhone at 10:42.',
   );
   assert.match(sessionEndedNotice({ ...base, reason: { kind: 'expired' } }, time), /ended at 10:42: you were away longer/);
   assert.match(sessionEndedNotice({ ...base, reason: { kind: 'revoked' } }, time), /pairing was removed/);

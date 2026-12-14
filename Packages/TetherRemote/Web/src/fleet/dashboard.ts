@@ -38,6 +38,7 @@ export interface ActiveSession extends Omit<SessionRow, 'resume'> {
   started: string;
   resume: SessionRow['resume'] | null;
   review: SessionRow['resume'] | null;
+  transfer: SessionRow['resume'] | null;
 }
 
 export function shareSessionURL(href: string | null, current: string): string | null {

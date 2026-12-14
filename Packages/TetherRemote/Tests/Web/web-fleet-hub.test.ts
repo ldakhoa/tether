@@ -2210,6 +2210,35 @@ test('share only exact session links without carrying credentials, invites or pr
   }
 });
 
+test('active takeover checks pairing before transfer and opens only the replacement session', async () => {
+  for (const variant of ['success', 'oldMac', 'noPage', 'viewer', 'legacy', 'mine', 'agent', 'waiting', 'pairDenied', 'conflict', 'missing', 'stale']) {
+    const session = { id: 'original', state: variant === 'waiting' ? 'waiting' : 'held', holder: variant === 'agent' ? 'agent' : 'member',
+      member: { id: variant === 'mine' ? 'm_me' : 'other', name: 'Other' }, since: NOW };
+    const hosts = [mac('Studio', { sessions: true, transfers_sessions: variant !== 'legacy', devices: [model('A', { name: 'Phone', session })] })];
+    const current = mixedFleet({ hosts, role: variant === 'viewer' ? 'viewer' : 'admin', accounts: true, page: variant !== 'noPage' });
+    const page = fleetPage(address => {
+      if (address.endsWith('/config.json')) return { status: 200, body: { hostId: 'studio', versions: { max: variant === 'oldMac' ? 12 : 13 } } };
+      if (address.endsWith('/pairing')) return { status: variant === 'pairDenied' ? 403 : 200, body: { code: '123456' } };
+      if (address.endsWith('/take-over')) return { status: variant === 'conflict' ? 409 : 200, body: variant === 'missing' ? {} : { session: 'replacement' } };
+      return { status: 200, body: current };
+    });
+    await settle();
+    const went: string[] = [];
+    page.location.assign = address => went.push(address);
+    const view = dashboard(page);
+    page.location.hash = '#sessions';
+    page.render(current);
+    const transfer = view.workspace().sessions.rows[0].transfer;
+    assert.equal(!!transfer, !['noPage', 'viewer', 'legacy', 'mine', 'agent', 'waiting'].includes(variant), variant);
+    if (variant === 'stale') page.render({ ...current, role: 'viewer' });
+    await transfer?.();
+    const requests = page.posted.filter(call => call.address.endsWith('/take-over'));
+    assert.deepEqual(requests, ['success', 'conflict', 'missing'].includes(variant)
+      ? [{ address: '/api/hosts/Studio/take-over', body: { device: 'A', session: 'original' } }] : [], variant);
+    assert.deepEqual(went, variant === 'success' ? ['/h/Studio/?device=A&session=replacement#pair=123456'] : [], variant);
+  }
+});
+
 test('admin confirmation targets a single member hold even when its replacement starts in the same second', async () => {
   const session = { id: 'hold/#1', state: 'held', holder: 'member', member: { id: 'other', name: 'Other' }, since: NOW };
   const hosts = [mac('Studio', { sessions: true, ends_sessions: true, devices: [model('A', { name: 'Phone', session })] })];
