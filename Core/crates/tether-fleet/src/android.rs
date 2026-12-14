@@ -44,7 +44,7 @@ fn java_home() -> Option<PathBuf> {
         })
 }
 
-fn avd_config(ini: &Path) -> bool {
+pub fn avd_config(ini: &Path) -> bool {
     use rustix::fs::{Mode, OFlags, open};
     let Ok(file) = open(
         ini,
@@ -131,6 +131,31 @@ impl Sdk {
             .is_some_and(|root| executable(&root.join(tool)))
     }
 
+    pub fn phone_image(&self) -> Option<String> {
+        let arch = abi()?;
+        let images = self.root.as_ref()?.join("system-images");
+        let tags = ["default", "google_apis_playstore", "google_apis"];
+        children(&images)
+            .filter_map(|folder| {
+                let api = folder
+                    .file_name()?
+                    .to_str()?
+                    .strip_prefix("android-")?
+                    .parse::<u32>()
+                    .ok()?;
+                if folder != images.join(format!("android-{api}")) {
+                    return None;
+                }
+                let tag = tags
+                    .iter()
+                    .rev()
+                    .find(|tag| folder.join(tag).join(arch).join("system.img").is_file())?;
+                Some((api, format!("system-images;android-{api};{tag};{arch}")))
+            })
+            .max_by_key(|(api, _)| *api)
+            .map(|(_, package)| package)
+    }
+
     pub fn checks(&self) -> Vec<Check> {
         let mut checks = vec![
             Check::required(
@@ -153,16 +178,6 @@ impl Sdk {
             .iter()
             .all(|tool| self.has(&format!("cmdline-tools/latest/bin/{tool}")));
         let aapt = children(&root.join("build-tools")).any(|dir| executable(&dir.join("aapt")));
-        let image = abi().is_some_and(|arch| {
-            children(&root.join("system-images"))
-                .filter(|folder| {
-                    folder
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().starts_with("android-"))
-                })
-                .flat_map(|api| children(&api))
-                .any(|tag| tag.join(arch).join("system.img").is_file())
-        });
         let configured = self.avds.as_ref().is_some_and(|folder| {
             children(folder)
                 .any(|file| file.extension().is_some_and(|ext| ext == "ini") && avd_config(&file))
@@ -194,9 +209,9 @@ impl Sdk {
             ),
             Check::optional(
                 "image",
-                image,
-                "Found a system image for this architecture.",
-                "Install an Android system image matching the host architecture.",
+                self.phone_image().is_some(),
+                "Found a phone system image for this architecture.",
+                "Install an Android phone system image matching the host architecture.",
             ),
             Check::optional(
                 "avd",

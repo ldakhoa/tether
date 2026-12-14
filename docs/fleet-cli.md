@@ -65,7 +65,14 @@ with the emulator. Set `JAVA_HOME` if it does not find a JDK. On a Mac with Home
 offer to install a JDK and the SDK command-line tools. Otherwise install them first. Only
 approve tools from a trusted SDK and JDK. Setup offers to run `sdkmanager` for missing
 components, including an API 35 Google APIs image if no native image is installed. Review
-licenses in the SDK manager. Create an AVD with Device Manager if none exists.
+licenses in the SDK manager.
+
+When the AVD directory is empty, setup offers to create four stopped devices: `Tether-Compact`,
+`Tether-Phone`, `Tether-Large` and `Tether-Tablet`. It selects the newest native phone image
+from the standard Google APIs, Play Store and default packages. It respects `ANDROID_AVD_HOME`,
+then `ANDROID_EMULATOR_HOME/avd`, `ANDROID_USER_HOME/avd` and `~/.android/avd`. Existing
+registrations and device folders, even broken ones, prevent automatic creation. After a partial
+failure, check Device Manager. Setup does not remove, replace or start a device.
 
 `tether-fleet setup ios` offers to open the App Store for Xcode, select Xcode in Applications
 (an administrator change), open Xcode for license review and first launch, and download an
