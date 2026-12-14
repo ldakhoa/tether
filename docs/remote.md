@@ -22,6 +22,46 @@ Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls t
 nothing to install. [`tether serve`](standalone.md) serves the same page on a Mac without the app.
 A [fleet hub](fleet.md) serves the page for many Macs from one address for a team.
 
+### Joining a fleet
+
+1. Ask the hub administrator to run `tether hub host add "Studio Mac"` and give you this Mac’s
+   host token privately. This is not a member invitation or an API token. Before copying it,
+   turn off **Edit ▸ Automatically Sync Pasteboard** in Simulator so a member cannot paste
+   [your Mac’s clipboard](fleet.md#simulators-and-the-macs-clipboard) in a shared simulator.
+2. In the Mac app, open **Settings ▸ Remote** and turn on **Allow Remote Control**. An agent
+   turning it on for this run does not count. You need neither **Allow on This Network** nor
+   **Allow over Tailscale** for the hub.
+3. Choose **Join Fleet…**. Enter the hub’s origin (for example `https://fleet.example.com`, or
+   `http://127.0.0.1:48640` for a hub on this Mac) and put the token in **Host Token**, never
+   in the address. Choose **Join Fleet**. **Fleet Status** shows the name the hub gave this Mac
+   or why the connection failed and whether Tether will retry.
+
+**Join only a hub you trust.** Every member can pair a browser without asking you. Members see
+the Mac’s load and its simulators and emulators. Real devices are private by default. The browser permissions
+in Remote still apply: check the debugging tools, network capture (which can reveal credentials),
+device sound and browser microphones before joining. [One person per device](fleet.md#one-person-per-device) applies
+to these remote clients and local agents. Switching fleet access on or off disconnects remote
+clients. While it’s on, even direct remote connections use the fleet’s device list and separate,
+temporary pairings. Turning it off restores the usual paired devices.
+
+To [share a real device](fleet.md#real-devices), connect it by USB, leave **Allow Fleet Agents**
+off and choose **Share…** next to that device in **Fleet**. Check the hub and device before
+confirming. Members can capture the whole screen, including notifications, and control the device
+where supported. **Stop Sharing** ends access immediately. Unplugging, switching to Wi-Fi,
+disconnecting from the hub or quitting also ends sharing. You must opt in again after reconnecting.
+
+**Allow Fleet Agents** separately lets [agents with device control tokens](fleet.md#control-a-virtual-device-from-an-agent)
+read virtual device screens, send input and request installs from the fleet library. Normal
+install approval rules apply. Changing the switch reconnects the hub. It starts
+off and turns off when you disable browser debugging tools, pause fleet access or quit.
+
+Tether keeps the token and hub address together in the login Keychain and reconnects at launch
+while **Allow Fleet Access** is on. A build signed ad hoc keeps them only in memory until it
+quits. Turn off **Allow Fleet Access** to disconnect without forgetting the token. Turning off
+**Allow Remote Control** also turns fleet access off. **Leave Fleet…** disconnects and removes
+the saved token. To revoke it on the hub too, have the administrator remove the Mac with
+`tether hub host remove "Studio Mac"`.
+
 ### Mirror and control
 
 - A single device, a live grid of several devices, or a canvas of up to nine (below).
@@ -38,9 +78,10 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 - Beside the frame rate, the bar below the mirror says whether the picture is **Live**, **Idle**
   (few frames arrive, as from a still screen) or **Stalled** (Tether has stopped answering, or
   frames arrive and none is shown), whether the keys you type go to the **Device** or stay on the
-  **Page**, and whether the picture is **H.264** or the **JPEG** fallback. Click JPEG for what to
-  change to get H.264. Where the bar is short of room, the dot and the keyboard's icon stand for
-  those words.
+  **Page**, and how the picture is decoded. **H.264** (Fleet: **Smooth**) uses the browser's
+  decoder; **H.264 SW** (Fleet: **Standard**) uses Tether's software decoder. Click the software
+  label or **JPEG** for details. Where the bar is short of room, the dot and the keyboard's icon
+  stand for the activity and keyboard labels.
 - Shake, Mute, Control Center, Notification Center and Spotlight for iPhone and iPad simulators;
   Quick Settings and the notification shade for Android emulators; Siri or Assistant.
 - The Digital Crown of a watchOS simulator: scroll over its screen, or press ⌘↑ and ⌘↓.
@@ -151,6 +192,33 @@ waiting: when it is busy, sound is dropped first and a frame never waits behind 
 Recordings stay without sound, the iPhone app plays none, and agents and the `tether` command get
 nothing new; `tether serve` says when it starts whether sound is on.
 
+### Browser microphone
+
+To test a voice feature, enable **Settings ▸ Remote ▸ Allow Browser Microphones** on the Mac or
+start `tether serve --browser-microphone`. This is off by default and independent of the speaker.
+Use HTTPS or localhost. Open one supported device, click **Share Microphone with Device** under
+the mirror, then allow microphone access in your browser. The app on the device needs its own
+microphone permission. Any app on that device with access to its microphone can hear the input.
+
+The button turns red when sharing. Click again to stop. Hiding the tab, closing or replacing the
+mirror, changing device, losing control or disconnecting stops sharing. It never starts again on
+its own. Only one browser can send to a device at a time, and on a fleet it must be the holder.
+The canvas, grid, watch-only pages, physical devices and the iPhone companion do not offer it.
+
+- **Android emulators** need the emulator's gRPC `injectAudio` service. Leave the emulator's
+  host microphone off: another active input can prevent injection. Tether does not enable it.
+- **iOS and iPadOS simulators (experimental)** need a dedicated, two-channel 48 kHz virtual
+  loopback audio device on the Mac. Set **I/O ▸ Audio Input** in Simulator to that device, leave
+  **Audio Output** elsewhere and launch the host with `TETHER_SIMULATOR_MICROPHONE_DEVICE` set to
+  that simulator's UDID and `TETHER_SIMULATOR_MICROPHONE_UID` to the virtual device's Core Audio
+  UID. Tether does not install a driver or change any audio route. It refuses physical devices,
+  aggregate devices and the Mac's default routes. Do not route other apps or simulators to this
+  loopback: other clients of the same virtual input could hear the audio too.
+
+The page sends mono 48 kHz, signed 16-bit PCM in 20 ms packets over the encrypted connection
+(about 0.8 Mbit/s upstream). It drops late audio rather than waiting for a backlog. Tether does not
+save the samples in recordings, flow steps or logs. A browser and host need protocol 12 or later.
+
 ### The canvas
 
 The Several Devices button in the title bar lays several devices side by side on one dotted
@@ -244,14 +312,26 @@ such items: Tether can neither restart nor erase one.
 **Take Offline**, the airplane button in the toolbar (in **More Actions** on a phone-width window),
 turns on an Android device's airplane mode, and **Bring Online** turns it off. The button shows what
 the device itself reports, asked when the device is selected, when it has started and when you come
-back to the page; a change made elsewhere in the meantime shows then. Airplane mode is the device's
-own setting: it stays on after the page is closed and through a restart, so the button stays lit
-until someone turns it off. A change that the device has not answered within 8 seconds is reported
+back to the page. If an offline device reports that airplane mode is off or Wi-Fi is back on,
+the page warns you to recheck tests that needed it offline. This is not continuous monitoring.
+**Retry Network Check** after a failed read only checks the setting; it never changes it. On
+a Mac that keeps sessions, only the active holder can use this control. Switching devices or
+losing the session stops follow-up checks, not a change already sent. Leaving a session doesn't
+turn airplane mode off. On the next managed emulator start, restart or flow replay, the Mac
+checks for airplane mode, turns it off if permitted and verifies the result. Opening an already
+running emulator doesn't change it. Without device sessions, and on physical Android devices,
+airplane mode stays on through a restart until someone turns it off. A change that the device
+has not answered within 8 seconds is reported
 as unchanged as far as Tether can tell, and the answer is shown when it comes. A real Android device
-connected over Wi-Fi is left alone, since airplane mode would cut Tether off from it. On an iPhone
-or iPad, simulated or real, the button does nothing and says why: a simulator uses the Mac's network
-connection, and Apple offers nothing that switches a real one's. The Network tab's "offline"
-condition is something else: it fails only the requests Tether's proxy is capturing.
+connected over Wi-Fi is left alone, since airplane mode would cut Tether off from it.
+
+In a fleet session on an iPhone or iPad simulator, the same button can ask the optional
+[Tether Network filter](simulator-network.md) to block **new external connections**. It requires
+permission on the Mac and a live mirror held by you. Existing connections can still work. While
+the page is visible it rechecks a reported block every four seconds and warns if it ends or can
+no longer be confirmed. Ending the session or replaying a flow in the browser releases its filter. Real Apple devices and Apple
+Watch simulators have no such switch. The Network tab's "offline" condition is separate: it
+fails only the requests Tether's proxy is capturing.
 
 ### Debugging tools beside the mirror
 
@@ -270,7 +350,9 @@ Allow Debugging Tools in the Browser controls access to the panel.
 - **App actions**: simulator permissions for the app in front, the camera's placeholder and
   mirroring, and Core Animation debug overlays.
 - **Reports**: recent logs, and crash, hang and diagnostic reports to filter, read as summaries or
-  originals, and save.
+  originals, and save. In **Logs**, **Process** starts on the build's main process when known.
+  Choose **All Processes** for the device log, or **Other Process…** to enter an exact process
+  name. Turn off **Follow** to stop refreshing while you read.
 - **Settings**: the device's appearance, accessibility options, sound and simulated location
   (preset places, coordinates or a GPX route played at the route editor's walking, cycling,
   driving or typed speed), with controls for the options that device supports.
@@ -292,11 +374,36 @@ Allow Debugging Tools in the Browser controls access to the panel.
   captured traffic shows credentials, its page offers capture only when it is started with
   `--browser-network-capture`, and otherwise says so.
 
+### Recording a test
+
+On a live device you control, choose **More Actions ▸ Capture Flow…**. Review the actions,
+add checks and save a YAML file for the CLI. Optional [step pictures](flows.md#step-pictures)
+stay in the tab and let Match pause before acting on a different screen. On simulators and emulators, **Match…** and
+**Verify…** can replay it with browser tools enabled. They send real input and, in managed sessions,
+bring the device out of offline mode first. With **Launch first** on a managed iPhone or iPad
+simulator, replay also resets the last keyboard selection for newly launched apps.
+See [Capture a flow](flows.md#capture-a-flow-in-the-browser) for private inputs, position steps
+and what to check before replaying.
+
 ### Screenshots, recordings and settings
 
-The page's screenshots can include the device frame, and a recording made from the browser is
-saved on the Mac and downloaded by the browser that made it, with nothing else on the Mac
-reachable that way.
+The page's screenshots can include the device frame. When connected directly to a Mac, a
+recording is saved on that Mac and downloaded by the browser that made it. No other files on
+the Mac are reachable that way.
+
+On a fleet, the browser records the device picture without sound. Use the recording control or
+⇧⌘Y to start and stop. On iPhone and iPad the page requests the screen's own resolution, even in
+a small window. [Stream limits](#browsers-and-the-stream) still apply. The visible device frame
+adds pixels around the screen. A foldable in 3D records the rendered view instead. Wait for the
+timer before starting your test; you can cancel while the picture is being prepared. The original
+frame size stays fixed if you rotate or fold the device.
+
+The browser saves an MP4 or WebM depending on its encoder. When you open a build for testing, the
+browser also shares the recording with the team for 72 hours. Keep the page open until saving
+finishes. A failed upload doesn't prevent a local download. Stop before leaving the session:
+losing access to the device discards an unfinished capture. Choose **Build Review → Recordings**
+to download a shared recording, or **Comments** to leave a note or image for the team without
+leaving the device. See [Builds and reviews](fleet.md#builds-and-reviews).
 
 The page has a Settings window of its own (More Actions ▸ Settings…, or ⌘,) with panes like the
 Mac app's: the device frame, touches and stream codec, its appearance and colour theme (the Mac
@@ -304,9 +411,39 @@ app's built-in themes), and the frame around screenshots. They are kept in the b
 
 ### Browsers and the stream
 
-The page prefers H.264 with WebCodecs and falls back automatically to encrypted MJPEG on browsers
-or virtual machines without WebCodecs (More Actions ▸ Stream Codec switches between Auto, H.264
-and MJPEG).
+In **Settings ▸ General ▸ Stream Codec**, **Auto** prefers H.264 with WebCodecs. If the browser
+has no video decoder or cannot play the stream, Tether loads a software H.264 decoder in a web
+worker. This can use more CPU on the viewing computer. If neither decoder works, or the host
+cannot encode H.264, Auto tries MJPEG, which typically uses more bandwidth. **H.264** allows
+either H.264 decoder but never switches to MJPEG. **MJPEG** skips both. The stream stays
+encrypted in all three modes.
+
+The mirror normally adapts to its displayed size, requesting no more than 2,560 pixels on the
+longer side (576 in the Grid). A fleet iPhone or iPad recording can request more until it stops.
+The encoder never enlarges a smaller screen. A fleet hub can suggest a
+[lower limit for the connection](fleet.md#live-picture-quality).
+
+To tune browser streams, set these environment variables on the Mac **before starting the
+host**, for example `TETHER_ANDROID_FPS=24 TETHER_MAX_SIZE=960 tether serve`. Restart the host
+to pick up changes. The settings don't change streams to the native iPhone client.
+
+| Variable | Effect |
+| --- | --- |
+| `TETHER_IOS_MAX_SIZE`, `TETHER_ANDROID_MAX_SIZE` | Limit iOS and iPadOS, or Android. A platform value overrides the global and network values. |
+| `TETHER_MAX_SIZE` | Limit every browser stream unless a platform value is set. Overrides the network suggestion. |
+| `TETHER_MAX_SIZE_LAN`, `TETHER_MAX_SIZE_EXTERNAL` | Replace the Fleet suggestions for plain HTTP on a private network and for outside connections, respectively. |
+| `TETHER_ANDROID_FPS` | Limit the Android stream to 1–60 frames per second. |
+| `TETHER_IOS_H264_BITRATE`, `TETHER_ANDROID_H264_BITRATE` | Set the maximum adaptive target in bits per second, from 500000 to 80000000. This is not a hard limit on network traffic. |
+| `TETHER_IOS_CODEC=jpeg` | Prefer MJPEG on iOS and iPadOS if the browser offers it. |
+| `TETHER_JPEG_QUALITY` | Maximum JPEG quality, greater than 0 and at most 1. Defaults to 0.8 for Fleet and 0.72 otherwise. |
+
+Size values are long-side pixels from 160 to 16384, rounded down to an even number. `0`
+removes the corresponding limit, keeping the browser's own sizing. Invalid values are ignored.
+The Mac enforces global and platform limits; the browser applies the network suggestion.
+
+If an Android emulator gives the Mac no picture, you can also [choose the emulator streaming
+backend](devices.md#android-emulator-streaming). This changes the connection between the emulator
+and the Mac, separately from the browser's codec.
 
 ## Reaching the page from another machine
 
