@@ -9,6 +9,19 @@
 /** The query parameter that names the device to select. */
 export const DEVICE_PARAMETER = 'device';
 
+export function fleetRoute(pathname: string): boolean {
+  return /^\/h\/[^/]+\/$/.test(pathname);
+}
+
+export function linkedBuild({ pathname, search }: Pick<Location, 'pathname' | 'search'>): number | null {
+  const params = new URLSearchParams(search);
+  if (!fleetRoute(pathname) || params.getAll(DEVICE_PARAMETER).length !== 1 || !linkedDevice(search)) return null;
+  const builds = params.getAll('build');
+  if (builds.length !== 1 || !/^[1-9]\d*$/.test(builds[0])) return null;
+  const id = Number(builds[0]);
+  return Number.isSafeInteger(id) ? id : null;
+}
+
 /** The longest device id a link carries; the host refuses longer ones too. */
 const MAX_DEVICE_ID = 256;
 
@@ -17,6 +30,7 @@ const MAX_DEVICE_ID = 256;
 export function deviceWindowURL(pageAddress: string, deviceId: string): string {
   const url = new URL(pageAddress);
   url.hash = '';
+  if (fleetRoute(url.pathname)) url.searchParams.delete('build');
   url.searchParams.set(DEVICE_PARAMETER, deviceId);
   return url.toString();
 }
@@ -32,7 +46,18 @@ export function withoutDeviceLink(pageAddress: string): string | null {
   const url = new URL(pageAddress);
   if (!url.searchParams.has(DEVICE_PARAMETER)) return null;
   url.searchParams.delete(DEVICE_PARAMETER);
+  if (fleetRoute(url.pathname)) url.searchParams.delete('build');
   return url.toString();
+}
+
+export function reviewWindowURL(pageAddress: string, deviceId: string, buildId: number | null): string | null {
+  const url = new URL(pageAddress);
+  if (!fleetRoute(url.pathname) || url.hash) return null;
+  if (buildId === null) return withoutDeviceLink(pageAddress);
+  url.searchParams.set(DEVICE_PARAMETER, deviceId);
+  url.searchParams.set('build', String(buildId));
+  if (linkedBuild(url) !== buildId || linkedDevice(url.search) !== deviceId) return null;
+  return url.href === pageAddress ? null : url.href;
 }
 
 /** Reads the device this window was opened for and takes it out of the address bar. */

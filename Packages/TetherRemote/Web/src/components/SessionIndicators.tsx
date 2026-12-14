@@ -73,12 +73,13 @@ export function DecodingIndicator({ decoding }: { decoding: Decoding }) {
   if (!decoding.advice) {
     return (
       <MacTooltip label={decoding.summary} side="top" wrap>
-        <span id="session-decoding" className="session-chip session-codec" role="img" aria-label={decoding.summary}>
+        <span id="session-decoding" className="session-chip session-codec" role="img" aria-label={`${decoding.label}: ${decoding.summary}`}>
           {decoding.label}
         </span>
       </MacTooltip>
     );
   }
+  const software = decoding.label !== 'JPEG';
   return (
     <Popover.Root modal={false}>
       <Popover.Trigger
@@ -86,14 +87,15 @@ export function DecodingIndicator({ decoding }: { decoding: Decoding }) {
         type="button"
         className="session-chip session-codec"
         data-fallback="true"
-        aria-label={`${decoding.label} fallback: how to get H.264`}
+        data-software={software}
+        aria-label={software ? `${decoding.label}: about software H.264 decoding` : 'JPEG fallback: how to get H.264'}
       >
         {decoding.label}
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Positioner side="top" sideOffset={10} className="z-50 outline-none">
           <Popover.Popup className="mac-popover w-[260px] p-3 flex flex-col gap-1.5 outline-none text-[12px]">
-            <Popover.Title className="font-semibold text-primary">JPEG fallback</Popover.Title>
+            <Popover.Title className="font-semibold text-primary">{software ? 'Software H.264 decoding' : 'JPEG fallback'}</Popover.Title>
             <Popover.Description className="text-secondary">
               {decoding.summary} {decoding.advice}
             </Popover.Description>

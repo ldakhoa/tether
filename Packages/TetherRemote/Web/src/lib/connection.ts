@@ -5,6 +5,8 @@ import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, loadConfig, openSocket, writeByt
 import type { HostConfig } from './transport.ts';
 import { nowUs } from './protocol.ts';
 import { bench } from './bench.ts';
+import { streamLatency } from './streamLatency.ts';
+import { flowInput } from './flowCapture.ts';
 import type { Credentials, PairedHost } from './credentials.ts';
 import type { ConnectionState, Protocol, RemoteResult, StreamInfo, StreamStatistics, VideoCodec, WasmClient } from '../types.ts';
 import { errorMessage } from '../types.ts';
@@ -180,6 +182,12 @@ export class Connection {
       return;
     }
     if (attempt !== this.#attempt) return;
+    if (this.config && this.config.fleetMember !== config.fleetMember) {
+      this.#fallbackCode = null;
+      this.#setState('failed', { message: 'The fleet account changed. Open this device again from the fleet.' });
+      return;
+    }
+    if (!this.config && config.fleetMember) this.#credentials = this.#credentials.forMember(config.fleetMember);
     this.config = config;
     const version = this.#protocol.protocolVersion();
     if (version < config.versions.min) {
@@ -263,6 +271,9 @@ export class Connection {
     }
     this.#flush();
     for (const event of events) {
+      if (event.type === 'videoFrame' && streamLatency?.tracks(event.streamId)) {
+        streamLatency.received(event.streamId, event.captureTimeUs, arrivedMs, this.hostTimeToPageMs(event.captureTimeUs));
+      }
       if (bench && event.type === 'videoFrame') {
         bench.frameReceived(event.captureTimeUs, event.data.byteLength, event.keyframe, arrivedMs);
       } else if (bench && event.type === 'foldableModelFrame') {
@@ -466,10 +477,24 @@ export class Connection {
 
   // MARK: Messages
 
+  sendMicrophonePacket(microphoneId: number, data: Uint8Array): boolean {
+    if (!this.#established || !this.#client || this.#socket?.readyState !== WebSocket.OPEN
+      || this.protocolVersion < 12 || data.byteLength !== 1920) return false;
+    if (this.#socket.bufferedAmount > 8192) return true;
+    this.#client.send({ type: 'microphonePacket', microphoneId, data });
+    this.#flush();
+    return true;
+  }
+
   send(message: unknown): boolean {
     if (!this.#established || !this.#client) return false;
     this.#client.send(message);
     this.#flush();
+    if ((message as { type?: string })?.type === 'stopStream') this.#emit('streamStopped', message);
+    if (this.#listeners.get('flowInput')?.length) {
+      const input = flowInput(message);
+      if (input) this.#emit('flowInput', input);
+    }
     return true;
   }
 

@@ -58,6 +58,21 @@ test('the decoder indicator says H.264 or JPEG, and for JPEG what would get H.26
   assert.match(decoding(jpeg).advice ?? '', /sends this screen as JPEG/);
 });
 
+test('Fleet names the decoder profile and explains how to leave software decoding', () => {
+  const state: DecodingState = {
+    codec: 'h264', preference: 'auto', secure: true, webCodecs: true, decoderFailed: false, fleet: true,
+  };
+  assert.equal(decoding(state).label, 'Smooth');
+  const fallback = { ...state, software: true };
+  assert.equal(decoding(fallback).label, 'Standard');
+  assert.equal(decoding({ ...fallback, fleet: false }).label, 'H.264 SW');
+  assert.match(decoding(fallback).advice ?? '', /Reconnect/);
+  assert.match(decoding({ ...fallback, webCodecs: false }).advice ?? '', /WebCodecs/);
+  assert.match(decoding({ ...fallback, secure: false }).advice ?? '', /HTTPS/);
+  assert.equal(decoding({ ...fallback, codec: 'mjpeg' }).label, 'JPEG');
+  assert.equal(decoding({ ...fallback, codec: null }).label, '–');
+});
+
 const phone = frameShape('phoneWithIsland', 402, 874);
 
 test('an iPhone’s buttons stand on its left and right edges, as in the Mac window', () => {

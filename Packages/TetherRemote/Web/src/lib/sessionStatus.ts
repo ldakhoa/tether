@@ -1,7 +1,7 @@
 // What the page says about the session beside the mirror: whether keys reach the device, whether
 // the picture is moving, and how it is decoded.
 
-import type { StreamCodecPreference } from './streamCodec.ts';
+import { forceSoftware, type StreamCodecPreference } from './streamCodec.ts';
 
 /** At most this many frames in a second is a still screen, which sends few: not a fault. */
 export const IDLE_FRAMES = 1;
@@ -62,10 +62,9 @@ export function keyboardSummary(keys: boolean, device: string): string {
 }
 
 export interface Decoding {
-  label: 'H.264' | 'HEVC' | 'JPEG' | '–';
+  label: 'Smooth' | 'Standard' | 'H.264' | 'H.264 SW' | 'HEVC' | 'JPEG' | '–';
   /** What the label means, in a sentence. */
   summary: string;
-  /** For the JPEG fallback: what to change to get H.264. Null otherwise. */
   advice: string | null;
 }
 
@@ -77,13 +76,27 @@ export interface DecodingState {
   webCodecs: boolean;
   /** The browser's H.264 decoder gave up on this device's stream. */
   decoderFailed: boolean;
+  software?: boolean;
+  fleet?: boolean;
 }
 
-export function decoding({ codec, preference, secure, webCodecs, decoderFailed }: DecodingState): Decoding {
+export function decoding({ codec, preference, secure, webCodecs, decoderFailed, software, fleet }: DecodingState): Decoding {
+  if (codec === 'h264' && software) {
+    const advice = !secure
+      ? 'Open the page over HTTPS or on localhost to let the browser use its video decoder.'
+      : !webCodecs
+        ? 'Use a browser with WebCodecs to let the browser decode the picture directly.'
+        : 'The browser’s video decoder couldn’t play this stream. Reconnect to try it again.';
+    return {
+      label: fleet ? 'Standard' : 'H.264 SW',
+      summary: 'Tether decodes H.264 in software on this computer. This can use more CPU.',
+      advice: forceSoftware ? 'Remove the decoder option from the development URL to try WebCodecs.' : advice,
+    };
+  }
   if (codec === 'h264' || codec === 'hevc') {
     const label = codec === 'h264' ? 'H.264' : 'HEVC';
     return {
-      label,
+      label: fleet && codec === 'h264' ? 'Smooth' : label,
       summary: `${label}, decoded by the browser’s video decoder (WebCodecs), in hardware where the `
         + 'browser can.',
       advice: null,
@@ -92,17 +105,17 @@ export function decoding({ codec, preference, secure, webCodecs, decoderFailed }
   if (codec !== 'mjpeg') return { label: '–', summary: 'No picture to decode yet.', advice: null };
   let advice: string;
   if (preference === 'mjpeg') {
-    advice = 'MJPEG is chosen. Choose Auto in More Actions ▸ Stream Codec to get H.264.';
+    advice = 'MJPEG is chosen. Choose Auto in Settings ▸ General ▸ Stream Codec to get H.264.';
+  } else if (decoderFailed) {
+    advice = 'H.264 decoding failed on this stream. Reconnect to try it again.';
   } else if (!webCodecs && !secure) {
     advice = 'This page is not on a secure origin, so the browser offers it no video decoder. Open it '
       + 'over HTTPS, or as localhost on the computer running Tether.';
   } else if (!webCodecs) {
     advice = 'This browser has no WebCodecs video decoder. Use a current version of a browser that '
       + 'has one.';
-  } else if (decoderFailed) {
-    advice = 'The browser’s H.264 decoder failed on this stream. Reload the page to try it again.';
   } else {
-    advice = 'Tether sends this screen as JPEG. Choose Auto in More Actions ▸ Stream Codec, then '
+    advice = 'Tether sends this screen as JPEG. Choose Auto in Settings ▸ General ▸ Stream Codec, then '
       + 'reload the page.';
   }
   return {

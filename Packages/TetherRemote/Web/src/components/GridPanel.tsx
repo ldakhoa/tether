@@ -61,12 +61,12 @@ function GridTile({ device, connection, protocol, codecPreference, shuttingDown,
         setView((old) => old.status === status && old.reason === reason ? old : { status, reason });
       },
     });
-    void mirror.show(id);
+    void mirror.show(id, device);
     return () => {
       mounted = false;
       mirror.destroy();
     };
-  }, [connection, protocol, codecPreference, id, streams]);
+  }, [connection, protocol, codecPreference, id, device.platform, streams]);
 
   const live = streams && view.status === 'live';
   const status = shuttingDown ? 'Shutting down…'

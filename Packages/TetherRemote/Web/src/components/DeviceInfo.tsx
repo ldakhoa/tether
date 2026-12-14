@@ -237,7 +237,8 @@ export function DeviceInfo({
                 <InfoRow
                   label="Mirror"
                   value={mirrorView.isModel3D ? '3D Foldable (WebGL2)'
-                    : mirrorView.info.codec === 'mjpeg' ? 'MJPEG' : 'H.264 (WebCodecs)'}
+                    : mirrorView.info.codec === 'mjpeg' ? 'MJPEG'
+                      : mirrorView.softwareDecoding ? 'H.264 (software)' : 'H.264 (WebCodecs)'}
                 />
               )}
               <StreamRows statistics={statistics} />

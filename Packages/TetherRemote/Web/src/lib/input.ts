@@ -113,6 +113,7 @@ export interface InputControllerOptions {
 }
 
 export class InputController {
+  recordingTouches: { set(touches: TouchIndicator[]): void } | null = null;
   #protocol: Protocol;
   #connection: Connection;
   #mirror: Mirror;
@@ -463,12 +464,13 @@ export class InputController {
 
   #emitTouchVisuals(): void {
     const visuals = this.#touchVisuals;
-    if (!visuals) return;
+    if (!visuals && !this.recordingTouches) return;
     const hint = this.#optionHint();
     const option = hint !== null
       || [...this.#pointers.values()].some((pointer) => pointer.fingers.length === 2);
     // With Show Touches off, only an Option pinch's fingers are marked, and then taken away.
-    if (!visuals.enabled && !option && !this.#optionMarked) return;
+    const show = visuals?.enabled || option || this.#optionMarked;
+    if (!show && !this.recordingTouches) return;
     this.#optionMarked = option;
     const active: TouchIndicator[] = [];
     const screen = this.#mirror.frame;
@@ -489,7 +491,8 @@ export class InputController {
       active.push({ id: -10, ...hint, option: true, hover: true });
       active.push({ id: -11, ...other, option: true, hover: true });
     }
-    visuals.set(active);
+    if (show) visuals?.set(active);
+    this.recordingTouches?.set(active);
   }
 
   #sendLast(pointer: TrackedPointer, phase: TouchPhase): void {

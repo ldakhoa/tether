@@ -714,6 +714,21 @@ test('Show Touches is told where the fingers are, and while it is off nothing is
   assert.equal(f.touches().filter(({ phase }) => phase === 'moved').length, 4);
 });
 
+test('a recording gets clicks and drags without turning Show Touches on', (context) => {
+  const { input, visuals, rings, dispatch } = fixture(context);
+  visuals.enabled = false;
+  const recorded = [];
+  input.recordingTouches = { set: (touches) => recorded.push(touches) };
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: false };
+  dispatch('pointerdown', pointer);
+  dispatch('pointermove', { ...pointer, clientX: 180 });
+  dispatch('pointerup', { ...pointer, clientX: 180 });
+  input.recordingTouches = null;
+  dispatch('pointerdown', pointer);
+  assert.deepEqual(recorded, [[{ id: 2, x: 70, y: 140 }], [{ id: 2, x: 80, y: 140 }], []]);
+  assert.deepEqual(rings, []);
+});
+
 test('a tap the page makes goes where the element is, however the screen is turned', (t) => {
   const f = fixture(t);
   assert.equal(f.input.tapAt({ x: 25, y: 150 }, { width: 100, height: 200 }), true);
