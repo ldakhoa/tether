@@ -230,6 +230,7 @@ export function elapsed(milliseconds: number): string {
 
 export interface SettingsView {
   view: 'settings';
+  grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];
   title: string;
   member: string;

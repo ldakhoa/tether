@@ -11,10 +11,14 @@ let busy = false;
 let dashboard = null;
 let invitations = [];
 let enhancedInvitations = false;
+let enhancedGrace = false;
+let gracePolicy = null;
 
 function connectSettingsDashboard(draw, features) {
   dashboard = draw;
   enhancedInvitations = Boolean(features?.invitations);
+  enhancedGrace = Boolean(features?.disconnectGrace);
+  if (enhancedGrace) byId('disconnect-controls').replaceChildren();
   if (enhancedInvitations) byId('invitations').replaceChildren();
   publishSettings();
 }
@@ -28,6 +32,7 @@ function publishSettings() {
   }
   const tabs = Array.from(byId('tabs').querySelectorAll('a')).filter(tab => !tab.hidden);
   dashboard({ view: 'settings', title, member: profile.name, role: roles[profile.role],
+    grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
     tabs: tabs.map(tab => ({ label: tab.textContent, href: tab.hash, active: tab.hasAttribute('aria-current') })) });
 }
@@ -393,6 +398,25 @@ function showTab() {
   publishSettings();
 }
 
+function drawGrace(policy) {
+  const section = byId('disconnect-policy');
+  section.hidden = !policy;
+  gracePolicy = null;
+  if (!policy) return;
+  const seconds = policy.seconds ?? policy.default;
+  const custom = policy.seconds !== null;
+  byId('disconnect-default').textContent = `10–86,400 seconds. Hub default: ${policy.default} s${custom ? '.' : ' (in use).'}`;
+  gracePolicy = { seconds, custom, save: (control, value) => value === null
+    ? submit(control, 'reset_disconnect_grace', {}) : submit(control, 'disconnect_grace', { seconds: value }) };
+  if (enhancedGrace) return;
+  const form = byId('disconnect-form');
+  form.elements.seconds.value = seconds;
+  bind(form, 'disconnect_grace', values => ({ seconds: Number(values.seconds) }));
+  const reset = byId('disconnect-reset');
+  reset.hidden = !custom;
+  reset.onclick = () => gracePolicy.save(reset, null);
+}
+
 async function load() {
   const data = await request();
   profile = data.profile;
@@ -406,6 +430,7 @@ async function load() {
   byId('identity').textContent = `${profile.email} · ${roles[profile.role]}`;
   byId('profile-form').elements.name.value = profile.name;
   byId('workspace-form').elements.name.value = data.workspace;
+  drawGrace(profile.role === 'admin' ? data.disconnect_grace : null);
   byId('host-option').disabled = profile.role !== 'admin';
   drawTeam(data.members || []);
   drawInvitations(data.invitations || [], data.members || []);

@@ -319,6 +319,10 @@ person at a time. Without either, nothing here shows and every browser can use e
   Admins can use **Review takeover…**
   to open an agent's or absent member's device and confirm there. This shortcut doesn't
   change who may take control on the Mac. An occupied device with a connected person stays theirs.
+- **Settings → Defaults → Disconnected sessions** lets admins reserve a device for a
+  disconnected member for 10–86,400 seconds. Updated Macs apply the change to new waits
+  without restarting. Existing deadlines stay fixed. Older Macs, local pairings and agent
+  inactivity use the hub's `--session-grace`. **Use hub default** removes the override.
 - **A busy Mac** gives no free device while it is over its load limit, and says why in the
   device's place; it starts one device at a time, so a device you start may first say "Another
   device is starting on this Mac; yours is next." ([When a Mac is full](fleet.md#when-a-mac-is-full)).

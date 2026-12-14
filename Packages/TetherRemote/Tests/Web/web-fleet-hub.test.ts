@@ -2093,6 +2093,25 @@ test('Sessions lists connected Macs only, prioritizes interrupted holds and gate
   assert.ok(!('sessions' in view.latest()));
 });
 
+test('disconnect grace reports mixed Mac versions without shortening existing waits', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  const session = { state: 'waiting', holder: 'member', member: { id: 'm_me' }, since: NOW - 30, until: NOW + 120 };
+  const current = mac('Studio', { sessions: true, disconnect_grace: true, devices: [model('A', { session })] });
+  const legacy = mac('Legacy', { sessions: true, devices: [] });
+  const policy = { session_grace_seconds: 10, default_grace_seconds: 300 };
+  const before = Date.now();
+  page.render(mixedFleet({ ...policy, hosts: [current, legacy] }));
+  const panel = view.workspace().sessions;
+  assert.equal(panel.grace, '10 s · Older Macs: 5 min');
+  assert.ok(panel.rows[0].expires! >= before + 120000);
+  page.render(mixedFleet({ ...policy, hosts: [current, { ...legacy, connected: false }] }));
+  assert.equal(view.workspace().sessions.grace, '10 s');
+  page.render(mixedFleet({ ...policy, session_grace_seconds: 300, hosts: [current, legacy] }));
+  assert.equal(view.workspace().sessions.grace, '5 min');
+});
+
 test('admin confirmation targets a single member hold even when its replacement starts in the same second', async () => {
   const session = { id: 'hold/#1', state: 'held', holder: 'member', member: { id: 'other', name: 'Other' }, since: NOW };
   const hosts = [mac('Studio', { sessions: true, ends_sessions: true, devices: [model('A', { name: 'Phone', session })] })];

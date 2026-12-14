@@ -24,7 +24,7 @@ import { mountActivity } from './WatchActivity.tsx';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
-declare function connectSettingsDashboard(draw: Draw, features: { invitations: boolean }): void;
+declare function connectSettingsDashboard(draw: Draw, features: { invitations: boolean; disconnectGrace: boolean }): void;
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
@@ -253,6 +253,28 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   return <>{filters}{createPortal(<Runs results={fleet.runs} />, document.getElementById('run-results')!)}</>;
 }
 
+function DisconnectGrace({ policy }: { policy: NonNullable<SettingsView['grace']> }) {
+  const [seconds, setSeconds] = useState(String(policy.seconds));
+  const [pending, setPending] = useState(false);
+  const container = document.getElementById('disconnect-controls');
+  if (!container) return null;
+  async function save(button: HTMLButtonElement, value: number | null) {
+    setPending(true);
+    try { await policy.save(button, value); } finally { setPending(false); }
+  }
+  return createPortal(<form className="row" onSubmit={event => {
+    event.preventDefault();
+    if (!pending && Number(seconds) !== policy.seconds) void save(event.currentTarget.querySelector('button')!, Number(seconds));
+  }}>
+    <label className="flex flex-col gap-1 text-xs font-medium">Grace period (seconds)
+      <Input type="number" min={10} max={86400} step={1} required disabled={pending} value={seconds}
+        aria-describedby="disconnect-help disconnect-default" onChange={event => setSeconds(event.target.value)} />
+    </label>
+    <Button type="submit" disabled={pending || Number(seconds) === policy.seconds}>Save</Button>
+    {policy.custom && <Button variant="ghost" disabled={pending} onClick={event => void save(event.currentTarget, null)}>Use hub default</Button>}
+  </form>, container);
+}
+
 function Invitations({ items }: { items: NonNullable<SettingsView['invitations']> }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -307,6 +329,7 @@ function DashboardApp() {
   </div>;
   return <TooltipProvider delay={400}>
     <Sidebar model={model} />
+    {model.view === 'settings' && model.grace && <DisconnectGrace key={`${model.grace.seconds}:${model.grace.custom}`} policy={model.grace} />}
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
     {model.view !== 'settings' && <Workspace key={model.memberId} fleet={model} />}
   </TooltipProvider>;
@@ -317,7 +340,7 @@ const activity = document.getElementById('watch-activity');
 if (activity) mountActivity(activity);
 if (shell) {
   const draw: Draw = model => current.set(model);
-  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { invitations: true });
+  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { invitations: true, disconnectGrace: true });
   else connectFleetDashboard(draw, { buildReview: true, buildPicker: true });
   createRoot(shell).render(<DashboardApp />);
 }

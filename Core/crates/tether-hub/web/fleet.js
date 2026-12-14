@@ -646,8 +646,7 @@ function sessionPanel(fleet, now, reported) {
     const exact = typeof session.id === 'string' && session.id.length > 0;
     const identity = exact ? `id-${encodeURIComponent(session.id)}` : since;
     const href = identity === null ? null : `#sessions/${encodeURIComponent(host.id)}/${encodeURIComponent(device.id)}/${identity}`;
-    const limit = Number.isSafeInteger(fleet.session_grace_seconds) ? fleet.session_grace_seconds : Infinity;
-    const expires = Number.isFinite(until) ? sessionReportTime + Math.min(limit, until - now) * 1000 : null;
+    const expires = Number.isFinite(until) ? sessionReportTime + Math.min(86400, until - now) * 1000 : null;
     const state = time => {
       if (!waiting) return 'Connected';
       if (expires === null) return 'Disconnected';
@@ -671,7 +670,10 @@ function sessionPanel(fleet, now, reported) {
     };
   });
   const grace = fleet.session_grace_seconds;
-  return { rows, selected, grace: Number.isSafeInteger(grace) ? (grace % 60 ? `${grace} s` : `${grace / 60} min`) : '' };
+  const format = seconds => seconds % 60 ? `${seconds} s` : `${seconds / 60} min`;
+  const prior = fleet.default_grace_seconds;
+  const mixed = Number.isSafeInteger(prior) && prior !== grace && fleet.hosts.some(host => host.connected && host.sessions && !host.disconnect_grace);
+  return { rows, selected, grace: Number.isSafeInteger(grace) ? format(grace) + (mixed ? ` · Older Macs: ${format(prior)}` : '') : '' };
 }
 
 function renderSessions(fleet) {

@@ -77,6 +77,18 @@
     <section><h2>Members</h2><ul id="members"></ul></section>
   </div>
   <div id="defaults" hidden>
+    <section id="disconnect-policy" aria-labelledby="disconnect-heading" hidden>
+      <h2 id="disconnect-heading">Disconnected sessions</h2>
+      <p id="disconnect-help" class="detail">Reserve the device after a member disconnects. Changes apply to new waits on updated Macs, not existing deadlines, local pairings or agents.</p>
+      <div id="disconnect-controls">
+        <form id="disconnect-form" method="post" class="row">
+          <label>Grace period (seconds)<input name="seconds" type="number" min="10" max="86400" step="1" required aria-describedby="disconnect-help disconnect-default"></label>
+          <button type="submit">Save</button>
+          <button type="button" id="disconnect-reset">Use hub default</button>
+        </form>
+      </div>
+      <p class="detail" id="disconnect-default"></p>
+    </section>
     <section aria-labelledby="video-heading">
       <h2 id="video-heading">Flow run videos</h2>
       <p id="video-usage" class="detail" role="status"></p>
