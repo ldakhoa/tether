@@ -28,6 +28,12 @@ same network, start the host with `tether serve --network` or `npx @ldakhoa1/tet
 and open the printed HTTPS link there. See the
 [standalone browser setup](../../Packages/TetherDaemon/README.md#browser-ui) for details.
 
+## Fleet client only
+
+From the repository root, `make package-fleet-cli` builds a native archive for Linux or macOS.
+It contains only `bin/tether-fleet`, the license and Rust notices. It does not include the
+standalone Mac host, hub, browser or WebAssembly. See [the client guide](../../docs/fleet-cli.md).
+
 ## The fleet hub's image
 
 `hub/Dockerfile` builds a container image of the fleet hub, `tether-hub`, with the browser page

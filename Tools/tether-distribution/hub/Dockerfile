@@ -55,9 +55,11 @@ COPY Core Core
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/Core/target,id=tether-wasm-target \
     cargo build --manifest-path Core/Cargo.toml --locked --target wasm32-unknown-unknown \
-      --profile wasm-release -p tether-remote-wasm \
+      --profile wasm-release -p tether-remote-wasm -p tether-h264-wasm \
  && wasm-bindgen --target web --remove-name-section --remove-producers-section \
-      --out-dir /out/pkg Core/target/wasm32-unknown-unknown/wasm-release/tether_remote_wasm.wasm
+      --out-dir /out/pkg Core/target/wasm32-unknown-unknown/wasm-release/tether_remote_wasm.wasm \
+ && wasm-bindgen --target web --remove-name-section --remove-producers-section \
+      --out-dir /out/pkg Core/target/wasm32-unknown-unknown/wasm-release/tether_h264_wasm.wasm
 
 # The browser page, built by Vite into Packages/TetherRemote/Sources/TetherRemoteHost/Web.
 FROM node AS page

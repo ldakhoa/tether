@@ -7,10 +7,14 @@ on:
     branches: [main]
     paths:
       - "Core/**"
+      - "Tools/tether-distribution/rust-notices.mjs"
+      - "Makefile"
       - ".github/workflows/core.yml"
   pull_request:
     paths:
       - "Core/**"
+      - "Tools/tether-distribution/rust-notices.mjs"
+      - "Makefile"
       - ".github/workflows/core.yml"
   workflow_dispatch:
 
@@ -28,6 +32,26 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  fleet-linux:
+    name: Standalone Fleet client on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Test without the Mac CLI or hub
+        run: cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet-client -p tether-fleet
+      - name: Build and check the independent archive
+        run: |
+          make package-fleet-cli JOBS=4
+          mkdir -p "$RUNNER_TEMP/fleet"
+          tar -xzf build/tether-fleet-*.tar.gz -C "$RUNNER_TEMP/fleet"
+          "$RUNNER_TEMP/fleet/bin/tether-fleet" --version
+          test -s "$RUNNER_TEMP/fleet/RUST-NOTICES.txt"
+
   check:
     name: Format, Clippy and tests
     runs-on: macos-26
