@@ -350,6 +350,17 @@ person at a time. Without either, nothing here shows and every browser can use e
 
 ### Creating and managing devices
 
+In **Fleet → Devices**, an administrator can choose **New device…**, select a connected Mac
+and choose from its installed runtimes or Android system images. To permanently delete a free
+virtual device and its data, choose **… → Delete from Mac…** and confirm the device's original
+name. Opening the dialog does not claim the device. If another person or an agent takes it,
+deletion is refused. The dashboard updates without restarting the Mac's connection.
+
+These actions require a current hub and Mac, device sessions and browser tools enabled on the
+Mac. The Mac checks administrator membership for creation, duplication and deletion by fleet
+members, including calls from the browser page. Shared invitations confer no administrator
+rights. Direct pairings outside Fleet still have the permissions described below.
+
 The + menu makes a new iOS, iPadOS, watchOS, tvOS or visionOS simulator, or an Android emulator
 when the Mac has an Android SDK with a system image, as the Mac's New Simulator sheet does, or
 starts a simulator or emulator that is shut down.

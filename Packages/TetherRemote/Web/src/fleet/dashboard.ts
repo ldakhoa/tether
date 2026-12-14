@@ -16,6 +16,7 @@ export interface DeviceRow {
   favorite: boolean;
   open: () => Promise<void>;
   toggleFavorite: (() => Promise<void>) | null;
+  remove: (() => Promise<void>) | null;
   edit: (() => void) | null;
 }
 
@@ -47,6 +48,7 @@ export function shareSessionURL(href: string | null, current: string): string | 
 }
 
 export interface MacRow {
+  create?: (() => Promise<void>) | null;
   inventory?: { label: string; available: string[]; missing: string[] } | null;
   id: string;
   name: string;
@@ -295,6 +297,12 @@ export function commands(model: FleetView | SettingsView, query: string): Comman
       run: () => model.find({ words: '', version: '', group: finding.group }, model.hidden) });
   }
   if (!words) return results;
+  if (model.view === 'macs' && model.role === 'admin' && model.canOpen) {
+    for (const host of model.hosts) {
+      if (host.create) add({ key: `create:${host.id}`, group: 'Actions', label: 'New device…', detail: host.name,
+        icon: '#macs', run: host.create }, 'add create simulator emulator android ios');
+    }
+  }
   if (model.accounts && model.view === 'builds' && model.library && 'apps' in model.library) {
     const library = model.library;
     for (const app of library.apps) {

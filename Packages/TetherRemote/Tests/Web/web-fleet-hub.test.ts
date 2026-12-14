@@ -1771,6 +1771,38 @@ test('test devices filter by original name and version, update holds live and re
   assert.equal(view.workspace().picker, null);
 });
 
+test('management opens only a review dialog on an enabled Mac for an administrator and a free virtual device', async () => {
+  const page = fleetPage(address => ({ status: 200, body: address.endsWith('/config.json') ? { hostId: 'studio' }
+    : address.endsWith('/pairing') ? { code: '123456' } : mixedFleet() }));
+  await settle();
+  const went: string[] = [];
+  page.location.assign = address => went.push(address);
+  const view = dashboard(page);
+  const devices = [model('A /?#', { name: 'Phone', kind: 'simulator', state: 'shutdown' }), model('B', { name: 'Pixel', kind: 'emulator' }),
+    model('C', { name: 'Physical', kind: 'physical' }), model('D', { name: 'Held', kind: 'simulator', session: { holder: 'agent', state: 'held' } }),
+    model('E', { name: 'Starting', kind: 'emulator', start: { reason: 'another_starting' } }), model('F', { name: 'Gone', kind: 'simulator', state: 'unavailable' })];
+  const host = mac('My Mac', { sessions: true, manages_devices: true, devices });
+  const current = mixedFleet({ hosts: [host], role: 'admin', accounts: true });
+  page.render(current);
+  const initial = view.workspace();
+  const rows = initial.groups.flatMap(group => group.entries);
+  assert.deepEqual(Array.from(rows.filter(row => row.remove), row => row.name).sort(), ['Phone', 'Pixel']);
+  const create = commands(initial, 'create simulator my mac').find(item => item.key === 'create:My Mac');
+  assert.equal(create?.detail, 'My Mac');
+  await create?.run();
+  await rows.find(row => row.name === 'Phone')?.remove?.();
+  assert.deepEqual(went, ['/h/My%20Mac/?manage=create#pair=123456', '/h/My%20Mac/?manage=delete&target=A%20%2F%3F%23#pair=123456']);
+  for (const override of [{ role: 'qa' }, { role: 'viewer' }, { page: false }, { hosts: [{ ...host, manages_devices: false }] },
+    { hosts: [{ ...host, sessions: false }] }, { hosts: [{ ...host, connected: false }] }]) {
+    page.render({ ...current, ...override });
+    assert.equal(view.workspace().hosts[0].create, null);
+    assert.ok(!commands(view.workspace(), 'create').some(item => item.key.startsWith('create:')));
+    assert.ok(view.workspace().groups.flatMap(group => group.entries).every(row => !row.remove));
+    await initial.hosts[0].create?.();
+    assert.equal(went.length, 2);
+  }
+});
+
 test('the workspace replaces the built-in list and keeps its filters, favorites and access rules', async () => {
   const page = fleetPage(undefined, '?find=iphone');
   await settle();

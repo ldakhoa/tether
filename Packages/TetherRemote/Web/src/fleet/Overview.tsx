@@ -1,4 +1,5 @@
 import { Button } from './components/ui/button.tsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
@@ -35,7 +36,15 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
           <Button variant="ghost" size="icon-sm" className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
         </Tooltip>}
-        {device.edit && <Tooltip label="Edit Device Details">
+        {device.edit && device.remove ? <DropdownMenu modal={false}>
+          <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${device.name} on ${device.host}`} />}>
+            <Ellipsis size={17} aria-hidden />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem onClick={device.edit}>Edit details…</DropdownMenuItem>
+            <DropdownMenuItem onClick={device.remove}><span className="text-error">Delete from Mac…</span></DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu> : device.edit && <Tooltip label="Edit Device Details">
           <Button variant="ghost" size="icon-sm" aria-label={`Edit details for ${device.name} on ${device.host}`}
             onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
         </Tooltip>}
@@ -121,6 +130,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
   const filtered = !!(finding.words || finding.version || finding.availability);
   const clear = () => find({ words: '', version: '', group: finding.group }, hidden);
   const connected = fleet.hosts.filter(host => host.connected).length;
+  const available = fleet.hosts.filter(host => host.create);
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-3">
@@ -133,6 +143,15 @@ export function Overview({ fleet }: { fleet: FleetView }) {
           <Choice ariaLabel="Group devices by" value={finding.group ?? ''} options={fleet.groupings}
             onValueChange={group => find({ ...finding, group }, hidden)} />
         </div>}
+        {available.length === 1 && <Button size="sm" onClick={available[0].create!}>New device…</Button>}
+        {available.length > 1 && <DropdownMenu modal={false}>
+          <DropdownMenuTrigger render={<Button size="sm" />}>New device…</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            {available.map(host => <DropdownMenuItem key={host.id} onClick={host.create!}>
+              <Monitor size={14} aria-hidden /><span className="truncate">{host.name}</span>
+            </DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>}
         <Tooltip label="Refresh Devices">
           <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden />

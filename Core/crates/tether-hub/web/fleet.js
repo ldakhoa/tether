@@ -105,7 +105,7 @@ function browserName() {
   return system ? `${browser} on ${system}` : browser;
 }
 
-async function open(host, device, buildId, sessionId, automatic = false, transfer = false) {
+async function open(host, device, buildId, sessionId, automatic = false, action = null) {
   busy = true;
   try {
     const base = `/h/${encodeURIComponent(host.id)}/`;
@@ -134,7 +134,7 @@ async function open(host, device, buildId, sessionId, automatic = false, transfe
       const { code } = await response.json();
       fragment = `#pair=${encodeURIComponent(code)}`;
     }
-    if (transfer) {
+    if (action === 'transfer') {
       const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/take-over`, { device: device.id, session: sessionId });
       if (!response.ok) {
         say(await errorText(response, `${host.name} did not transfer the session.`));
@@ -149,7 +149,8 @@ async function open(host, device, buildId, sessionId, automatic = false, transfe
     }
     const build = buildId ? `&build=${encodeURIComponent(buildId)}` : '';
     const resume = sessionId ? `&session=${encodeURIComponent(sessionId)}` : '';
-    const query = device ? `?device=${encodeURIComponent(device.id)}${build}${resume}` : '';
+    const query = action === 'create' ? '?manage=create' : action === 'delete' ? `?manage=delete&target=${encodeURIComponent(device.id)}`
+      : device ? `?device=${encodeURIComponent(device.id)}${build}${resume}` : '';
     if (!stillHere()) return;
     if (automatic) location.replace(`${base}${query}${fragment}`);
     else location.assign(`${base}${query}${fragment}`);
@@ -699,7 +700,7 @@ function sessionPanel(fleet, now, reported) {
       started: since === null ? '' : new Date(since * 1000).toLocaleString(),
       resume: mine ? visit : null, review: review ? visit : null,
       transfer: !mine && !waiting && exact && visit && host.transfers_sessions === true && fleet.role === 'admin' && session.holder === 'member' && session.member?.id ? async () => {
-        if (lastFleet === fleet && !busy) await open(host, device, null, session.id, false, true);
+        if (lastFleet === fleet && !busy) await open(host, device, null, session.id, false, 'transfer');
       } : null,
       end: host.ends_sessions === true && (mine || (exact && fleet.role === 'admin' && session.holder === 'member' && session.member?.id)) ? async control => {
         if (lastFleet === fleet && !busy) await endSession(host, device, control);
@@ -886,6 +887,14 @@ function publishDashboard() {
   }
   const now = fleet.now ?? Date.now() / 1000;
   const overview = !macsView.hidden;
+  const manage = (host, device) => {
+    if (!overview || fleet.role !== 'admin' || fleet.page === false || !host.connected || !host.sessions || !host.manages_devices) return null;
+    if (device && (device.session || device.start || !['booted', 'shutdown'].includes(device.state)
+      || !['simulator', 'emulator'].includes(device.kind))) return null;
+    return async () => {
+      if (lastFleet === fleet && !busy) await open(host, device, null, null, false, device ? 'delete' : 'create');
+    };
+  };
   const reported = reportedSessions(fleet);
   const result = findDevices(fleet, overview ? finding : null);
   const versions = [...result.versions];
@@ -929,6 +938,7 @@ function publishDashboard() {
         open: () => open(host, device),
         toggleFavorite: fleet.accounts ? () => updateDevice(host, device, { action: 'favorite', enabled: !device.favorite }) : null,
         edit: fleet.role === 'admin' ? () => editDevice(host, device) : null,
+        remove: manage(host, device),
       })),
     })),
     waiting: overview || view === 'builds' ? waitingSessions(reported).map(({ host, device, until }) => ({
@@ -939,6 +949,7 @@ function publishDashboard() {
     })) : [],
     hosts: overview ? fleet.hosts.map(host => ({
       ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),
+      create: manage(host, null),
     })) : [],
     range, ranges: RANGES.map(option => ({ value: option.id, label: option.label })),
     setRange, refresh, leave: () => document.getElementById('leave').click(),
