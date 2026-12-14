@@ -175,6 +175,14 @@ impl DeviceSession for UprightSession {
         self.inner.type_text(text).await
     }
 
+    async fn replace_text(&self, text: &str) -> DeviceResult<()> {
+        self.inner.replace_text(text).await
+    }
+
+    async fn ime_action(&self) -> DeviceResult<()> {
+        self.inner.ime_action().await
+    }
+
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         self.inner.press_button(button).await
     }
@@ -203,6 +211,16 @@ impl DeviceSession for UprightSession {
         Ok(self.upright_tree(self.inner.ui_tree().await?))
     }
 
+    async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
+        let hit = self.inner.accessibility_hit(self.native_point(at)).await?;
+        if self.inner.orientation() != self.orientation {
+            return Err(DeviceError::OperationFailed(
+                "The display rotated. Read the UI tree again.".into(),
+            ));
+        }
+        Ok(hit.map(|element| self.upright_tree(element)))
+    }
+
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
         self.inner.installed_apps().await
     }
@@ -229,6 +247,10 @@ impl DeviceSession for UprightSession {
 
     async fn uninstall_app(&self, bundle_id: &str) -> DeviceResult<()> {
         self.inner.uninstall_app(bundle_id).await
+    }
+
+    async fn clear_app_data(&self, bundle_id: &str) -> DeviceResult<()> {
+        self.inner.clear_app_data(bundle_id).await
     }
 
     async fn open_url(&self, url: &str) -> DeviceResult<()> {
@@ -312,6 +334,14 @@ impl DeviceSession for UprightSession {
 
     async fn toggle_keyboard(&self) -> DeviceResult<()> {
         self.inner.toggle_keyboard().await
+    }
+
+    async fn has_recent_keyboard(&self) -> DeviceResult<bool> {
+        self.inner.has_recent_keyboard().await
+    }
+
+    async fn reset_recent_keyboard(&self) -> DeviceResult<()> {
+        self.inner.reset_recent_keyboard().await
     }
 
     async fn running_apps(&self) -> DeviceResult<Vec<String>> {

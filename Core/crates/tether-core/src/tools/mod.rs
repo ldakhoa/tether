@@ -22,6 +22,7 @@ pub mod locks;
 pub mod lookin;
 pub mod navigation;
 pub mod network;
+pub mod reach;
 pub mod remote;
 pub mod session;
 pub mod settings;
@@ -200,6 +201,7 @@ pub struct ToolHost {
     /// The sessions of a remote control that keeps one person per device: an agent connection's
     /// calls on a device ask here first. `None` (sessions off) disables `release_device`.
     pub holds: Option<Arc<dyn crate::device_holds::DeviceHolds>>,
+    agent_owners: session::AgentOwners,
     pub builder: XcodeBuilder,
     /// Every Xcode build on this Mac; `None` disables the `build_history` tool.
     pub build_history: Option<Arc<crate::build_history::BuildHistory>>,
@@ -268,6 +270,7 @@ impl ToolHost {
             app: None,
             browser: None,
             holds: None,
+            agent_owners: Default::default(),
             builder: XcodeBuilder::new(&paths.home),
             build_history: None,
             observer,

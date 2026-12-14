@@ -1,5 +1,6 @@
 //! Runs validated tool calls against the registry's devices.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -12,7 +13,7 @@ use super::call::{
 };
 use super::navigation::{self, NavigationCall};
 use super::session::unless_cancelled;
-use super::{Content, ToolFailure, ToolHost, ToolOutput, settle};
+use super::{Content, ToolFailure, ToolHost, ToolOutput, reach, settle};
 use crate::accessibility::voiceover;
 use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
@@ -21,6 +22,28 @@ use crate::device::{DeviceSession, current_cancellation, pause};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
 use crate::upright::UprightSession;
+
+#[derive(Clone, Copy)]
+pub struct Gesture {
+    pub start: Point,
+    pub end: Option<Point>,
+}
+
+tokio::task_local! {
+    static GESTURE: Cell<Option<Gesture>>;
+}
+
+pub async fn observe_gesture<Call: Future>(call: Call) -> (Call::Output, Option<Gesture>) {
+    GESTURE
+        .scope(Cell::new(None), async {
+            (call.await, GESTURE.with(Cell::get))
+        })
+        .await
+}
+
+fn delivered(start: Point, end: Option<Point>) {
+    let _ = GESTURE.try_with(|slot| slot.set(Some(Gesture { start, end })));
+}
 
 /// Told about a long call's progress, e.g. a build moving to its next step.
 pub type Progress<'a> = &'a (dyn Fn(String) + Send + Sync);
@@ -35,6 +58,7 @@ pub const LOG_LINE_LIMIT: usize = 1000;
 
 pub struct Executor<'a> {
     pub host: &'a ToolHost,
+    pub virtual_lease: Option<&'a dyn crate::device_holds::DeviceHolds>,
     /// The connection making the call (see [`crate::temporary`]).
     pub owner: crate::temporary::Owner,
     /// Whether `read_app_file` hands the file back instead of saving it on this Mac.
@@ -103,7 +127,12 @@ impl Executor<'_> {
                             .into(),
                     ));
                 };
-                let text = if holds.release(&device.id).await {
+                let text = if self
+                    .host
+                    .agent_owners
+                    .release(&device.id, holds.as_ref())
+                    .await
+                {
                     format!("Released {}: anyone can use it now.", device.name)
                 } else {
                     format!("The agents did not hold {}; nothing changed.", device.name)
@@ -130,11 +159,12 @@ impl Executor<'_> {
                 }
                 return Ok(output);
             }
-            ToolCall::Navigation(NavigationCall::Rotate(target)) => {
+            ToolCall::Navigation(NavigationCall::Rotate(target, timeout)) => {
                 // The device's own session: the upright one would hide how it is held.
                 let device = require(device)?;
                 let session = self.host.registry.session(&device.id).await?;
-                return super::navigation::rotate(session.as_ref(), device, *target).await;
+                return super::navigation::rotate(session.as_ref(), device, *target, *timeout)
+                    .await;
             }
             ToolCall::AppFiles(call) => {
                 let device = require(device)?;
@@ -207,13 +237,20 @@ impl Executor<'_> {
             }
             ToolCall::WatchFrame(call) => super::watch::run(session, call).await,
             ToolCall::DescribeUi {
+                reach,
                 interactive_only,
                 refs,
                 include_offscreen,
                 reading_order,
                 json,
             } => {
-                let tree = session.ui_tree().await?;
+                let tree = unless_cancelled(session.ui_tree()).await??;
+                if let Some(targets) = reach {
+                    let limit = Duration::from_millis(15_000 + 300 * targets.len() as u64);
+                    return tokio::time::timeout(limit, reach::inspect(session, &tree, targets))
+                        .await
+                        .map_err(|_| ToolFailure::Failed("Touch inspection timed out.".into()))?;
+                }
                 let text = if *reading_order {
                     let reader = if device.platform == DevicePlatform::Android {
                         "TalkBack"
@@ -254,25 +291,27 @@ impl Executor<'_> {
                 Ok(ToolOutput::text(result.render(options.json, None)))
             }
             ToolCall::Tap { target, settle } => {
-                let (point, at, note) = self.resolve(session, &device.id, target).await?;
+                let (point, at, note, check) = self.resolve(session, &device.id, target).await?;
                 session.tap(point).await?;
+                delivered(point, None);
                 self.gesture_result(
                     session,
                     &device.id,
                     *settle,
-                    format!("Tapped {at}.{note}"),
+                    format!("{check}Tapped {at}.{note}"),
                     format!("Tap {at}"),
                 )
                 .await
             }
             ToolCall::DoubleTap { target, settle } => {
-                let (point, at, note) = self.resolve(session, &device.id, target).await?;
+                let (point, at, note, check) = self.resolve(session, &device.id, target).await?;
                 session.double_tap(point).await?;
+                delivered(point, None);
                 self.gesture_result(
                     session,
                     &device.id,
                     *settle,
-                    format!("Double-tapped {at}.{note}"),
+                    format!("{check}Double-tapped {at}.{note}"),
                     format!("Double tap {at}"),
                 )
                 .await
@@ -282,15 +321,16 @@ impl Executor<'_> {
                 duration_ms,
                 settle,
             } => {
-                let (point, at, note) = self.resolve(session, &device.id, target).await?;
+                let (point, at, note, check) = self.resolve(session, &device.id, target).await?;
                 session
                     .long_press(point, Duration::from_millis(*duration_ms))
                     .await?;
+                delivered(point, None);
                 self.gesture_result(
                     session,
                     &device.id,
                     *settle,
-                    format!("Long-pressed {at} for {duration_ms} ms.{note}"),
+                    format!("{check}Long-pressed {at} for {duration_ms} ms.{note}"),
                     format!("Long press {at}"),
                 )
                 .await
@@ -303,6 +343,7 @@ impl Executor<'_> {
                 match motion {
                     Motion::Line(from, to) => {
                         session.swipe(*from, *to, duration).await?;
+                        delivered(*from, Some(*to));
                         Ok(ToolOutput::text(format!(
                             "Swiped from {} to {} in {duration_ms} ms.",
                             format::point(*from),
@@ -367,19 +408,27 @@ impl Executor<'_> {
                 scale,
                 duration_ms,
             } => {
-                let center = match center {
-                    Some(center) => *center,
+                let (center, check) = match center {
+                    Some(target) => {
+                        let (point, _, _, check) =
+                            self.resolve(session, &device.id, target).await?;
+                        (point, check)
+                    }
                     None => {
                         let size = screen_size(session).await?;
-                        Point::new(size.width / 2.0, size.height / 2.0)
+                        (
+                            Point::new(size.width / 2.0, size.height / 2.0),
+                            String::new(),
+                        )
                     }
                 };
                 session
                     .pinch(center, *scale, Duration::from_millis(*duration_ms))
                     .await?;
+                delivered(center, None);
                 let direction = if *scale >= 1.0 { "zoom in" } else { "zoom out" };
                 Ok(ToolOutput::text(format!(
-                    "Pinched at {} to {direction} ×{} in {duration_ms} ms.",
+                    "{check}Pinched at {} to {direction} ×{} in {duration_ms} ms.",
                     format::point(center),
                     format::number(*scale)
                 ))
@@ -392,13 +441,32 @@ impl Executor<'_> {
             ToolCall::Scroll {
                 direction,
                 distance,
-            } => scroll(session, *direction, *distance).await,
+                stop_before_lift,
+            } => scroll(session, *direction, *distance, *stop_before_lift).await,
+            ToolCall::TypeText {
+                text,
+                submit,
+                clear: true,
+            } if device.kind == DeviceKind::Emulator
+                && device.platform == DevicePlatform::Android =>
+            {
+                session.replace_text(text).await?;
+                if *submit {
+                    session.press(Keystroke::plain(HidKey::RETURN)).await?;
+                }
+                Ok(ToolOutput::text(if *submit {
+                    "Replaced the focused field and pressed Return."
+                } else {
+                    "Replaced the focused field."
+                }))
+            }
             ToolCall::TypeText {
                 text,
                 submit,
                 clear,
             } => type_text(session, text, *submit, *clear).await,
             ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
+            ToolCall::ImeAction => super::navigation::ime_action(session, device).await,
             ToolCall::PressKey {
                 key,
                 name,
@@ -486,6 +554,7 @@ impl Executor<'_> {
                 bundle_id,
                 name,
                 arguments,
+                android_extras,
                 environment,
                 terminate_running,
                 overrides,
@@ -509,8 +578,19 @@ impl Executor<'_> {
                         ));
                     }
                 };
+                let extras =
+                    device.platform == DevicePlatform::Android && !android_extras.is_empty();
                 let options = overrides.applied(AppLaunchOptions {
-                    arguments: arguments.clone(),
+                    arguments: if extras {
+                        Vec::new()
+                    } else {
+                        arguments.clone()
+                    },
+                    android_extras: if extras {
+                        android_extras.clone()
+                    } else {
+                        Vec::new()
+                    },
                     environment: environment.clone(),
                     terminate_running: *terminate_running,
                 });
@@ -543,6 +623,22 @@ impl Executor<'_> {
                 session.uninstall_app(bundle_id).await?;
                 Ok(ToolOutput::text(format!(
                     "Uninstalled {bundle_id} from {}.",
+                    device.name
+                )))
+            }
+            ToolCall::ClearAppData { bundle_id } => {
+                if let Some(lease) = self.virtual_lease {
+                    unless_cancelled(lease.agent_call(&device.id))
+                        .await?
+                        .map_err(ToolFailure::Denied)?;
+                }
+                if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+                    return Err(ToolFailure::Cancelled);
+                }
+                self.retire_refs(&device.id);
+                session.clear_app_data(bundle_id).await?;
+                Ok(ToolOutput::text(format!(
+                    "Cleared data for {bundle_id} on {}. The app is still installed.",
                     device.name
                 )))
             }
@@ -772,9 +868,11 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         target: &TapTarget,
-    ) -> Result<(Point, String, String), ToolFailure> {
-        match target {
-            TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
+    ) -> Result<(Point, String, String, String), ToolFailure> {
+        let (point, at, note, verified) = match target {
+            TapTarget::Point(point) => {
+                return Ok((*point, format::point(*point), String::new(), String::new()));
+            }
             TapTarget::Ref(reference) => {
                 let failure = |error: RefError| ToolFailure::Failed(error.message(reference));
                 let id = ax_refs::lock(&self.host.ax_refs)
@@ -789,25 +887,26 @@ impl Executor<'_> {
                     .ok_or_else(|| failure(RefError::NoSnapshot))?
                     .resolve(id, tree)
                     .map_err(failure)?;
-                if keyboard.is_some_and(|top| target.frame.y < top && target.point.y >= top) {
+                let element = &target.element;
+                if keyboard.is_some_and(|top| element.frame.y < top && element.center().y >= top) {
                     return Err(ToolFailure::Failed(format!(
                         "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
                     )));
                 }
-                let note = if target.enabled {
-                    String::new()
-                } else {
-                    " Note: the element is disabled.".into()
-                };
+                if !element.is_enabled {
+                    return Err(ToolFailure::Failed(reach::DISABLED.into()));
+                }
+                let at_rest = target
+                    .previous
+                    .is_some_and(|frame| same_place(element.frame, frame));
+                let (point, verified) =
+                    reach::touch(session, element, target.clip, element.center(), at_rest).await?;
                 let at = format!(
                     "{reference} {} at {}",
-                    target.name,
-                    format::point(target.point)
+                    ui::display_name(element),
+                    format::point(point)
                 );
-                if current_cancellation().is_some_and(|token| token.is_cancelled()) {
-                    return Err(ToolFailure::Cancelled);
-                }
-                Ok((target.point, at, note))
+                (point, at, String::new(), verified)
             }
             TapTarget::Element(query) => {
                 let (tree, at_rest) = tree_with_element_at_rest(session, query).await?;
@@ -822,18 +921,36 @@ impl Executor<'_> {
                         " Note: the element was still moving; check the screen before the next step.",
                     );
                 }
-                let center = element.tap_point();
-                Ok((
-                    center,
-                    format!(
-                        "{} at {}",
-                        element_name(element, query),
-                        format::point(center)
-                    ),
-                    note,
-                ))
+                let clip = ax_refs::clipped_elements(&tree)
+                    .find_map(|(node, clip)| std::ptr::eq(element, node).then_some(clip))
+                    .unwrap_or(tree.frame);
+                let (point, verified) =
+                    reach::touch(session, element, clip, element.tap_point(), at_rest).await?;
+                let at = format!(
+                    "{} at {}",
+                    element_name(element, query),
+                    format::point(point)
+                );
+                (point, at, note, verified)
             }
+        };
+        if let Some(lease) = self.virtual_lease {
+            unless_cancelled(lease.agent_call(device_id))
+                .await?
+                .map_err(ToolFailure::Denied)?;
         }
+        if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        let check = if verified {
+            format!(
+                "{}\n",
+                serde_json::json!({"reach":"verified", "point":[point.x, point.y]})
+            )
+        } else {
+            String::new()
+        };
+        Ok((point, at, note, check))
     }
 
     async fn list_devices(&self, booted_only: bool) -> ToolOutput {
@@ -1191,7 +1308,7 @@ async fn tree_with_element_at_rest(
 }
 
 /// True when the frames differ by less than half a point on every edge.
-fn same_place(a: Rect, b: Rect) -> bool {
+pub(super) fn same_place(a: Rect, b: Rect) -> bool {
     let near = |a: f64, b: f64| (a - b).abs() < 0.5;
     near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height)
 }
@@ -1200,31 +1317,17 @@ async fn scroll(
     session: &dyn DeviceSession,
     direction: ScrollDirection,
     distance: f64,
+    stop_before_lift: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let screen = screen_size(session).await?;
-    let center = Point::new(screen.width / 2.0, screen.height / 2.0);
-    let dx = screen.width * distance / 2.0;
-    let dy = screen.height * distance / 2.0;
-    // The finger moves opposite to the way the content is revealed.
-    let (from, to) = match direction {
-        ScrollDirection::Down => (
-            Point::new(center.x, center.y + dy),
-            Point::new(center.x, center.y - dy),
-        ),
-        ScrollDirection::Up => (
-            Point::new(center.x, center.y - dy),
-            Point::new(center.x, center.y + dy),
-        ),
-        ScrollDirection::Right => (
-            Point::new(center.x + dx, center.y),
-            Point::new(center.x - dx, center.y),
-        ),
-        ScrollDirection::Left => (
-            Point::new(center.x - dx, center.y),
-            Point::new(center.x + dx, center.y),
-        ),
-    };
-    session.swipe(from, to, Duration::from_millis(400)).await?;
+    let (from, to) = direction.stroke(screen.width, screen.height, distance);
+    let duration = Duration::from_millis(400);
+    if stop_before_lift {
+        crate::device::controlled_swipe(session, from, to, duration).await?;
+    } else {
+        session.swipe(from, to, duration).await?;
+    }
+    delivered(from, Some(to));
     Ok(ToolOutput::text(format!(
         "Scrolled {} (swiped from {} to {}).",
         direction.as_str(),

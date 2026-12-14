@@ -1,0 +1,271 @@
+use std::time::Duration;
+
+pub use tether_reach::schema;
+use tether_reach::{Answer, Frame, Outcome, Target, UNSUPPORTED};
+
+use super::session::unless_cancelled;
+use super::{ToolFailure, ToolOutput};
+use crate::ax_refs::{clipped_elements, intersection};
+use crate::device::{DeviceSession, current_cancellation};
+use crate::model::{DeviceError, Point, Rect, UiElement};
+use crate::ui::{is_interactive, role_key};
+
+pub const COVERED: &str = "occluded: the target is covered. No touch was sent.";
+pub const UNSTABLE: &str = "unstable: could not confirm the target. No touch was sent.";
+pub const DISABLED: &str = "disabled: the target is disabled. No touch was sent.";
+
+pub fn refusal(message: &str) -> Option<&'static str> {
+    [COVERED, UNSTABLE, DISABLED]
+        .into_iter()
+        .find(|reason| message == *reason)
+}
+
+pub fn target_refusal(message: &str, reference: Option<&str>) -> Option<&'static str> {
+    if let Some(reference) = reference
+        && reference
+            .strip_prefix("@e")
+            .and_then(|digits| digits.parse::<u64>().ok())
+            .is_some_and(|id| id > 0)
+        && message == crate::ax_refs::RefError::Stale.message(reference)
+    {
+        return Some(UNSTABLE);
+    }
+    refusal(message)
+}
+
+pub fn receipt(text: &str) -> Option<serde_json::Value> {
+    let record: serde_json::Value = serde_json::from_str(text.lines().next()?).ok()?;
+    (record["reach"] == "verified").then_some(record)
+}
+
+fn rect(frame: Frame) -> Rect {
+    Rect::new(frame.x, frame.y, frame.width, frame.height)
+}
+
+fn nonempty(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|text| !text.is_empty())
+}
+
+fn find<'tree>(
+    elements: &[(&'tree UiElement, Rect)],
+    target: &Target,
+) -> Result<(&'tree UiElement, Rect), Outcome> {
+    let identifier = nonempty(&target.identifier);
+    let mut count = 0;
+    let mut found = None;
+    let role = role_key(&target.role);
+    for &(element, clip) in elements {
+        let named = match identifier {
+            Some(value) => nonempty(&element.identifier) == Some(value),
+            None => nonempty(&element.label) == nonempty(&target.label),
+        };
+        if !named {
+            continue;
+        }
+        count += 1;
+        if role_key(&element.role) != role
+            || nonempty(&target.label).is_some_and(|label| nonempty(&element.label) != Some(label))
+            || !super::exec::same_place(element.frame, rect(target.frame))
+        {
+            continue;
+        }
+        found = match found {
+            None => Some(Ok((element, clip))),
+            Some(_) => Some(Err(())),
+        };
+    }
+    found
+        .and_then(Result::ok)
+        .ok_or(Outcome::Missing { candidates: count })
+}
+
+fn same_element(element: &UiElement, hit: &UiElement) -> bool {
+    role_key(&element.role) == role_key(&hit.role)
+        && nonempty(&element.identifier) == nonempty(&hit.identifier)
+        && nonempty(&element.label) == nonempty(&hit.label)
+        && (nonempty(&element.label).is_some() || nonempty(&element.identifier).is_some())
+        && super::exec::same_place(element.frame, hit.frame)
+}
+
+fn hits_target(target: &UiElement, hit: &UiElement, at: Point) -> bool {
+    if same_element(target, hit) {
+        return true;
+    }
+    if is_interactive(hit) {
+        return false;
+    }
+    target.children.iter().any(|child| {
+        !is_interactive(child) && child.frame.contains(at) && hits_target(child, hit, at)
+    })
+}
+
+fn samples(target: &UiElement, visible: Rect) -> Vec<Point> {
+    let preferred = target.tap_point();
+    let mut points = Vec::with_capacity(10);
+    if visible.contains(preferred) {
+        points.push(preferred);
+    }
+    for (horizontal, vertical) in [
+        (0.5, 0.5),
+        (0.2, 0.5),
+        (0.8, 0.5),
+        (0.5, 0.2),
+        (0.5, 0.8),
+        (0.2, 0.2),
+        (0.8, 0.2),
+        (0.2, 0.8),
+        (0.8, 0.8),
+    ] {
+        let point = Point::new(
+            visible.x + visible.width * horizontal,
+            visible.y + visible.height * vertical,
+        );
+        if visible.contains(point) && !points.contains(&point) {
+            points.push(point);
+        }
+    }
+    points
+}
+
+async fn probe(
+    session: &dyn DeviceSession,
+    element: &UiElement,
+    clip: Rect,
+    centre_only: bool,
+) -> Result<Option<Outcome>, ToolFailure> {
+    let visible = intersection(clip, element.frame);
+    if visible.width <= 0.0
+        || visible.height <= 0.0
+        || (centre_only && !visible.contains(element.center()))
+    {
+        return Ok(Some(Outcome::Offscreen));
+    }
+    let mut blocker = None;
+    let mut incomplete = false;
+    let points = if centre_only {
+        vec![element.center()]
+    } else {
+        samples(element, visible)
+    };
+    for (index, point) in points.into_iter().enumerate() {
+        if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        match unless_cancelled(session.accessibility_hit(point)).await? {
+            Err(DeviceError::Unsupported(_)) if index == 0 => return Ok(None),
+            Err(error) => return Err(error.into()),
+            Ok(None) => incomplete = true,
+            Ok(Some(hit)) if hits_target(element, &hit, point) => {
+                if !element.is_enabled || !hit.is_enabled {
+                    return Ok(Some(Outcome::unknown("The target is disabled.")));
+                }
+                return Ok(Some(Outcome::Reachable {
+                    point: [point.x, point.y],
+                    at_centre: point == element.center(),
+                    frame: Frame {
+                        x: visible.x,
+                        y: visible.y,
+                        width: visible.width,
+                        height: visible.height,
+                    },
+                }));
+            }
+            Ok(Some(hit)) if hit.frame.contains(point) => {
+                blocker.get_or_insert_with(|| hit.role.chars().take(80).collect());
+            }
+            Ok(Some(_)) => incomplete = true,
+        }
+    }
+    if incomplete || blocker.is_none() {
+        Ok(Some(Outcome::unknown("No conclusive hit test.")))
+    } else {
+        Ok(Some(Outcome::Occluded { by: blocker }))
+    }
+}
+
+async fn confirm_point(
+    session: &dyn DeviceSession,
+    element: &UiElement,
+    point: [f64; 2],
+) -> Result<Point, ToolFailure> {
+    crate::device::pause(Duration::from_millis(80)).await?;
+    let tree = session.ui_tree().await?;
+    let mut candidates = clipped_elements(&tree).filter(|(row, _)| same_element(element, row));
+    let unstable = || ToolFailure::Failed(UNSTABLE.into());
+    let (current, clip) = candidates.next().ok_or_else(unstable)?;
+    if candidates.next().is_some()
+        || super::navigation::keyboard_top(&tree)
+            .is_some_and(|top| current.frame.y < top && current.center().y >= top)
+    {
+        return Err(unstable());
+    }
+    if !current.is_enabled {
+        return Err(ToolFailure::Failed(DISABLED.into()));
+    }
+    match probe(session, current, clip, false).await? {
+        Some(Outcome::Reachable { point: next, .. })
+            if (next[0] - point[0]).abs() < 0.5 && (next[1] - point[1]).abs() < 0.5 =>
+        {
+            Ok(Point::new(next[0], next[1]))
+        }
+        Some(Outcome::Occluded { .. }) => Err(ToolFailure::Failed(COVERED.into())),
+        _ => Err(unstable()),
+    }
+}
+
+pub(super) async fn touch(
+    session: &dyn DeviceSession,
+    element: &UiElement,
+    clip: Rect,
+    fallback: Point,
+    at_rest: bool,
+) -> Result<(Point, bool), ToolFailure> {
+    let timed_out =
+        |_| ToolFailure::Failed("Touch verification timed out. No touch was sent.".into());
+    let outcome = unless_cancelled(tokio::time::timeout(
+        Duration::from_secs(4),
+        probe(session, element, clip, false),
+    ))
+    .await?
+    .map_err(timed_out)??;
+    match outcome {
+        None => Ok((fallback, false)),
+        Some(_) if !element.is_enabled => Err(ToolFailure::Failed(DISABLED.into())),
+        Some(Outcome::Reachable { point, .. }) if at_rest => {
+            let checked = unless_cancelled(tokio::time::timeout(
+                Duration::from_secs(6),
+                confirm_point(session, element, point),
+            ))
+            .await?
+            .map_err(timed_out)??;
+            Ok((checked, true))
+        }
+        Some(Outcome::Occluded { .. }) => Err(ToolFailure::Failed(COVERED.into())),
+        Some(Outcome::Offscreen) => Err(ToolFailure::Failed(
+            "offscreen: scroll the target into view.".into(),
+        )),
+        _ => Err(ToolFailure::Failed(UNSTABLE.into())),
+    }
+}
+
+pub(super) async fn inspect(
+    session: &dyn DeviceSession,
+    tree: &UiElement,
+    targets: &[Target],
+) -> Result<ToolOutput, ToolFailure> {
+    let elements: Vec<_> = clipped_elements(tree).collect();
+    let mut results = Vec::with_capacity(targets.len());
+    for target in targets {
+        let outcome = match find(&elements, target) {
+            Err(reason) => reason,
+            Ok((element, _)) if !element.is_enabled => Outcome::unknown("The target is disabled."),
+            Ok((element, clip)) => probe(session, element, clip, target.centre_only)
+                .await?
+                .unwrap_or_else(|| Outcome::unknown(UNSUPPORTED)),
+        };
+        results.push(outcome);
+    }
+    Ok(ToolOutput::text(
+        serde_json::json!(Answer { results }).to_string(),
+    ))
+}

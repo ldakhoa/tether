@@ -20,6 +20,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
+pub const RELEASE_ON_CLOSE: &str = "dev.tether/release-device-on-close";
+
 #[async_trait]
 pub trait DeviceHolds: Send + Sync {
     /// An agent's call on the device with `device_id`. Takes the device for the agents when it

@@ -2029,6 +2029,49 @@ async fn install(
 }
 
 #[tokio::test]
+async fn fleet_builds_require_a_virtual_device_lease_and_install_approval() {
+    let host = Harness::new(vec![
+        Some(ApprovalDecision::Deny),
+        Some(ApprovalDecision::AllowOnce),
+    ]);
+    let lease = std::sync::Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+    let tools = RemoteTools::new(host.host.clone());
+    let install = async |device: &str, path: &str| {
+        tools
+            .install_fleet_build(
+                AgentClient::new("Fleet agent"),
+                device,
+                lease.clone(),
+                path,
+                CancellationToken::new(),
+            )
+            .await
+    };
+    let path = uploaded("build-21.ipa");
+    let device = "FAKE-IPHONE";
+    assert!(install("Fake iPhone", &path).await.is_err());
+    assert!(install(device, &uploaded("build-22.apk")).await.is_err());
+    assert!(host.approvals.asked_titles().is_empty());
+    assert!(matches!(
+        install(device, &path).await,
+        Err(ToolFailure::Denied(_))
+    ));
+    assert!(host.phone().events().is_empty());
+    install(device, &path).await.unwrap();
+    lease.hold_for_person(device);
+    assert!(install(device, &path).await.is_err());
+    assert_eq!(
+        host.approvals.asked_titles(),
+        vec!["Install build-21.ipa on Fake iPhone?"; 2]
+    );
+    assert_eq!(
+        host.approvals.asked.lock().unwrap()[0].detail.as_deref(),
+        Some("Fleet agent wants to install build-21.ipa from the fleet build library.")
+    );
+    assert_eq!(host.phone().events(), vec![FakeEvent::Install(path.into())]);
+}
+
+#[tokio::test]
 async fn an_uploaded_app_is_installed_only_after_the_person_at_the_host_allows_it() {
     let h = Harness::new(vec![
         Some(ApprovalDecision::Deny),

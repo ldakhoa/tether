@@ -37,6 +37,20 @@ pub enum ScrollDirection {
 }
 
 impl ScrollDirection {
+    pub fn stroke(self, width: f64, height: f64, distance: f64) -> (Point, Point) {
+        let center = Point::new(width / 2.0, height / 2.0);
+        let (horizontal, vertical) = match self {
+            Self::Down => (0.0, center.y * distance),
+            Self::Up => (0.0, -center.y * distance),
+            Self::Right => (center.x * distance, 0.0),
+            Self::Left => (-center.x * distance, 0.0),
+        };
+        (
+            Point::new(center.x + horizontal, center.y + vertical),
+            Point::new(center.x - horizontal, center.y - vertical),
+        )
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Up => "up",
@@ -133,6 +147,7 @@ pub enum ToolCall {
     /// `watch_frame`: one frame of a live view.
     WatchFrame(super::watch::WatchFrameCall),
     DescribeUi {
+        reach: Option<Vec<tether_reach::Target>>,
         interactive_only: bool,
         refs: bool,
         include_offscreen: bool,
@@ -165,13 +180,14 @@ pub enum ToolCall {
         duration_ms: u64,
     },
     Pinch {
-        center: Option<Point>,
+        center: Option<TapTarget>,
         scale: f64,
         duration_ms: u64,
     },
     Scroll {
         direction: ScrollDirection,
         distance: f64,
+        stop_before_lift: bool,
     },
     TypeText {
         text: String,
@@ -183,6 +199,7 @@ pub enum ToolCall {
         fields: Vec<FillField>,
         submit: bool,
     },
+    ImeAction,
     PressKey {
         key: HidKey,
         name: String,
@@ -219,6 +236,7 @@ pub enum ToolCall {
         /// The app's display name, to be matched against the installed apps.
         name: Option<String>,
         arguments: Vec<String>,
+        android_extras: Vec<String>,
         /// Environment variables of the launched process (simulators only).
         environment: Vec<(String, String)>,
         terminate_running: bool,
@@ -232,6 +250,9 @@ pub enum ToolCall {
         path: String,
     },
     UninstallApp {
+        bundle_id: String,
+    },
+    ClearAppData {
         bundle_id: String,
     },
     OpenUrl {
@@ -412,6 +433,19 @@ pub struct ParsedCall {
     pub device: Option<String>,
 }
 
+pub fn exact_app_id(value: &str) -> bool {
+    value.len() <= 255
+        && value.contains('.')
+        && value.split('.').all(|part| {
+            part.as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        })
+}
+
 impl ParsedCall {
     pub fn parse(
         tool: Tool,
@@ -419,6 +453,21 @@ impl ParsedCall {
         home: &Path,
     ) -> Result<Self, ToolFailure> {
         let args = Args::new(tool.name(), values);
+        if tool == Tool::ClearAppData
+            && let Some(device) = args.string("device")?
+            && device.trim() != device
+        {
+            return Err(ToolFailure::Invalid("Use the exact device ID.".into()));
+        }
+        if tool == Tool::ClearAppData
+            && values
+                .keys()
+                .any(|key| !matches!(key.as_str(), "device" | "bundle_id"))
+        {
+            return Err(ToolFailure::Invalid(
+                "clear_app_data only accepts device and bundle_id.".into(),
+            ));
+        }
         let device = args
             .string("device")?
             .map(|d| d.trim_matches(' ').to_owned())
@@ -441,6 +490,77 @@ impl ParsedCall {
             _ => true,
         }
     }
+}
+
+fn launch_arguments(args: &Args) -> Result<(Vec<String>, Vec<String>), ToolFailure> {
+    let Some(Value::Object(fields)) = args.value("arguments") else {
+        return Ok((
+            args.string_array("arguments")?.unwrap_or_default(),
+            Vec::new(),
+        ));
+    };
+    let invalid = || {
+        args.invalid("arguments", "named strings, integers, booleans or nonempty string lists, with keys without leading dashes")
+    };
+    let mut arguments = Vec::new();
+    let mut extras = Vec::new();
+    let mut size = 0;
+    for (key, value) in fields {
+        if key.is_empty()
+            || key.starts_with('-')
+            || key.len() > 256
+            || !key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            return Err(invalid());
+        }
+        let (flag, extra, apple) = match value {
+            Value::String(text) if !text.contains('\0') => ("--es", text.clone(), text.clone()),
+            Value::Bool(_) => ("--ez", value.to_string(), value.to_string()),
+            Value::Number(number) => {
+                let integer = number.as_i64().ok_or_else(invalid)?;
+                let flag = if i32::try_from(integer).is_ok() {
+                    "--ei"
+                } else {
+                    "--el"
+                };
+                (flag, integer.to_string(), integer.to_string())
+            }
+            Value::Array(items) if !items.is_empty() => {
+                let mut android = Vec::new();
+                let mut apple = Vec::new();
+                for item in items {
+                    let text = item
+                        .as_str()
+                        .filter(|text| {
+                            !text.contains('\0') && !text.is_empty() && !text.ends_with('\\')
+                        })
+                        .ok_or_else(invalid)?;
+                    android.push(text.replace(',', "\\,"));
+                    apple.push(
+                        if text
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                        {
+                            text.to_owned()
+                        } else {
+                            item.to_string()
+                        },
+                    );
+                }
+                ("--esa", android.join(","), format!("({})", apple.join(",")))
+            }
+            _ => return Err(invalid()),
+        };
+        size += key.len() + extra.len().max(apple.len()) + 16;
+        if size > 64 * 1024 {
+            return Err(invalid());
+        }
+        arguments.extend([format!("-{key}"), apple]);
+        extras.extend([flag.into(), key.clone(), extra]);
+    }
+    Ok((arguments, extras))
 }
 
 /// `launch_app`'s `environment`: names to values. Numbers and booleans are written out, since
@@ -614,15 +734,39 @@ impl ToolCall {
                 let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
                 let refs = args.bool("refs")?.unwrap_or(false);
                 let reading_order = args.bool("reading_order")?.unwrap_or(false);
+                let include_offscreen = args.bool("include_offscreen")?.unwrap_or(false);
+                let reach = if let Some(value) = args.value("reach") {
+                    if refs || interactive_only || reading_order || include_offscreen {
+                        return Err(
+                            args.invalid("reach", "used without snapshot or reading filters")
+                        );
+                    }
+                    let invalid = || {
+                        args.invalid(
+                            "reach",
+                            "1 to 64 touch targets with a role, label or identifier, and frame",
+                        )
+                    };
+                    let query = tether_reach::Query {
+                        targets: serde_json::from_value(value.clone()).map_err(|_| invalid())?,
+                    };
+                    if !query.valid() || value.to_string().len() > tether_reach::BODY_LIMIT {
+                        return Err(invalid());
+                    }
+                    Some(query.targets)
+                } else {
+                    None
+                };
                 if reading_order && (refs || interactive_only) {
                     return Err(ToolFailure::Invalid(
                         "describe_ui: \"reading_order\" lists what the screen reader stops on, so it takes neither \"refs\" nor \"interactive_only\".".into(),
                     ));
                 }
                 Self::DescribeUi {
+                    reach,
                     interactive_only,
                     refs,
-                    include_offscreen: args.bool("include_offscreen")?.unwrap_or(false),
+                    include_offscreen,
                     reading_order,
                     json: args.choice("format", &["text", "json"])? == Some("json"),
                 }
@@ -654,10 +798,13 @@ impl ToolCall {
                 duration_ms: ms("duration_ms", 500)?,
             },
             Tool::Pinch => {
-                let center = match (args.number("x")?, args.number("y")?) {
-                    (Some(x), Some(y)) => Some(Point::new(x, y)),
-                    (None, None) => None,
-                    _ => return Err(invalid("pinch: x and y must be given together.".into())),
+                let center = if ["x", "y", "ref", "label", "identifier"]
+                    .iter()
+                    .any(|key| args.has(key))
+                {
+                    Some(target()?)
+                } else {
+                    None
                 };
                 let scale = args.required_number("scale")?;
                 if !(0.1..=10.0).contains(&scale) {
@@ -686,6 +833,7 @@ impl ToolCall {
                 Self::Scroll {
                     direction,
                     distance,
+                    stop_before_lift: args.bool("stop_before_lift")?.unwrap_or(false),
                 }
             }
             Tool::TypeText => {
@@ -738,6 +886,12 @@ impl ToolCall {
             }
             Tool::PressKey => {
                 let key_name = args.required_string("key")?;
+                if key_name == "ime_action" {
+                    if args.string_array("modifiers")?.is_some() {
+                        return Err(invalid("press_key: ime_action takes no modifiers.".into()));
+                    }
+                    return Ok(Self::ImeAction);
+                }
                 let Some(key) = HidKey::from_name(&key_name) else {
                     return Err(invalid(format!(
                         "press_key: unknown key \"{key_name}\". Use one of {} or a single character.",
@@ -860,12 +1014,16 @@ impl ToolCall {
                         "launch_app: give \"bundle_id\" or \"name\", not both.".into(),
                     ));
                 }
+                let (arguments, android_extras) = launch_arguments(args)?;
+                let terminate_running =
+                    args.bool("terminate_running")?.unwrap_or(false) || !android_extras.is_empty();
                 Self::LaunchApp {
                     bundle_id,
                     name,
                     environment: parse_environment(args)?,
-                    arguments: args.string_array("arguments")?.unwrap_or_default(),
-                    terminate_running: args.bool("terminate_running")?.unwrap_or(false),
+                    arguments,
+                    android_extras,
+                    terminate_running,
                     overrides: parse_launch_overrides(args)?,
                 }
             }
@@ -884,6 +1042,15 @@ impl ToolCall {
             Tool::UninstallApp => Self::UninstallApp {
                 bundle_id: args.required_string("bundle_id")?,
             },
+            Tool::ClearAppData => {
+                let bundle_id = args.required_string("bundle_id")?;
+                if !exact_app_id(&bundle_id) {
+                    return Err(invalid(
+                        "clear_app_data requires an exact bundle ID or package name.".into(),
+                    ));
+                }
+                Self::ClearAppData { bundle_id }
+            }
             Tool::OpenUrl => {
                 let text = args.required_string("url")?;
                 if !is_url_with_scheme(&text) {
@@ -1083,6 +1250,7 @@ impl ToolCall {
                             | Tool::ListSimulatorModels
                             | Tool::WipeEmulatorData
                             | Tool::EraseDevice
+                            | Tool::ClearAppData
                             | Tool::EditEmulator
                             | Tool::DuplicateEmulator
                             | Tool::LoadEmulatorSnapshot
@@ -1189,6 +1357,7 @@ impl ToolCall {
                     format!("Fill {} fields", fields.len())
                 }
             }
+            Self::ImeAction => "Press keyboard action".into(),
             // A single character with at most Shift is typing, one key at a time.
             Self::PressKey {
                 name, modifiers, ..
@@ -1235,6 +1404,7 @@ impl ToolCall {
             Self::TerminateApp { bundle_id } => format!("Terminate {bundle_id}"),
             Self::InstallApp { path } => format!("Install {}", last_component(path)),
             Self::UninstallApp { bundle_id } => format!("Uninstall {bundle_id}"),
+            Self::ClearAppData { bundle_id } => format!("Clear data for {bundle_id}"),
             Self::OpenUrl { url } => format!("Open {url}"),
             Self::GetForegroundApp => "Read foreground app".into(),
             Self::DownloadAppData { bundle_id, .. } => format!("Download data of {bundle_id}"),
@@ -1333,6 +1503,103 @@ mod tests {
             Path::new("/Users/test"),
         )
         .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn named_launch_arguments_preserve_types_and_do_not_change_plain_arguments() {
+        let parsed = parse("launch_app",json!({"bundle_id":"com.example.Notes","arguments":{
+            "a":["en","a,b","quoted \"word\""],"b":true,"c":2147483647,"d":-2147483649_i64,"e":"001","f":"Bob's desk"
+        }})).unwrap();
+        let ToolCall::LaunchApp {
+            arguments,
+            android_extras,
+            terminate_running,
+            ..
+        } = parsed.call
+        else {
+            panic!()
+        };
+        assert!(terminate_running);
+        assert_eq!(
+            arguments,
+            [
+                "-a",
+                r#"(en,"a,b","quoted \"word\"")"#,
+                "-b",
+                "true",
+                "-c",
+                "2147483647",
+                "-d",
+                "-2147483649",
+                "-e",
+                "001",
+                "-f",
+                "Bob's desk"
+            ]
+        );
+        assert_eq!(
+            android_extras,
+            [
+                "--esa",
+                "a",
+                r#"en,a\,b,quoted "word""#,
+                "--ez",
+                "b",
+                "true",
+                "--ei",
+                "c",
+                "2147483647",
+                "--el",
+                "d",
+                "-2147483649",
+                "--es",
+                "e",
+                "001",
+                "--es",
+                "f",
+                "Bob's desk"
+            ]
+        );
+        let parsed = parse(
+            "launch_app",
+            json!({"bundle_id":"com.example.Notes","arguments":["-debug","false"]}),
+        )
+        .unwrap();
+        let ToolCall::LaunchApp {
+            arguments,
+            android_extras,
+            terminate_running,
+            ..
+        } = parsed.call
+        else {
+            panic!()
+        };
+        assert_eq!(arguments, ["-debug", "false"]);
+        assert!(android_extras.is_empty());
+        assert!(!terminate_running);
+    }
+
+    #[test]
+    fn malformed_named_launch_arguments_are_rejected_without_values_in_errors() {
+        for arguments in [
+            json!({"-bad":"sentinel"}),
+            json!({"":"sentinel"}),
+            json!({"bad key":1}),
+            json!({"key":1.2}),
+            json!({"key":null}),
+            json!({"key":u64::MAX}),
+            json!({"key":["sentinel",2]}),
+            json!({"key":[]}),
+            json!({"key":"sentinel\0"}),
+            json!({"key":"x".repeat(65536)}),
+        ] {
+            let error = parse(
+                "launch_app",
+                json!({"bundle_id":"com.example.Notes","arguments":arguments}),
+            )
+            .unwrap_err();
+            assert!(!error.contains("sentinel"));
+        }
     }
 
     #[test]

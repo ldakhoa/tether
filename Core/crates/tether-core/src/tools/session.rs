@@ -1,7 +1,7 @@
 //! One agent's view of the tools: who it is, what it may do without asking again, and the
 //! call pipeline (validate → resolve device → approve → take the device's turn → run → report).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -17,14 +17,33 @@ use super::watch::WatchRuns;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
-use crate::device_holds::StartTurn;
+use crate::device_holds::{DeviceHolds, StartTurn};
 use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
     HandoffRequest,
 };
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use crate::settings::{DeviceSetting, SettingKey};
 use crate::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
 use crate::window::WindowAction;
+
+#[derive(Default)]
+pub(super) struct AgentOwners {
+    locks: super::locks::DeviceLocks,
+    devices: Mutex<HashMap<String, HashSet<crate::temporary::Owner>>>,
+}
+
+impl AgentOwners {
+    pub(super) async fn release(
+        &self,
+        device: &str,
+        holds: &dyn crate::device_holds::DeviceHolds,
+    ) -> bool {
+        let _turn = self.locks.lock(device).await;
+        locked(&self.devices).remove(device);
+        holds.release(device).await
+    }
+}
 
 pub struct ToolSession {
     host: Arc<ToolHost>,
@@ -48,6 +67,9 @@ pub struct ToolSession {
     sent_file: OnceLock<String>,
     /// Set by [`ToolSession::keep_to_device_holds`].
     keeps_holds: AtomicBool,
+    release_on_close: AtomicBool,
+    virtual_device: Option<(String, Arc<dyn DeviceHolds>)>,
+    service_start: Option<(String, bool)>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -150,6 +172,9 @@ impl ToolSession {
             watching,
             sent_file: OnceLock::new(),
             keeps_holds: AtomicBool::new(false),
+            release_on_close: AtomicBool::new(false),
+            virtual_device: None,
+            service_start: None,
         }
     }
 
@@ -160,9 +185,178 @@ impl ToolSession {
         self.keeps_holds.store(true, Ordering::Relaxed);
     }
 
+    pub fn pin_virtual_device(mut self, id: String, lease: Arc<dyn DeviceHolds>) -> Self {
+        self.virtual_device = Some((id, lease));
+        self
+    }
+
+    pub async fn prepare_flow_network(&self) -> Result<(), ToolFailure> {
+        self.prepare_flow(false).await
+    }
+
+    pub async fn prepare_flow_capture(&self) -> Result<(), ToolFailure> {
+        self.prepare_flow(true).await
+    }
+
+    async fn prepare_flow(&self, capture: bool) -> Result<(), ToolFailure> {
+        let Some((id, lease)) = &self.virtual_device else {
+            return Err(ToolFailure::Denied(
+                "A fleet device hold is required.".into(),
+            ));
+        };
+        let _turn = unless_cancelled(self.host.locks.lock(id)).await?;
+        let check = async || {
+            unless_cancelled(lease.agent_call(id))
+                .await?
+                .map_err(ToolFailure::Denied)?;
+            let device = unless_cancelled(self.host.registry.exact_virtual_device(id)).await?;
+            if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+                return Err(ToolFailure::Cancelled);
+            }
+            device
+                .filter(DeviceDescriptor::is_booted)
+                .ok_or_else(|| ToolFailure::Denied("A running virtual device is required.".into()))
+        };
+        let device = check().await?;
+        let keyboard = match (device.kind, device.platform) {
+            (DeviceKind::Simulator, DevicePlatform::Ios | DevicePlatform::IpadOs) if capture => {
+                true
+            }
+            (DeviceKind::Simulator, platform) if platform != DevicePlatform::Android => {
+                return Ok(());
+            }
+            (DeviceKind::Emulator, DevicePlatform::Android) => false,
+            _ => {
+                return Err(ToolFailure::Denied(
+                    "A supported virtual device is required.".into(),
+                ));
+            }
+        };
+        let unavailable =
+            || ToolFailure::Failed("Cannot confirm the device setting for replay.".into());
+        if Tool::GetDeviceSettings.needs_approval() || Tool::SetDeviceSetting.needs_approval() {
+            return Err(unavailable());
+        }
+        let session = unless_cancelled(self.host.registry.session(id)).await??;
+        if session.device() != device
+            || (!keyboard
+                && !unless_cancelled(session.settings_support())
+                    .await?
+                    .is_supported(SettingKey::AirplaneMode))
+        {
+            return Err(unavailable());
+        }
+        let read = async || {
+            let needs_reset = if keyboard {
+                unless_cancelled(session.has_recent_keyboard()).await??
+            } else {
+                unless_cancelled(session.settings())
+                    .await??
+                    .airplane_mode
+                    .ok_or_else(unavailable)?
+            };
+            if check().await? != device {
+                return Err(ToolFailure::Denied("The virtual device changed.".into()));
+            }
+            Ok(needs_reset)
+        };
+        if read().await? {
+            if keyboard {
+                unless_cancelled(session.reset_recent_keyboard()).await??;
+            } else {
+                unless_cancelled(session.apply_setting(DeviceSetting::AirplaneMode(false)))
+                    .await??;
+            }
+            if read().await? {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn start_with_services(
+        &self,
+        profile: String,
+        restart: bool,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let Some((id, lease)) = &self.virtual_device else {
+            return Err(ToolFailure::Denied(
+                "A fleet device hold is required.".into(),
+            ));
+        };
+        let mut session = Self::new(self.host.clone(), self.client())
+            .pin_virtual_device(id.clone(), lease.clone());
+        session.service_start = Some((profile, restart));
+        let tool = if restart {
+            Tool::RestartDevice
+        } else {
+            Tool::BootDevice
+        };
+        session
+            .call(
+                tool.name(),
+                &Map::from_iter([("device".into(), Value::String(id.clone()))]),
+            )
+            .await
+    }
+
+    pub(crate) fn release_on_close(&self) {
+        self.release_on_close.store(true, Ordering::Relaxed);
+    }
+
+    async fn claim(
+        &self,
+        device: &str,
+        holds: &dyn crate::device_holds::DeviceHolds,
+    ) -> Result<(), String> {
+        if self.virtual_device.is_some() {
+            return holds.agent_call(device).await;
+        }
+        let owners = &self.host.agent_owners;
+        let _turn = owners.locks.lock(device).await;
+        holds.agent_call(device).await?;
+        locked(&owners.devices)
+            .entry(device.to_owned())
+            .or_default()
+            .insert(self.owner);
+        Ok(())
+    }
+
+    async fn leave_devices(&self) {
+        let Some(holds) = self.device_holds() else {
+            return;
+        };
+        let owners = &self.host.agent_owners;
+        let devices = locked(&owners.devices)
+            .iter()
+            .filter(|(_, members)| members.contains(&self.owner))
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for device in devices {
+            let _turn = owners.locks.lock(&device).await;
+            let last = {
+                let mut devices = locked(&owners.devices);
+                let Some(members) = devices.get_mut(&device) else {
+                    continue;
+                };
+                members.remove(&self.owner);
+                if !members.is_empty() {
+                    continue;
+                }
+                devices.remove(&device);
+                self.release_on_close.load(Ordering::Relaxed)
+            };
+            if last {
+                holds.release(&device).await;
+            }
+        }
+    }
+
     /// The device sessions this session's calls ask, when it keeps to them.
     fn device_holds(&self) -> Option<&Arc<dyn crate::device_holds::DeviceHolds>> {
-        if self.keeps_holds.load(Ordering::Relaxed) {
+        if let Some((_, lease)) = &self.virtual_device {
+            Some(lease)
+        } else if self.keeps_holds.load(Ordering::Relaxed) {
             self.host.holds.as_ref()
         } else {
             None
@@ -231,6 +425,7 @@ impl ToolSession {
     /// The connection is over: deletes the temporary simulators it made, by id. Returns their ids.
     pub async fn close(&self) -> Vec<String> {
         self.watching.end_all();
+        self.leave_devices().await;
         self.host
             .temporary
             .delete_owned_by(&self.host.registry, self.owner)
@@ -269,7 +464,72 @@ impl ToolSession {
                 return Err(error);
             }
         };
-        let device = if parsed.needs_device() {
+        let device = if let Some((id, _)) = &self.virtual_device {
+            let staged_install = matches!(&parsed.call, ToolCall::InstallApp { path }
+                if self.sent_file.get() == Some(path));
+            let posture = matches!(
+                &parsed.call,
+                ToolCall::Settings(super::settings::SettingsCall::Fold(
+                    crate::model::FoldRequest::Posture(_)
+                ))
+            );
+            if !parsed.needs_device()
+                || parsed.device.as_ref() != Some(id)
+                || !(staged_install
+                    || posture
+                    || (tool == Tool::RestartDevice && self.service_start.is_some())
+                    || matches!(
+                        tool,
+                        Tool::BootDevice
+                            | Tool::ShutdownDevice
+                            | Tool::DescribeUi
+                            | Tool::Screenshot
+                            | Tool::WatchFrame
+                            | Tool::Tap
+                            | Tool::DoubleTap
+                            | Tool::LongPress
+                            | Tool::Swipe
+                            | Tool::Pinch
+                            | Tool::Scroll
+                            | Tool::Settle
+                            | Tool::GoBack
+                            | Tool::Rotate
+                            | Tool::TypeText
+                            | Tool::PressKey
+                            | Tool::PressButton
+                            | Tool::LaunchApp
+                            | Tool::ClearAppData
+                    ))
+            {
+                return Err(ToolFailure::Denied(
+                    "Not available on this connection.".into(),
+                ));
+            }
+            Some(
+                self.host
+                    .registry
+                    .exact_virtual_device(id)
+                    .await
+                    .ok_or_else(|| {
+                        ToolFailure::Denied("The virtual device is no longer available.".into())
+                    })?,
+            )
+        } else if tool == Tool::ClearAppData {
+            let id = parsed.device.as_deref().ok_or_else(|| {
+                ToolFailure::Invalid("Specify the exact device ID to clear app data.".into())
+            })?;
+            Some(
+                self.host
+                    .registry
+                    .exact_virtual_device(id)
+                    .await
+                    .ok_or_else(|| {
+                        ToolFailure::Denied(
+                            "Clearing app data requires an exact simulator or emulator ID.".into(),
+                        )
+                    })?,
+            )
+        } else if parsed.needs_device() {
             match self.host.registry.resolve(parsed.device.as_deref()).await {
                 Ok(device) => Some(device),
                 Err(error) => {
@@ -281,11 +541,16 @@ impl ToolSession {
         } else {
             None
         };
+        if tool == Tool::ClearAppData && !device.as_ref().is_some_and(DeviceDescriptor::is_booted) {
+            return Err(ToolFailure::Denied(
+                "Start the device before clearing app data.".into(),
+            ));
+        }
         // One person per device: a person's device is not the agents' to read or drive. Releasing
         // asks nothing, since it only gives the device back.
         if let (Some(device), Some(holds)) = (&device, self.device_holds())
             && tool != Tool::ReleaseDevice
-            && let Err(sentence) = unless_cancelled(holds.agent_call(&device.id)).await?
+            && let Err(sentence) = unless_cancelled(self.claim(&device.id, holds.as_ref())).await?
         {
             recorder.begin(parsed.call.summary(), Some(device.id.clone()));
             return Err(Self::finish_failure(
@@ -383,6 +648,33 @@ impl ToolSession {
         failure
     }
 
+    async fn service_profile_matches(
+        &self,
+        device: &DeviceDescriptor,
+        profile: &str,
+        restart: bool,
+    ) -> Result<bool, ToolFailure> {
+        let Some((id, lease)) = &self.virtual_device else {
+            return Err(ToolFailure::Denied(
+                "A fleet device hold is required.".into(),
+            ));
+        };
+        if *id != device.id
+            || self.host.registry.exact_virtual_device(id).await.as_ref() != Some(device)
+        {
+            return Err(ToolFailure::Denied("The virtual device changed.".into()));
+        }
+        let matches =
+            unless_cancelled(self.host.registry.services_match(id, profile, restart)).await??;
+        unless_cancelled(lease.agent_call(id))
+            .await?
+            .map_err(ToolFailure::Denied)?;
+        if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+            return Err(ToolFailure::Cancelled);
+        }
+        Ok(matches)
+    }
+
     /// Approval, the device's turn when the tool needs it, then the tool.
     async fn run_one(
         &self,
@@ -393,12 +685,37 @@ impl ToolSession {
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
+        if let Some((profile, restart)) = &self.service_start {
+            let Some(device) = device.filter(|device| {
+                device.kind == DeviceKind::Simulator
+                    && matches!(
+                        device.platform,
+                        DevicePlatform::Ios | DevicePlatform::IpadOs
+                    )
+                    && device.is_booted() == *restart
+                    && starts_device(call, device)
+            }) else {
+                return Err(ToolFailure::Denied("The simulator state changed.".into()));
+            };
+            if *restart {
+                let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                if self.service_profile_matches(device, profile, true).await? {
+                    return Ok(ToolOutput::text(
+                        "The simulator already uses these services.",
+                    ));
+                }
+            }
+        }
         self.require_approval(tool, call, device, note).await?;
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
         let executor = Executor {
             host: &self.host,
+            virtual_lease: self
+                .virtual_device
+                .as_ref()
+                .map(|(_, lease)| lease.as_ref()),
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
         };
@@ -414,6 +731,31 @@ impl ToolSession {
             }
             _ => None,
         };
+        if let Some((profile, restart)) = &self.service_start {
+            let (Some(device), Some(start)) = (device, start) else {
+                return Err(ToolFailure::Denied(
+                    "The simulator start was not granted.".into(),
+                ));
+            };
+            let turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+            if self
+                .service_profile_matches(device, profile, *restart)
+                .await?
+            {
+                return Ok(ToolOutput::text(
+                    "The simulator already uses these services.",
+                ));
+            }
+            return super::lifecycle::start_with_services(
+                self.host.clone(),
+                device.id.clone(),
+                profile.clone(),
+                *restart,
+                turn,
+                start,
+            )
+            .await;
+        }
         // A restart and an erase keep the turn in a task of their own, which finishes what it
         // started even when this call is cancelled.
         if matches!(call, ToolCall::RestartDevice | ToolCall::EraseDevice)
@@ -460,10 +802,35 @@ impl ToolSession {
         match device {
             Some(device)
                 if !holds_turn
-                    && (tool.is_serialized()
-                        || matches!(call, ToolCall::DescribeUi { refs: true, .. })) =>
+                    && (self.virtual_device.is_some()
+                        || tool.is_serialized()
+                        || matches!(
+                            call,
+                            ToolCall::DescribeUi { refs: true, .. }
+                                | ToolCall::DescribeUi { reach: Some(_), .. }
+                        )) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
+                if self.virtual_device.is_some() || tool == Tool::ClearAppData {
+                    if self
+                        .host
+                        .registry
+                        .exact_virtual_device(&device.id)
+                        .await
+                        .is_none_or(|current| {
+                            current.kind != device.kind
+                                || current.platform != device.platform
+                                || (tool == Tool::ClearAppData && !current.is_booted())
+                        })
+                    {
+                        return Err(ToolFailure::Denied("The virtual device changed.".into()));
+                    }
+                    if let Some(lease) = self.device_holds() {
+                        unless_cancelled(lease.agent_call(&device.id))
+                            .await?
+                            .map_err(ToolFailure::Denied)?;
+                    }
+                }
                 executor.execute(call, Some(device), true, progress).await
             }
             _ => executor.execute(call, device, holds_turn, progress).await,
@@ -489,7 +856,9 @@ impl ToolSession {
                 }
                 let name = last_component(path);
                 check_install_file(&name, device_descriptor)?;
-                let detail = if self.sent_file.get().is_some() {
+                let detail = if self.virtual_device.is_some() {
+                    format!("{client} wants to install {name} from the fleet build library.")
+                } else if self.sent_file.get().is_some() {
                     format!("{client} wants to install {name}, a file it sent from the browser.")
                 } else {
                     format!("{client} wants to install {path}.")
@@ -504,6 +873,13 @@ impl ToolSession {
                 title: format!("Uninstall {bundle_id} from {device}?"),
                 detail: format!("{client} wants to remove the app and its data."),
                 what: format!("uninstall {bundle_id}"),
+            },
+            ToolCall::ClearAppData { bundle_id } => Approval {
+                title: format!("Clear data for {bundle_id} on {device}?"),
+                detail: format!(
+                    "{client} wants to stop the app and permanently delete its local data. The app stays installed. This cannot be undone."
+                ),
+                what: format!("clear data for {bundle_id}"),
             },
             ToolCall::OpenUrl { url } => Approval {
                 title: format!("Open {url} on {device}?"),
@@ -762,7 +1138,7 @@ impl ToolSession {
         {
             return Err(ToolFailure::Failed(reason));
         }
-        if locked(&self.confirmed).contains(&tool) {
+        if tool != Tool::ClearAppData && locked(&self.confirmed).contains(&tool) {
             note("not asked here: confirmed in the paired browser".into());
             return Ok(());
         }

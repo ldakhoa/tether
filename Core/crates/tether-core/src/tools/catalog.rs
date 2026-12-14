@@ -45,6 +45,7 @@ pub enum Tool {
     TerminateApp,
     InstallApp,
     UninstallApp,
+    ClearAppData,
     OpenUrl,
     GetForegroundApp,
     DownloadAppData,
@@ -151,7 +152,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 130] = [
+    pub const ALL: [Self; 131] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -190,6 +191,7 @@ impl Tool {
         Self::TerminateApp,
         Self::InstallApp,
         Self::UninstallApp,
+        Self::ClearAppData,
         Self::OpenUrl,
         Self::GetForegroundApp,
         Self::DownloadAppData,
@@ -321,6 +323,12 @@ impl Tool {
                 .iter()
                 .any(|device| device.platform == crate::model::DevicePlatform::WatchOs),
             Self::GetAlert | Self::HandleAlert => devices.iter().any(super::alert::supports),
+            Self::ClearAppData => devices.iter().any(|device| {
+                matches!(
+                    device.kind,
+                    crate::model::DeviceKind::Simulator | crate::model::DeviceKind::Emulator
+                )
+            }),
             _ => true,
         }
     }
@@ -368,6 +376,7 @@ impl Tool {
             Self::TerminateApp => "terminate_app",
             Self::InstallApp => "install_app",
             Self::UninstallApp => "uninstall_app",
+            Self::ClearAppData => "clear_app_data",
             Self::OpenUrl => "open_url",
             Self::GetForegroundApp => "get_foreground_app",
             Self::DownloadAppData => "download_app_data",
@@ -494,6 +503,7 @@ impl Tool {
                 | Self::TerminateApp
                 | Self::InstallApp
                 | Self::UninstallApp
+                | Self::ClearAppData
                 | Self::OpenUrl
                 | Self::LookinModifyView
                 | Self::NetworkStart
@@ -546,6 +556,7 @@ impl Tool {
             self,
             Self::InstallApp
                 | Self::UninstallApp
+                | Self::ClearAppData
                 | Self::OpenUrl
                 | Self::DownloadAppData
                 | Self::BuildAndRun
@@ -588,6 +599,7 @@ impl Tool {
         matches!(
             self,
             Self::UninstallApp
+                | Self::ClearAppData
                 | Self::ResetKeychain
                 | Self::EraseDevice
                 | Self::DeleteSimulator
@@ -669,6 +681,7 @@ impl Tool {
             Self::TerminateApp => "Terminate app",
             Self::InstallApp => "Install app",
             Self::UninstallApp => "Uninstall app",
+            Self::ClearAppData => "Clear app data",
             Self::OpenUrl => "Open URL",
             Self::GetForegroundApp => "Get foreground app",
             Self::DownloadAppData => "Download app data",
@@ -802,13 +815,13 @@ impl Tool {
                 "Wait for the UI to become quiet and return a diff from the last ref snapshot or settle result on this device."
             }
             Self::Tap => {
-                "Tap a point in display points, or the centre of the element with the given ref, label or identifier. Set settle to wait for a quiet UI and get a diff."
+                "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Set settle to wait for a quiet UI and get a diff."
             }
             Self::DoubleTap => {
-                "Double-tap a point, or the centre of the element with the given ref, label or identifier."
+                "Double-tap a point or an element by ref, label or identifier. Checks the touch point where supported."
             }
             Self::LongPress => {
-                "Press and hold a point, or the centre of the element with the given ref, label or identifier."
+                "Press and hold a point or an element by ref, label or identifier. Checks the touch point where supported."
             }
             Self::Swipe => {
                 "Drag one finger from one point to another, in display points, or along a path of points as one unbroken stroke (to draw a curve)."
@@ -823,13 +836,13 @@ impl Tool {
                 "Scroll by swiping through the middle of the screen; direction is where the content moves into view, so \"down\" reveals content further down."
             }
             Self::TypeText => {
-                "Type text into the field that currently has keyboard focus, and optionally press Return afterwards. With clear, the field is emptied first (select all, then delete, as fill does), so an empty text with clear just empties the field."
+                "Type text into the field that currently has keyboard focus, and optionally press Return afterwards. With clear, replace its contents (Android emulators require Android 13 or newer); empty text with clear just empties the field."
             }
             Self::Fill => {
                 "Fill several text fields in one call: each field is found by label or identifier, tapped, cleared and typed into; optionally press Return after the last one."
             }
             Self::PressKey => {
-                "Press one hardware-keyboard key, such as return, escape, tab, delete, an arrow or a letter, with optional modifiers held."
+                "Press one hardware-keyboard key, with optional modifiers. Use ime_action without modifiers for the focused field's keyboard action, such as Next, Search or Done, on an Android 11+ emulator or a visible iPhone or iPad simulator keyboard. This can submit a form."
             }
             Self::PressButton => {
                 "Press a hardware button such as home, lock, volume up or down, siri or the app switcher; with hold_ms, hold it that long before releasing. To mute an iPhone or iPad simulator, use set_device_setting with volume 0 rather than volume down. On Apple Watch, home presses the Digital Crown, app_switcher double-presses it, side opens Control Center (hold about 2000 ms for the power-off sheet) and action is the Action button of Apple Watch Ultra."
@@ -855,6 +868,9 @@ impl Tool {
             }
             Self::UninstallApp => {
                 "Remove an app and its data from the device by bundle id, after the user approves."
+            }
+            Self::ClearAppData => {
+                "Stop one user-installed app and permanently clear its private data without uninstalling it. Requires the exact running simulator or emulator ID and approval every time. Simulator Keychain and shared containers are not cleared."
             }
             Self::OpenUrl => {
                 "Open a URL on the device, such as a web page, a deep link or a universal link, after the user approves."
@@ -1050,6 +1066,7 @@ impl Tool {
             destructive: Some(matches!(
                 self,
                 Self::UninstallApp
+                    | Self::ClearAppData
                     | Self::ShutdownDevice
                     | Self::RestartDevice
                     | Self::EraseDevice
@@ -1286,6 +1303,7 @@ impl Tool {
             ),
             Self::DescribeUi => object(
                 with_device(props(&[
+                    ("reach", super::reach::schema()),
                     (
                         "refs",
                         boolean(
@@ -1353,6 +1371,18 @@ impl Tool {
             Self::Pinch => object(
                 with_device(props(&[
                     (
+                        "ref",
+                        string("Element ref to centre the pinch on instead of x and y."),
+                    ),
+                    (
+                        "label",
+                        string("Accessibility label instead of coordinates or a ref."),
+                    ),
+                    (
+                        "identifier",
+                        string("Accessibility identifier instead of coordinates or a ref."),
+                    ),
+                    (
                         "x",
                         number(
                             "X of the pinch centre in display points. Default: the screen centre.",
@@ -1389,6 +1419,12 @@ impl Tool {
                     (
                         "distance",
                         number("Fraction of the screen to scroll, 0 to 1. Default 0.5."),
+                    ),
+                    (
+                        "stop_before_lift",
+                        boolean(
+                            "Pause at the end to reduce gliding. A swipe-only backend still flings. Default false.",
+                        ),
                     ),
                 ])),
                 &["direction"],
@@ -1440,7 +1476,7 @@ impl Tool {
                     (
                         "key",
                         string(
-                            "Key name: return, escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or a single character.",
+                            "Key name: ime_action, return, escape, tab, space, delete, up, down, left, right, home, end, pageup, pagedown, or a single character.",
                         ),
                     ),
                     (
@@ -1601,10 +1637,16 @@ impl Tool {
                     ),
                     (
                         "arguments",
-                        array(
-                            string("An argument."),
-                            "Launch arguments passed to the app.",
-                        ),
+                        json!({
+                            "description":"Argument strings, or named launch options without leading dashes. Named options restart the app and become Android intent extras or Apple -key value pairs.",
+                            "oneOf":[
+                                {"type":"array","items":{"type":"string"}},
+                                {"type":"object","additionalProperties":{"oneOf":[
+                                    {"type":"string"},{"type":"integer"},{"type":"boolean"},
+                                    {"type":"array","items":{"type":"string"},"minItems":1}
+                                ]}}
+                            ]
+                        }),
                     ),
                     (
                         "terminate_running",
@@ -1614,6 +1656,19 @@ impl Tool {
                 properties.extend(super::app_actions::launch_input_properties());
                 object(properties, &[])
             }
+            Self::ClearAppData => object(
+                props(&[
+                    (
+                        "device",
+                        string("Exact ID of a running simulator or emulator."),
+                    ),
+                    (
+                        "bundle_id",
+                        string("Exact bundle identifier or Android package name."),
+                    ),
+                ]),
+                &["device", "bundle_id"],
+            ),
             Self::TerminateApp | Self::UninstallApp => object(
                 with_device(props(&[(
                     "bundle_id",
@@ -2335,6 +2390,7 @@ mod tests {
         }
         for erasing in [
             Tool::UninstallApp,
+            Tool::ClearAppData,
             Tool::ResetKeychain,
             Tool::DeleteSimulator,
             Tool::WipeEmulatorData,
@@ -2484,7 +2540,7 @@ mod tests {
         let unknown = parse_allow("open_url,fly").unwrap_err();
         assert!(unknown.contains("unknown tool \"fly\""), "{unknown}");
         assert!(
-            unknown.contains("install_app, uninstall_app, open_url"),
+            unknown.contains("install_app, uninstall_app, clear_app_data, open_url"),
             "{unknown}"
         );
         let never = parse_allow("tap").unwrap_err();
@@ -2538,7 +2594,7 @@ mod tests {
         }
         assert_eq!(
             Tool::Tap.description(),
-            "Tap a point in display points, or the centre of the element with the given ref, label or identifier. Set settle to wait for a quiet UI and get a diff."
+            "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Set settle to wait for a quiet UI and get a diff."
         );
         let tap = Tool::Tap.input_schema();
         assert_eq!(

@@ -85,6 +85,34 @@ pub(super) fn erase_approval(
     ))
 }
 
+pub(super) async fn start_with_services(
+    host: Arc<ToolHost>,
+    id: String,
+    profile: String,
+    restart: bool,
+    turn: OwnedMutexGuard<()>,
+    start: StartTurn,
+) -> Result<ToolOutput, ToolFailure> {
+    finish(async move {
+        let _turn = turn;
+        let _start = start;
+        if restart {
+            host.registry.shutdown(&id).await?;
+        }
+        retire_refs(&host, &id);
+        host.registry.boot_with_services(&id, &profile).await?;
+        if !host.registry.services_match(&id, &profile, true).await? {
+            return Err(ToolFailure::Failed(
+                "The simulator did not confirm its service tier.".into(),
+            ));
+        }
+        Ok(ToolOutput::text(
+            "Started the simulator with the requested services.",
+        ))
+    })
+    .await
+}
+
 /// Shuts the running device `id` down and starts it again. An Android emulator starts cold:
 /// resuming the state it saved on the way down would bring back everything that was running.
 pub(super) async fn restart(

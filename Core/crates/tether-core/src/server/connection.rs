@@ -118,6 +118,16 @@ impl ServerHandler for Connection {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, McpError> {
         context.peer.set_peer_info(request.clone());
+        if request
+            .capabilities
+            .experimental
+            .as_ref()
+            .is_some_and(|capabilities| {
+                capabilities.contains_key(crate::device_holds::RELEASE_ON_CLOSE)
+            })
+        {
+            self.session.release_on_close();
+        }
         let info = &request.client_info;
         let name = info
             .title

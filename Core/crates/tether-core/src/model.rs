@@ -206,6 +206,7 @@ pub struct AppInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppLaunchOptions {
     pub arguments: Vec<String>,
+    pub android_extras: Vec<String>,
     pub environment: Vec<(String, String)>,
     /// Quit a running instance first so the app starts fresh.
     pub terminate_running: bool,

@@ -317,6 +317,8 @@ pub enum FakeEvent {
     /// A touch from any finger but the first.
     ExtraTouch(TouchPoint),
     Key(HidKey, KeyPhase),
+    ReplaceText(usize),
+    ImeAction,
     Button(HardwareButton),
     /// A button pressed and held for the duration.
     HeldButton(HardwareButton, Duration),
@@ -331,6 +333,7 @@ pub enum FakeEvent {
     Terminate(String),
     Install(PathBuf),
     Uninstall(String),
+    ClearAppData(String),
     OpenUrl(String),
     DownloadAppData(String),
     Setting(DeviceSetting),
@@ -362,6 +365,7 @@ pub enum FakeEvent {
     /// The device hid its keyboard by itself.
     HideKeyboard,
     ToggleKeyboard,
+    ResetRecentKeyboard,
     /// A preference saved: app, domain, key and the JSON value.
     UserDefaultSet(String, String, String, serde_json::Value),
     /// A preference deleted: app, domain and key.
@@ -382,9 +386,12 @@ struct FakeFile {
     link: bool,
 }
 
+type HitTest = Arc<dyn Fn(Point) -> DeviceResult<Option<UiElement>> + Send + Sync>;
+
 struct SessionState {
     events: Vec<FakeEvent>,
     tree: UiElement,
+    hit_test: Option<HitTest>,
     /// What the next reads of the tree return, one each, before `tree`: a screen that is still
     /// moving.
     earlier_trees: VecDeque<UiElement>,
@@ -392,6 +399,7 @@ struct SessionState {
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
+    orientation_reports: VecDeque<DeviceOrientation>,
     reports: Vec<DiagnosticReport>,
     /// What `read_diagnostic_report` returns for every report.
     report_data: Vec<u8>,
@@ -434,6 +442,7 @@ struct SessionState {
     running: Option<Vec<String>>,
     /// Whether the device's own keyboard is up (Android, which hides it by itself).
     keyboard_up: bool,
+    recent_keyboard: bool,
     /// The language and region; `None` for a device that cannot read or change them.
     locale: Option<DeviceLocale>,
     /// What `set_locale` reports it restarted.
@@ -528,11 +537,13 @@ impl FakeSession {
             state: Mutex::new(SessionState {
                 events: Vec::new(),
                 tree,
+                hit_test: None,
                 earlier_trees: VecDeque::new(),
                 display_change_tokens: VecDeque::new(),
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
+                orientation_reports: VecDeque::new(),
                 reports: sample_reports(),
                 report_data: SAMPLE_CRASH_REPORT.as_bytes().to_vec(),
                 logs: sample_logs(),
@@ -557,6 +568,7 @@ impl FakeSession {
                 tree_after_toggle: None,
                 running: Some(Vec::new()),
                 keyboard_up: false,
+                recent_keyboard: false,
                 locale: None,
                 locale_change: LocaleChange::default(),
                 files: HashMap::new(),
@@ -609,6 +621,13 @@ impl FakeSession {
         self.state().tree = tree;
     }
 
+    pub fn set_hit_test(
+        &self,
+        hit_test: impl Fn(Point) -> DeviceResult<Option<UiElement>> + Send + Sync + 'static,
+    ) {
+        self.state().hit_test = Some(Arc::new(hit_test));
+    }
+
     /// Makes the next reads of the tree return these, one each, before the tree set with
     /// `set_ui_tree`: a screen whose elements are still moving into place.
     pub fn show_ui_trees_first(&self, trees: Vec<UiElement>) {
@@ -617,6 +636,10 @@ impl FakeSession {
 
     pub fn set_orientation(&self, orientation: DeviceOrientation) {
         self.state().orientation = orientation;
+    }
+
+    pub fn report_orientations_first(&self, reports: Vec<DeviceOrientation>) {
+        self.state().orientation_reports = reports.into();
     }
 
     /// Replaces the installed apps.
@@ -647,6 +670,10 @@ impl FakeSession {
     /// Whether the device's own keyboard is up, for devices that hide it by themselves.
     pub fn set_keyboard_up(&self, up: bool) {
         self.state().keyboard_up = up;
+    }
+
+    pub fn set_recent_keyboard(&self, recent: bool) {
+        self.state().recent_keyboard = recent;
     }
 
     pub fn set_touch_delay(&self, delay: Duration) {
@@ -896,6 +923,14 @@ impl DeviceSession for FakeSession {
         self.state().orientation
     }
 
+    async fn current_orientation(&self) -> DeviceResult<DeviceOrientation> {
+        let mut state = self.state();
+        Ok(state
+            .orientation_reports
+            .pop_front()
+            .unwrap_or(state.orientation))
+    }
+
     async fn rotate_to(&self, orientation: DeviceOrientation) -> DeviceResult<()> {
         let mut state = self.state();
         if !state.rotation_supported {
@@ -1025,6 +1060,17 @@ impl DeviceSession for FakeSession {
         Ok(())
     }
 
+    async fn has_recent_keyboard(&self) -> DeviceResult<bool> {
+        Ok(self.state().recent_keyboard)
+    }
+
+    async fn reset_recent_keyboard(&self) -> DeviceResult<()> {
+        let mut state = self.state();
+        state.events.push(FakeEvent::ResetRecentKeyboard);
+        state.recent_keyboard = false;
+        Ok(())
+    }
+
     async fn running_apps(&self) -> DeviceResult<Vec<String>> {
         self.state()
             .running
@@ -1092,6 +1138,15 @@ impl DeviceSession for FakeSession {
             return Ok(earlier);
         }
         Ok(state.tree.clone())
+    }
+
+    async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
+        let hit_test = self
+            .state()
+            .hit_test
+            .clone()
+            .ok_or_else(|| DeviceError::Unsupported("hit testing".into()))?;
+        hit_test(at)
     }
 
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
@@ -1162,6 +1217,31 @@ impl DeviceSession for FakeSession {
         Ok(())
     }
 
+    async fn clear_app_data(&self, bundle_id: &str) -> DeviceResult<()> {
+        let mut state = self.state();
+        if !state
+            .apps
+            .iter()
+            .any(|app| app.bundle_id == bundle_id && !app.is_system_app && app.is_developer_app)
+        {
+            return Err(DeviceError::OperationFailed(
+                "Not an installed test app.".into(),
+            ));
+        }
+        state.events.push(FakeEvent::ClearAppData(bundle_id.into()));
+        if state.foreground.as_deref() == Some(bundle_id) {
+            state.foreground = None;
+        }
+        if let Some(running) = &mut state.running {
+            running.retain(|app| app != bundle_id);
+        }
+        state.files.remove(&(bundle_id.into(), AppContainer::Data));
+        if let Some(domains) = state.user_defaults.get_mut(bundle_id) {
+            domains.retain(|entry| entry.domain.kind != DomainKind::App);
+        }
+        Ok(())
+    }
+
     async fn open_url(&self, url: &str) -> DeviceResult<()> {
         self.record(FakeEvent::OpenUrl(url.into()));
         Ok(())
@@ -1195,6 +1275,16 @@ impl DeviceSession for FakeSession {
         )
         .map_err(|e| DeviceError::OperationFailed(e.to_string()))?;
         Ok(package)
+    }
+
+    async fn replace_text(&self, text: &str) -> DeviceResult<()> {
+        self.record(FakeEvent::ReplaceText(text.len()));
+        Ok(())
+    }
+
+    async fn ime_action(&self) -> DeviceResult<()> {
+        self.record(FakeEvent::ImeAction);
+        Ok(())
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
@@ -1824,6 +1914,7 @@ pub struct FakeBackend {
     deleted: Mutex<Vec<String>>,
     /// The ids of every device started with a cold boot.
     cold_booted: Mutex<Vec<String>>,
+    service_profiles: Mutex<HashMap<String, String>>,
     /// The ids of every device whose data was wiped.
     wiped: Mutex<Vec<String>>,
     /// Every start, stop and wipe asked for, in order: "shutdown A", "cold_boot A".
@@ -1948,6 +2039,7 @@ impl FakeBackend {
             created_temporary: Mutex::new(Vec::new()),
             deleted: Mutex::new(Vec::new()),
             cold_booted: Mutex::new(Vec::new()),
+            service_profiles: Mutex::default(),
             wiped: Mutex::new(Vec::new()),
             power: Mutex::new(Vec::new()),
             failing: Mutex::new(HashMap::new()),
@@ -2105,6 +2197,25 @@ impl DeviceBackend for FakeBackend {
         self.start(id).await
     }
 
+    async fn services_match(&self, id: &str, profile: &str, running: bool) -> DeviceResult<bool> {
+        Ok(running
+            && self
+                .service_profiles
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|active| active == profile))
+    }
+
+    async fn boot_with_services(&self, id: &str, profile: &str) -> DeviceResult<()> {
+        self.boot(id).await?;
+        self.service_profiles
+            .lock()
+            .unwrap()
+            .insert(id.into(), profile.into());
+        Ok(())
+    }
+
     async fn cold_boot(&self, id: &str) -> DeviceResult<()> {
         self.power.lock().unwrap().push(format!("cold_boot {id}"));
         self.start(id).await?;
@@ -2115,6 +2226,7 @@ impl DeviceBackend for FakeBackend {
     async fn shutdown(&self, id: &str) -> DeviceResult<()> {
         self.power.lock().unwrap().push(format!("shutdown {id}"));
         self.refuse_if_failing("shutdown")?;
+        self.service_profiles.lock().unwrap().remove(id);
         self.update(id, |d| {
             d.state = DeviceState::Shutdown;
             d.unavailability_reason = None;

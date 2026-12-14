@@ -159,6 +159,77 @@ async fn rotating_to_where_it_is_changes_nothing() {
     assert!(h.phone().events().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn confirmed_rotation_waits_for_the_report_without_turning_twice() {
+    use DeviceOrientation::{LandscapeLeft, LandscapeRight, Portrait};
+    let harness = Harness::new(vec![]);
+    let phone = harness.phone();
+    phone.report_orientations_first(vec![Portrait, Portrait, LandscapeRight]);
+    let start = tokio::time::Instant::now();
+    let response = harness
+        .text("rotate", json!({"orientation":"left", "timeout_ms":500}))
+        .await;
+    assert!(start.elapsed() >= std::time::Duration::from_millis(200));
+    assert_eq!(
+        serde_json::from_str::<Value>(&response).unwrap(),
+        json!({"before":"portrait", "orientation":"landscape_left"})
+    );
+    let repeated = harness
+        .text(
+            "rotate",
+            json!({"orientation":"landscape_left", "timeout_ms":1}),
+        )
+        .await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&repeated).unwrap(),
+        json!({"before":"landscape_left", "orientation":"landscape_left"})
+    );
+    assert_eq!(phone.events(), vec![FakeEvent::Rotate(LandscapeLeft)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unconfirmed_rotation_times_out_or_cancels_without_resending() {
+    use DeviceOrientation::{LandscapeRight, Portrait};
+    for cancel in [false, true] {
+        let harness = Harness::new(vec![]);
+        let phone = harness.phone();
+        phone.report_orientations_first(vec![Portrait; 12]);
+        let token = tokio_util::sync::CancellationToken::new();
+        let turn = tether_core::device::with_cancellation(
+            token.clone(),
+            harness.call("rotate", json!({"orientation":"right","timeout_ms":250})),
+        );
+        let cancel_if_needed = async {
+            if cancel {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                token.cancel();
+            }
+        };
+        let (result, ()) = tokio::join!(turn, cancel_if_needed);
+        if cancel {
+            assert!(matches!(result, Err(ToolFailure::Cancelled)));
+        } else {
+            assert!(failure(result).contains("did not confirm landscape_right"));
+        }
+        assert_eq!(phone.events(), vec![FakeEvent::Rotate(LandscapeRight)]);
+    }
+}
+
+#[tokio::test]
+async fn invalid_rotation_waits_are_rejected_before_touching_the_device() {
+    let harness = Harness::new(vec![]);
+    for timeout in [json!(0), json!(-1), json!(0.1), json!(600001), json!(true)] {
+        let result = harness
+            .call(
+                "rotate",
+                json!({"orientation":"left", "timeout_ms":timeout}),
+            )
+            .await;
+        assert!(invalid(result).contains("timeout_ms"));
+    }
+    assert!(harness.phone().events().is_empty());
+}
+
 #[tokio::test]
 async fn a_device_that_cannot_turn_says_so() {
     let h = Harness::new(vec![]);
@@ -332,6 +403,34 @@ async fn hide_keyboard_without_a_keyboard_changes_nothing() {
         "No keyboard is showing on Fake iPhone; nothing changed."
     );
     assert!(h.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn emulator_field_actions_do_not_use_hardware_keys_or_echo_the_value() {
+    let harness = Harness::new(vec![]);
+    with_android_and_tv(&harness);
+    let text = "테스트 👩‍💻";
+    let answer = harness
+        .text(
+            "type_text",
+            json!({"device":"FAKE-ANDROID", "text":text, "clear":true}),
+        )
+        .await;
+    assert!(!answer.contains(text));
+    let action = json!({"device":"FAKE-ANDROID","key":"ime_action"});
+    harness.text("press_key", action).await;
+    for device in ["FAKE-TV", "FAKE-IPHONE"] {
+        let result = harness
+            .call("press_key", json!({"device":device,"key":"ime_action"}))
+            .await;
+        assert!(result.is_err());
+        assert!(session(&harness, device).events().is_empty());
+    }
+    assert_eq!(
+        session(&harness, "FAKE-ANDROID").events(),
+        vec![FakeEvent::ReplaceText(text.len()), FakeEvent::ImeAction]
+    );
+    assert!(!format!("{:?}", harness.feed.finished()).contains(text));
 }
 
 #[tokio::test]

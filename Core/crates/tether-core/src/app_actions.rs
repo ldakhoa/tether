@@ -522,6 +522,7 @@ mod tests {
         };
         let options = overrides.applied(AppLaunchOptions {
             arguments: vec!["-flag".into()],
+            android_extras: Vec::new(),
             environment: vec![("TZ".into(), "UTC".into()), ("A".into(), "b".into())],
             terminate_running: true,
         });

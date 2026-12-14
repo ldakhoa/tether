@@ -964,7 +964,38 @@ impl RemoteTools {
         timeout: Duration,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolFailure> {
-        if !self.host.offers(Tool::InstallApp) {
+        let session = ToolSession::new(Arc::clone(&self.host), client);
+        Self::install_staged(session, device_id, staged_path, timeout, cancel).await
+    }
+
+    pub async fn install_fleet_build(
+        &self,
+        client: AgentClient,
+        device_id: &str,
+        lease: Arc<dyn crate::device_holds::DeviceHolds>,
+        staged_path: &str,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let session = ToolSession::new(Arc::clone(&self.host), client)
+            .pin_virtual_device(device_id.to_owned(), lease);
+        Self::install_staged(
+            session,
+            device_id,
+            staged_path,
+            Duration::from_secs(120),
+            cancel,
+        )
+        .await
+    }
+
+    async fn install_staged(
+        session: ToolSession,
+        device_id: &str,
+        staged_path: &str,
+        timeout: Duration,
+        cancel: CancellationToken,
+    ) -> Result<ToolOutput, ToolFailure> {
+        if !session.offers(Tool::InstallApp) {
             return Err(ToolFailure::Invalid(
                 "Installing apps is not available in this Tether.".into(),
             ));
@@ -973,7 +1004,6 @@ impl RemoteTools {
             ("device".to_owned(), Value::String(device_id.to_owned())),
             ("path".to_owned(), Value::String(staged_path.to_owned())),
         ]);
-        let session = ToolSession::new(Arc::clone(&self.host), client);
         session.installs_sent_file(staged_path);
         let call = with_cancellation(
             cancel.clone(),
