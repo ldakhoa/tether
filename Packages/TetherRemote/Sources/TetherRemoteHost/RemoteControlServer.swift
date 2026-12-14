@@ -1215,7 +1215,17 @@ public final class RemoteControlServer: Sendable {
     /// Runs one browser call on `runner`, refusing network tools while they are not allowed and
     /// noting the captures a browser starts and stops.
     /// Runs a browser's call that came on the connection `session`.
-    func runBrowserTool(_ call: RemoteToolCall, session: UUID, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
+    func runBrowserTool(
+        _ call: RemoteToolCall, session: UUID, on runner: any RemoteToolRunner, deletingFree: Bool = false
+    ) async throws -> RemoteToolOutput {
+        if deletingFree {
+            guard let deviceSessions, allowsBrowserTools, call.tool == "delete_simulator" else {
+                throw RemoteToolRefusal("Device management is unavailable.")
+            }
+            return try await deviceSessions.withFreeDevice(call.deviceID, administrator: session) {
+                try await runner.call(call)
+            }
+        }
         if let deviceSessions, DeviceSessions.managementTools.contains(call.tool) {
             guard allowsBrowserTools, await deviceSessions.mayManageDevices(session) else {
                 throw RemoteToolRefusal("Device management is unavailable.")

@@ -454,10 +454,13 @@ actor HostClientSession {
         let server = self.server
         let offersAppUpload = version >= 9 && runner is any RemoteAppInstaller
         let connection = id
+        let member = clientID.flatMap { server.sessionPerson(forClient: $0)?.memberID }
         Task {
             var tools = await runner.tools().filter { server.offersToBrowser($0.name) }
             if let sessions = server.deviceSessions, !(await sessions.mayManageDevices(connection)) {
                 tools.removeAll { DeviceSessions.managementTools.contains($0.name) }
+            } else if member != nil, server.deviceSessions != nil, tools.contains(where: { $0.name == "delete_simulator" }) {
+                tools.append(RemoteTool(name: DeviceSessions.deleteFree, title: "Delete Free Device"))
             }
             if server.simulatorNetwork != nil, tools.contains(where: { $0.name == "set_device_setting" }),
                !(await runner.askingTools()).contains("set_device_setting") {
@@ -469,7 +472,9 @@ actor HostClientSession {
         }
     }
 
-    private func callTool(requestID: UInt32, deviceID: String, tool: String, argumentsJSON: String) {
+    private func callTool(requestID: UInt32, deviceID: String, tool requested: String, argumentsJSON: String) {
+        let deletingFree = requested == DeviceSessions.deleteFree
+        let tool = deletingFree ? "delete_simulator" : requested
         let link = self.link
         func refuse(_ code: RemoteErrorCode, _ message: String) {
             link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: code, message: message))))
@@ -616,7 +621,7 @@ actor HostClientSession {
                 let output: RemoteToolOutput
                 do {
                     output = try await withTimeout(limit, what: tool) {
-                        try await server.runBrowserTool(call, session: sessionID, on: runner)
+                        try await server.runBrowserTool(call, session: sessionID, on: runner, deletingFree: deletingFree)
                     }
                     if !output.isError { try await recovery?.restore() }
                 } catch {

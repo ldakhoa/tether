@@ -225,7 +225,25 @@ public actor DeviceSessions {
         disconnectGrace = seconds
     }
 
-    private func acceptsDevice(_ deviceID: String) -> Bool { deviceScope(deviceID) != .unavailable }
+    private var deleting: Set<String> = []
+
+    private func acceptsDevice(_ deviceID: String) -> Bool {
+        deviceScope(deviceID) != .unavailable && !deleting.contains(deviceID)
+    }
+
+    func withFreeDevice<Result: Sendable>(
+        _ deviceID: String, administrator: UUID, perform: @Sendable () async throws -> Result
+    ) async throws -> Result {
+        guard connections[administrator]?.person.memberID != nil, mayManageDevices(administrator),
+              deviceScope(deviceID) == .full, let device = devices[deviceID], !device.isReal, !device.isStarting,
+              holds[deviceID] == nil, activeStarts[deviceID] == nil,
+              !waitingStarts.values.contains(where: { $0.deviceID == deviceID }), deleting.insert(deviceID).inserted else {
+            throw RemoteToolRefusal("The device is no longer free or cannot be deleted.")
+        }
+        defer { deleting.remove(deviceID) }
+        try Task.checkCancellation()
+        return try await perform()
+    }
 
     /// The devices the Mac serves, after every change: whether each runs, and its name for notices.
     public func update(devices list: [SessionDevice]) {
@@ -239,7 +257,7 @@ public actor DeviceSessions {
     }
 
     public func withdrawDevice(_ deviceID: String) async {
-        guard !acceptsDevice(deviceID) else { return }
+        guard deviceScope(deviceID) == .unavailable else { return }
         let showing = connections.values.filter { $0.shows(deviceID) }
         for id in connections.keys {
             connections[id]?.shown.remove(deviceID)
@@ -493,7 +511,8 @@ public actor DeviceSessions {
         await endSessions(where: { $0.person?.key == key }, reason: reason)
     }
 
-    nonisolated static let managementTools: Set<String> = ["create_simulator", "duplicate_emulator", "delete_simulator"]
+    nonisolated static let deleteFree = "delete_free_simulator"
+    nonisolated static let managementTools: Set<String> = ["create_simulator", "duplicate_emulator", "delete_simulator", deleteFree]
 
     func mayManageDevices(_ connection: UUID) -> Bool {
         guard let person = connections[connection]?.person else { return false }

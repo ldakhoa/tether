@@ -125,6 +125,7 @@ extension HostClientSession {
             (deviceID, .control, requestID)
         case .callTool(_, _, "flow_cancel", _), .callTool(_, _, "flow_step", _): nil
         case .callTool(_, _, BrowserSimulatorNetwork.tool, _): nil
+        case .callTool(_, _, DeviceSessions.deleteFree, _): nil
         case .callTool(let requestID, let deviceID, _, _):
             // A tool that acts on the Mac rather than a device (making a simulator) names none.
             deviceID.isEmpty ? nil : (deviceID, .control, requestID)

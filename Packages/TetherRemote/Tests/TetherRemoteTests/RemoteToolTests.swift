@@ -103,14 +103,18 @@ struct RemoteToolTests {
         #expect(await sessions.state(of: phone) == nil)
         #expect(runner.calls.isEmpty)
         await sessions.endSessions(ofMembersNotIn: ["member"], administrators: ["member"], current: { live.withLock { $0 } })
-        #expect(try await browser.tools().count == 5)
+        #expect(try await browser.tools().count == 6)
+        await sessions.update(devices: [SessionDevice(id: phone, name: "Phone", isRunning: false, isReal: false)])
+        _ = try await browser.callTool(DeviceSessions.deleteFree, on: phone)
+        #expect(await sessions.state(of: phone) == nil)
         _ = try await browser.callTool("create_simulator", on: "")
         _ = try await browser.callTool("delete_simulator", on: phone)
+        #expect(await failure { _ = try await browser.callTool(DeviceSessions.deleteFree, on: phone) } != nil)
         live.withLock { $0 = false }
         #expect(await failure { _ = try await browser.callTool("delete_simulator", on: phone) } != nil)
         await sessions.endSessions(ofMembersNotIn: ["member"])
         #expect(await failure { _ = try await browser.callTool("create_simulator", on: "") } != nil)
-        #expect(runner.calls.map(\.tool) == ["create_simulator", "delete_simulator"])
+        #expect(runner.calls.map(\.tool) == ["delete_simulator", "create_simulator", "delete_simulator"])
     }
 
     @Test func replayRequiresAnExistingHoldAndStopsWhenItEnds() async throws {

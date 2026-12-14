@@ -344,6 +344,31 @@ struct DeviceSessionsTests {
         #expect(f.heard(ana).notices.map(\.reason) == [.takenOver(by: .person(Self.ben))])
     }
 
+    @Test func exclusiveRemovalBlocksPeopleAndAgentsAndReleasesAfterAnError() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let admin = await fixture.connect(Self.ana)
+        let other = await fixture.connect(Self.ben)
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"], administrators: ["member-a"])
+        for (device, requester) in [(Self.phone, other), (Self.realPhone, admin), ("unknown", admin)] {
+            await #expect(throws: RemoteToolRefusal.self) {
+                try await sessions.withFreeDevice(device, administrator: requester) {}
+            }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await sessions.withFreeDevice(Self.phone, administrator: admin) {
+                #expect(await sessions.agentCall(Self.phone) != nil)
+                #expect(await sessions.open(other, Self.phone, for: .control) != nil)
+                #expect(await sessions.takeOver(other, Self.phone) != nil)
+                let concurrent = try? await sessions.withFreeDevice(Self.phone, administrator: admin) { true }
+                #expect(concurrent == nil)
+                throw CancellationError()
+            }
+        }
+        #expect(await sessions.open(other, Self.phone, for: .control) == nil)
+    }
+
     @Test func activeHandoffRevokesEveryTabAndReservesAnExactResume() async throws {
         let fixture = Fixture(grace: 10)
         let sessions = fixture.sessions
