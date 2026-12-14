@@ -1306,6 +1306,39 @@ test('watch ignores malformed capture metadata and never adds YAML actions to re
   assert.equal(context.latest.groups[2].file, undefined);
 });
 
+test('selector patch review copies only the selected operation, never an entire flow', async () => {
+  const id = '00000000-0000-0000-0000-00000000a001';
+  const patch = [{ op: 'replace', path: '/steps/0/long_press/target', value: { id: 'submit', within: 3 } }];
+  const yaml = JSON.stringify(patch[0].value);
+  const suggestions = [{ yaml, patch }, { yaml: 'legacy selector' }];
+  const page = fleetPage(address => address === `/api/v1/runs/${id}` ? { status: 200, body: {
+    id, status: 'failed', createdAt: NOW, flows: [
+      { idx: 0, name: 'Submit', status: 'failed', steps: [{ name: 'long_press', status: 'failed', durationMs: 1, suggestions }] },
+    ],
+  } } : { status: 401, body: {} }, `?run=${id}`);
+  await settle();
+  loadLibrary(page);
+  const writes: string[] = [];
+  page.context.navigator.clipboard = { writeText: async (text: string) => { writes.push(text); } };
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const content = page.element('run-content');
+  assert.ok(texts(content).includes('Review patch · /steps/0/long_press/target'));
+  const controls = buttons(content).filter(button => button.textContent.startsWith('Copy'));
+  assert.deepEqual(controls.map(button => button.textContent), ['Copy Selector', 'Copy Patch', 'Copy Selector']);
+  assert.deepEqual(writes, []);
+  await controls[1].listeners.get('click')!({});
+  await controls[0].listeners.get('click')!({});
+  assert.deepEqual(writes, [JSON.stringify(patch, null, 2), yaml]);
+  page.context.navigator.clipboard = undefined;
+  await controls[2].listeners.get('click')!({});
+  assert.equal(controls[2].textContent, 'Select the text to copy it');
+  assert.deepEqual(page.posted, []);
+});
+
 test('run screenshots are scoped to completed flows and supplied hub paths cannot override previews', async () => {
   const id = '00000000-0000-0000-0000-00000000a001';
   const page = fleetPage(address => address === `/api/v1/runs/${id}` ? { status: 200, body: {

@@ -814,6 +814,21 @@ enabled element on that screen. It does not propose input labels or values, chan
 edit a file, contact a model or try an alternative automatically. Review a suggestion before
 replacing the selector; uniqueness does not prove it is the intended control.
 
+Each suggestion also gets a separate `selector-1.patch.json`, `selector-2.patch.json`
+or `selector-3.patch.json` beside `failure.json`. Each file is a one-operation JSON
+Patch (RFC 6902) for the parsed YAML document. For example, applying this patch to
+step two changes only the target, keeping the press duration and any `expect` checks:
+
+```json
+[{"op":"replace","path":"/steps/1/long_press/target","value":{"id":"submit","within":3}}]
+```
+
+Paths count from zero. Check `selector_path` against the original revision before
+applying **one** alternative. A patch does not check the previous selector. A
+selector expressed as a variable becomes a literal; the variable definition stays
+unchanged. A YAML round trip can lose formatting and comments, so review the diff
+and run `tether-fleet flow check` on the edited copy before replaying.
+
 ## Expected changes
 
 Use `expect` alongside a touch when success requires several changes together. For example,
@@ -1232,7 +1247,9 @@ omits filenames and device ids. Keep public names and CI fields free of sensitiv
 By default, selector suggestions stay local. Add `--share-selectors` with `--record-hub` only if
 your team may see control identifiers, roles and labels from the test screen. A failed touch can
 then include up to three suggested selector mappings. **Runs ▸ Copy Selector** copies a mapping to
-review in place of the existing selector, not the whole action. Tether never sends suggestions if
+review in place of the existing selector, not the whole action. Expand **Review patch**
+to see the exact path and use **Copy Patch** for a JSON Patch tool. Older reports
+without a target path only offer **Copy Selector**. Tether never sends suggestions if
 any supplied file contains a secret step, even one excluded by tags.
 
 Screenshots also stay local by default. **Only on test screens safe for everyone with read

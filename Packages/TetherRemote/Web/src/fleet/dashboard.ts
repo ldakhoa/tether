@@ -174,6 +174,11 @@ export interface RunSummary extends Outcome {
   skipped: number;
 }
 
+export interface SelectorSuggestion {
+  yaml: string;
+  patch?: [{ op: 'replace'; path: string; value: Record<string, string | boolean | number> }];
+}
+
 export interface RunFlow extends Outcome {
   attempts?: Array<{ outcome: 'passed' | 'environment' | 'product'; durationMs: number; steps: number }>;
   idx: number;
@@ -187,7 +192,7 @@ export interface RunFlow extends Outcome {
   movie?: { note?: string; play?: () => void } | null;
   steps?: Array<Outcome & {
     name: string; durationMs: number; evidence?: string; reachNote?: string;
-    message?: string; suggestions?: { yaml: string }[];
+    message?: string; suggestions?: SelectorSuggestion[];
   }>;
 }
 

@@ -166,6 +166,15 @@ runHistory = (() => {
     }
   }
 
+  function copySnippet(label, value) {
+    const copy = button(label, true, async () => {
+      try { await navigator.clipboard.writeText(value); copy.textContent = 'Copied'; }
+      catch { copy.textContent = 'Select the text to copy it'; }
+    });
+    copy.setAttribute('aria-live', 'polite');
+    return copy;
+  }
+
   function timeline(flow) {
     const card = element('section');
     const top = element('div', 'toolbar');
@@ -207,11 +216,15 @@ runHistory = (() => {
       if (step.message) text.append(element('p', 'failure', step.message));
       if (step.suggestions?.length) text.append(element('h3', '', 'Selectors to review'));
       for (const suggestion of step.suggestions || []) {
-        const copy = button('Copy Selector', true, async () => {
-          try { await navigator.clipboard.writeText(suggestion.yaml); copy.textContent = 'Copied'; }
-          catch { copy.textContent = 'Select the text to copy it'; }
-        });
-        text.append(element('pre', '', suggestion.yaml), copy);
+        text.append(element('pre', '', suggestion.yaml), copySnippet('Copy Selector', suggestion.yaml));
+        if (suggestion.patch?.[0]) {
+          const patch = JSON.stringify(suggestion.patch, null, 2);
+          const review = element('details');
+          review.append(element('summary', '', `Review patch · ${suggestion.patch[0].path}`),
+            element('p', 'detail', 'Check the target and apply only one patch to the original flow.'),
+            element('pre', '', patch), copySnippet('Copy Patch', patch));
+          text.append(review);
+        }
       }
       row.append(text, state(step));
       list.append(row);

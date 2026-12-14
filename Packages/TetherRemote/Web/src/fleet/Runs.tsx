@@ -7,7 +7,7 @@ import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
 import { elapsed, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
-import type { RunDetails, RunFlow, RunList, RunResults, RunSummary } from './dashboard.ts';
+import type { RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
   const cause = failureCause(result);
@@ -63,21 +63,32 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
   );
 }
 
-function Suggestion({ yaml }: { yaml: string }) {
-  const [label, setLabel] = useState('Copy Selector');
+function Snippet({ text, action }: { text: string; action: string }) {
+  const [label, setLabel] = useState(action);
   async function copy() {
     try {
-      await navigator.clipboard.writeText(yaml);
+      await navigator.clipboard.writeText(text);
       setLabel('Copied');
     } catch {
       setLabel('Select the text to copy it');
     }
   }
   return <div className="mt-1 flex flex-wrap items-center gap-2">
-    <pre className="min-w-0 flex-1 basis-40 select-text">{yaml}</pre>
+    <pre className="min-w-0 flex-1 basis-40 select-text">{text}</pre>
     <Button variant="outline" size="sm" onClick={copy}>
       <ClipboardCopy size={12} aria-hidden /><span aria-live="polite">{label}</span>
     </Button>
+  </div>;
+}
+
+function Suggestion({ yaml, patch }: SelectorSuggestion) {
+  return <div className="py-1">
+    <Snippet text={yaml} action="Copy Selector" />
+    {patch?.[0] && <details className="mt-1">
+      <summary className="cursor-pointer text-xs text-accent-text">Review patch · <code>{patch[0].path}</code></summary>
+      <p className="mt-2 text-xs text-secondary">Check that this path still points to the intended control. Apply only one patch to the original flow.</p>
+      <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" />
+    </details>}
   </div>;
 }
 
@@ -141,7 +152,7 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
             <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
             {step.suggestions?.length ? <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>
-              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} yaml={suggestion.yaml} />)}
+              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion} />)}
             </div> : null}
           </div>
         </li>)}</ol>
