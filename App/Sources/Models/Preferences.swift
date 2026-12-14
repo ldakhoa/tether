@@ -30,6 +30,7 @@ enum Preferences {
     /// Bool, default false: serve the devices to paired iPhones and iPads (Settings ▸ Remote).
     /// Not registered: `RemoteModel` reads it only in the live app, so a missing value means off.
     static let remoteControlEnabled = "RemoteControlEnabled"
+    static let remoteFleetEnabled = "RemoteFleetEnabled"
     /// String, default empty: host names the browser page may also be reached under, separated by
     /// commas or spaces, such as an HTTPS proxy's name (Settings ▸ Remote). Kept only in the live
     /// app, like `remoteControlEnabled`.
@@ -48,6 +49,7 @@ enum Preferences {
     /// device it shows (Settings ▸ Remote ▸ Let Browsers Hear Devices). Off, nothing is captured
     /// and macOS asks for nothing. Kept only in the live app.
     static let remoteDeviceSoundEnabled = "RemoteDeviceSoundEnabled"
+    static let remoteBrowserMicrophone = "RemoteBrowserMicrophone"
     /// Bool, default true: a paired browser may also capture network traffic on simulators and
     /// emulators and read it (Settings ▸ Remote ▸ Allow Network Capture in the Browser). A switch
     /// of its own, apart from the debugging tools, because captured traffic shows credentials.

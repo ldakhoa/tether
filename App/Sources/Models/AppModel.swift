@@ -124,7 +124,16 @@ final class AppModel {
         let options = LaunchOptions.current
         let store: UserDefaults? = options.usesDemo ? nil : .standard
         // `-DemoRemote` turns the fake on; it never starts the real server.
-        remote = RemoteModel(service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil)
+        let fleet = environment.fleet.map {
+            FleetModel(
+                hosting: $0, secrets: environment.secretStorage.fleetStore(),
+                preferences: environment.secretStorage == .keychain ? store : nil
+            )
+        }
+        remote = RemoteModel(
+            service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil,
+            fleet: fleet
+        )
         menuBar = MenuBarSetting(store: store, shown: options.layout.showsMenuBar ?? false)
         deviceCanvas = DeviceCanvasModel(
             devices: devices, store: store,
@@ -161,7 +170,7 @@ final class AppModel {
         )
         promptMonitor.automation = environment.automation
         // Remote control's clients are sent the devices as the sidebar's Recent order lists them.
-        environment.remoteControl.setDeviceOrder { [weak devices] list in
+        remote.setDeviceOrder { [weak devices] list in
             await devices?.inRecentOrder(list) ?? list
         }
         loginItem = LoginItemModel(service: environment.loginItems)

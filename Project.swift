@@ -311,6 +311,7 @@ let project = Project(
                 // The fakes back `--demo`.
                 .package(product: "TetherCoreTesting"),
                 .package(product: "TetherAgent"),
+                .package(product: "TetherHubLink"),
                 .package(product: "TetherAndroid"),
                 .package(product: "TetherDiagnostics"),
                 .package(product: "TetherInspector"),

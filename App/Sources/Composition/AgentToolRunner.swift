@@ -1,5 +1,6 @@
 import Foundation
 import TetherAgent
+import TetherCore
 import TetherRemoteHost
 
 /// The debugging tools a paired browser calls, run by the same core agents use: the core holds
@@ -8,14 +9,24 @@ import TetherRemoteHost
 /// and so does installing one a browser uploaded (`TetherAgentServer.installUploadedApp`).
 final class AgentToolRunner: RemoteToolRunner {
     private let server: TetherAgentServer
+    private let fleetRegistry: DeviceRegistry?
 
     /// A little under the host's own limit, so the core stops a slow call and says which.
     static func coreLimit(for tool: String, asks: Bool) -> Duration {
         RemoteToolLimits.limit(for: tool, asks: asks) - .seconds(5)
     }
 
-    init(server: TetherAgentServer) {
+    init(server: TetherAgentServer, fleetRegistry: DeviceRegistry? = nil) {
         self.server = server
+        self.fleetRegistry = fleetRegistry
+    }
+
+    static func checkFleetDevice(_ id: String, in registry: DeviceRegistry) async throws {
+        let matches = await registry.devices().filter { $0.id.rawValue.caseInsensitiveCompare(id) == .orderedSame }
+        guard id == id.trimmingCharacters(in: .whitespacesAndNewlines), matches.count == 1,
+              let device = matches.first, device.id.rawValue == id, device.kind == .simulator || device.kind == .emulator else {
+            throw RemoteToolRefusal("Only a simulator or emulator on this Mac can be used through the fleet.")
+        }
     }
 
     func tools() async -> [RemoteTool] {
@@ -32,6 +43,9 @@ final class AgentToolRunner: RemoteToolRunner {
     }
 
     func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+        if let fleetRegistry, !call.deviceID.isEmpty {
+            try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry)
+        }
         do {
             let output = try await server.callRemoteTool(
                 clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID, tool: call.tool,
@@ -52,11 +66,21 @@ final class AgentToolRunner: RemoteToolRunner {
     }
 }
 
+extension AgentToolRunner: RemoteFlowRunner {
+    func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
+        if let fleetRegistry { try await Self.checkFleetDevice(call.deviceID, in: fleetRegistry) }
+        return try await server.replayStep(
+            clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID,
+            argumentsJSON: call.argumentsJSON, permitted: permitted)
+    }
+}
+
 extension AgentToolRunner: RemoteAppInstaller {
     /// How long an upload's install may take, waiting for the person's answer included.
     static let installTimeout: Duration = .seconds(15 * 60)
 
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws {
+        if let fleetRegistry { try await Self.checkFleetDevice(deviceID, in: fleetRegistry) }
         do {
             try await server.installUploadedApp(
                 clientID: clientID, clientName: clientName, deviceID: deviceID, file: file,

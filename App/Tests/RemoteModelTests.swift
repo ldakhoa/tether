@@ -296,6 +296,23 @@ struct RemoteModelTests {
         #expect(defaults.object(forKey: Preferences.remoteDeviceSoundEnabled) == nil)
     }
 
+    @Test func browserMicrophoneIsOptInAndIndependentOfListening() {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: defaults)
+        #expect(!fake.allowsBrowserMicrophone)
+        model.setAllowsDeviceSound(true)
+        #expect(!fake.allowsBrowserMicrophone)
+        model.setAllowsBrowserMicrophone(true)
+        #expect(fake.allowsBrowserMicrophone)
+        let next = FakeRemoteControl()
+        let restored = RemoteModel(service: next, store: defaults)
+        #expect(restored.allowsBrowserMicrophone && next.allowsBrowserMicrophone)
+        restored.setAllowsBrowserMicrophone(false)
+        #expect(!next.allowsBrowserMicrophone && next.allowsDeviceSound)
+        #expect(defaults.object(forKey: Preferences.remoteBrowserMicrophone) == nil)
+    }
+
     @Test func browserToolsAreOnByDefaultAndTurningThemOffIsRemembered() {
         let defaults = scratchDefaults()
         let fake = FakeRemoteControl()

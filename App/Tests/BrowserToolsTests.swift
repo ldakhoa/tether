@@ -18,7 +18,7 @@ struct BrowserToolsTests {
     /// The tools the browser panel uses. Each must stay a tool of the core's catalog.
     static let listed = [
         "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "restart_device", "erase_device", "edit_emulator", "duplicate_emulator",
-        "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "press_button", "system_action", "rotate_crown",
+        "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "type_text", "press_button", "system_action", "rotate_crown",
         "list_apps", "launch_app", "terminate_app", "open_url", "uninstall_app", "read_logs", "list_crash_reports", "read_crash_report",
         "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
         "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
@@ -257,10 +257,16 @@ struct BrowserToolsTests {
         defer { session.close() }
 
         // The host adds that it takes app files, which is not a tool to call.
-        #expect(try await session.tools().map(\.name) == Self.listed + Self.onTheMac + ["install_uploaded_app"])
+        #expect(try await session.tools().map(\.name) == Self.listed + Self.onTheMac + ["install_uploaded_app", "flow_step"])
         let tree = try await session.callTool("describe_ui", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json"}"#)
         let object = try JSONSerialization.jsonObject(with: Data(tree.text.utf8)) as? [String: Any]
         #expect(object?["root"] != nil)
+        let step = #"{"mode":"verify","step":{"visible":{"id":"sign-in"}}}"#
+        let verified = try await session.callTool("flow_step", on: "FAKE-IPHONE", argumentsJSON: step)
+        #expect(verified.text.contains(#""status":"passed""#))
+        await #expect(throws: RemoteSessionError.self) {
+            try await session.callTool("flow_step", on: "FAKE-PHONE", argumentsJSON: step)
+        }
         let reportList = try await session.callTool(
             "list_crash_reports", on: "FAKE-IPHONE", argumentsJSON: #"{"format":"json","kind":"crash"}"#
         )
@@ -293,6 +299,9 @@ struct BrowserToolsTests {
         // Settings ▸ Remote turns the panel off: the list empties and calls are refused.
         model.setAllowsBrowserTools(false)
         #expect(try await session.tools().isEmpty)
+        await #expect(throws: RemoteSessionError.self) {
+            try await session.callTool("flow_step", on: "FAKE-IPHONE", argumentsJSON: step)
+        }
         await #expect(throws: RemoteSessionError.self) {
             try await session.callTool(
                 "set_device_setting", on: "FAKE-IPHONE", argumentsJSON: #"{"setting":"appearance","value":"light"}"#

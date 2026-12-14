@@ -82,12 +82,12 @@ struct SafetySettingsSection: View {
 
     static let turnOffMessage =
         "Agents will install apps, open links, build and run projects and the like on your devices without asking you first. "
-        + "Uninstalling an app, resetting the keychain, deleting a simulator, running scripts in web views and copying Mac files into apps still ask every time."
+        + "Uninstalling an app, clearing app data, resetting the keychain, deleting a simulator, running scripts in web views and copying Mac files into apps still ask every time."
 
     static let warning = "Installing, opening links, building and the like run at once. Actions that erase data, scripts in web views and copying Mac files into apps still ask."
 
     /// What is asked every time, and where a "Don't ask again" choice shows up.
     static let askedEveryTime =
-        "Erasing data (uninstalling an app, resetting the keychain, deleting a simulator) and unpairing a device are asked every time. "
+        "Tether always asks before clearing app data, uninstalling an app, resetting the keychain, deleting a simulator or unpairing a device. "
         + "So are running a script in a web view and copying a file from this Mac into an app, unless you choose \u{201C}Don\u{2019}t ask again\u{201D} for an agent in the panel: that choice shows up in this list, and removing it asks again."
 }
