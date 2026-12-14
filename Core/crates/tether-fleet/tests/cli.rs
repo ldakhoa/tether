@@ -440,6 +440,7 @@ fn origins_credentials_and_scope_flags_fail_closed() {
         &["mcp", "--allow-clear-state"],
         &["mcp", "--allow-installs"],
         &["mcp", "--allow-flow-files"],
+        &["mcp", "--allow-save-flows"],
         &["mcp", "--share-live"],
         &["mcp", "--share-verified-flows"],
         &[

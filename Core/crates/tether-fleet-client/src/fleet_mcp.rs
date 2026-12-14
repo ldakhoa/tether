@@ -3,9 +3,10 @@ use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-    Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams,
+    GetPromptResponse, GetPromptResult, Implementation, InitializeResult, ListPromptsResult,
+    ListToolsResult, PaginatedRequestParams, Prompt, PromptMessage, Role, ServerCapabilities,
+    ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -44,6 +45,10 @@ pub const ALLOW_FLOW_FILES: Opt = Opt::flag(
     "allow-flow-files",
     "With fleet --allow-devices: also allow run_flow to read YAML below this working directory. By default only inline flows are allowed.",
 );
+pub const ALLOW_SAVE_FLOWS: Opt = Opt::flag(
+    "allow-save-flows",
+    "With --allow-devices: let save_flow validate and create new YAML files under .tether/flows in this working directory. No overwrites or replay.",
+);
 pub const ALLOW_RECORDINGS: Opt = Opt::flag(
     "allow-recordings",
     "With fleet --allow-devices: allow silent, unredacted MP4 recordings in the MCP server's temporary directory. Saved clips persist after exit.",
@@ -60,6 +65,7 @@ pub const OPTIONS: &[Opt] = &[
     SHARE_LIVE,
     SHARE_VERIFIED_FLOWS,
     ALLOW_FLOW_FILES,
+    ALLOW_SAVE_FLOWS,
     ALLOW_RECORDINGS,
     ALLOW_SCREENSHOTS,
 ];
@@ -75,6 +81,7 @@ struct Fleet {
     permits: Arc<Semaphore>,
     screenshots: bool,
     devices: Option<devices::Devices>,
+    save_flows: bool,
 }
 
 fn tool(
@@ -263,7 +270,15 @@ fn read(
 
 impl ServerHandler for Fleet {
     fn get_info(&self) -> ServerConfig {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+        let capabilities = if self.devices.is_some() {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_prompts()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
+        InitializeResult::new(capabilities)
             .with_server_info(Implementation::new(
                 "tether-fleet",
                 env!("CARGO_PKG_VERSION"),
@@ -275,12 +290,68 @@ impl ServerHandler for Fleet {
             })
     }
 
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        let prompts = self.devices.is_some().then(|| {
+            Prompt::new(
+                "author_flow",
+                Some("Explore a virtual device, draft a test with stable selectors and review it before saving."),
+                None,
+            )
+        });
+        Ok(ListPromptsResult::with_all_items(
+            prompts.into_iter().collect(),
+        ))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        if self.devices.is_none()
+            || request.name != "author_flow"
+            || request.arguments.is_some_and(|args| !args.is_empty())
+        {
+            return Err(McpError::invalid_params(
+                "Choose an available prompt without arguments.",
+                None,
+            ));
+        }
+        let save = if self.save_flows {
+            "After the user approves the draft and file name, call save_flow with name (a short file stem) and yaml. Report the returned relative path. Never retry a write without checking its outcome."
+        } else {
+            "File creation is disabled. Return the YAML and a proposed .tether/flows/<name>.yaml path to the user. Do not write it by another means."
+        };
+        let text = format!("{}\n{save}", include_str!("fleet_mcp/author_flow.md"));
+        Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).into())
+    }
+
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let mut catalog = tools(self.screenshots);
+        if self.save_flows {
+            let save = tool(
+                "save_flow",
+                "After user review, validate one complete YAML flow and create .tether/flows/<name>.yaml locally. Never overwrites, replays or uploads. Include only synthetic data; no credentials or private screen text.",
+                json!({"name":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"},"yaml":{"type":"string","minLength":1,"maxLength":MIB}}),
+                &["name", "yaml"],
+            );
+            catalog.push(
+                save.with_annotations(
+                    ToolAnnotations::with_title("Save flow")
+                        .read_only(false)
+                        .destructive(false)
+                        .open_world(false),
+                ),
+            );
+        }
         if let Some(devices) = &self.devices {
             catalog.extend(devices.tools.iter().cloned());
         }
@@ -292,7 +363,38 @@ impl ServerHandler for Fleet {
         call: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let arguments = call.arguments.unwrap_or_default();
+        let mut arguments = call.arguments.unwrap_or_default();
+        if call.name == "save_flow" && self.save_flows {
+            let (Some(Value::String(name)), Some(Value::String(yaml))) =
+                (arguments.remove("name"), arguments.remove("yaml"))
+            else {
+                return Err(McpError::invalid_params("Provide name and yaml.", None));
+            };
+            if !arguments.is_empty() || yaml.len() > MIB {
+                return Err(McpError::invalid_params(
+                    "Provide only name and up to 1 MiB of YAML.",
+                    None,
+                ));
+            }
+            let permit = self
+                .permits
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| McpError::internal_error("Fleet is busy. Try again.", None))?;
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::flow::save_draft(&name, yaml, &context.ct)
+            })
+            .await
+            .map_err(|_| McpError::internal_error("Could not save the flow.", None))?;
+            return Ok(CallToolResponse::Complete(match result {
+                Ok((path, steps)) => CallToolResult::success(vec![ContentBlock::text(
+                    json!({"path":path,"steps":steps,"validated":true,"replayed":false})
+                        .to_string(),
+                )]),
+                Err(message) => CallToolResult::error(vec![ContentBlock::text(message)]),
+            }));
+        }
         if let Some(devices) = &self.devices
             && !matches!(
                 call.name.as_ref(),
@@ -359,6 +461,7 @@ pub fn run(
         permits: Arc::new(Semaphore::new(2)),
         screenshots,
         devices,
+        save_flows: access.is_some_and(|access| access.save_flows),
     };
     serve(server, if access.is_some() { 2 * MIB } else { 64 * 1024 })
 }

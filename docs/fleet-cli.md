@@ -233,6 +233,10 @@ only with permission. Reading local flow files, requesting installs or app data 
 sharing and screenshots have separate switches. See [Fleet MCP](fleet.md#control-a-virtual-device-from-an-agent)
 and `tether-fleet mcp --help`. Do not add `--json` to the MCP command.
 
+For [flow authoring](flows.md#author-a-flow-from-an-agent), `--allow-devices` offers the
+`author_flow` prompt. Add `--allow-save-flows` only in a trusted project to allow local
+creation of `.tether/flows/*.yaml`. Reading files requires a separate `--allow-flow-files`.
+
 For [local video from MCP](run-videos.md#record-a-device-over-mcp), add `--allow-recordings`
 to `--allow-devices`. This exposes the whole screen in a local file, independently of
 `--allow-screenshots` and `--share-live`. Never use it on private data.

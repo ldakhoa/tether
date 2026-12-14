@@ -1047,6 +1047,35 @@ the `watchUrl` from `connect_device` also shows this replay. No separate watch I
 Inspect the result, then call `disconnect_device` even after a failed check. If interrupted,
 reconnect and check the actual state before retrying: earlier steps are not rolled back.
 
+### Author a flow from an agent
+
+Start the Fleet MCP server in the intended project directory with a device control token:
+
+```sh
+tether-fleet mcp --hub https://hub.example.com --allow-devices --allow-save-flows
+```
+
+Choose `author_flow` in the client's prompt menu. It takes no arguments. Describe the build,
+starting state and expected outcome in the conversation. The prompt guides the agent through
+device selection, exploration, captured actions and a reviewable draft. If the client has no
+prompt menu, ask the agent to call `get_testing_guide` and follow its flow authoring instructions.
+Verification with `capture_flow` still needs separate permission to clear data.
+
+Omit `--allow-save-flows` to get a draft without local write access. With that flag, the client
+can call `save_flow` without a device connection. Enable tool confirmation in the client if you
+want to approve each write. Review the **entire** draft, including comments and variables:
+the server saves the submitted text as is and cannot detect private data. For example:
+
+```json
+{"name":"notes-smoke","yaml":"version: 1\nsteps:\n  - visible: {id: notesList}\n"}
+```
+
+The tool checks one self-contained flow (up to 1 MiB) with the same parser as `flow check`
+and creates `.tether/flows/notes-smoke.yaml` in the server's working directory. Use 1–80 ASCII
+letters, digits, hyphens or underscores, starting with a letter or digit. Existing files and
+symbolic links are never replaced. The result includes the relative path and step count.
+Saving doesn't run the test, contact the hub, grant file reads or prove that the flow passes.
+
 ### Capture a fleet agent's steps
 
 Use a test account and a disposable virtual device. Start `tether mcp fleet <origin>` with a

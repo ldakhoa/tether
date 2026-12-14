@@ -9,6 +9,7 @@ mod yaml;
 use super::{Bindings, Flow, Step, format::MAX_STEPS};
 use crate::spec::Parsed;
 use files::Paths;
+pub(super) use files::save_draft;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

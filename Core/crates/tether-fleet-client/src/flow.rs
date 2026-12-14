@@ -20,6 +20,20 @@ use format::{Flow, Step};
 use record::Recording;
 use report::{Case, Problem};
 
+pub(crate) fn save_draft(
+    name: &str,
+    yaml: String,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<(String, usize), &'static str> {
+    let flow = Flow::parse("draft.yaml", &yaml, &Bindings::new())
+        .map_err(|_| "Invalid flow. Check version, variables, steps and selectors with flow check before saving.")?;
+    if cancel.is_cancelled() {
+        return Err("Save cancelled.");
+    }
+    let path = import::save_draft(name, yaml)?;
+    Ok((path, flow.steps.len()))
+}
+
 pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "from",

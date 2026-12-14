@@ -3184,7 +3184,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "mcp",
         group: Group::Control,
         summary: "Show or switch Tether's MCP server, and connect agents to it.",
-        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--allow-devices [--allow-flow-files] [--allow-installs] [--allow-clear-state] [--allow-recordings] [--share-live [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
+        usage: "[status] | on | off | setup claude|codex [--print] [--headless] | config | fleet <origin> [--allow-devices [--allow-flow-files] [--allow-save-flows] [--allow-installs] [--allow-clear-state] [--allow-recordings] [--share-live [--share-verified-flows]]] [--allow-screenshots] | replay --device <id> [--watch-hub <origin>]",
         options: &[
             tether_fleet_client::fleet_mcp::ALLOW_DEVICES,
             tether_fleet_client::fleet_mcp::ALLOW_INSTALLS,
@@ -3192,6 +3192,7 @@ pub static COMMANDS: &[Cmd] = &[
             tether_fleet_client::fleet_mcp::SHARE_LIVE,
             tether_fleet_client::fleet_mcp::SHARE_VERIFIED_FLOWS,
             tether_fleet_client::fleet_mcp::ALLOW_FLOW_FILES,
+            tether_fleet_client::fleet_mcp::ALLOW_SAVE_FLOWS,
             tether_fleet_client::fleet_mcp::ALLOW_RECORDINGS,
             tether_fleet_client::fleet_mcp::ALLOW_SCREENSHOTS,
             Opt::value("watch-hub", "origin", "With replay: permit one-use live links for the unredacted test screen on a trusted hub. Requires TETHER_HUB_API_TOKEN."),

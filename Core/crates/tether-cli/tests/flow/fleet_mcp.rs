@@ -413,6 +413,156 @@ fn replay_stops_on_cancellation_or_eof_and_releases_the_device() {
 }
 
 #[test]
+fn author_flow_and_save_flow_have_separate_permissions_and_never_overwrite() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let world = allow();
+    let root = world.folder().join(".tether");
+    let flows = root.join("flows");
+    let file = flows.join("notes.yaml");
+    let start = |flags: &[&str]| {
+        let mut command = cli(&world.socket, &["mcp", "fleet", "http://127.0.0.1:1"]);
+        command.args(flags).env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+        Agent::start(command, "tether-fleet")
+    };
+    let prompt = json!({"name":"author_flow"});
+    let simple = json!({"name":"notes","yaml":"steps: [{visible: Welcome}]"});
+    for flags in [&[][..], &["--allow-devices", "--allow-flow-files"]] {
+        let (_child, mut agent) = start(flags);
+        let list = agent.ask("prompts/list", json!({}));
+        let draft = agent.ask("prompts/get", prompt.clone());
+        if flags.is_empty() {
+            assert!(list["result"]["prompts"].as_array().unwrap().is_empty());
+            assert!(draft.get("error").is_some());
+        } else {
+            assert_eq!(list["result"]["prompts"][0]["name"], "author_flow");
+            assert!(draft.to_string().contains("File creation is disabled"));
+        }
+        assert!(
+            !agent
+                .ask("tools/list", json!({}))
+                .to_string()
+                .contains("save_flow")
+        );
+        assert_eq!(
+            agent.tool("save_flow", simple.clone())["error"]["code"],
+            -32602
+        );
+        assert!(!root.exists());
+    }
+    let (_child, mut agent) = start(&["--allow-devices", "--allow-save-flows"]);
+    let catalog = agent.ask("tools/list", json!({}));
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    let save = tools
+        .iter()
+        .find(|tool| tool["name"] == "save_flow")
+        .unwrap();
+    assert_eq!(save["annotations"]["readOnlyHint"], false);
+    assert_eq!(save["annotations"]["destructiveHint"], false);
+    let replay = tools
+        .iter()
+        .find(|tool| tool["name"] == "run_flow")
+        .unwrap();
+    assert!(replay["inputSchema"]["properties"].get("path").is_none());
+    for invalid in [
+        json!({"name":"other"}),
+        json!({"name":"author_flow","arguments":{"yaml":"private"}}),
+    ] {
+        assert_eq!(agent.ask("prompts/get", invalid)["error"]["code"], -32602);
+    }
+    let draft = agent.ask("prompts/get", prompt);
+    let text = draft["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap();
+    for expected in [
+        "query_ui_tree",
+        "list_captured_steps",
+        "disconnect_device",
+        "save_flow",
+    ] {
+        assert!(text.contains(expected));
+    }
+    let yaml = text
+        .split_once("```yaml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    for name in [
+        "",
+        "../outside",
+        "folder/name",
+        "/tmp/out",
+        "notes.yaml",
+        "-option",
+        "a\\b",
+        &"x".repeat(81),
+    ] {
+        assert_eq!(
+            agent.tool("save_flow", json!({"name":name,"yaml":yaml}))["result"]["isError"],
+            true
+        );
+    }
+    for invalid in [
+        "steps: []",
+        "version: 9\nsteps: [launch]",
+        "steps: [{unknown: private}]",
+        "steps: [{tap: [3, 4]}]",
+    ] {
+        let reply = agent.tool("save_flow", json!({"name":"notes","yaml":invalid}));
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(!reply.to_string().contains("private"));
+    }
+    for invalid in [
+        json!({"name":"notes"}),
+        json!({"name":"notes","yaml":yaml,"overwrite":true}),
+        json!({"name":"notes","yaml":"a".repeat(1048577)}),
+    ] {
+        assert_eq!(agent.tool("save_flow", invalid)["error"]["code"], -32602);
+    }
+    assert!(!root.exists());
+    let outside = world.folder().join("other");
+    fs::create_dir(&outside).unwrap();
+    for link in [&root, &flows] {
+        symlink(&outside, link).unwrap();
+        assert_eq!(
+            agent.tool("save_flow", simple.clone())["result"]["isError"],
+            true
+        );
+        fs::remove_file(link).unwrap();
+        fs::create_dir(link).unwrap();
+    }
+    symlink(outside.join("target"), &file).unwrap();
+    assert_eq!(
+        agent.tool("save_flow", simple.clone())["result"]["isError"],
+        true
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    fs::remove_file(&file).unwrap();
+    fs::remove_dir(&flows).unwrap();
+    let saved = agent.tool("save_flow", json!({"name":"notes","yaml":yaml}));
+    let detail: Value =
+        serde_json::from_str(saved["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        detail,
+        json!({"path":".tether/flows/notes.yaml","steps":2,"validated":true,"replayed":false})
+    );
+    assert_eq!(agent.tool("save_flow", simple)["result"]["isError"], true);
+    assert_eq!(fs::read_to_string(&file).unwrap(), yaml);
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+    assert_eq!(fs::read_dir(&flows).unwrap().count(), 1);
+    assert_eq!(
+        world
+            .tether(&["flow", "check", ".tether/flows/notes.yaml"])
+            .code,
+        0
+    );
+    assert!(world.events().is_empty());
+}
+
+#[test]
 fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
     let world = allow();
     let id = "A".repeat(43);
@@ -967,6 +1117,7 @@ fn fleet_reader_requires_a_separate_token_and_fixed_origin() {
         vec!["mcp", "fleet"],
         vec!["mcp", "status", "--allow-screenshots"],
         vec!["mcp", "fleet", origin, "--allow-flow-files"],
+        vec!["mcp", "fleet", origin, "--allow-save-flows"],
         vec!["mcp", "fleet", origin, "--allow-recordings"],
         vec!["mcp", "fleet", origin, "--allow-installs"],
         vec!["mcp", "fleet", origin, "--allow-clear-state"],

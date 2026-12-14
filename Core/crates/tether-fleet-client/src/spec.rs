@@ -38,6 +38,7 @@ impl Opt {
 pub struct FleetDeviceAccess {
     pub recordings: bool,
     pub flow_files: bool,
+    pub save_flows: bool,
     pub clear_state: bool,
     pub installs: bool,
     pub share_live: bool,
@@ -50,6 +51,7 @@ impl FleetDeviceAccess {
             for flag in [
                 "allow-recordings",
                 "allow-flow-files",
+                "allow-save-flows",
                 "allow-installs",
                 "allow-clear-state",
                 "share-live",
@@ -71,6 +73,7 @@ impl FleetDeviceAccess {
         Ok(Some(Self {
             recordings: parsed.has("allow-recordings"),
             flow_files: parsed.has("allow-flow-files"),
+            save_flows: parsed.has("allow-save-flows"),
             clear_state: parsed.has("allow-clear-state"),
             installs: parsed.has("allow-installs"),
             share_live: parsed.has("share-live"),

@@ -42,5 +42,12 @@ resets the last iOS simulator keyboard selection. It then needs Mac approval to 
 not the whole device. Only a verified result contains YAML. Review omissions and coordinate warnings.
 Stop capture with capture: false; always disconnect_device. Never retry a declined approval.
 
+To author a flow without reset permission, inspect query_ui_tree before and after each action,
+review list_captured_steps and draft version 1 YAML with stable IDs and observable checks.
+Show the draft to the user. Only if save_flow is listed and the user approves, pass the complete
+yaml and a short name such as notes-smoke (no extension). Never include private values, even in
+comments. A successful save validates the syntax and steps, not their behavior on a device.
+Without write permission, return the draft for manual review instead.
+
 Report build, platform, run URL, reproduction steps, expected and observed results, failure kind,
 and what remains unverified. Redact private content and label hypotheses as such.

@@ -279,6 +279,27 @@ impl PendingWrite {
     }
 }
 
+pub(crate) fn save_draft(name: &str, yaml: String) -> Result<String, &'static str> {
+    if !(1..=80).contains(&name.len())
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(
+            "Use a 1–80 character file stem starting with a letter or digit, with ASCII letters, digits, underscores or hyphens only.",
+        );
+    }
+    let path = format!("{FLOWS}/{name}.yaml");
+    PendingWrite { path: PathBuf::from(&path), data: yaml.into_bytes(), before: None }
+        .save()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => "That flow already exists. Choose a different name.",
+            _ => "Could not create the flow. Check that .tether/flows is writable and contains no linked directories.",
+        })?;
+    Ok(path)
+}
+
 pub(super) fn publish(outcomes: &mut [Outcome], overwrite: bool) -> Result<(), String> {
     let sources: HashSet<_> = outcomes
         .iter()
