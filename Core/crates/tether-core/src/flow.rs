@@ -13,6 +13,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
+    const UNCHANGED: &str =
+        "The focused field did not change after Paste. Check the field before trying again.";
+    (tool == "type_text" && message == UNCHANGED).then_some(UNCHANGED)
+}
+
 #[derive(Serialize)]
 pub struct Problem {
     pub kind: &'static str,
@@ -158,6 +164,10 @@ impl<Control: Driver> Runner<'_, Control> {
                             "The host did not confirm the requested orientation. Check the app and host version before replaying.",
                         ));
                     }
+                } else if *tool == Tool::TypeText {
+                    self.call(*tool, args).inspect_err(|problem| {
+                        evidence.message = paste_warning(tool.name(), &problem.message);
+                    })?;
                 } else {
                     self.call(*tool, args)?;
                 }

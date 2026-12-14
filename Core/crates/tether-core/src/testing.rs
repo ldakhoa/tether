@@ -427,6 +427,7 @@ struct SessionState {
     hidden_focus: Option<String>,
     /// Typing with no `focused` element fails, as the physical driver does.
     refuse_unfocused: bool,
+    typing_failure: Option<String>,
     /// What a foldable reports; `None` for a device that does not fold.
     posture: Option<PostureState>,
     /// Every touch waits this long, so tests can catch a gesture in the middle.
@@ -562,6 +563,7 @@ impl FakeSession {
                 status_bar: None,
                 hidden_focus: None,
                 refuse_unfocused: false,
+                typing_failure: None,
                 posture: None,
                 touch_delay: Duration::ZERO,
                 screen_image: TINY_PNG.to_vec(),
@@ -885,6 +887,10 @@ impl FakeSession {
     /// Makes `type_text` fail when no element has the `focused` trait, like a physical device.
     pub fn set_refuse_unfocused(&self, refuse: bool) {
         self.state().refuse_unfocused = refuse;
+    }
+
+    pub fn set_typing_failure(&self, message: Option<&str>) {
+        self.state().typing_failure = message.map(str::to_owned);
     }
 
     pub fn set_hidden_focus(&self, identifier: Option<&str>) {
@@ -1296,6 +1302,9 @@ impl DeviceSession for FakeSession {
     }
 
     async fn type_text(&self, text: &str) -> DeviceResult<()> {
+        if let Some(message) = self.state().typing_failure.clone() {
+            return Err(DeviceError::OperationFailed(message));
+        }
         let Some(strokes) = keystrokes_for(text) else {
             return Err(DeviceError::Unsupported(
                 "typing characters outside the US keyboard layout".into(),

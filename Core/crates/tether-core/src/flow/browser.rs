@@ -207,6 +207,9 @@ impl Driver for Browser {
             Ok(output) => output.joined_text(),
             Err(error) => error.to_string(),
         };
+        if let Some(reason) = super::paste_warning(tool.name(), &message) {
+            return Err(Problem::environment(reason));
+        }
         if matches!(tool, Tool::Tap | Tool::LongPress | Tool::Pinch)
             && let Some(reason) = reach::target_refusal(&message, args["ref"].as_str())
         {
@@ -260,6 +263,9 @@ pub async fn replay(
             if let Err(problem) = result {
                 report["status"] = json!("failed");
                 report["kind"] = json!(problem.kind);
+                if step.name == "type" && super::paste_warning(Tool::TypeText.name(), &problem.message).is_some() {
+                    report["reason"] = json!("paste-unchanged");
+                }
                 report["message"] = json!(problem.message);
                 if mode == Mode::Verify && !problem.unmet_indices.is_empty() {
                     report["unmet_indices"] = json!(problem.unmet_indices);

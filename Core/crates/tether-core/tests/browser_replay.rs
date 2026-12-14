@@ -334,6 +334,28 @@ async fn rotation_reaches_the_browser_as_a_confirmation_and_a_missing_keyboard_n
 }
 
 #[tokio::test]
+async fn private_paste_reports_only_the_known_unchanged_field_warning() {
+    let harness = setup();
+    let warning =
+        "The focused field did not change after Paste. Check the field before trying again.";
+    for mode in ["match", "verify"] {
+        for message in [warning.to_owned(), format!("{warning} fake-input")] {
+            harness.phone().set_typing_failure(Some(&message));
+            let result = report(
+                &harness,
+                json!({"mode":mode,"step":{"type":{"secret":"INPUT_1"}},"input":"fake-input🐈"}),
+            )
+            .await;
+            assert_eq!(result["status"], "failed");
+            assert_eq!(result["kind"], "environment");
+            assert_eq!(result["reason"] == "paste-unchanged", message == warning);
+            assert_eq!(result["message"] == warning, message == warning);
+            assert!(!result.to_string().contains("fake-input"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn private_text_stays_out_of_reports_and_activity_even_on_failure() {
     let harness = setup();
     for input in ["fake-input-A", "fake-input-B🐈"] {

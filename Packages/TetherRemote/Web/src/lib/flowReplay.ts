@@ -170,7 +170,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         return callToolMessage(requestId, deviceId, 'flow_step', args);
       });
       if (!active() || result.type !== 'tool' || result.isError || result.truncated) throw new Error('Step did not finish');
-      return parseJSON<(StepResult & { unmet_indices?: unknown }) | { status: 'ready' } | { status: 'network-ready' } | { status: 'keyboard-ready' }>(result, 'step result');
+      return parseJSON<(StepResult & { unmet_indices?: unknown; reason?: unknown }) | { status: 'ready' } | { status: 'network-ready' } | { status: 'keyboard-ready' }>(result, 'step result');
     } finally {
       pending = undefined;
     }
@@ -298,7 +298,9 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
           result.observed = await readChanges(before, () => readTree(connection, deviceId), active, wait).catch(() => null);
         }
       } else if (privateFlow) {
-        result.message = 'The step failed. Check the device and the private input.';
+        result.message = typeof step === 'object' && 'type' in step && response.reason === 'paste-unchanged'
+          ? 'The focused field did not change after Paste. Check the field before trying again.'
+          : 'The step failed. Check the device and the private input.';
       } else if (mode === 'verify' && press?.expect && result.evidence.reach && result.evidence.effect === 'failed') {
         const unmet = response.unmet_indices;
         const count = changes(press.expect).length;
