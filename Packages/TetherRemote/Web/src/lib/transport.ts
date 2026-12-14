@@ -1,6 +1,11 @@
 // How the page reaches the host: everything it assumes about the server that serves it, in one
 // place. The server side is `WebClientServer` and `RemoteControlServer` in TetherRemoteHost.
 
+import type { Device } from '../types.ts';
+
+const sizeKeys = ['all', 'ios', 'android', 'lan', 'external'] as const;
+type StreamSizes = Partial<Record<typeof sizeKeys[number], number>>;
+
 export interface HostConfig {
   hostId: string;
   hostName: string;
@@ -10,6 +15,9 @@ export interface HostConfig {
    * places and can be updated apart. The hub sets it in the `config.json` it passes on.
    */
   fleetHub: boolean;
+  fleetMember?: string;
+  fleetVideoLink?: 'local' | 'lan' | 'external';
+  streamSizes?: StreamSizes;
   /**
    * What this browser files the Mac's pairing, canvas and other state under. On Tether's own
    * address it is the host id. Under a fleet hub every Mac shares the hub's origin, and a Mac
@@ -45,6 +53,29 @@ function pageAddress(): string {
 /** Why the page cannot reach Tether, in the words of the server that answered in its place. */
 export class HostUnreachable extends Error {}
 
+function streamSizes(values: unknown): StreamSizes | undefined {
+  if (!values || typeof values !== 'object' || Array.isArray(values)) return undefined;
+  const sizes: StreamSizes = {};
+  for (const key of sizeKeys) {
+    const value = (values as StreamSizes)[key];
+    if (typeof value === 'number' && Number.isInteger(value) && (value === 0 || (value >= 160 && value <= 16384))) {
+      sizes[key] = value - value % 2;
+    }
+  }
+  return Object.keys(sizes).length ? sizes : undefined;
+}
+
+export function streamLongSide(config: HostConfig | null, platform: Device['platform'] | undefined, wanted: number): number {
+  const sizes = config?.streamSizes;
+  const specific = platform === 'android' ? sizes?.android
+    : platform === 'ios' || platform === 'ipadOs' ? sizes?.ios : undefined;
+  const link = config?.fleetHub ? config.fleetVideoLink : undefined;
+  const network = link === 'external' ? sizes?.external ?? 1000 : link === 'lan' ? sizes?.lan ?? 1280 : undefined;
+  const limit = specific ?? sizes?.all ?? network;
+  if (wanted === 0) return limit ?? 0;
+  return limit ? Math.min(wanted, limit) : wanted;
+}
+
 /**
  * Reads `config.json` beside the page: `/config.json` when the page is served at the root, and
  * `/h/<id>/config.json` when a fleet hub serves it under `/h/<id>/`.
@@ -62,12 +93,18 @@ export async function loadConfig(page: string = pageAddress()): Promise<HostConf
     throw new Error('Tether is not ready for browsers yet.');
   }
   const fleetHub = config.fleetHub === true;
+  const member = fleetHub && typeof config.fleetMember === 'string' ? config.fleetMember : undefined;
+  const link = config.fleetVideoLink;
+  const sizes = streamSizes(config.streamSizes);
   return {
     hostId: config.hostId,
     hostName: typeof config.hostName === 'string' ? config.hostName : 'Tether',
     versions: config.versions ?? { min: 1, max: 1 },
     fleetHub,
-    storageKey: fleetHub ? `${new URL('./', page).pathname}${config.hostId}` : config.hostId,
+    ...(member ? { fleetMember: member } : {}),
+    ...(fleetHub && (link === 'local' || link === 'lan' || link === 'external') ? { fleetVideoLink: link } : {}),
+    ...(sizes ? { streamSizes: sizes } : {}),
+    storageKey: fleetHub ? `${new URL('./', page).pathname}${member ? `${member}/` : ''}${config.hostId}` : config.hostId,
   };
 }
 
