@@ -10,7 +10,7 @@ import { streamLatency } from './streamLatency.ts';
 import { flowInput } from './flowCapture.ts';
 import type { Credentials, PairedHost } from './credentials.ts';
 import type { ConnectionState, Protocol, RemoteResult, StreamInfo, StreamStatistics, VideoCodec, WasmClient } from '../types.ts';
-import { errorMessage } from '../types.ts';
+import { errorMessage, RemoteRequestError } from '../types.ts';
 
 /** Waits between attempts after a drop, longest last (repeated). */
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000, 30000];
@@ -364,7 +364,7 @@ export class Connection {
         }
         if (!request) break;
         if (result.type === 'failed') {
-          request.reject(new Error(result.message));
+          request.reject(new RemoteRequestError(result.code, result.message));
         } else {
           request.resolve(result);
         }

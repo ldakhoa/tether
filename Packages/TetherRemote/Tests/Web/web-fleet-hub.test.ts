@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
 import { commands, destinations, elapsed, filterMembers, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
+import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
 
@@ -76,6 +77,10 @@ test('a resumed connection does not publish or subscribe before the encrypted ho
     assert.deepEqual(reports, result === 'done' ? ['established', 'deviceSessions', 'sessionLinks'] : []);
     assert.equal(sent.length, result === 'done' ? 2 : 1);
   }
+  const request = connection.request(requestId => ({ type: 'callTool', requestId, tool: 'watch_app_logs' }));
+  const { requestId } = sent.at(-1) as { requestId: number };
+  deliver({ type: 'reply', requestId, result: { type: 'failed', code: 'busy', message: 'Wait a moment.' } });
+  await assert.rejects(request, error => error instanceof RemoteRequestError && error.code === 'busy' && error.message === 'Wait a moment.');
 });
 
 test('the sidebar and quick switcher offer the same pages without exposing account-only views', () => {

@@ -161,6 +161,15 @@ export interface RemoteTool {
   title: string;
 }
 
+export class RemoteRequestError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
 export type RemoteResult =
   | { type: 'done' }
   | { type: 'streamStarted'; info: StreamInfo }
