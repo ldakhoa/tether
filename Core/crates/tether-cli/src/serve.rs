@@ -47,6 +47,7 @@ pub struct Request {
     /// never becomes an argument; without a file the daemon reads `TETHER_HUB_TOKEN`.
     pub hub: Option<String>,
     pub hub_token_file: Option<String>,
+    pub fleet_agent_access: bool,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
     pub allow_display_sleep: bool,
     /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
@@ -64,6 +65,7 @@ pub struct Request {
     /// `--device-sound` (`Some(true)`) or `--no-device-sound` (`Some(false)`): whether a browser
     /// that asks hears the device it shows. `None` leaves it to the daemon, which has it off.
     pub device_sound: Option<bool>,
+    pub browser_microphone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -171,6 +173,9 @@ pub fn plan(
     if let Some(count) = request.agent_devices {
         arguments.extend(["--agent-devices".into(), count.to_string()]);
     }
+    if request.browser_microphone {
+        arguments.push("--browser-microphone".into());
+    }
     match request.device_sound {
         Some(true) => arguments.push("--device-sound".into()),
         Some(false) => arguments.push("--no-device-sound".into()),
@@ -179,6 +184,9 @@ pub fn plan(
     if let Some(hub) = &request.hub {
         // The daemon turns its browser endpoints on for the hub by itself.
         arguments.extend(["--hub".into(), hub.clone()]);
+        if request.fleet_agent_access {
+            arguments.push("--fleet-agent-access".into());
+        }
         if let Some(path) = &request.hub_token_file {
             arguments.extend(["--hub-token-file".into(), path.clone()]);
         }
@@ -735,10 +743,12 @@ mod tests {
                 browser_network_capture: true,
                 hub: None,
                 hub_token_file: None,
+                fleet_agent_access: false,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
                 device_sound: None,
+                browser_microphone: false,
                 session_grace: None,
                 load_limit: None,
                 agent_devices: None,

@@ -21,7 +21,7 @@ mod interact;
 mod kitty;
 mod outline;
 mod panel;
-mod sidebar;
+pub(crate) mod sidebar;
 mod spool;
 mod toolbar;
 mod tty;

@@ -2492,16 +2492,15 @@ dependencies = [
  "hyper-util",
  "libc",
  "ring",
- "rustls",
- "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tether-core",
+ "tether-fleet-client",
  "tether-hub",
  "tether-hub-link",
  "tether-mcp",
  "tokio",
- "tokio-rustls",
+ "tokio-tungstenite",
  "tokio-util",
 ]
 

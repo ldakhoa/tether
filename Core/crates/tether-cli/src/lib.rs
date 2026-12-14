@@ -8,10 +8,10 @@
 pub mod app;
 pub mod client;
 pub mod commands;
+mod flow;
 pub mod headless;
 pub mod help;
 pub mod http_bridge;
-mod http_client;
 pub mod hub;
 mod recording_inspect;
 pub mod remote_browser;
@@ -30,6 +30,7 @@ pub mod watch;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tether_fleet_client::{fleet_mcp, http_client};
 
 use session::{Failure, Options, Session, exit, has_property, typed_value};
 use spec::{Action, COMMON, Cmd, Opt, Parsed};
@@ -310,7 +311,12 @@ fn type_name(property: &Value) -> String {
     }
 }
 
-fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
+fn execute(
+    command: &'static Cmd,
+    parsed: &Parsed,
+    hub_token: Option<&str>,
+    run_token: Option<&str>,
+) -> i32 {
     let globals = match globals(command, parsed) {
         Ok(globals) => globals,
         Err(message) => return usage_error(Some(command), &message),
@@ -321,6 +327,30 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
     };
     if plan.action == Action::Status {
         return status::run(&globals.options, globals.json);
+    }
+    if plan.action == Action::Flow {
+        let context = tether_fleet_client::Globals {
+            device: globals.device,
+            json: globals.json,
+            local: Some(session::flow_connector(globals.options)),
+        };
+        return flow::run(parsed, &context, hub_token, run_token);
+    }
+    if let Action::FleetMcp {
+        origin,
+        screenshots,
+        devices,
+    } = &plan.action
+    {
+        return fleet_mcp::run(origin, hub_token, *screenshots, *devices);
+    }
+    if let Action::ReplayMcp(device) = plan.action {
+        return flow::replay::run(
+            device,
+            session::flow_connector(globals.options),
+            parsed.value("watch-hub"),
+            hub_token,
+        );
     }
     let result = match &plan.action {
         Action::Connect(url) => Some(remote_connect::connect(
@@ -410,12 +440,15 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
         Action::Call { tool, args, pairs } => (tool, args, pairs),
         Action::Tool { tool, args } => (tool.to_owned(), args, Vec::new()),
         Action::Status
+        | Action::Flow
         | Action::Connect(_)
         | Action::Disconnect
         | Action::Tunnel(_)
         | Action::Skill(_)
         | Action::App(_)
         | Action::Mcp(_)
+        | Action::FleetMcp { .. }
+        | Action::ReplayMcp(_)
         | Action::Headless(_)
         | Action::Serve(_)
         | Action::Hub(_)
@@ -460,6 +493,18 @@ fn execute(command: &'static Cmd, parsed: &Parsed) -> i32 {
 
 /// Runs the command line (without the program name) and returns the exit status.
 pub fn run(args: &[String]) -> i32 {
+    run_with_hub_token(args, None)
+}
+
+pub fn run_with_hub_token(args: &[String], hub_token: Option<&str>) -> i32 {
+    run_with_hub_tokens(args, hub_token, None)
+}
+
+pub fn run_with_hub_tokens(
+    args: &[String],
+    hub_token: Option<&str>,
+    run_token: Option<&str>,
+) -> i32 {
     if let Some(code) = recording_inspect::run(args) {
         return code;
     }
@@ -481,7 +526,7 @@ pub fn run(args: &[String]) -> i32 {
             println!("tether {}", env!("CARGO_PKG_VERSION"));
             exit::OK
         }
-        Ok(Invocation::Run(command, parsed)) => execute(command, &parsed),
+        Ok(Invocation::Run(command, parsed)) => execute(command, &parsed, hub_token, run_token),
         Err(message) => usage_error(None, &message),
     }
 }
