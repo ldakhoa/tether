@@ -7,10 +7,22 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { commands, destinations, elapsed, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { commands, destinations, elapsed, filterMembers, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
+
+test('member search combines words across names, email and role without matching hidden IDs', () => {
+  const members = [
+    { id: 'private', name: 'Test One', role: 'admin', email: 'one@example.com', joined: 'Yesterday', change: null },
+    { id: 'second', name: 'Test One', role: 'qa', email: 'two@example.com', joined: 'Yesterday', change: null },
+  ];
+  assert.equal(filterMembers(members, '   '), members);
+  assert.deepEqual(filterMembers(members, '  QA   test TWO@'), [members[1]]);
+  assert.deepEqual(filterMembers(members, 'ONE@ admin'), [members[0]]);
+  assert.deepEqual(filterMembers(members, 'example.com'), members);
+  for (const query of ['private', 'Yesterday', '.*', 'two@ admin']) assert.deepEqual(filterMembers(members, query), []);
+});
 
 test('a resumed connection does not publish or subscribe before the encrypted host confirms the exact session', async context => {
   const sent: unknown[] = [];

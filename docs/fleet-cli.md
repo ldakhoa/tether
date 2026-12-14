@@ -126,8 +126,10 @@ tether-fleet logout
 token in the environment for each invocation. `logout` removes that file, not the token on the
 hub or any environment variable. A failed login leaves the previous origin unchanged.
 
-Using a password reset link signs the member out and revokes their tokens. Administrators
-can cancel an unused reset in **Settings → Team → Pending links** without interrupting
+Using a password reset link signs the member out and revokes their tokens. In **Settings →
+Team**, administrators can filter members by name, email or role, then choose **… → Reset
+password** beside a member. Check the email before confirming. Administrators can cancel
+an unused reset under **Pending links** without interrupting
 existing sessions or CLI tokens. A new link replaces the previous one. Changing the member’s
 role also invalidates any pending reset, even if their previous role is restored later.
 

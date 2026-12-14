@@ -10,6 +10,8 @@ let profile;
 let busy = false;
 let dashboard = null;
 let invitations = [];
+let teamMembers = [];
+let enhancedMembers = false;
 let enhancedInvitations = false;
 let enhancedGrace = false;
 let gracePolicy = null;
@@ -17,6 +19,8 @@ let gracePolicy = null;
 function connectSettingsDashboard(draw, features) {
   dashboard = draw;
   enhancedInvitations = Boolean(features?.invitations);
+  enhancedMembers = Boolean(features?.members && byId('member-filter'));
+  if (enhancedMembers) byId('members').replaceChildren();
   enhancedGrace = Boolean(features?.disconnectGrace);
   if (enhancedGrace) byId('disconnect-controls').replaceChildren();
   if (enhancedInvitations) byId('invitations').replaceChildren();
@@ -34,6 +38,7 @@ function publishSettings() {
   dashboard({ view: 'settings', title, member: profile.name, role: roles[profile.role],
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
+    members: enhancedMembers && location.hash === '#team' && profile.role === 'admin' ? teamMembers : [],
     tabs: tabs.map(tab => ({ label: tab.textContent, href: tab.hash, active: tab.hasAttribute('aria-current') })) });
 }
 
@@ -188,6 +193,12 @@ function drawPendingLinks(links, resets, members) {
 }
 
 function drawTeam(members) {
+  teamMembers = members.map(member => ({
+    id: member.id, name: member.name, email: member.email, role: member.role, joined: date(member.joined),
+    change: member.id === profile.id ? null : (control, action, role) =>
+      submit(control, action, { id: member.id, ...(action === 'role' && { role }) }),
+  }));
+  if (enhancedMembers) return;
   const list = byId('members');
   list.replaceChildren();
   for (const member of members) {

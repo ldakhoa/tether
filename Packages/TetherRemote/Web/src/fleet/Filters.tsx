@@ -6,7 +6,7 @@ import { cn } from './lib/utils.ts';
 import type { SelectOption } from './dashboard.ts';
 
 export function SearchField({ value, ariaLabel, placeholder, className, onChange, group = 'main' }: {
-  group?: 'main' | 'apps';
+  group?: 'main' | 'apps' | 'members';
   value: string; ariaLabel: string; placeholder: string; className?: string; onChange: (words: string) => void;
 }) {
   return <div className={cn('relative min-w-0 flex-1', className)}>
@@ -25,10 +25,11 @@ export function SearchField({ value, ariaLabel, placeholder, className, onChange
   </div>;
 }
 
-export function Choice({ value, options, ariaLabel, className, onValueChange }: {
+export function Choice({ value, options, ariaLabel, className, onValueChange, disabled }: {
+  disabled?: boolean;
   value: string | null; options: SelectOption[]; ariaLabel: string; className?: string; onValueChange: (value: string) => void;
 }) {
-  return <NativeSelect aria-label={ariaLabel} className={className} value={value ?? ''} disabled={!options.length}
+  return <NativeSelect aria-label={ariaLabel} className={className} value={value ?? ''} disabled={disabled || !options.length}
     onChange={event => onValueChange(event.target.value)}>
     {value == null && <option value="" disabled>{ariaLabel}</option>}
     {options.map(option => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}

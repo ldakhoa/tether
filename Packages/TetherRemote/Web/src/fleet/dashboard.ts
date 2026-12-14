@@ -263,8 +263,29 @@ export function elapsed(milliseconds: number): string {
   return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
 }
 
+export type MemberAction = 'role' | 'remove' | 'reset';
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  joined: string;
+  change: ((button: HTMLButtonElement, action: MemberAction, role?: string) => Promise<boolean>) | null;
+}
+
+export function filterMembers(members: TeamMember[], query: string) {
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  if (!terms[0]) return members;
+  return members.filter(member => {
+    const fields = [member.name, member.email, roleName(member.role)].join(' ').toLowerCase();
+    return terms.every(term => fields.includes(term));
+  });
+}
+
 export interface SettingsView {
   view: 'settings';
+  members?: TeamMember[];
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; reset?: boolean; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];
   title: string;
