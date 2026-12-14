@@ -92,8 +92,8 @@ pub(crate) fn page_path(endpoint: &str, args: &Map<String, Value>) -> Result<Str
             {
                 ("failureKind", value.as_str().unwrap().to_owned())
             }
-            ("runs", "ci") if value.is_boolean() => {
-                ("ci", if value == true { "1" } else { "0" }.into())
+            ("runs", "ci" | "flaky") if value.is_boolean() => {
+                (key.as_str(), if value == true { "1" } else { "0" }.into())
             }
             ("runs", "status")
                 if matches!(

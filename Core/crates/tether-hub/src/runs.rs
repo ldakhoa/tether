@@ -467,12 +467,21 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
             ));
         }
     };
+    let flaky = match query.get("flaky").and_then(Value::as_str) {
+        None | Some("") => None,
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => return Err(invalid("Choose 1 or 0 for flaky.")),
+    };
     let order = if after.is_some() { "ASC" } else { "DESC" };
     let sql = format!("{SELECT} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
         AND (?4 IS NULL OR r.build_id=?4) AND (?5 IS NULL OR r.status=?5)
         AND (?6 IS NULL OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id AND instr(lower(name),lower(?6))>0))
         AND (?7 IS NULL OR r.failure_kind=?7)
-        ORDER BY r.seq {order} LIMIT ?8");
+        AND (?8 IS NULL OR ?8=EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
+            AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND json_extract(result,'$.flaky')=1))
+        ORDER BY r.seq {order} LIMIT ?9");
     let mut results = database
         .prepare(&sql)?
         .query_map(
@@ -484,6 +493,7 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
                 text(query, "status", 50),
                 text(query, "flow", 500),
                 failure,
+                flaky,
                 limit + 1
             ],
             |row| Ok((row.get::<_, i64>("seq")?, summary(row)?)),

@@ -131,8 +131,14 @@ loopback. The client verifies TLS and does not follow redirects.
 tether-fleet login https://fleet.example.com
 tether-fleet builds list --limit 5
 tether-fleet runs list --status failed --failure-kind product --json
+tether-fleet runs list --flaky true --flow Checkout
 tether-fleet logout
 ```
+
+`--flaky true` finds runs where at least one matching flow passed on retry.
+`--flaky false` excludes those runs; it does not imply a pass. With `--flow`, only
+matching names count for this filter. Counts still describe the entire run, and
+retry recoveries still fail CI. MCP `list_runs` accepts the same `flaky` boolean.
 
 `login` checks that the token can read the library before saving **only the origin** in
 `$XDG_CONFIG_HOME/tether/fleet-origin` (default `~/.config/tether/fleet-origin`). Keep the

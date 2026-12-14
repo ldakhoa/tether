@@ -136,6 +136,7 @@ fn tools(screenshots: bool) -> Vec<Tool> {
                 "failureKind":{"type":"string","enum":["product","environment"],"description":"Filter by run cause regardless of status. Environment problems can stop a run."},
                 "buildId":positive,"flow":{"type":"string","minLength":1,"maxLength":500},
                 "ci":{"type":"boolean","description":"true for CI, false for local; omit for both"},
+                "flaky":{"type":"boolean","description":"Whether any matching flow passed on retry. Flaky flows still count as failures."},
                 "limit":limit,"before":positive,"after":positive
             }),
             &[],

@@ -979,11 +979,23 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
     assert!(!report.to_string().contains("not retained"));
     let matching = ok(fleet
         .get(
-            "/api/v1/runs?ci=1&status=failed&flow=WEL&build=1&failureKind=product",
+            "/api/v1/runs?ci=1&status=failed&flow=WEL&build=1&failureKind=product&flaky=1",
             &admin,
         )
         .await);
     assert_eq!(matching["items"][0]["id"], run["id"]);
+    for filter in ["flaky=0", "flaky=1&flow=Payment"] {
+        let page = ok(fleet.get(&format!("/api/v1/runs?{filter}"), &admin).await);
+        assert_eq!(page["items"], json!([]));
+    }
+    assert_eq!(
+        ok(fleet.get("/api/v1/runs?flaky=0&flow=Payment", &admin).await)["items"][0]["id"],
+        run["id"]
+    );
+    assert_eq!(
+        fleet.get("/api/v1/runs?flaky=yes", &admin).await.status,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         ok(fleet
             .get("/api/v1/runs?failureKind=environment", &admin)
@@ -1004,6 +1016,35 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
         StatusCode::NOT_FOUND
     );
     assert_eq!(count(), 0);
+}
+
+#[tokio::test]
+async fn flaky_pages_skip_unrecovered_retries_in_both_directions() {
+    let fleet = Fleet::start("library-flaky").await;
+    let admin = admin(&fleet).await;
+    let mut recovered = Vec::new();
+    for outcome in ["passed", "environment", "passed", "product"] {
+        let request = json!({"client":"local","flows":[{"name":"smoke"}]});
+        let run = ok(send(&fleet, &admin, "POST", "/api/v1/runs", request).await);
+        let path = format!("/api/v1/runs/{}/flows/0", run["id"].as_str().unwrap());
+        let result = json!({"status":"failed","failureKind":"product","durationMs":2,"flaky":true,
+            "steps":[{"name":"tap","status":"failed","durationMs":1}],
+            "attempts":[{"outcome":"product","durationMs":1,"steps":1},
+                        {"outcome":outcome,"durationMs":1,"steps":1}]});
+        ok(send(&fleet, &admin, "POST", &path, result).await);
+        if outcome == "passed" {
+            recovered.push(run["id"].clone());
+        }
+    }
+    let list = "/api/v1/runs?flaky=1&limit=1";
+    let first = ok(fleet.get(list, &admin).await);
+    assert_eq!(first["items"][0]["id"], recovered[1]);
+    let before = format!("{list}&before={}", first["nextCursor"]);
+    let older = ok(fleet.get(&before, &admin).await);
+    assert_eq!(older["items"][0]["id"], recovered[0]);
+    assert!(older["nextCursor"].is_null());
+    let after = format!("{list}&after={}", older["prevCursor"]);
+    assert_eq!(ok(fleet.get(&after, &admin).await), first);
 }
 
 #[tokio::test]

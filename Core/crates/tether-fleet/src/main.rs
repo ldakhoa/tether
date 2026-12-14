@@ -85,6 +85,11 @@ const RUNS: &[Opt] = &[
     Opt::value("status", "state", "running, passed, failed or aborted."),
     Opt::value("failure-kind", "kind", "product or environment."),
     Opt::value("ci", "boolean", "true for CI or false for manual runs."),
+    Opt::value(
+        "flaky",
+        "boolean",
+        "Whether any matching flow passed on retry.",
+    ),
 ];
 
 fn main() {
@@ -382,10 +387,10 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
                     .parse::<i64>()
                     .map_err(|_| format!("--{} requires an integer", flag.long))?
             ),
-            "ci" => json!(
+            "ci" | "flaky" => json!(
                 value
                     .parse::<bool>()
-                    .map_err(|_| "--ci requires true or false")?
+                    .map_err(|_| format!("--{key} requires true or false"))?
             ),
             _ => json!(value),
         };
