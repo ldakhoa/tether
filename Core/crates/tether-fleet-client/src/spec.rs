@@ -36,6 +36,7 @@ impl Opt {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FleetDeviceAccess {
+    pub recordings: bool,
     pub flow_files: bool,
     pub clear_state: bool,
     pub installs: bool,
@@ -47,6 +48,7 @@ impl FleetDeviceAccess {
     pub fn parse(parsed: &Parsed) -> Result<Option<Self>, String> {
         if !parsed.has("allow-devices") {
             for flag in [
+                "allow-recordings",
                 "allow-flow-files",
                 "allow-installs",
                 "allow-clear-state",
@@ -67,6 +69,7 @@ impl FleetDeviceAccess {
             );
         }
         Ok(Some(Self {
+            recordings: parsed.has("allow-recordings"),
             flow_files: parsed.has("allow-flow-files"),
             clear_state: parsed.has("allow-clear-state"),
             installs: parsed.has("allow-installs"),

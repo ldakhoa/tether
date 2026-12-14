@@ -591,6 +591,9 @@ device tool. Do not send secrets. The CLI flag `--allow-screenshots` also enable
 images in this mode.
 
 - `connect_device`: `sessionId`* of one free simulator or emulator. Never take over.
+- `start_recording`, `stop_recording`: `sessionId`* only, with `--allow-recordings` and
+  explicit permission. The entire screen is recorded without sound. Stop before releasing;
+  give the user the local MP4 path and flag `limited: true` if the clip ended early.
 - `query_ui_tree`: `sessionId`*, `reach` (as for `describe_ui`). Prefer the tree to a screenshot.
   Verify the effect of each action.
 - `disconnect_device`: `sessionId`*. Release it even when a test fails.

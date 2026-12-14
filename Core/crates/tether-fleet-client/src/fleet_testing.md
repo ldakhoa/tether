@@ -22,6 +22,11 @@ secret inputs. Validate draft YAML with tether flow check and replay with tether
 known starting state before describing a saved flow as verified. Fleet starts and replays turn
 off airplane mode on Android emulators. If a test must remain offline, don't start or replay it.
 
+Only when explicitly asked to record video, use start_recording on a booted test device.
+The entire screen is visible. Never record private input. Call stop_recording before
+disconnect_device and give the local MP4 path and any size warning to the user. Do not
+upload it. This is separate from capturing replayable steps and cannot overlap that capture.
+
 When asked to save a test and authorized to clear its app data, use connect_device with
 capture: true before launching a library build by buildId. Tap fields before type_text. Use
 only synthetic inputs. Pick a new result from list_captured_steps, not a before candidate.

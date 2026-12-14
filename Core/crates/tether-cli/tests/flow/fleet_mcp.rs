@@ -427,6 +427,18 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
         let listed = catalog["result"]["tools"].as_array().unwrap();
         assert!(!listed.iter().any(|tool| tool["name"] == "install_app"));
         assert!(!listed.iter().any(|tool| tool["name"] == "capture_flow"));
+        for name in [
+            "start_recording",
+            "stop_recording",
+            "start_flow_video",
+            "read_flow_video",
+        ] {
+            assert!(!listed.iter().any(|tool| tool["name"] == name));
+            assert_eq!(
+                agent.tool(name, json!({"sessionId":id}))["error"]["code"],
+                -32602
+            );
+        }
         assert_eq!(
             listed
                 .iter()
@@ -504,6 +516,215 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
         } else {
             assert_eq!(attempt["error"]["code"], -32602);
         }
+    }
+}
+
+#[test]
+fn fleet_mcp_recordings_are_private_scoped_and_only_keep_complete_clips() {
+    use tether_hub_link::{
+        WsByteStream,
+        agent::{self, Reply, Request},
+    };
+    for scenario in ["complete", "broken", "disconnect", "cancel"] {
+        let world = allow();
+        let folder = world.folder().join("clips");
+        std::fs::create_dir(&folder).unwrap();
+        let listener = world
+            .runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (reading, started) = std::sync::mpsc::channel();
+        let host = world.runtime.spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream =
+                WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+            agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
+                .await
+                .unwrap();
+            let mut starts = 0;
+            let mut sequence = 0;
+            while let Ok(request) = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST).await
+            {
+                let reply = match request.tool.as_str() {
+                    agent::VIDEO_START => {
+                        assert!(request.arguments.is_empty());
+                        starts += 1;
+                        Reply::Done {
+                            text: if starts == 1 {
+                                "video-no-keyframe"
+                            } else {
+                                "video-started"
+                            }
+                            .into(),
+                        }
+                    }
+                    "tap" => Reply::Gesture {
+                        point: [0.1, 0.5],
+                        end: None,
+                        pinch_radii: None,
+                        verified: None,
+                    },
+                    agent::VIDEO_STOP => {
+                        assert!(request.arguments.is_empty());
+                        Reply::FlowVideo {
+                            bytes: agent::VIDEO_CHUNK + 3,
+                            limited: true,
+                        }
+                    }
+                    agent::VIDEO_READ => {
+                        assert_eq!(json!(request.arguments), json!({"seq":sequence}));
+                        sequence += 1;
+                        let data = if sequence == 1 {
+                            let mut chunk = vec![0; agent::VIDEO_CHUNK as usize];
+                            chunk[4..8].copy_from_slice(b"ftyp");
+                            STANDARD.encode(chunk)
+                        } else if scenario == "cancel" {
+                            reading.send(()).unwrap();
+                            assert!(
+                                agent::receive::<Request>(&mut stream, agent::MAX_REQUEST)
+                                    .await
+                                    .is_err()
+                            );
+                            break;
+                        } else if scenario == "broken" {
+                            "!!!!".into()
+                        } else {
+                            STANDARD.encode(b"end")
+                        };
+                        Reply::VideoChunk { data }
+                    }
+                    "disconnect_device" => Reply::Released,
+                    other => panic!("unexpected call: {other}"),
+                };
+                agent::send(&mut stream, &reply, agent::MAX_REPLY)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(starts, 2);
+            assert_eq!(sequence, if scenario == "disconnect" { 0 } else { 2 });
+        });
+        let mut command = cli(
+            &world.socket,
+            &[
+                "mcp",
+                "fleet",
+                &origin,
+                "--allow-devices",
+                "--allow-recordings",
+            ],
+        );
+        command
+            .env("TETHER_HUB_API_TOKEN", HUB_TOKEN)
+            .env("TMPDIR", &folder);
+        let (_child, mut agent) = Agent::start(command, "tether-fleet");
+        let id = "A".repeat(43);
+        let args = json!({"sessionId":id});
+        let catalog = agent.ask("tools/list", json!({}));
+        let tools = catalog["result"]["tools"].as_array().unwrap();
+        assert!(!tools.iter().any(|tool| tool["name"] == "screenshot"));
+        for name in ["start_recording", "stop_recording"] {
+            assert!(
+                tools
+                    .iter()
+                    .any(|tool| tool["name"] == name
+                        && tool["annotations"]["destructiveHint"] == true)
+            );
+            assert_eq!(
+                agent.tool(name, json!({"sessionId":id,"path":"outside.mp4"}))["error"]["code"],
+                -32602
+            );
+            assert_eq!(agent.tool(name, args.clone())["result"]["isError"], true);
+        }
+        assert!(
+            agent
+                .tool("connect_device", json!({"sessionId":id,"capture":true}))
+                .to_string()
+                .contains("connected")
+        );
+        assert!(
+            agent
+                .tool("start_recording", args.clone())
+                .to_string()
+                .contains("flow capture")
+        );
+        agent.tool("connect_device", json!({"sessionId":id,"capture":false}));
+        assert!(
+            agent
+                .tool("start_recording", args.clone())
+                .to_string()
+                .contains("No screen frame")
+        );
+        assert!(
+            agent
+                .tool("start_recording", args.clone())
+                .to_string()
+                .contains("maxBytes")
+        );
+        assert_eq!(
+            agent.tool("start_recording", args.clone())["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            agent.tool("connect_device", json!({"sessionId":id,"capture":true}))["result"]["isError"],
+            true
+        );
+        assert_eq!(
+            agent.tool("stop_recording", json!({"sessionId":"B".repeat(43)}))["result"]["isError"],
+            true
+        );
+        assert!(
+            agent
+                .tool("tap", json!({"sessionId":id,"x":10,"y":20}))
+                .to_string()
+                .contains("Done.")
+        );
+        match scenario {
+            "cancel" => {
+                writeln!(agent.input,"{}",json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"stop_recording","arguments":args}})).unwrap();
+                started.recv_timeout(Duration::from_secs(10)).unwrap();
+                writeln!(agent.input,"{}",json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}})).unwrap();
+            }
+            "broken" => assert_eq!(
+                agent.tool("stop_recording", args.clone())["result"]["isError"],
+                true
+            ),
+            "complete" => {
+                let saved = agent.tool("stop_recording", args.clone());
+                let clip: Value =
+                    serde_json::from_str(saved["result"]["content"][0]["text"].as_str().unwrap())
+                        .unwrap();
+                assert_eq!(clip["limited"], true);
+                assert_eq!(clip["bytes"], agent::VIDEO_CHUNK + 3);
+                let file = Path::new(clip["path"].as_str().unwrap());
+                assert_eq!(file.parent(), Some(folder.as_path()));
+                assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+                assert!(std::fs::read(file).unwrap().ends_with(b"end"));
+                assert_eq!(
+                    agent.tool("stop_recording", args.clone())["result"]["isError"],
+                    true
+                );
+            }
+            _ => {}
+        }
+        if matches!(scenario, "complete" | "disconnect") {
+            assert!(
+                agent
+                    .tool("disconnect_device", args)
+                    .to_string()
+                    .contains("released")
+            );
+        }
+        world.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), host)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(
+            std::fs::read_dir(folder).unwrap().count(),
+            usize::from(scenario == "complete")
+        );
     }
 }
 
@@ -746,6 +967,7 @@ fn fleet_reader_requires_a_separate_token_and_fixed_origin() {
         vec!["mcp", "fleet"],
         vec!["mcp", "status", "--allow-screenshots"],
         vec!["mcp", "fleet", origin, "--allow-flow-files"],
+        vec!["mcp", "fleet", origin, "--allow-recordings"],
         vec!["mcp", "fleet", origin, "--allow-installs"],
         vec!["mcp", "fleet", origin, "--allow-clear-state"],
         vec!["mcp", "fleet", origin, "--share-live"],

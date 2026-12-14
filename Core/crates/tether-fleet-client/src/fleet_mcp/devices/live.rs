@@ -138,7 +138,10 @@ impl Connection {
             .as_mut()
             .and_then(|timeline| timeline.begin(request))
         else {
-            return self.request(request).await;
+            return self.request(request).await.map(|reply| match reply {
+                Reply::Gesture { verified, .. } => Reply::delivered(verified),
+                other => other,
+            });
         };
         self.report(event.clone()).await?;
         let reply = mark_gesture(self.request(request).await?, &mut event);

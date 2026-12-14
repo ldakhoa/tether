@@ -44,6 +44,10 @@ pub const ALLOW_FLOW_FILES: Opt = Opt::flag(
     "allow-flow-files",
     "With fleet --allow-devices: also allow run_flow to read YAML below this working directory. By default only inline flows are allowed.",
 );
+pub const ALLOW_RECORDINGS: Opt = Opt::flag(
+    "allow-recordings",
+    "With fleet --allow-devices: allow silent, unredacted MP4 recordings in the MCP server's temporary directory. Saved clips persist after exit.",
+);
 pub const ALLOW_SCREENSHOTS: Opt = Opt::flag(
     "allow-screenshots",
     "With fleet: share failed-flow images (up to four per run, 4 MiB total); with --allow-devices, also permit live screenshots.",
@@ -56,6 +60,7 @@ pub const OPTIONS: &[Opt] = &[
     SHARE_LIVE,
     SHARE_VERIFIED_FLOWS,
     ALLOW_FLOW_FILES,
+    ALLOW_RECORDINGS,
     ALLOW_SCREENSHOTS,
 ];
 
