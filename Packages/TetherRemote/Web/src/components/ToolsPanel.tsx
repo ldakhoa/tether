@@ -4,8 +4,9 @@
 // Views and Network.
 
 import { Check, Copy, Plus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { KeyboardEvent } from 'react';
+import { Component, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
+import { inspectorFocus, restoreInspectorFocus } from '../lib/inspectorFocus.ts';
 import type { Connection } from '../lib/connection.ts';
 import { appHint } from '../lib/appUpload.ts';
 import type { AppInstall } from './AppInstall.tsx';
@@ -149,6 +150,28 @@ export class StaleReply extends Error {
   constructor() {
     super('Stale reply');
     this.name = 'StaleReply';
+  }
+}
+
+interface InspectorProps {
+  fleet: boolean;
+  shown: boolean;
+  label: string;
+  children: ReactNode;
+}
+
+class Inspector extends Component<InspectorProps, unknown, Element | null> {
+  override getSnapshotBeforeUpdate(previous: InspectorProps) {
+    return previous.fleet ? inspectorFocus(document) : null;
+  }
+
+  override componentDidUpdate(_previous: InspectorProps, _state: unknown, focused: Element | null) {
+    restoreInspectorFocus(document, focused);
+  }
+
+  override render() {
+    const { label, shown, children } = this.props;
+    return <aside id="tools" className="inspector" aria-label={label} hidden={!shown}>{children}</aside>;
   }
 }
 
@@ -506,7 +529,7 @@ export function ToolsPanel({
   const selectedIndex = visibleTabs.findIndex((tab) => tab.id === activeTab);
 
   return (
-    <aside id="tools" className="inspector" aria-label={reviewBuildId === null ? 'Debugging tools' : 'Build review and debugging tools'} hidden={!shown}>
+    <Inspector fleet={logHold !== 'direct'} shown={shown} label={reviewBuildId === null ? 'Debugging tools' : 'Build review and debugging tools'}>
       {onResizeStart && (
         <div
           className="resize-handle resize-handle-left"
@@ -812,6 +835,7 @@ export function ToolsPanel({
               <ol
                 ref={logsListRef}
                 id="logs-list"
+                tabIndex={logHold === 'direct' ? undefined : 0}
                 className="flex-1 min-h-0 m-0 p-1.5 overflow-auto thin-scroll list-none font-mono text-[10.5px] leading-relaxed select-text divide-y divide-separator"
                 aria-label="Log lines"
                 onScroll={handleLogsScroll}
@@ -885,8 +909,9 @@ export function ToolsPanel({
                   type="button"
                   className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                   aria-label="Refresh Logs"
-                  disabled={logsBusy || !canReadLogs}
-                  onClick={() => void reader.refresh()}
+                  disabled={!canReadLogs || (logHold === 'direct' && logsBusy)}
+                  aria-disabled={logsBusy || !canReadLogs}
+                  onClick={() => { if (!logsBusy) void reader.refresh(); }}
                 >
                   <Icon name="refresh" className={`icon w-3.5 h-3.5 ${logsBusy ? 'animate-spin' : ''}`} />
                 </button>
@@ -1010,6 +1035,6 @@ export function ToolsPanel({
           </section>
         )}
       </div>
-    </aside>
+    </Inspector>
   );
 }
