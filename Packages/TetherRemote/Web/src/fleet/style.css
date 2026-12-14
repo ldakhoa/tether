@@ -165,7 +165,7 @@ main #apps-panel { padding: 8px; }
 .fleet-review-status { margin-right: 4px; }
 #fleet-releases [data-status="Done"], #fleet-review [data-status="Done"] { color: var(--online); }
 #fleet-releases [data-status="Rejected"], #fleet-review [data-status="Rejected"] { color: var(--overloaded); }
-#fleet-releases summary::-webkit-details-marker { display: none; }
+:is(#fleet-overview, #fleet-releases) summary::-webkit-details-marker { display: none; }
 #fleet-releases .group { display: block; }
 main :is(.run-state, .review-state) { font-size: 12px; font-weight: 500; }
 main :is(input:not([type="checkbox"], [type="radio"], [data-slot]), textarea, select:not([data-slot])) {

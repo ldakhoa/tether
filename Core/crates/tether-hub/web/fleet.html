@@ -38,6 +38,8 @@
     <div class="finder" role="search" aria-label="Devices">
       <label>Find <input id="search" type="search" placeholder="Name, model, system or Mac" autocomplete="off" spellcheck="false"></label>
       <label>System <select id="version"><option value="">Any version</option></select></label>
+      <label>Status <select id="availability"></select></label>
+      <label>Group by <select id="group-by"></select></label>
       <label id="visibility" hidden><input type="checkbox" id="show-hidden">Show hidden</label>
     </div>
     <p id="found" class="detail" role="status"></p>
@@ -132,6 +134,7 @@
       <h2 id="edit-title">Device details</h2>
       <p class="detail" id="edit-original"></p>
       <label>Fleet name<input name="alias" maxlength="60" autocomplete="off"></label>
+      <label>Form factor<select name="factor"></select></label>
       <label><input type="checkbox" name="concealed">Hide from the fleet list</label>
       <p class="detail">The original name still works in commands and flows. Hiding a device doesn’t restrict access to it.</p>
       <div class="actions"><button type="button" id="edit-cancel">Cancel</button><button type="submit">Save</button></div>

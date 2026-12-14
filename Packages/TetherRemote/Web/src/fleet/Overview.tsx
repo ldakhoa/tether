@@ -2,13 +2,15 @@ import { Button } from './components/ui/button.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { Clock3, Ellipsis, Laptop, Monitor, RefreshCw, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
+import { BookOpen, ChevronRight, Clock3, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { DeviceRow, FleetView, MacRow, SessionRow } from './dashboard.ts';
 
+const factorIcons = new Map([['phone', Smartphone], ['tablet', Tablet], ['foldable', BookOpen], ['watch', Watch], ['tv', Tv], ['headset', Glasses], ['other', Monitor]]);
+
 export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolean }) {
-  const Symbol = device.platform === 'iPadOS' ? Tablet : device.platform === 'watchOS' ? Watch
-    : device.platform === 'tvOS' ? Tv : Smartphone;
+  const Symbol = factorIcons.get(device.factor ?? '') ?? (device.platform === 'iPadOS' ? Tablet : device.platform === 'watchOS' ? Watch
+    : device.platform === 'tvOS' ? Tv : Smartphone);
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
   return (
     <div role="listitem" className="flex items-center gap-3 px-2.5 py-2.5 hover:bg-muted/60 sm:px-4">
@@ -33,8 +35,8 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
           <Button variant="ghost" size="icon-sm" className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
         </Tooltip>}
-        {device.edit && <Tooltip label="Edit Name and Visibility">
-          <Button variant="ghost" size="icon-sm" aria-label={`Edit name and visibility for ${device.name}`}
+        {device.edit && <Tooltip label="Edit Device Details">
+          <Button variant="ghost" size="icon-sm" aria-label={`Edit details for ${device.name} on ${device.host}`}
             onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
         </Tooltip>}
         <Button variant="outline" size="sm" className="ml-1" onClick={device.open} disabled={!canOpen}
@@ -104,14 +106,21 @@ export function MacCard({ mac, children }: { mac: Omit<MacRow, 'open'>; children
 
 export function Overview({ fleet }: { fleet: FleetView }) {
   const { finding, hidden, find } = fleet;
+  const filtered = !!(finding.words || finding.version || finding.availability);
+  const clear = () => find({ words: '', version: '', group: finding.group }, hidden);
   const connected = fleet.hosts.filter(host => host.connected).length;
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <div className="flex-1">
           <h1 className="text-lg font-semibold tracking-tight">Devices</h1>
           <p className="text-xs text-secondary" role="status">{fleet.found}</p>
         </div>
+        {fleet.groupings && <div className="flex items-center gap-2 text-xs text-secondary">
+          <span className="hidden sm:inline">Group by</span>
+          <Choice ariaLabel="Group devices by" value={finding.group ?? ''} options={fleet.groupings}
+            onValueChange={group => find({ ...finding, group }, hidden)} />
+        </div>}
         <Tooltip label="Refresh Devices">
           <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden />
@@ -123,22 +132,28 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         <SearchField ariaLabel="Find devices" placeholder="Name, model, system or Mac" value={finding.words}
           className="basis-44" onChange={words => find({ ...finding, words }, hidden)} />
         <Choice ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
-          className="max-w-52" onValueChange={version => find({ ...finding, version }, hidden)} />
+          className="max-w-52 max-sm:flex-1" onValueChange={version => find({ ...finding, version }, hidden)} />
+        {fleet.availability && <Choice ariaLabel="Device status" value={finding.availability ?? ''} options={fleet.availability}
+          className="max-sm:flex-1" onValueChange={availability => find({ ...finding, availability }, hidden)} />}
         {fleet.role === 'admin' && <div className="flex items-center gap-2 pl-1 text-xs">
           <span>Show hidden</span><Switch checked={hidden} aria-label="Show hidden devices" onCheckedChange={next => find(finding, next)} />
         </div>}
       </div>
       {fleet.groups.map(group => (
-        <div key={group.key}>
-          <h2 className="fleet-heading">{group.label} <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal tabular-nums">{group.entries.length}</span></h2>
+        <details open key={group.key} className="group">
+          <summary className="fleet-heading flex w-fit max-w-full items-center gap-1 rounded-sm hover:text-foreground">
+            <ChevronRight className="shrink-0 group-open:rotate-90" size={14} aria-hidden />
+            <span className="wrap-anywhere">{group.label}</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal tabular-nums">{group.entries.length}</span>
+          </summary>
           <div className="fleet-card divide-y divide-separator" role="list" aria-label={group.label}>
             {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen} />)}
           </div>
-        </div>
+        </details>
       ))}
       {!fleet.groups.length && <div className="fleet-card flex flex-col items-center gap-2 px-6 py-7 text-center">
         <Laptop size={30} strokeWidth={1.45} className="text-secondary" aria-hidden />
-        {finding.words || finding.version ? <Button variant="outline" onClick={() => find({ words: '', version: '' }, hidden)}>Clear Filters</Button>
+        {filtered ? <Button variant="outline" onClick={clear}>Clear Filters</Button>
           : <p className="max-w-sm text-secondary">{connected ? 'Devices will appear here when a Mac reports them.' : 'Connect a Mac to make its devices available here.'}</p>}
       </div>}
       <div>

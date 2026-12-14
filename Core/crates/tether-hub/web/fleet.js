@@ -18,6 +18,8 @@ const devicesView = document.getElementById('devices');
 const foundView = document.getElementById('found');
 const searchField = document.getElementById('search');
 const versionField = document.getElementById('version');
+const availabilityField = document.getElementById('availability');
+const groupingField = document.getElementById('group-by');
 const showHidden = document.getElementById('show-hidden');
 const waitingView = document.getElementById('waiting');
 const waitingList = document.getElementById('waiting-list');
@@ -371,12 +373,47 @@ function compareVersions(a, b) {
   return a.localeCompare(b);
 }
 
-/** What the member asked to find: words, and a version group or '' for any. */
+const FORM_FACTORS = { phone: 'Phone', tablet: 'Tablet', foldable: 'Foldable', watch: 'Watch', tv: 'TV', headset: 'Headset', other: 'Other' };
+const GROUPINGS = { '': 'System version', form: 'Form factor', mac: 'Mac' };
+const AVAILABILITY = { '': 'All statuses', free: 'Free', mine: 'Mine', held: 'In use by others', off: 'Unavailable' };
+
+function inferredFactor(device) {
+  const model = device.model || '';
+  if (/\b(foldable|fold|flip|duo)\b/i.test(model)) return 'foldable';
+  if (device.platform === 'iPadOS' || /\b(ipad|tablet)\b/i.test(model)) return 'tablet';
+  if (device.platform === 'watchOS' || /\b(watch|wear os)\b/i.test(model)) return 'watch';
+  if (device.platform === 'tvOS' || /\btv\b/i.test(model)) return 'tv';
+  if (device.platform === 'visionOS') return 'headset';
+  if (/\b(iphone|phone|pixel \d+\w*)\b/i.test(model)) return 'phone';
+  return 'other';
+}
+
+function formFactor(device) {
+  return Object.hasOwn(FORM_FACTORS, device.form_factor) ? device.form_factor : inferredFactor(device);
+}
+
+function choices(labels) {
+  return Object.entries(labels).map(([value, label]) => ({ value, label }));
+}
+
+function setChoices(field, labels, value) {
+  field.replaceChildren(...choices(labels).map(option => {
+    const item = element('option', '', option.label);
+    item.value = option.value;
+    return item;
+  }));
+  field.value = value || '';
+}
+
 let finding = { words: '', version: '' };
 
 function readFinding() {
   const query = new URLSearchParams(typeof location.search === 'string' ? location.search : '');
   finding = { words: query.get('find') || '', version: query.get('version') || '' };
+  const group = query.get('group');
+  const availability = query.get('availability');
+  if (group && Object.hasOwn(GROUPINGS, group)) finding.group = group;
+  if (availability && Object.hasOwn(AVAILABILITY, availability)) finding.availability = availability;
   searchField.value = finding.words;
 }
 
@@ -386,6 +423,8 @@ function writeFinding() {
   const query = new URLSearchParams();
   if (finding.words.trim()) query.set('find', finding.words.trim());
   if (finding.version) query.set('version', finding.version);
+  if (finding.availability) query.set('availability', finding.availability);
+  if (finding.group) query.set('group', finding.group);
   const search = query.toString();
   history.replaceState(null, '', `${location.pathname}${search ? `?${search}` : ''}${location.hash}`);
 }
@@ -402,7 +441,8 @@ function matches(device, host, terms) {
 
 /** Every device of the connected Macs, found and grouped as asked. */
 function findDevices(fleet, wanted, accept) {
-  const byVersion = new Map();
+  const versions = new Set();
+  const grouped = new Map();
   const favorites = [];
   const terms = wanted?.words.toLowerCase().split(/\s+/).filter(Boolean);
   let total = 0;
@@ -414,30 +454,43 @@ function findDevices(fleet, wanted, accept) {
       if (accept && !accept(device)) continue;
       total++;
       if (!wanted) continue;
-      const key = versionKey(device);
-      if (!byVersion.has(key)) byVersion.set(key, []);
-      if ((wanted.version && key !== wanted.version) || !matches(device, host, terms)) continue;
+      const version = versionKey(device);
+      versions.add(version);
+      if ((wanted.version && version !== wanted.version) || !matches(device, host, terms)) continue;
+      if (wanted.availability && deviceStatus(device, host, fleet.member_id, fleet.now).tone !== wanted.availability) continue;
       count++;
-      const group = !accept && device.favorite ? favorites : byVersion.get(key);
-      group.push({ host, device, key });
+      const entry = { host, device, key: version };
+      if (!accept && device.favorite) {
+        favorites.push(entry);
+        continue;
+      }
+      const factor = wanted.group === 'form' ? formFactor(device) : null;
+      const key = factor ? `form:${factor}` : wanted.group === 'mac' ? `mac:${host.id}` : version;
+      if (!grouped.has(key)) {
+        const label = factor ? FORM_FACTORS[factor] : wanted.group === 'mac' ? host.name : versionLabel(version);
+        grouped.set(key, { key, label, entries: [] });
+      }
+      grouped.get(key).entries.push(entry);
     }
   }
-  const versions = [...byVersion.keys()].sort(compareVersions);
-  const groups = [];
-  if (favorites.length) groups.push({ key: 'favorites', label: 'Favorites', entries: favorites });
-  for (const key of versions) {
-    const entries = byVersion.get(key);
-    if (entries.length) groups.push({ key, label: versionLabel(key), entries });
-  }
-  return { total, count, versions, groups };
+  const groups = [...grouped.values()];
+  if (wanted?.group === 'form') {
+    const order = Object.keys(FORM_FACTORS).map(key => `form:${key}`);
+    groups.sort((first, second) => order.indexOf(first.key) - order.indexOf(second.key));
+  } else if (wanted?.group === 'mac') {
+    groups.sort((first, second) => first.label.localeCompare(second.label, undefined, { numeric: true }));
+  } else groups.sort((first, second) => compareVersions(first.key, second.key));
+  if (favorites.length) groups.unshift({ key: 'favorites', label: 'Favorites', entries: favorites });
+  return { total, count, versions: [...versions].sort(compareVersions), groups };
 }
 
 /** The line that says how many devices are shown, read out when it changes. */
 function foundText(result, wanted) {
-  const asked = Boolean(wanted.words.trim() || wanted.version);
+  const asked = Boolean(wanted.words.trim() || wanted.version || wanted.availability);
   const plural = (count) => (count === 1 ? '1 device' : `${count} devices`);
   if (result.total === 0) return 'No connected Mac has a device to offer.';
   if (!asked) return plural(result.total);
+  if (!result.count && wanted.availability) return 'No device matches. Try another status.';
   if (result.count === 0) return 'No device matches. Try other words, or any version.';
   return `${plural(result.count)} of ${result.total}`;
 }
@@ -463,11 +516,13 @@ function editDevice(host, device) {
   document.getElementById('edit-original').textContent = `${original} · ${host.name}`;
   form.elements.alias.placeholder = original;
   form.elements.alias.value = device.originalName ? device.name : '';
+  setChoices(form.elements.factor, { auto: `Automatic (${FORM_FACTORS[inferredFactor(device)]})`, ...FORM_FACTORS }, device.form_factor || 'auto');
   form.elements.concealed.checked = !!device.hidden;
   form.onsubmit = event => {
     event.preventDefault();
     dialog.close();
-    updateDevice(host, device, { action: 'device', name: form.elements.alias.value, hidden: form.elements.concealed.checked });
+    updateDevice(host, device, { action: 'device', name: form.elements.alias.value, hidden: form.elements.concealed.checked,
+      form_factor: form.elements.factor.value });
   };
   document.getElementById('edit-cancel').onclick = () => dialog.close();
   dialog.showModal();
@@ -529,6 +584,8 @@ function renderDevices(fleet, canOpen, now) {
   versionField.replaceChildren(option('', 'Any version'),
     ...options.map((key) => option(key, versionLabel(key))));
   versionField.value = finding.version;
+  setChoices(groupingField, GROUPINGS, finding.group);
+  setChoices(availabilityField, AVAILABILITY, finding.availability);
   devicesView.replaceChildren();
   for (const group of result.groups) {
     const section = element('section', 'group');
@@ -778,6 +835,7 @@ function publishDashboard() {
     role: fleet.role, accounts: !!fleet.accounts, canOpen: fleet.page !== false,
     sessions: sessionPanel(fleet, now, reported),
     finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
+    groupings: choices(GROUPINGS), availability: choices(AVAILABILITY),
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
     find: (next, hidden) => {
       finding = next;
@@ -787,7 +845,7 @@ function publishDashboard() {
     groups: result.groups.map(group => ({
       key: group.key, label: group.label,
       entries: group.entries.map(({ host, device }) => ({
-        key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name,
+        key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name, factor: formFactor(device),
         detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
         waiting: startText(device, host, me), favorite: !!device.favorite,
         open: () => open(host, device),
@@ -1183,6 +1241,12 @@ versionField.addEventListener('change', () => {
   refind();
 });
 showHidden.addEventListener('change', () => { if (lastFleet) render(lastFleet); });
+for (const [field, key] of [[groupingField, 'group'], [availabilityField, 'availability']]) {
+  field.addEventListener('change', () => {
+    finding = { ...finding, [key]: field.value };
+    refind();
+  });
+}
 
 document.getElementById('leave').addEventListener('click', async () => {
   await post('/api/leave', {});

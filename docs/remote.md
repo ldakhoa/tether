@@ -22,6 +22,19 @@ Settings ▸ Remote ▸ Open in Browser opens a page that mirrors and controls t
 nothing to install. [`tether serve`](standalone.md) serves the same page on a Mac without the app.
 A [fleet hub](fleet.md) serves the page for many Macs from one address for a team.
 
+### Finding a Fleet device
+
+In **Devices**, group by system version, form factor or Mac. Select a group heading to
+collapse it. Favorites appear once, above the groups. Search and filter by version or status;
+the address remembers these choices, but not **Show hidden**. **Free** means a Mac reports
+no holder or known load block for that device. Macs without session reporting don't claim
+their devices are free. The Mac still checks availability when you open a device.
+
+The dashboard estimates form factor from the model and platform, not the display name.
+Unrecognized devices appear under **Other**. An admin can choose **Edit Device Details**
+on a device to override its form factor for the team, or select **Automatic** to reset it.
+These labels don't change the device, command names or build compatibility.
+
 ### Joining a fleet
 
 1. Ask the hub administrator to run `tether hub host add "Studio Mac"` and give you this Mac’s

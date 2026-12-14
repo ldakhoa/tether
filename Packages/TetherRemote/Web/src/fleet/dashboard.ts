@@ -9,6 +9,7 @@ export interface DeviceRow {
   name: string;
   host: string;
   platform?: string;
+  factor?: string;
   detail: string;
   status: { tone: string; text: string };
   waiting: string;
@@ -81,7 +82,9 @@ export interface FleetView {
   role?: string;
   accounts: boolean;
   canOpen: boolean;
-  finding: { words: string; version: string };
+  finding: { words: string; version: string; group?: string; availability?: string };
+  groupings?: SelectOption[];
+  availability?: SelectOption[];
   found: string;
   total: number;
   hidden: boolean;

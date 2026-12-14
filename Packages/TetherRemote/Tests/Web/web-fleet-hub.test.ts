@@ -1718,6 +1718,79 @@ test('the device list groups every Mac’s devices by system version, newest fir
   assert.equal(page.location.search, '?version=unknown');
 });
 
+test('device groups keep favorites unique, overrides authoritative and independent of team aliases', async () => {
+  const page = fleetPage(undefined, '?group=form');
+  await settle();
+  const fleet = mixedFleet();
+  fleet.hosts[0].devices[0] = { ...fleet.hosts[0].devices[0], favorite: true };
+  fleet.hosts[0].devices[2] = { ...fleet.hosts[0].devices[2], form_factor: 'watch' };
+  fleet.hosts[1].devices[2] = model('F', { name: 'iPad tester', platform: 'android', form_factor: 'constructor' });
+  fleet.hosts[1].devices.push(model('H', { name: 'Duo', model: 'iPhone Duo', platform: 'iOS' }),
+    model('I', { name: 'Living room', platform: 'tvOS' }), model('J', { name: 'Vision', platform: 'visionOS' }));
+  page.render(fleet);
+  assert.deepEqual(groupsOf(page), [
+    ['Favorites', ['Test iPhone']], ['Phone', ['Old iPhone', 'Lab iPhone']], ['Tablet', ['Lab iPad']],
+    ['Foldable', ['Duo']], ['Watch', ['Test Pixel']], ['TV', ['Living room']], ['Headset', ['Vision']], ['Other', ['iPad tester']],
+  ]);
+  const select = page.element('group-by');
+  select.value = 'mac';
+  select.listeners.get('change')!({});
+  assert.equal(page.location.search, '?group=mac');
+  assert.deepEqual(groupsOf(page).map(([label]) => label), ['Favorites', 'Lab Mac', 'Studio Mac']);
+  assert.equal(groupsOf(page).flatMap(([, names]) => names).length, 9);
+  const version = page.element('version');
+  version.value = 'iOS 26.0';
+  version.listeners.get('change')!({});
+  assert.equal(page.location.search, '?version=iOS+26.0&group=mac');
+  assert.deepEqual(groupsOf(page), [['Favorites', ['Test iPhone']], ['Lab Mac', ['Lab iPad']]]);
+});
+
+test('device status filters distinguish unavailable, overloaded, unknown and held devices on refresh', async () => {
+  const page = fleetPage(undefined, '?group=mac&availability=free');
+  await settle();
+  const fleet = mixedFleet();
+  fleet.hosts[0] = { ...fleet.hosts[0], overload: { memory: true } };
+  fleet.hosts[0].devices[1] = { ...fleet.hosts[0].devices[1], state: 'shutdown' };
+  fleet.hosts[0].devices[2] = { ...fleet.hosts[0].devices[2], state: 'unavailable' };
+  fleet.hosts[1].devices[0] = { ...fleet.hosts[1].devices[0], session: { state: 'held', holder: 'agent' } };
+  fleet.hosts[1].devices[1] = { ...fleet.hosts[1].devices[1], session: { state: 'waiting', holder: 'member', member: { id: 'm_me' }, until: NOW + 30 } };
+  fleet.hosts[1].devices[2] = { ...fleet.hosts[1].devices[2], hidden: true };
+  fleet.hosts.push(mac('Legacy', { devices: [model('S', { name: 'Unknown' })] }));
+  page.render(fleet);
+  assert.deepEqual(groupsOf(page), [['Studio Mac', ['Test iPhone']]]);
+  assert.equal(page.found(), '1 device of 6');
+  const status = page.element('availability');
+  status.value = 'mine';
+  status.listeners.get('change')!({});
+  assert.deepEqual(groupsOf(page), [['Lab Mac', ['Lab iPad']]]);
+  const view = dashboard(page);
+  const names = () => Array.from(view.workspace().groups.flatMap(group => group.entries), entry => entry.name);
+  assert.equal(view.workspace().finding.availability, 'mine');
+  view.workspace().find({ ...view.workspace().finding, availability: 'held' }, false);
+  assert.deepEqual(names(), ['Lab iPhone']);
+  view.workspace().find({ ...view.workspace().finding, availability: 'off' }, false);
+  assert.deepEqual(names(), ['Old iPhone', 'Test Pixel']);
+  fleet.hosts[0] = { ...fleet.hosts[0], overload: { cpu: true } };
+  page.render(fleet);
+  assert.deepEqual(names(), ['Test iPhone', 'Old iPhone', 'Test Pixel']);
+  assert.equal(page.location.search, '?availability=off&group=mac');
+  assert.equal(view.workspace().versions.length, 5);
+  view.workspace().find({ ...view.workspace().finding, group: 'form', words: 'Pixel', version: 'Android 16' }, false);
+  assert.equal(view.workspace().groups[0].label, 'Phone');
+  assert.equal(page.location.search, '?find=Pixel&version=Android+16&availability=off&group=form');
+  assert.deepEqual(page.posted, []);
+});
+
+test('unknown grouping and status parameters fall back to the full version list', async () => {
+  const page = fleetPage(undefined, '?group=__proto__&availability=constructor');
+  await settle();
+  page.render(mixedFleet());
+  assert.equal(page.found(), '6 devices');
+  assert.equal(groupsOf(page)[0][0], 'iOS 26.2');
+  assert.equal(page.element('group-by').value, '');
+  assert.equal(page.element('availability').value, '');
+});
+
 test('favorites move to the top once; only administrators can reveal hidden devices', async () => {
   const page = fleetPage();
   await settle();
