@@ -4,12 +4,17 @@
 or to the [standalone host](standalone.md) on a Mac without it. Install it from Settings ▸ Agents
 in the app, or with Homebrew or npm as the standalone guide says.
 
+For a CI runner or developer machine that only needs a remote fleet, install
+[`tether-fleet`](fleet-cli.md) instead. It does not run a hub, start a Mac app or use a local
+MCP socket. The `tether hub`, `tether flow run --hub` and `tether mcp fleet` commands still work.
+
 ## A sample of the commands
 
 ```sh
 tether devices
 tether elements --refs                        # the screen as text with @eN element refs
 tether tap @e2 --settle                       # tap and wait for the UI to settle with a diff
+tether scroll down --distance 0.4 --stop-before-lift  # pause before lifting to reduce glide
 tether wait-for "Welcome" --within 20
 tether screenshot -o shot.png
 tether watch                                  # the live screen in the terminal, to click and type in
@@ -50,10 +55,41 @@ tether control on "Test iPhone" --team ABCDE12345  # let the standalone host con
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
                                               # join a team's fleet hub (docs/fleet.md)
 tether hub serve --join                       # run a fleet hub with this Mac joined
-tether hub invite add "Design team"           # a join link for people (the same as tether-hub)
+tether hub admin init                         # set up individual accounts on the hub machine
+tether hub invite add "Design team"           # shared access on a hub without accounts
 tether hub status                             # the hub's Macs, their load and devices
+tether flow import --from maestro tests/mobile/  # convert local suites; check reports for gaps
+tether flow check smoke.yaml                  # validate a flow without connecting
+tether flow run smoke.yaml --device "Test iPhone" --junit results.xml
+tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 3 --admission-timeout 90
+tether clear-app-data com.example.Notes --device <id>  # permanently clear one test app's data after approval
+tether mcp fleet https://hub.example.com       # read fleet reports over stdio, with a view token
+tether mcp replay --device <id>                # allow one local virtual device to be driven by flows
 tether remote browser                         # a link and a code for remote control in a browser
 ```
+
+For [direct fleet runs](flows.md#run-on-a-fleet), set `TETHER_HUB_API_TOKEN` to a device control
+token. An optional, separate `TETHER_HUB_RUN_TOKEN` records results on the same hub.
+For a dedicated iOS or iPadOS 18.5+ simulator, `--service-tier stock|lean|slim` overrides the
+Mac's boot preference. `--keep push,photos` retains features under `lean` or `slim`. Changing the
+tier or feature list restarts the simulator before the run.
+See [Running a flow](flows.md) for the file format, private inputs, reports, [live sharing](flows.md#sharing-a-live-run) and flow exit codes,
+and [A fleet](fleet.md) for team access, builds, reviews and the separate
+[fleet MCP server](fleet.md#read-reports-from-an-agent). The latter uses
+`TETHER_HUB_API_TOKEN`, never the saved remote device connection. It reads reports by default.
+Only with permission, [enable remote device control](fleet.md#control-a-virtual-device-from-an-agent)
+with `--allow-devices` and a separate device control token. This includes [fleet replay](flows.md#replaying-on-a-fleet-device)
+from inline YAML; `--allow-flow-files` also permits reading local flow files. To let a trusted
+agent [request library installs](fleet.md#installing-from-an-agent), add `--allow-installs`.
+For [in-memory flow capture](flows.md#capture-a-fleet-agents-steps), use `capture: true` when
+connecting. Verification requires `--allow-clear-state` and Mac approval for each reset.
+To [watch the held device](fleet.md#watch-a-fleet-agent), add `--share-live` only with permission
+to show the unredacted screen to signed-in teammates with the link. Watch shows capture and
+verification progress. Adding `--share-verified-flows` with `--allow-clear-state` and
+`--share-live` also shares capture names and verified YAML, including non-secret input.
+The separate [replay server](flows.md#replaying-one-flow-from-an-agent) can perform actions;
+configure it only for an agent trusted to control the selected test device. Its optional
+[`--watch-hub` setting](flows.md#watching-one-agent-replay) allows live screen sharing.
 
 ## Every tool, and what an exit status means
 

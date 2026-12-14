@@ -12,10 +12,15 @@ Core/
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
   crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
                                 and the agent skill it installs
+  crates/tether-fleet           `tether-fleet`, remote-only CLI for macOS and Linux (docs/fleet-cli.md)
+  crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
+                                both commands; only `tether` supplies a local device connector
   crates/tether-remote          the protocol the iPhone and iPad app speaks to the Mac
   crates/tether-remote-ffi      UniFFI bindings for it, used by Packages/TetherRemote
   crates/tether-remote-wasm     the client side of it in WebAssembly, for the browser client
+  crates/tether-h264-wasm       the browser's on-demand software H.264 decoder
   crates/tether-net             the HTTP and HTTPS capture proxy behind the Network tab and tools
+  crates/tether-reach           touch inspection records shared by the tools and the portable hub
   crates/tether-hub             the self-hosted fleet hub: `tether-hub`, its server program, and
                                 the commands `tether hub` shares (docs/fleet.md), with each Mac's
                                 load history in SQLite; builds for Linux
@@ -32,7 +37,8 @@ Scripts/build-core.sh          # release: what the app ships
 Scripts/build-core.sh --debug  # faster to compile
 ```
 
-It needs rustup's toolchain in `~/.cargo/bin` with the `aarch64-apple-darwin` target, and Xcode.
+It needs Xcode and rustup's toolchain in `~/.cargo/bin` with the native Mac target:
+`aarch64-apple-darwin` on Apple silicon or `x86_64-apple-darwin` on Intel.
 It writes, and only rewrites when inputs changed:
 
 | Output | What |
@@ -44,13 +50,15 @@ It writes, and only rewrites when inputs changed:
 All three are gitignored. Run the script before `swift build` in `Packages/TetherAgent` and as an
 Xcode pre-build step.
 
-`Scripts/build-remote-core.sh` does the same for the remote protocol: `TetherRemoteRust.xcframework`
+`Scripts/build-remote-core.sh` also builds for `aarch64-apple-ios` and for the simulator
+(`aarch64-apple-ios-sim` on Apple silicon, `x86_64-apple-ios` on Intel). It produces `TetherRemoteRust.xcframework`
 and `TetherRemoteFFI.swift` for `Packages/TetherRemote`, and the browser client. For the client it
-builds `tether-remote-wasm` with the size-oriented `wasm-release` profile, runs `wasm-bindgen
---target web` on it into `Packages/TetherRemote/Web/src/pkg/`, and builds the page in
+builds `tether-remote-wasm` and `tether-h264-wasm` with the `wasm-release` profile (optimized for
+size for the protocol and speed for video, Rust 1.89 or newer), runs `wasm-bindgen --target web`
+on each into `Packages/TetherRemote/Web/src/pkg/`, and builds the page in
 `Packages/TetherRemote/Web` with Vite into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`,
 which the package bundles (all gitignored; see `Packages/TetherRemote/Web/README.md`). So it also
-needs Node.js `^20.19.0 || >=22.12.0` (Vite's requirement; the script uses the first suitable one
+needs Node.js `>=22.18.0` (the script uses the first suitable one
 on `PATH`, then Homebrew's, runs `npm ci` the first time and after the lockfile changes, and skips
 Vite when no file of the page changed), and:
 
@@ -61,9 +69,8 @@ cargo install wasm-bindgen-cli --version <the crate's wasm-bindgen version> --lo
 
 The CLI's version must equal the `wasm-bindgen` version pinned in
 `crates/tether-remote-wasm/Cargo.toml`; the script stops with the exact command when it does not.
-After a build, `node --test Packages/TetherRemote/Tests/Web/` checks the generated module and the
-page's source modules under Node 18 or later (each file also runs alone, `node <file>`, from
-Node 16).
+After a build, `node --test Packages/TetherRemote/Tests/Web/` checks the generated modules and the
+page's source modules.
 
 Protocol version 3 adds the foldable state advertised by `PostureChanged`, the `SetPosture`
 request and display-scoped touches. Versions 1 and 2 keep their existing message shapes. See
@@ -106,6 +113,51 @@ TETHER_BUILD_TESTS=1 cargo test -p tether-core --test build   # also builds a re
 
 The opt-in build test generates a tiny iOS app with `/usr/local/bin/tuist` (override with
 `TUIST`) and builds it for a simulator destination. It never boots, installs or launches.
+
+The optional flow checks create, boot and remove a disposable device. From the repository
+root on an Apple silicon Mac, choose an installed iOS 26 runtime with the iPhone 17 device
+type or an English Google APIs ARM64 Android phone image with the SDK build tools and a JDK:
+
+```sh
+make test-flow-ios DEBUG=1 JOBS=6 FLOW_IOS=26-3
+make test-flow-android DEBUG=1 JOBS=6 FLOW_ANDROID_API=35
+```
+
+These commands exercise the built CLI through a private MCP socket. They fail if the live
+test is skipped. They are separate from `make check` so a normal build never boots a device.
+The iPhone probe checks overlapping controls, rotation, drag distance and a two-way search.
+Android searches Settings in both directions and verifies that tapping the result opens the
+expected page. Both checks also record the device during the flow, read the silent MP4 in
+chunks and decode frames from two points in the movie. Neither test requires a device account.
+
+For individual checks, use only disposable `TetherTest-` devices you created. From the
+repository root, after building the bindings, set `UDID` to an iOS 26+
+iPhone simulator and `AVD` to a fresh English Android phone emulator. Run each test separately:
+
+```sh
+Scripts/heavy.sh swift build --build-tests --package-path Packages/TetherAgent -j 6
+TETHER_REACH_LIVE_UDID="$UDID" Scripts/with-simulator.sh "$UDID" Scripts/heavy.sh \
+  swift test --skip-build --package-path Packages/TetherAgent --filter TouchReachLiveTests
+
+Scripts/heavy.sh Scripts/build-android-agent.sh
+Scripts/heavy.sh swift build --build-tests --package-path Packages/TetherAndroid -j 6
+TETHER_ANDROID_TOUCH_LIVE_TESTS=1 Scripts/with-emulator.sh "$AVD" Scripts/heavy.sh \
+  swift test --skip-build --package-path Packages/TetherAndroid --filter AndroidTouchLiveTests
+```
+
+The simulator test installs a small app with overlapping buttons, checks which button responds
+through MCP and measures a controlled scroll. The emulator test opens Settings and verifies
+navigation in portrait and landscape. To exercise `flow run` with the same test server, build
+the standalone CLI and set `TETHER_REACH_LIVE_CLI` to the absolute path of its `tether` binary
+when running `TouchReachLiveTests`. For an English Android phone emulator, use:
+
+```sh
+TETHER_REACH_LIVE_CLI="$PWD/build/standalone/bin/tether" TETHER_SCROLL_LIVE_ANDROID=1 \
+  Scripts/with-emulator.sh "$AVD" Scripts/heavy.sh swift test --skip-build \
+  --package-path Packages/TetherAgent --filter AndroidScrollLiveTests
+```
+
+Both wrappers stop the test devices; remove your disposable devices afterwards.
 
 ## How the pieces fit
 
