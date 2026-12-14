@@ -352,7 +352,7 @@ struct DeviceSessionsTests {
         let other = await fixture.connect(Self.ben)
         await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"], administrators: ["member-a"])
         for (device, requester) in [(Self.phone, other), (Self.realPhone, admin), ("unknown", admin)] {
-            await #expect(throws: RemoteToolRefusal.self) {
+            await #expect(throws: SessionRefusal.notHeld) {
                 try await sessions.withFreeDevice(device, administrator: requester) {}
             }
         }

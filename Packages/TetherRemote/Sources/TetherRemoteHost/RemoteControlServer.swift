@@ -1222,8 +1222,12 @@ public final class RemoteControlServer: Sendable {
             guard let deviceSessions, allowsBrowserTools, call.tool == "delete_simulator" else {
                 throw RemoteToolRefusal("Device management is unavailable.")
             }
-            return try await deviceSessions.withFreeDevice(call.deviceID, administrator: session) {
-                try await runner.call(call)
+            do {
+                return try await deviceSessions.withFreeDevice(call.deviceID, administrator: session) {
+                    try await runner.call(call)
+                }
+            } catch SessionRefusal.notHeld {
+                throw RemoteToolRefusal("The device is no longer free or cannot be deleted.")
             }
         }
         if let deviceSessions, DeviceSessions.managementTools.contains(call.tool) {

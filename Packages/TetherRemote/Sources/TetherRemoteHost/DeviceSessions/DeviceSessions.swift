@@ -238,7 +238,7 @@ public actor DeviceSessions {
               deviceScope(deviceID) == .full, let device = devices[deviceID], !device.isReal, !device.isStarting,
               holds[deviceID] == nil, activeStarts[deviceID] == nil,
               !waitingStarts.values.contains(where: { $0.deviceID == deviceID }), deleting.insert(deviceID).inserted else {
-            throw RemoteToolRefusal("The device is no longer free or cannot be deleted.")
+            throw SessionRefusal.notHeld
         }
         defer { deleting.remove(deviceID) }
         try Task.checkCancellation()
