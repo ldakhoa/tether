@@ -43,6 +43,22 @@ pub struct Team {
 struct Display {
     name: String,
     hidden: bool,
+    #[serde(default)]
+    form_factor: FormFactor,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormFactor {
+    #[default]
+    Auto,
+    Phone,
+    Tablet,
+    Foldable,
+    Watch,
+    Tv,
+    Headset,
+    Other,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +380,9 @@ impl Team {
                         device["name"] = json!(display.name);
                     }
                     device["hidden"] = json!(display.hidden);
+                    if display.form_factor != FormFactor::Auto {
+                        device["form_factor"] = json!(display.form_factor);
+                    }
                 }
                 device["favorite"] = json!(person.favorites.contains(&key));
             }
@@ -476,6 +495,7 @@ pub enum Action {
         device: String,
         name: Option<String>,
         hidden: Option<bool>,
+        form_factor: Option<FormFactor>,
     },
     Workspace {
         name: String,
@@ -738,6 +758,7 @@ fn change(
             device,
             name,
             hidden,
+            form_factor,
         } => {
             let key = device_key(&host, &device)?;
             let display = team.devices.entry(key.clone()).or_default();
@@ -750,6 +771,9 @@ fn change(
             }
             if let Some(hidden) = hidden {
                 display.hidden = hidden;
+            }
+            if let Some(form_factor) = form_factor {
+                display.form_factor = form_factor;
             }
             if *display == Display::default() {
                 team.devices.remove(&key);

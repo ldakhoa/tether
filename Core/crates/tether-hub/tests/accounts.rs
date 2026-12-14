@@ -496,6 +496,29 @@ async fn favorites_are_personal_and_admin_labels_leave_automation_names_alone() 
     assert_eq!(listed[0]["favorite"], true);
     assert_eq!(listed[0]["hidden"], true);
     assert_eq!(devices(&admin).await[0]["favorite"], false);
+    let classify = |factor: &str| json!({"action":"device", "host":"studio-mac", "device":device, "form_factor":factor});
+    assert_eq!(
+        action(&fleet, &tester, classify("tablet")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        action(&fleet, &admin, classify("unrecognized"))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    for factor in [
+        "phone", "tablet", "watch", "tv", "other", "headset", "foldable",
+    ] {
+        assert_eq!(
+            action(&fleet, &admin, classify(factor)).await.status,
+            StatusCode::OK
+        );
+        let listed = devices(&tester).await;
+        assert_eq!(listed[0]["form_factor"], factor);
+        assert_eq!(listed[0]["hidden"], true);
+        assert_eq!(listed[0]["name"], "Review phone");
+    }
     let create = json!({"action":"token", "name":"Checks", "days":7, "host":false, "write":false});
     let secret = action(&fleet, &tester, create).await.json();
     let header = format!("Bearer {}", secret["token"].as_str().unwrap());
@@ -504,10 +527,17 @@ async fn favorites_are_personal_and_admin_labels_leave_automation_names_alone() 
         .await
         .json();
     assert_eq!(view["hosts"][0]["devices"][0]["name"], "Test iPhone");
+    assert!(view["hosts"][0]["devices"][0].get("form_factor").is_none());
     let undo =
         json!({"action":"device", "host":"studio-mac", "device":device, "name":"", "hidden":false});
     assert_eq!(action(&fleet, &admin, undo).await.status, StatusCode::OK);
     assert_eq!(devices(&tester).await[0]["name"], "Test iPhone");
+    assert_eq!(devices(&tester).await[0]["form_factor"], "foldable");
+    assert_eq!(
+        action(&fleet, &admin, classify("auto")).await.status,
+        StatusCode::OK
+    );
+    assert!(devices(&tester).await[0].get("form_factor").is_none());
 }
 
 #[tokio::test]
