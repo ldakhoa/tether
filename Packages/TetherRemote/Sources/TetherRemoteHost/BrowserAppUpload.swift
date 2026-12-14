@@ -1,4 +1,5 @@
 #if os(macOS)
+import CryptoKit
 import Foundation
 import Synchronization
 import TetherCore
@@ -18,6 +19,10 @@ final class BrowserAppUpload {
     private static let zipSignature: [UInt8] = [0x50, 0x4b, 0x03, 0x04]
 
     let deviceID: String
+    let sessionID: UUID?
+    private let buildID: Int64?
+    private var digest = SHA256()
+    private(set) var installation: String?
     /// The sanitized name the file is kept under.
     let fileName: String
     /// The name as the browser gave it, which every chunk repeats.
@@ -36,7 +41,7 @@ final class BrowserAppUpload {
         device.platform == .android ? "apk" : "ipa"
     }
 
-    init(device: DeviceDescriptor, fileName: String, totalBytes: Int, folders: BrowserUploadFolders) throws {
+    init(device: DeviceDescriptor, fileName: String, totalBytes: Int, folders: BrowserUploadFolders, sessionID: UUID? = nil) throws {
         let kept = try Self.keptName(fileName)
         let wanted = Self.fileExtension(for: device)
         guard kept.hasSuffix("." + wanted) else {
@@ -56,6 +61,13 @@ final class BrowserAppUpload {
             throw error
         }
         self.deviceID = device.id.rawValue
+        self.sessionID = sessionID
+        if sessionID != nil, fileName.utf8.count <= 29, let number = Int64(fileName.dropFirst(6).dropLast(4)),
+           number > 0, fileName == "build-\(number).\(wanted)" {
+            buildID = number
+        } else {
+            buildID = nil
+        }
         self.fileName = kept
         self.sentName = fileName
         self.totalBytes = totalBytes
@@ -86,6 +98,7 @@ final class BrowserAppUpload {
             throw RemoteToolRefusal("The host Mac does not have enough free disk space for this app.")
         }
         writtenBytes += chunk.count
+        if buildID != nil { digest.update(data: chunk) }
     }
 
     /// Closes the file for the installer. The folder stays while this object does.
@@ -93,6 +106,10 @@ final class BrowserAppUpload {
         guard isComplete, let handle else { throw RemoteToolRefusal("The app upload is incomplete.") }
         try handle.close()
         self.handle = nil
+        if let buildID {
+            let hash = digest.finalize().map { String(format: "%02x", $0) }.joined()
+            installation = "\(buildID):\(hash)"
+        }
         return file
     }
 

@@ -17,6 +17,31 @@ final class Shared<Value: Sendable>: Sendable {
 /// The rules of `DeviceSessions`, on a clock moved by hand.
 @Suite("Device sessions")
 struct DeviceSessionsTests {
+    @Test func successfulInstallationFollowsTheExactMemberHoldOnly() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let owner = await fixture.connect(Self.ana)
+        let other = await fixture.connect(Self.ben)
+        let local = await fixture.connect(Self.atMac)
+        await sessions.show(owner, devices: [Self.phone])
+        await sessions.show(local, devices: [Self.tablet])
+        #expect(await sessions.installSession(local, Self.tablet) == nil)
+        #expect(await sessions.installSession(other, Self.phone) == nil)
+        let first = try #require(await sessions.installSession(owner, Self.phone))
+        await sessions.installed("42:hash", deviceID: Self.phone, sessionID: first)
+        await sessions.disconnect(owner)
+        #expect(await sessions.state(of: Self.phone)?.installation == "42:hash")
+        #expect(await sessions.takeOver(other, Self.phone) == nil)
+        await sessions.installed("43:late", deviceID: Self.phone, sessionID: first)
+        #expect(await sessions.state(of: Self.phone)?.installation == nil)
+        let second = try #require(await sessions.installSession(other, Self.phone))
+        await sessions.installed("44:hash", deviceID: Self.phone, sessionID: second)
+        #expect(await sessions.state(of: Self.phone)?.installation == "44:hash")
+        await sessions.installed(nil, deviceID: Self.phone, sessionID: second)
+        #expect(await sessions.state(of: Self.phone)?.installation == nil)
+    }
+
     @Test func resumeBindsToExactFleetHoldAcrossBrowsers() async throws {
         let fixture = Fixture()
         await fixture.devices()

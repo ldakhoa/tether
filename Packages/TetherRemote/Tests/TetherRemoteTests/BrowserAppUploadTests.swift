@@ -78,11 +78,13 @@ private struct PairedBrowser {
     let loop: BrowserLoopback
     let client: SessionCore
 
-    init(installer: (any RemoteToolRunner)?, devices: [DeviceDescriptor]? = nil, maxVersion: UInt16? = nil) async throws {
-        loop = try await BrowserLoopback(toolRunner: installer, devices: devices)
+    init(installer: (any RemoteToolRunner)?, devices: [DeviceDescriptor]? = nil, maxVersion: UInt16? = nil,
+         sessions: DeviceSessions? = nil) async throws {
+        loop = try await BrowserLoopback(toolRunner: installer, devices: devices, deviceSessions: sessions)
         let channel = loop.webSocketChannel(origin: loop.origin)
         try await channel.start(timeout: .seconds(5))
-        guard case .open(let code, _, _, _) = try loop.server.beginPairing() else { throw TestFailure("pairing did not open") }
+        let member = sessions == nil ? nil : FleetMember(id: "member-a", name: "Ana")
+        guard case .open(let code, _, _, _) = try loop.server.beginPairing(member: member) else { throw TestFailure("pairing did not open") }
         var config = loop.credentials.config
         if let maxVersion {
             config = ClientConfig(
@@ -256,6 +258,23 @@ struct BrowserAppUploadTests {
         }
     }
 
+    @Test func fingerprintsOnlyCompletedFleetBuildUploads() throws {
+        let folders = BrowserUploadFolders()
+        let session = UUID()
+        for (name, identity) in [("build-42.ipa", session), ("build-42.ipa", nil), ("private.ipa", session),
+                                 ("build-042.ipa", session), ("build-0.ipa", session), ("build-9223372036854775808.ipa", session)] {
+            let upload = try BrowserAppUpload(device: device(.iOS), fileName: name, totalBytes: archive.count,
+                                              folders: folders, sessionID: identity)
+            try upload.append(deviceID: "FAKE-DEVICE", fileName: name, offset: 0, totalBytes: archive.count, chunk: archive.prefix(8))
+            #expect(upload.installation == nil)
+            try upload.append(deviceID: "FAKE-DEVICE", fileName: name, offset: 8, totalBytes: archive.count, chunk: archive.dropFirst(8))
+            _ = try upload.finish()
+            let expected = name == "build-42.ipa" && identity != nil
+                ? "42:e4c1b9234d23d5d30e5712bd7cff4c073c1335078174f22729c98fac67a10732" : nil
+            #expect(upload.installation == expected)
+        }
+    }
+
     @Test func keepsTheFileInAPrivateFolderUntilItIsLetGo() throws {
         let folders = BrowserUploadFolders()
         var upload: BrowserAppUpload? = try BrowserAppUpload(
@@ -273,6 +292,25 @@ struct BrowserAppUploadTests {
         upload = nil
         #expect(!files.fileExists(atPath: folder.path))
         #expect(folders.current.isEmpty)
+    }
+
+    @Test func onlyASuccessfulFleetInstallReportsThePackage() async throws {
+        for success in [false, true] {
+            let sessions = DeviceSessions { _ in }
+            let installer = TestInstaller(success ? .succeed : .fail("Not approved"))
+            let browser = try await PairedBrowser(installer: installer, sessions: sessions)
+            defer { browser.close() }
+            let result = try await browser.chunk(archive, name: "build-42.ipa")
+            let hold = try #require(await sessions.state(of: "FAKE-IPHONE"))
+            #expect(installer.installs.count == 1)
+            if success {
+                guard case .done = result else { throw TestFailure("install failed: \(result)") }
+                #expect(hold.installation?.hasPrefix("42:") == true)
+            } else {
+                #expect(message(of: result) == "Not approved")
+                #expect(hold.installation == nil)
+            }
+        }
     }
 
     @Test func installsAnUploadedFileAndRemovesIt() async throws {

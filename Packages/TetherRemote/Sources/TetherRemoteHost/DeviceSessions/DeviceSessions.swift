@@ -70,6 +70,7 @@ public actor DeviceSessions {
 
     struct Hold {
         var sessionID = UUID()
+        var installation: String?
         var holder: SessionHolder
         var accessGrant = SessionAccessGrant()
         var since: Date
@@ -86,7 +87,8 @@ public actor DeviceSessions {
         var lastCall: Date?
 
         func state(for deviceID: String) -> DeviceSessionState {
-            DeviceSessionState(sessionID: sessionID, deviceID: deviceID, holder: holder, since: since, waitingUntil: waitingUntil)
+            DeviceSessionState(sessionID: sessionID, installation: installation, deviceID: deviceID,
+                               holder: holder, since: since, waitingUntil: waitingUntil)
         }
     }
 
@@ -164,6 +166,17 @@ public actor DeviceSessions {
 
     public func state(of deviceID: String) -> DeviceSessionState? {
         holds[deviceID]?.state(for: deviceID)
+    }
+
+    func installSession(_ connection: UUID, _ deviceID: String) -> UUID? {
+        guard connections[connection]?.person.memberID != nil, currentAccess(connection, deviceID) != nil else { return nil }
+        return holds[deviceID]?.sessionID
+    }
+
+    func installed(_ installation: String?, deviceID: String, sessionID: UUID) {
+        guard let hold = holds[deviceID], hold.sessionID == sessionID, hold.holder.person?.memberID != nil else { return }
+        holds[deviceID]?.installation = installation
+        settle()
     }
 
     func openSound(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
@@ -368,6 +381,7 @@ public actor DeviceSessions {
             hold.accessGrant = SessionAccessGrant()
             hold.holder = me
             hold.sessionID = UUID()
+            hold.installation = nil
             hold.since = now
             hold.waitingUntil = nil
             hold.agentDeadline = nil

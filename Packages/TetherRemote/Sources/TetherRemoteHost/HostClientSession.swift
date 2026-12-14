@@ -360,6 +360,10 @@ actor HostClientSession {
             }
             if offset == 0 {
                 appUpload = nil
+                let sessionID = await server.deviceSessions?.installSession(id, deviceID)
+                if sessionID == nil, let clientID, server.sessionPerson(forClient: clientID)?.memberID != nil {
+                    throw RemoteToolRefusal("Open a device session before installing a build.")
+                }
                 // No mirror is required: the page's tools reach a booted device without one too,
                 // and a tab in the background has stopped its stream.
                 guard let device = await registry.devices().first(where: { $0.id.rawValue == deviceID }),
@@ -368,7 +372,7 @@ actor HostClientSession {
                     throw RemoteToolRefusal("Start the device before installing an app on it.")
                 }
                 appUpload = try BrowserAppUpload(
-                    device: device, fileName: fileName, totalBytes: totalBytes, folders: server.uploadFolders)
+                    device: device, fileName: fileName, totalBytes: totalBytes, folders: server.uploadFolders, sessionID: sessionID)
             }
             guard let upload = appUpload else { throw RemoteToolRefusal("Start the app upload again.") }
             try upload.append(
@@ -398,8 +402,14 @@ actor HostClientSession {
             guard let installer = server.browserToolRunner as? any RemoteAppInstaller, let clientID else {
                 throw RemoteToolRefusal("Installing apps from a browser is turned off on the Mac.", code: .unsupported)
             }
+            if let sessionID = upload.sessionID, await server.deviceSessions?.installSession(id, upload.deviceID) != sessionID {
+                throw RemoteToolRefusal("The device session changed. Start the installation again.")
+            }
             try await installer.installUploadedApp(
                 clientID: clientID, clientName: clientName ?? "Browser", deviceID: upload.deviceID, file: file)
+            if let sessionID = upload.sessionID {
+                await server.deviceSessions?.installed(upload.installation, deviceID: upload.deviceID, sessionID: sessionID)
+            }
             result = .done
             server.log("browser app install: \(upload.fileName)")
         } catch {
