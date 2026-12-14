@@ -16,6 +16,7 @@ const devicesView = document.getElementById('devices');
 const foundView = document.getElementById('found');
 const searchField = document.getElementById('search');
 const versionField = document.getElementById('version');
+const showHidden = document.getElementById('show-hidden');
 const waitingView = document.getElementById('waiting');
 const waitingList = document.getElementById('waiting-list');
 const resourcesView = document.getElementById('resources');
@@ -28,6 +29,10 @@ let busy = false;
 let joined = false;
 /** The last fleet the hub listed, drawn again when what to find changes. */
 let lastFleet = null;
+let buildLibrary = null;
+let runHistory = null;
+let dashboard = null;
+let dashboardFeatures = {};
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -71,9 +76,10 @@ async function joinFromLink() {
  * (`HostConfig.storageKey` in the page's `transport.ts`). The two must agree: looked up any other
  * way, no pairing is ever found and every opening asks the Mac for a new code.
  */
-function pairedWith(base, hostId) {
+function pairedWith(base, hostId, fleetMember) {
   try {
-    const stored = JSON.parse(localStorage.getItem('tether.remote.v1') || 'null');
+    const key = fleetMember ? `tether.remote.v1:${fleetMember}` : 'tether.remote.v1';
+    const stored = JSON.parse(localStorage.getItem(key) || 'null');
     return Boolean(stored && stored.hosts && Object.hasOwn(stored.hosts, `${base}${hostId}`));
   } catch {
     return false;
@@ -94,7 +100,7 @@ function browserName() {
   return system ? `${browser} on ${system}` : browser;
 }
 
-async function open(host, device) {
+async function open(host, device, buildId) {
   busy = true;
   try {
     const base = `/h/${encodeURIComponent(host.id)}/`;
@@ -103,9 +109,9 @@ async function open(host, device) {
       say(await errorText(config, `${host.name} did not answer.`));
       return;
     }
-    const { hostId } = await config.json();
+    const { hostId, fleetMember } = await config.json();
     let fragment = '';
-    if (!pairedWith(base, hostId)) {
+    if (!pairedWith(fleetMember ? `${base}${fleetMember}/` : base, hostId, fleetMember)) {
       say(`Asking ${host.name} for a pairing code…`);
       const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/pairing`, {
         browser: browserName(),
@@ -117,7 +123,8 @@ async function open(host, device) {
       const { code } = await response.json();
       fragment = `#pair=${encodeURIComponent(code)}`;
     }
-    const query = device ? `?device=${encodeURIComponent(device.id)}` : '';
+    const build = buildId ? `&build=${encodeURIComponent(buildId)}` : '';
+    const query = device ? `?device=${encodeURIComponent(device.id)}${build}` : '';
     location.assign(`${base}${query}${fragment}`);
   } catch {
     say('The hub did not answer.');
@@ -382,10 +389,9 @@ function writeFinding() {
 }
 
 /** Whether a device matches every word asked for, in its name, model, system or Mac's name. */
-function matches(device, host, words) {
-  const terms = words.toLowerCase().split(/\s+/).filter(Boolean);
+function matches(device, host, terms) {
   if (!terms.length) return true;
-  const text = [device.name, device.model, systemText(device), device.os_version, host.name]
+  const text = [device.name, device.originalName, device.model, systemText(device), device.os_version, host.name]
     .filter((part) => typeof part === 'string')
     .join(' ')
     .toLowerCase();
@@ -393,21 +399,35 @@ function matches(device, host, words) {
 }
 
 /** Every device of the connected Macs, found and grouped as asked. */
-function findDevices(fleet, wanted) {
-  const all = [];
+function findDevices(fleet, wanted, accept) {
+  const byVersion = new Map();
+  const favorites = [];
+  const terms = wanted?.words.toLowerCase().split(/\s+/).filter(Boolean);
+  let total = 0;
+  let count = 0;
   for (const host of fleet.hosts) {
     if (!host.connected || !Array.isArray(host.devices)) continue;
-    for (const device of host.devices) all.push({ host, device, key: versionKey(device) });
+    for (const device of host.devices) {
+      if (device.hidden && !(fleet.role === 'admin' && showHidden.checked)) continue;
+      if (accept && !accept(device)) continue;
+      total++;
+      if (!wanted) continue;
+      const key = versionKey(device);
+      if (!byVersion.has(key)) byVersion.set(key, []);
+      if ((wanted.version && key !== wanted.version) || !matches(device, host, terms)) continue;
+      count++;
+      const group = !accept && device.favorite ? favorites : byVersion.get(key);
+      group.push({ host, device, key });
+    }
   }
-  const versions = [...new Set(all.map((entry) => entry.key))].sort(compareVersions);
-  const found = all.filter((entry) => (!wanted.version || entry.key === wanted.version)
-    && matches(entry.device, entry.host, wanted.words));
+  const versions = [...byVersion.keys()].sort(compareVersions);
   const groups = [];
+  if (favorites.length) groups.push({ key: 'favorites', label: 'Favorites', entries: favorites });
   for (const key of versions) {
-    const entries = found.filter((entry) => entry.key === key);
+    const entries = byVersion.get(key);
     if (entries.length) groups.push({ key, label: versionLabel(key), entries });
   }
-  return { total: all.length, count: found.length, versions, groups };
+  return { total, count, versions, groups };
 }
 
 /** The line that says how many devices are shown, read out when it changes. */
@@ -420,22 +440,80 @@ function foundText(result, wanted) {
   return `${plural(result.count)} of ${result.total}`;
 }
 
+async function updateDevice(host, device, changes) {
+  if (busy) return;
+  busy = true;
+  try {
+    const response = await post('/api/account', { host: host.id, device: device.id, ...changes });
+    say(response.ok ? '' : await errorText(response, 'The hub could not save this change.'));
+  } catch {
+    say('The hub did not answer.');
+  } finally {
+    busy = false;
+  }
+  await refresh();
+}
+
+function editDevice(host, device) {
+  const dialog = document.getElementById('edit-device');
+  const form = document.getElementById('edit-device-form');
+  const original = device.originalName || device.name;
+  document.getElementById('edit-original').textContent = `${original} · ${host.name}`;
+  form.elements.alias.placeholder = original;
+  form.elements.alias.value = device.originalName ? device.name : '';
+  form.elements.concealed.checked = !!device.hidden;
+  form.onsubmit = event => {
+    event.preventDefault();
+    dialog.close();
+    updateDevice(host, device, { action: 'device', name: form.elements.alias.value, hidden: form.elements.concealed.checked });
+  };
+  document.getElementById('edit-cancel').onclick = () => dialog.close();
+  dialog.showModal();
+}
+
+function deviceDetail(host, device) {
+  const services = device.state === 'booted' && device.kind === 'simulator' &&
+    (device.service_tier === 'slim' ? 'Slim services until restart' : device.service_tier === 'lean' ? 'Lean services until restart'
+      : device.service_tier === 'reduced' ? 'Reduced services until restart' : '');
+  return [device.hidden ? 'Hidden' : '', device.originalName,
+    typeof device.model === 'string' && device.model !== device.name && device.model !== device.originalName ? device.model : '',
+    systemText(device), host.name, services].filter(Boolean).join(' · ');
+}
+
 function deviceRow(host, device, canOpen, now, me) {
   const row = element('li');
   const label = element('div', 'device');
   label.append(element('div', 'name', device.name));
-  const detail = [typeof device.model === 'string' && device.model !== device.name ? device.model : '',
-    systemText(device), host.name].filter(Boolean).join(' · ');
-  label.append(element('div', 'detail', detail));
+  label.append(element('div', 'detail', deviceDetail(host, device)));
   const status = deviceStatus(device, host, me, now);
   label.append(element('div', `status ${status.tone}`.trim(), status.text));
   const waits = startText(device, host, me);
   if (waits) label.append(element('div', 'status waits', waits));
-  row.append(label, button('Open', canOpen, () => open(host, device), `open:${host.id}:${device.id}`));
+  const openButton = button('Open', canOpen, () => open(host, device), `open:${host.id}:${device.id}`);
+  if (!lastFleet?.accounts) {
+    row.append(label, openButton);
+    return row;
+  }
+  const actions = element('div', 'actions');
+  const favorite = button(device.favorite ? '★' : '☆', true, () => updateDevice(host, device, {
+    action: 'favorite', enabled: !device.favorite,
+  }), `favorite:${host.id}:${device.id}`);
+  favorite.className = 'favorite';
+  favorite.setAttribute('aria-label', `Favorite ${device.name} on ${host.name}`);
+  favorite.setAttribute('aria-pressed', String(!!device.favorite));
+  actions.append(favorite);
+  if (lastFleet.role === 'admin') {
+    const edit = button('…', true, () => editDevice(host, device), `edit:${host.id}:${device.id}`);
+    edit.setAttribute('aria-label', `Edit fleet name and visibility for ${device.name}`);
+    actions.append(edit);
+  }
+  actions.append(openButton);
+  row.append(label, actions);
   return row;
 }
 
 function renderDevices(fleet, canOpen, now) {
+  document.getElementById('visibility').hidden = fleet.role !== 'admin';
   const result = findDevices(fleet, finding);
   // The version list: every version there is, and the one asked for even when none has it now.
   const options = [...result.versions];
@@ -592,17 +670,91 @@ function card(host, canOpen, now) {
   return section;
 }
 
+function connectFleetDashboard(draw, features) {
+  dashboard = draw;
+  dashboardFeatures = features ?? {};
+  for (const view of [waitingList, devicesView, hostsView, document.getElementById('run-content'), document.getElementById('run-pages')]) view.replaceChildren();
+  publishDashboard();
+}
+
+function publishDashboard() {
+  if (!dashboard) return;
+  const fleet = lastFleet;
+  if (!fleet) {
+    dashboard({ view: 'welcome', title: 'Tether fleet' });
+    return;
+  }
+  const now = fleet.now ?? Date.now() / 1000;
+  const overview = !macsView.hidden;
+  const result = findDevices(fleet, overview ? finding : null);
+  const versions = [...result.versions];
+  if (finding.version && !versions.includes(finding.version)) versions.push(finding.version);
+  const me = fleet.member_id;
+  const view = !macsView.hidden ? 'macs' : !resourcesView.hidden ? 'resources'
+    : !document.getElementById('builds').hidden ? 'builds' : 'runs';
+  dashboard({
+    view, title: fleet.workspace || 'Tether fleet', member: fleet.member, memberId: me,
+    library: buildLibrary?.snapshot() ?? null,
+    picker: view === 'builds' && dashboardFeatures.buildPicker ? buildLibrary?.picker() : null,
+    runs: runHistory?.snapshot() ?? null,
+    role: fleet.role, accounts: !!fleet.accounts, canOpen: fleet.page !== false,
+    finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
+    versions: versions.map(value => ({ value, label: versionLabel(value) })),
+    find: (next, hidden) => {
+      finding = next;
+      showHidden.checked = !!hidden && fleet.role === 'admin';
+      refind();
+    },
+    groups: result.groups.map(group => ({
+      key: group.key, label: group.label,
+      entries: group.entries.map(({ host, device }) => ({
+        key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name,
+        detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
+        waiting: startText(device, host, me), favorite: !!device.favorite,
+        open: () => open(host, device),
+        toggleFavorite: fleet.accounts ? () => updateDevice(host, device, { action: 'favorite', enabled: !device.favorite }) : null,
+        edit: fleet.role === 'admin' ? () => editDevice(host, device) : null,
+      })),
+    })),
+    waiting: overview || view === 'builds' ? waitingSessions(fleet).map(({ host, device, until }) => ({
+      key: `${host.id}\n${device.id}`, name: device.name,
+      detail: [host.name, systemText(device), Number.isFinite(until) ? `${span(until - now)} left` : ''].filter(Boolean).join(' · '),
+      resume: () => open(host, device), end: host.ends_sessions ? control => endSession(host, device, control) : null,
+    })) : [],
+    hosts: overview ? fleet.hosts.map(host => ({
+      ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),
+    })) : [],
+    range, ranges: RANGES.map(option => ({ value: option.id, label: option.label })),
+    setRange, refresh, leave: () => document.getElementById('leave').click(),
+  });
+}
+
 function render(fleet) {
+  const changed = fleet.member_id !== lastFleet?.member_id || fleet.role !== lastFleet?.role || fleet.accounts !== lastFleet?.accounts;
+  if (changed) {
+    showHidden.checked = false;
+    resources = null;
+    readings.clear();
+    chartsView.replaceChildren();
+    const edit = document.getElementById('edit-device');
+    if (edit.open) edit.close();
+  }
   lastFleet = fleet;
+  document.getElementById('account-link').hidden = true;
+  document.getElementById('settings-link').hidden = !fleet.accounts;
+  document.getElementById('tab-builds').hidden = !fleet.accounts;
+  document.getElementById('tab-runs').hidden = !fleet.accounts;
+  document.getElementById('workspace').textContent = fleet.workspace || 'Tether fleet';
   memberView.hidden = false;
   viewsNav.hidden = false;
-  if (!joined) {
-    joined = true;
-    showSections();
-  }
   const canOpen = fleet.page !== false;
   if (!canOpen) say(NO_PAGE);
   document.getElementById('member-name').textContent = `Joined as ${fleet.member}`;
+  if (!joined || changed) {
+    joined = true;
+    showView();
+  } else publishDashboard();
+  if (dashboard) return;
   const now = typeof fleet.now === 'number' ? fleet.now : Date.now() / 1000;
   rerender(() => {
     renderWaiting(fleet, canOpen, now);
@@ -631,6 +783,7 @@ const RANGES = [
 ];
 let range = '24h';
 let resources = null;
+let resourceRequest = 0;
 /** The reading shown in each Mac's chart, by Mac: the time of its point. */
 const readings = new Map();
 
@@ -813,16 +966,19 @@ function chart(host, data, boxWidth) {
   return figure;
 }
 
+function setRange(next) {
+  if (range === next || !RANGES.some(option => option.id === next)) return;
+  range = next;
+  readings.clear();
+  renderRanges();
+  publishDashboard();
+  refreshResources();
+}
+
 function renderRanges() {
   rangesView.replaceChildren();
   for (const option of RANGES) {
-    const node = button(option.label, true, () => {
-      if (range === option.id) return;
-      range = option.id;
-      readings.clear();
-      renderRanges();
-      refreshResources();
-    }, `range:${option.id}`);
+    const node = button(option.label, true, () => setRange(option.id), `range:${option.id}`);
     node.setAttribute('aria-pressed', String(option.id === range));
     rangesView.append(node);
   }
@@ -845,24 +1001,38 @@ function renderResources(data) {
 
 /** Shows the view the address names, once this browser is a member. */
 function showSections() {
+  resourceRequest++;
   const showResources = location.hash === '#resources';
-  macsView.hidden = !joined || showResources;
+  const showBuilds = joined && lastFleet?.accounts && (location.hash === '#builds' || /^#comment-\d+$/.test(location.hash));
+  const showRuns = joined && lastFleet?.accounts && location.hash === '#runs';
+  macsView.hidden = !joined || showResources || !!showBuilds || !!showRuns;
+  document.getElementById('builds').hidden = !showBuilds;
+  document.getElementById('runs').hidden = !showRuns;
   resourcesView.hidden = !joined || !showResources;
+  buildLibrary?.show(showBuilds, lastFleet);
+  runHistory?.show(showRuns, lastFleet);
   return showResources;
 }
 
 function showView() {
   const showResources = showSections();
-  for (const [id, current] of [['tab-macs', !showResources], ['tab-resources', showResources]]) {
+  const builds = !document.getElementById('builds').hidden;
+  const runs = !document.getElementById('runs').hidden;
+  for (const [id, current] of [['tab-macs', !showResources && !builds && !runs], ['tab-builds', builds], ['tab-runs', runs], ['tab-resources', showResources]]) {
     const tab = document.getElementById(id);
     if (current) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
-  if (showResources) refreshResources();
+  if (joined && showResources) refreshResources();
+  publishDashboard();
 }
 
 async function signedOut(response) {
   joined = false;
+  resources = null;
+  readings.clear();
+  document.getElementById('account-link').hidden = false;
+  document.getElementById('workspace').textContent = 'Tether fleet';
   lastFleet = null;
   showSections();
   memberView.hidden = true;
@@ -871,6 +1041,9 @@ async function signedOut(response) {
   devicesView.replaceChildren();
   waitingList.replaceChildren();
   chartsView.replaceChildren();
+  const edit = document.getElementById('edit-device');
+  if (edit.open) edit.close();
+  publishDashboard();
   say(await errorText(response, 'Open the invite link you were given to join this fleet.'));
 }
 
@@ -895,8 +1068,10 @@ async function refresh() {
 
 async function refreshResources() {
   if (busy || resourcesView.hidden) return;
+  const request = ++resourceRequest;
   try {
     const response = await fetch(`/api/resources?range=${encodeURIComponent(range)}`, { cache: 'no-store' });
+    if (request !== resourceRequest) return;
     if (response.status === 401) {
       await signedOut(response);
       return;
@@ -905,9 +1080,10 @@ async function refreshResources() {
       say(await errorText(response, 'The hub did not answer.'));
       return;
     }
-    renderResources(await response.json());
+    const data = await response.json();
+    if (request === resourceRequest) renderResources(data);
   } catch {
-    say('The hub did not answer.');
+    if (request === resourceRequest) say('The hub did not answer.');
   }
 }
 
@@ -919,6 +1095,7 @@ versionField.addEventListener('change', () => {
   finding = { ...finding, version: versionField.value };
   refind();
 });
+showHidden.addEventListener('change', () => { if (lastFleet) render(lastFleet); });
 
 document.getElementById('leave').addEventListener('click', async () => {
   await post('/api/leave', {});
@@ -926,7 +1103,18 @@ document.getElementById('leave').addEventListener('click', async () => {
 });
 
 if (typeof addEventListener === 'function') {
-  addEventListener('hashchange', showView);
+  let previousHash = location.hash;
+  addEventListener('hashchange', () => {
+    if (previousHash === location.hash) return;
+    previousHash = location.hash;
+    showView();
+  });
+  addEventListener('popstate', () => {
+    previousHash = location.hash;
+    readFinding();
+    showView();
+    if (lastFleet && !dashboard && !macsView.hidden) render(lastFleet);
+  });
   let resizing = 0;
   addEventListener('resize', () => {
     clearTimeout(resizing);

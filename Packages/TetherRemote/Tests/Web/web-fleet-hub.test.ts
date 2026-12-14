@@ -6,9 +6,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
+import { elapsed, outcomeLabel, requestedServices } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
-import { HostUnreachable, loadConfig } from '../../Web/src/lib/transport.ts';
+import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
 
 test('served by Tether, a reload or a newer Tether is the cure', () => {
   for (const host of [{ min: 9, max: 12 }, { min: 1, max: 1 }]) {
@@ -57,6 +59,67 @@ test('the page is the hub’s copy only when config.json says so', async (t) => 
     'http://localhost:52800/config.json',
     'http://localhost:52800/config.json',
   ]);
+});
+
+test('fleet stream limits use only known link classes and validated size overrides', async (context) => {
+  const page = 'https://fleet.example.com/h/studio/';
+  let body: Record<string, unknown> = {};
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ hostId: 'mac', ...body }));
+  for (const [link, expected] of [['lan', 1280], ['local', 2400], ['external', 1000], ['unknown', 2400], [null, 2400]]) {
+    body = { fleetHub: true, fleetVideoLink: link };
+    const config = await loadConfig(page);
+    assert.equal(streamLongSide(config, 'ios', 2400), expected);
+    assert.equal(streamLongSide(config, 'ios', 0), expected === 2400 ? 0 : expected);
+    assert.equal(streamLongSide(config, 'android', 576), 576);
+  }
+  body = { fleetVideoLink: 'external', streamSizes: { external: 800 } };
+  const direct = await loadConfig(page);
+  assert.equal(direct.fleetVideoLink, undefined);
+  assert.equal(streamLongSide(direct, 'ios', 2400), 2400);
+  assert.equal(streamLongSide(null, undefined, 576), 576);
+  body = { fleetHub: true, fleetVideoLink: 'external', streamSizes: {
+    all: -1, ios: '512', android: 800.5, lan: 16385, external: 159, other: 600,
+  } };
+  const invalid = await loadConfig(page);
+  assert.equal(invalid.streamSizes, undefined);
+  assert.equal(streamLongSide(invalid, 'ios', 2400), 1000);
+  assert.equal(streamLongSide(invalid, 'ios', 0), 1000);
+  body.streamSizes = { ios: 0, android: 16384, all: 801, external: 160, lan: 0, other: 600 };
+  const tuned = await loadConfig(page);
+  assert.deepEqual(tuned.streamSizes, { ios: 0, android: 16384, all: 800, external: 160, lan: 0 });
+  assert.equal(streamLongSide(tuned, 'ios', 2400), 2400);
+  assert.equal(streamLongSide(tuned, 'ipadOs', 1800), 1800);
+  assert.equal(streamLongSide(tuned, 'ipadOs', 0), 0);
+  assert.equal(streamLongSide(tuned, 'watchOs', 0), 800);
+  assert.equal(streamLongSide(tuned, 'android', 2200), 2200);
+  assert.equal(streamLongSide(tuned, 'watchOs', 1400), 800);
+  assert.equal(streamLongSide(tuned, undefined, 576), 576);
+  body.streamSizes = { external: 0, lan: 500 };
+  assert.equal(streamLongSide(await loadConfig(page), 'android', 2400), 2400);
+  body.fleetVideoLink = 'lan';
+  assert.equal(streamLongSide(await loadConfig(page), 'android', 2400), 500);
+  assert.equal(streamLongSide(await loadConfig(page), 'ios', 0), 500);
+  body.streamSizes = { all: 0, lan: 500 };
+  assert.equal(streamLongSide(await loadConfig(page), 'ios', 2400), 2400);
+});
+
+test('two accounts on the same browser never select each other’s saved pairing', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const page = 'https://fleet.example.com/h/studio/';
+  const memberKey = async (fleetMember: string) => {
+    globalThis.fetch = (async () => Response.json({ fleetHub: true, fleetMember, hostId: 'mac' })) as typeof fetch;
+    return (await loadConfig(page)).storageKey;
+  };
+  assert.equal(await memberKey('m_first'), '/h/studio/m_first/mac');
+  assert.notEqual(await memberKey('m_first'), await memberKey('m_second'));
+  let serial = 0;
+  const credentials = new Credentials(() => keys(++serial), memoryStorage());
+  const first = credentials.forMember('m_first');
+  const second = credentials.forMember('m_second');
+  assert.notEqual(first.clientId, second.clientId);
+  assert.notDeepEqual(first.privateKey, second.privateKey);
+  assert.deepEqual(credentials.forMember('m_first').privateKey, first.privateKey);
 });
 
 test('a Mac away from its hub is named so, in the hub’s words, and a plain failure keeps its status', async (t) => {
@@ -795,6 +858,528 @@ test('the page shows the Macs or the Resources view by its address', async () =>
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+function loadLibrary(page: ReturnType<typeof fleetPage>) {
+  Object.assign(page.context, { FormData, clearTimeout, setTimeout, addEventListener() {} });
+  Object.assign(page.element('comment-form'), { reset() {} });
+  Object.assign(page.element('library-dialog'), { showModal() {}, close() {} });
+  const script = new URL('../../../../Core/crates/tether-hub/web/library.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  page.location.hash = '#builds';
+}
+
+const sampleBuild = {
+  id: 23, app_id: 4, name: 'Notes', platform: 'ios', version_name: '2.0', build_number: '11',
+  version_label: 'Review', status_label: 'In Progress', uploader: 'Tester', uploaded_at: NOW,
+  binary: { version_name: '2.0', build_number: '11' }, bytes: 1024,
+};
+
+test('service labels distinguish requests from the profile of a running simulator', async () => {
+  assert.equal(requestedServices(undefined, true), null);
+  assert.equal(requestedServices(null, false), null);
+  assert.equal(requestedServices({ name: 'stock', keep: [] }, true), 'Requested services: stock');
+  assert.equal(requestedServices({ name: 'lean', keep: ['push'] }, false), 'Requested services: lean');
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  for (const [kind, state, tier, label] of [
+    ['simulator', 'booted', 'slim', 'Slim'], ['simulator', 'booted', 'lean', 'Lean'],
+    ['simulator', 'booted', 'reduced', 'Reduced'], ['simulator', 'shutdown', 'slim', ''],
+    ['simulator', 'booted', 'unexpected', ''], ['emulator', 'booted', 'lean', ''],
+  ]) {
+    page.render(mixedFleet({ hosts: [mac('studio', { devices: [{ ...device('A', state), kind, service_tier: tier }] })] }));
+    const detail = view.workspace().groups[0].entries[0].detail;
+    assert.equal(detail.includes('services until restart'), !!label);
+    if (label) assert.ok(detail.includes(`${label} services until restart`));
+  }
+});
+
+test('a shared run distinguishes environment failures and presents suggestions without applying them', async () => {
+  const page = fleetPage(address => address === '/api/v1/runs/sample' ? { status: 200, body: {
+    id: 'sample', status: 'aborted', failureKind: 'environment', errorMessage: 'Device disconnected',
+    serviceTier: { name: 'slim', keep: ['contacts', 'push'] },
+    createdAt: NOW, finishedAt: NOW + 10, total: 2, passed: 0, failed: 1, skipped: 0,
+    flows: [
+      { idx: 0, name: 'Search', status: 'failed', steps: [{ name: 'tap', status: 'failed', durationMs: 12, suggestions: [{ yaml: 'tap: Continue' }] }] },
+      { idx: 1, name: 'Checkout', status: 'not-run' },
+    ],
+  } } : { status: 401, body: {} }, '?run=sample');
+  await settle();
+  loadLibrary(page);
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const visible = texts(page.element('run-content'));
+  assert.ok(visible.includes('Environment problem'));
+  assert.ok(visible.includes('tap: Continue'));
+  assert.ok(visible.includes('Not run'));
+  assert.deepEqual(page.posted, []);
+  const view = dashboard(page);
+  const results = view.workspace().runs;
+  assert.ok(results && 'run' in results);
+  assert.equal(outcomeLabel(results.run), 'Environment problem');
+  assert.equal(requestedServices(results.run.serviceTier, true), 'Requested services: slim · Keep: contacts, push');
+  assert.ok(visible.includes('Requested services: slim · Keep: contacts, push'));
+  assert.equal(outcomeLabel(results.run.flows[1]), 'Not run');
+  assert.equal(results.run.flows[0].steps![0].suggestions![0].yaml, 'tap: Continue');
+  assert.deepEqual(page.element('run-content').children, []);
+  page.location.hash = '#macs';
+  page.showView();
+  assert.equal(view.workspace().runs, null);
+});
+
+test('live links on a run are local and follow the running flow on each device', async () => {
+  const first = '00000000-0000-4000-8000-00000000a001';
+  const second = '00000000-0000-4000-8000-00000000a002';
+  const page = fleetPage(address => address === '/api/v1/runs/active' ? { status: 200, body: {
+    id: 'active', status: 'running', createdAt: NOW,
+    watchDevices: [{ id: first, sessionId: 'one', slot: 0 }, { id: second, sessionId: 'two', slot: 15 },
+      { id: second, sessionId: 'two', slot: 16 }, { id: first, sessionId: 'one', slot: -1 },
+      { id: 'https://example.com/other', sessionId: 'three', slot: 2 }],
+    flows: [
+      { idx: 0, name: 'Ready', status: 'passed', device: { sessionId: 'one' } },
+      { idx: 1, name: 'Login', status: 'running', device: { sessionId: 'one', deviceName: 'Test phone' } },
+      { idx: 2, name: 'Search', status: 'running', device: { sessionId: 'two', deviceName: 'Test tablet' } },
+    ],
+  } } : { status: 401, body: {} }, '?run=active');
+  await settle();
+  loadLibrary(page);
+  page.context.setTimeout = () => 0;
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  assert.equal(texts(page.element('run-content')).filter(text => text === 'Watch').length, 2);
+  const result = dashboard(page).workspace().runs;
+  assert.ok(result && 'run' in result);
+  assert.deepEqual(JSON.parse(JSON.stringify(result.run.live)), [
+    { href: `/watch#${first}`, name: 'Test phone', flow: 'Login' },
+    { href: `/watch#${second}`, name: 'Test tablet', flow: 'Search' },
+  ]);
+  assert.deepEqual(page.posted, []);
+});
+
+function watchPage() {
+  const id = '00000000-0000-4000-8000-00000000a001';
+  const node = (tag: string) => Object.assign(fakeNode(tag), { dataset: {}, querySelectorAll: () => [] });
+  const nodes = new Map<string, ReturnType<typeof node>>();
+  const get = (key: string) => {
+    if (!nodes.has(key)) nodes.set(key, node(key));
+    return nodes.get(key)!;
+  };
+  const line: number[][] = [];
+  const canvas = get('watch-canvas');
+  canvas.hidden = true;
+  Object.assign(canvas, { getContext: () => ({
+    drawImage() {}, beginPath() {}, stroke() {}, arc() {}, fill() {},
+    moveTo(...point: number[]) { line.push(point); }, lineTo(...point: number[]) { line.push(point); },
+  }) });
+  const sockets: WatchSocket[] = [];
+  class WatchSocket {
+    onmessage?: (event: { data: unknown }) => void;
+    onclose?: (event: { target: WatchSocket }) => void;
+    constructor(url: URL) {
+      assert.equal(url.href, `wss://fleet.example.com/api/watch/${id}`);
+      sockets.push(this);
+    }
+    close() {}
+    emit(message: unknown) { this.onmessage!({ data: JSON.stringify(message) }); }
+  }
+  const timers = new Map<number, () => void>();
+  const context = vm.createContext({
+    document: { getElementById: get, createElement: node }, URL, Blob, WebSocket: WatchSocket, AbortSignal,
+    location: { href: `https://fleet.example.com/watch#${id}`, protocol: 'https:', hash: `#${id}` },
+    setTimeout: (task: () => void, delay: number) => { timers.set(delay, task); return delay; },
+    clearTimeout: (delay: number) => timers.delete(delay), addEventListener() {},
+    createImageBitmap: async () => ({ width: 100, height: 200, close() {} }),
+    fetch: async () => ({ ok: true, json: async () => ({ profile: {} }) }),
+  });
+  const script = new URL('../../../../Core/crates/tether-hub/web/watch.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), context);
+  const socket = sockets[0];
+  socket.emit({ state: 'live' });
+  return { context, socket, sockets, canvas, line, timers, get };
+}
+
+test('watch is receive-only, coalesces steps, draws gestures and keeps the last screen on reconnect', async () => {
+  const { context, socket, sockets, canvas, line, timers, get } = watchPage();
+  socket.onmessage!({ data: new ArrayBuffer(8) });
+  await settle();
+  const event = { flow: 1, step: 1, action: 'type', characters: 9, text: 'sensitive' };
+  socket.emit(null);
+  socket.onmessage!({ data: '{' });
+  for (const invalid of [{ step: 0 }, { flow: -1 }, { characters: -1 }, { action: 'unknown' },
+    { point: [2, 0] }, { point: [0] }, { point: ['0', 1] }, { action: 'swipe', end: [1, 1] }]) {
+    socket.emit({ ...event, status: 'running', ...invalid });
+  }
+  assert.ok(texts(get('watch-activity')).includes('No steps received yet.'));
+  socket.emit({ ...event, status: 'running' });
+  socket.emit({ ...event, status: 'passed' });
+  assert.ok(texts(get('watch-activity')).includes('1. Type 9 characters'));
+  assert.ok(!texts(get('watch-activity')).includes('Running'));
+  socket.emit({ flow: 1, step: 1, direct: true, action: 'install', status: 'running', name: 'sensitive' });
+  socket.emit({ flow: 1, step: 1, direct: true, action: 'install', status: 'passed', name: 'sensitive' });
+  const labels = texts(get('watch-activity'));
+  assert.ok(labels.includes('Flow 1') && labels.includes('Device actions'));
+  assert.ok(labels.includes('1. Type 9 characters') && labels.includes('1. Install build'));
+  assert.ok(!labels.includes('Running') && !labels.includes('sensitive'));
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  for (let step = 2; step <= 103; step++) socket.emit({ flow: 1, step, action: 'key', key: 'sensitive', status: 'passed' });
+  socket.emit({ flow: 1, step: 104, action: 'swipe', point: [0.5, 0.9], end: [0.2, 0.1], status: 'passed' });
+  assert.deepEqual(line, [[50, 180], [20, 20]]);
+  assert.equal(context.latest.groups[0].rows.length, 100);
+  assert.equal(context.latest.groups[0].rows[0].step, 5);
+  assert.doesNotMatch(JSON.stringify(context.latest), /sensitive/);
+  socket.onclose!({ target: socket });
+  await settle();
+  assert.equal(canvas.hidden, false);
+  timers.get(1000)!();
+  assert.equal(sockets.length, 2);
+  sockets[1].emit({ state: 'ended' });
+  assert.equal(get('watch-status').textContent, 'Session ended');
+  assert.equal(canvas.hidden, false);
+  assert.equal(context.latest.groups[0].rows.length, 100);
+  assert.equal(timers.has(1000), false);
+});
+
+const verification = { flow: 3, attempt: 2, steps: 3, refined: false };
+const verifiedSource = '# MCP capture verified on try 2 (2 recorded steps).\nname: Demo\nsteps: [clear_state, launch, back]\n';
+
+test('watch groups captured actions, preserves distinct flow steps and closes Test on verification', () => {
+  const { context, socket, get } = watchPage();
+  const activity = get('watch-activity');
+  const direct = { flow: 1, step: 1, test: 1, action: 'tap', direct: true };
+  socket.emit({ ...direct, status: 'running' });
+  socket.emit({ ...direct, status: 'passed' });
+  socket.emit({ ...direct, direct: false, action: 'visible', status: 'passed' });
+  socket.emit({ ...direct, flow: 2, action: 'query', status: 'passed' });
+  assert.deepEqual(texts(activity).filter(text => /^\d+\./.test(text)), ['1. Tap', '2. Flow 1 · Check visible', '3. Read UI tree']);
+  socket.emit({ verification });
+  assert.equal(Reflect.get(activity.children[1], 'open'), false);
+  socket.emit({ verification, flow: 3, step: 1, action: 'clear_state', status: 'failed' });
+  socket.emit({ verification, result: { status: 'failed', step: 1 } });
+  assert.ok(texts(activity).includes('Reset failed'));
+  assert.equal(buttons(activity).length, 0);
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  socket.emit({ ...direct, test: 2, flow: 4, status: 'passed' });
+  const next = { ...verification, flow: 4, attempt: 3, name: 'Demo' };
+  socket.emit({ verification: next, flow: 4, step: 3, action: 'tap', status: 'failed' });
+  socket.emit({ verification: next, result: { status: 'failed', step: 3 } });
+  const groups = context.latest.groups;
+  assert.equal(groups.length, 4);
+  assert.equal(groups[0].collapsed, true);
+  assert.equal(groups[1].title, 'Verify · try 2');
+  assert.equal(groups[2].collapsed, true);
+  assert.equal(groups[2].rows[0].step, 1);
+  assert.equal(groups[3].title, 'Verify · try 3 · Demo');
+  assert.equal(groups[3].result.label, 'Failed at step 3');
+  assert.equal(groups[3].file, undefined);
+});
+
+test('watch retains verified files after 100 rows and uses only explicit local copy and download actions', async () => {
+  const { context, socket, timers, get } = watchPage();
+  const copies: string[] = [];
+  const downloads: string[] = [];
+  const revoked: string[] = [];
+  let content: Blob | undefined;
+  context.navigator = { clipboard: { writeText: async (text: string) => { copies.push(text); } } };
+  context.URL = class extends URL {
+    static createObjectURL(blob: Blob) { content = blob; return 'blob:local'; }
+    static revokeObjectURL(url: string) { revoked.push(url); }
+  };
+  const create = context.document.createElement;
+  context.document.createElement = (tag: string) => tag === 'a' ? {
+    download: '', href: '', click() { downloads.push(`${this.href}:${this.download}`); },
+  } : create(tag);
+  socket.emit({ verification, result: { status: 'passed', yaml: verifiedSource } });
+  assert.deepEqual(buttons(get('watch-activity')).map(button => button.textContent), ['Copy YAML', 'Download']);
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  for (let step = 1; step <= 135; step++) {
+    socket.emit({ flow: 4, step, action: 'scroll', point: [0.5, 0.8], end: [0.5, 0.2], status: 'passed' });
+  }
+  socket.emit({ state: 'ended' });
+  const [kept, recent] = context.latest.groups;
+  assert.equal(kept.result.label, 'Passed');
+  assert.equal(kept.rows.length, 0);
+  assert.equal(recent.rows.length, 100);
+  assert.equal(recent.rows[0].step, 36);
+  assert.equal(copies.length + downloads.length, 0);
+  await kept.file.copy();
+  assert.deepEqual(copies, [verifiedSource]);
+  assert.equal(context.latest.groups[0].notice, 'Copied');
+  context.navigator = {};
+  await kept.file.copy();
+  assert.match(context.latest.groups[0].notice, /Cannot copy/);
+  kept.file.download();
+  assert.deepEqual(downloads, ['blob:local:verified-flow-3.yaml']);
+  assert.equal(await content?.text(), verifiedSource);
+  timers.get(30000)!();
+  assert.deepEqual(revoked, ['blob:local']);
+});
+
+test('watch ignores malformed capture metadata and never adds YAML actions to rejected or oversized attempts', () => {
+  const { context, socket } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const passed = { status: 'passed', yaml: verifiedSource };
+  for (const invalid of [{ flow: 0 }, { attempt: 1.5 }, { steps: -1 }, { refined: 'yes' }, { name: 'a\nb' }, { name: 'é'.repeat(65) }]) {
+    socket.emit({ verification: { ...verification, ...invalid }, result: passed });
+  }
+  for (const result of [null, { ...passed, status: 'failed', step: 1 }, { ...passed, oversized: true },
+    { ...passed, yaml: verifiedSource + '\n'.repeat(16384) }, { ...passed, yaml: 'arbitrary' },
+    { status: 'failed', step: 4 }, { status: 'unavailable', yaml: verifiedSource }]) {
+    socket.emit({ verification, result });
+  }
+  assert.equal(context.latest.groups.length, 0);
+  socket.emit({ verification, result: { status: 'unavailable' } });
+  socket.emit({ verification, result: passed });
+  socket.emit({ verification: { ...verification, flow: 4, refined: true }, result: { status: 'passed', oversized: true } });
+  assert.match(context.latest.groups[0].result.label, /Preflight failed/);
+  assert.match(context.latest.groups[1].result.label, /too large/);
+  assert.equal(context.latest.groups[0].file, undefined);
+  assert.equal(context.latest.groups[1].file, undefined);
+  socket.emit({ verification: { ...verification, flow: 5, attempt: 3 } });
+  socket.emit({ state: 'ended' });
+  assert.equal(context.latest.groups[2].result.status, 'unknown');
+  assert.equal(context.latest.groups[2].file, undefined);
+});
+
+test('run screenshots are scoped to completed flows and supplied hub paths cannot override previews', async () => {
+  const id = '00000000-0000-0000-0000-00000000a001';
+  const page = fleetPage(address => address === `/api/v1/runs/${id}` ? { status: 200, body: {
+    id, status: 'failed', createdAt: NOW, flows: [
+      { idx: 0, name: 'Login', status: 'failed', hasScreenshot: true, preview: { src: 'https://example.com/private' } },
+      { idx: 1, name: 'Welcome', status: 'passed', hasScreenshot: true,
+        steps: [{ name: 'tap', status: 'passed', durationMs: 10, reach: 'unchecked', effect: 'confirmed' }] },
+      { idx: 2, name: 'Search', status: 'failed', screenshotNote: 'too-large' },
+      { idx: '../', name: 'Invalid', status: 'passed', hasScreenshot: true },
+      { idx: 4, name: 'Skipped', status: 'skipped', hasScreenshot: true },
+    ],
+  } } : { status: 401, body: {} }, `?run=${id}`);
+  await settle();
+  loadLibrary(page);
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  assert.ok(texts(page.element('run-content')).includes('The screenshot exceeded 5 MiB.'));
+  const results = dashboard(page).workspace().runs;
+  assert.ok(results && 'run' in results);
+  const previews = results.run.flows.map(flow => flow.preview);
+  assert.equal(results.run.flows[1].steps![0].evidence, 'Target not verified · Expected change confirmed');
+  assert.deepEqual(JSON.parse(JSON.stringify(previews)), [
+    { src: `/api/v1/runs/${id}/flows/0/screenshot`, label: 'Screen at failure' },
+    { src: `/api/v1/runs/${id}/flows/1/screenshot`, label: 'Final screen' },
+    { note: 'The screenshot exceeded 5 MiB.' }, null, null,
+  ]);
+  assert.deepEqual(page.posted, []);
+});
+
+function videoScript() {
+  return readFileSync(new URL('../../../../Core/crates/tether-hub/web/flow-video.js', import.meta.url), 'utf8');
+}
+
+test('video markers follow the runner clock, estimate absent starts and skip missing or invalid input', () => {
+  const player = vm.runInNewContext(`${videoScript()}\nflowPlayer`);
+  const flow = { steps: [
+    { name: 'Open', durationMs: 200 }, { name: 'Continue', durationMs: 100 },
+    { name: 'Save', durationMs: 400, status: 'failed' }, { name: 'Too late', durationMs: 20 },
+  ] };
+  const index = { meta: { flowStartMs: 50, stepStartsMs: [null, 300, -1] },
+    chunks: [{ seq: 0, startMs: 0 }, { seq: 2, startMs: 500 }], gaps: [1, 3] };
+  const timeline = player.timeline(flow, index, 780);
+  assert.deepEqual(JSON.parse(JSON.stringify(timeline.steps)), [
+    { label: '1. Open', start: 50, failed: false }, { label: '2. Continue', start: 300, failed: false },
+    { label: '3. Save', start: 400, failed: true },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(timeline.gaps)), [{ start: 250, end: 500 }, { start: 500, end: 780 }]);
+  const pinch = { startMs: 123, durationMs: 500, paths: [[0.5, 0.4, 0.5, 0], [0.5, 0.6, 0.5, 1]] };
+  assert.deepEqual(player.gestures({ gestures: [pinch, null, { ...pinch, startMs: '22' }, { ...pinch, paths: [] },
+    { ...pinch, paths: [[-1, 0, 1, 0]] }, { ...pinch, paths: [[1, 0, NaN, 0]] }] }), [pinch]);
+  assert.equal(player.gestures({}).length, 0);
+});
+
+test('flow videos ignore supplied URLs and callbacks, load on demand and stop on sign-out', async () => {
+  const id = '00000000-0000-0000-0000-00000000a001';
+  const path = `/api/v1/runs/${id}`;
+  const clip = { ended: true, bytes: 2048, url: 'https://example.com/untrusted' };
+  const videos = [
+    { ...clip, endReason: 'size-limit' }, { ...clip, evicted: true }, { ...clip, bytes: 0, endReason: 'storage-full' },
+    { ...clip, ended: false }, { ...clip, notRecorded: 'jpeg' }, { ...clip, notRecorded: 'no-keyframe' },
+    { ...clip, bytes: 100 * 1024 * 1024 + 1 }, null, clip,
+  ];
+  const page = fleetPage(address => address === path ? { status: 200, body: {
+    id, status: 'failed', createdAt: NOW, flows: videos.map((video, index) => ({
+      idx: index === 8 ? '../' : index, name: 'Search', status: 'failed', video, movie: { play: 'not a function' },
+    })),
+  } } : { status: 401, body: {} }, `?run=${id}`);
+  await settle();
+  loadLibrary(page);
+  let scheduled = 0;
+  Object.assign(page.context, { AbortController, window: new EventTarget(), setTimeout: (_task: unknown, delay: number) => { scheduled = delay; } });
+  const modal = Object.assign(page.element('flow-video'), {
+    open: false, showModal() { this.open = true; }, close() { this.open = false; },
+  });
+  page.context.document.createElement = (tag: string) => Object.assign(fakeNode(tag), { pause() {}, load() {} });
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(`${videoScript()}\n${readFileSync(script, 'utf8')}`, page.context);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  assert.equal(scheduled, 5000);
+  assert.equal(texts(page.element('run-content')).filter(text => text === 'Play Video').length, 1);
+  const view = dashboard(page);
+  const results = view.workspace().runs;
+  assert.ok(results && 'run' in results);
+  const movies = results.run.flows.map(flow => flow.movie);
+  assert.equal(movies.filter(movie => movie?.play).length, 1);
+  assert.match(movies[0]!.note!, /100 MiB/);
+  assert.match(movies[1]!.note!, /removed/);
+  assert.match(movies[2]!.note!, /storage was full/);
+  assert.match(movies[3]!.note!, /in progress/);
+  assert.match(movies[4]!.note!, /still images/);
+  assert.match(movies[5]!.note!, /keyframe/);
+  assert.equal(movies[7], null);
+  assert.equal(movies[8], null);
+  assert.equal(page.asked.some(address => address.includes('/video') || address.startsWith('http')), false);
+  const requests: AbortSignal[] = [];
+  const normal = page.context.fetch;
+  page.context.fetch = (address: string, options: RequestInit) => {
+    if (address !== `${path}/flows/0/video/index`) return normal(address, options);
+    requests.push(options.signal!);
+    return new Promise((_resolve, reject) => options.signal!.addEventListener('abort', () => reject(new Error('aborted'))));
+  };
+  const play = movies[0]!.play!;
+  play();
+  assert.equal(modal.open, true);
+  assert.equal(requests[0].aborted, false);
+  await view.workspace().refresh();
+  assert.equal(requests[0].aborted, true);
+  assert.equal(modal.open, false);
+  assert.equal(modal.children.length, 0);
+  play();
+  assert.equal(requests.length, 1);
+});
+
+test('Runs retains list filters in paging links and discards detail on sign-out', async () => {
+  const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
+    items: [{ id: 'sample', status: 'failed', failureKind: 'product' }], nextCursor: 10, prevCursor: 23,
+  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&ci=1&flow=Search&before=21');
+  await settle();
+  loadLibrary(page);
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  const view = dashboard(page);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+  await settle();
+  const results = view.workspace().runs;
+  assert.ok(results && 'items' in results);
+  assert.equal(outcomeLabel(results.items[0]), 'Product failure');
+  assert.equal(results.older, '/?status=failed&failureKind=product&ci=1&flow=Search&limit=25&before=10#runs');
+  assert.equal(results.newer, '/?status=failed&failureKind=product&ci=1&flow=Search&limit=25&after=23#runs');
+  assert.equal(page.element('run-cause').value, 'product');
+  assert.equal(page.element('flow-name').value, 'Search');
+  await view.workspace().refresh();
+  assert.equal(view.latest().view, 'welcome');
+  assert.equal('runs' in view.latest(), false);
+  assert.deepEqual(page.posted, []);
+});
+
+test('run durations retain sub-second precision and distinguish cancellations from steps not reached', () => {
+  assert.deepEqual([34, 1234, 500000, 3600000, 3720000].map(elapsed), ['34 ms', '1.2 s', '8 min', '1 h', '1 h 2 min']);
+  assert.equal(outcomeLabel({ status: 'aborted' }), 'Cancelled');
+  assert.equal(outcomeLabel({ status: 'failed', failureKind: 'environment' }), 'Environment problem');
+  assert.equal(outcomeLabel({ status: 'aborted', failureKind: 'environment' }), 'Environment problem');
+  assert.equal(outcomeLabel({ status: 'passed', failureKind: 'product' }), 'Passed');
+  assert.equal(outcomeLabel({ status: 'not-run' }), 'Not run');
+});
+
+test('the build library groups versions, gates edits and only offers compatible free devices', async () => {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: [{ id: 4, name: 'Notes' }] };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild, { ...sampleBuild, id: 24, status_label: 'Done' }], total: 2 } };
+    if (address.endsWith('config.json')) return { status: 200, body: { hostId: 'studio' } };
+    if (address.endsWith('pairing')) return { status: 200, body: { code: '123456' } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const opened: string[] = [];
+  Object.assign(page.location, { assign: (address: string) => opened.push(address) });
+  const fleet = mixedFleet({ accounts: true, member_id: 'one', role: 'viewer', hosts: [mac('studio', { sessions: true, devices: [
+    { ...device('A', 'booted'), kind: 'simulator' },
+    { ...device('B', 'booted'), kind: 'simulator', session: { holder: 'agent', state: 'held' } },
+    { ...device('C', 'booted'), kind: 'physical' },
+    { ...device('D', 'booted'), kind: 'emulator', platform: 'android' },
+  ] })] });
+  page.render(fleet);
+  await settle();
+  assert.equal(page.element('builds').hidden, false);
+  assert.equal(page.element('macs').hidden, true);
+  assert.equal(page.element('upload-build').hidden, true);
+  assert.equal(page.element('build-list').children.length, 1);
+  const actions = buttons(page.element('build-list'));
+  assert.equal(actions.some(control => control.textContent === 'Edit…'), false);
+  const tests = actions.filter(control => control.textContent === 'Test…');
+  assert.deepEqual(tests.map(control => control.disabled), [false, true]);
+  tests[0].listeners.get('click')!({});
+  const choices = buttons(page.element('library-fields'));
+  assert.deepEqual(choices.map(control => control.disabled), [false, true]);
+  choices[0].listeners.get('click')!({});
+  await settle();
+  assert.deepEqual(opened, ['/h/studio/?device=A&build=23#pair=123456']);
+  page.render({ ...fleet, role: 'qa' });
+  await settle();
+  assert.equal(page.element('upload-build').hidden, false);
+  assert.ok(texts(page.element('build-list')).includes('Edit…'));
+  const view = dashboard(page);
+  const catalog = view.workspace().library;
+  assert.ok(catalog && 'items' in catalog && catalog.items);
+  assert.equal(catalog.selected, 4);
+  assert.equal(catalog.items[0].title, 'iOS · 2.0 · (11) · Review');
+  assert.equal(typeof catalog.items[0].edit, 'function');
+  assert.equal(typeof catalog.items[0].test, 'function');
+  assert.equal(catalog.items[1].test, null);
+  page.render(fleet);
+  assert.equal(view.workspace().library, null);
+  await settle();
+  const readOnly = view.workspace().library;
+  assert.ok(readOnly && 'items' in readOnly && readOnly.items);
+  assert.equal(readOnly.items[0].edit, null);
+  assert.equal(readOnly.items[0].schedule, null);
+  assert.equal(page.element('manage-app').hidden, true);
+  assert.equal(page.element('upload-build').hidden, true);
+});
+
+test('a shared build opens its recordings and comments and sign-out clears the review', async () => {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
+    if (address === '/api/v1/recordings?buildId=23') return { status: 200, body: [{ createdAt: NOW, expiresAt: NOW + 7200, author: 'Tester', fileSize: 1024 }] };
+    if (address === '/api/v1/comments?build_id=23') return { status: 200, body: [{ id: 19, body: '<script>test</script>', attachments: [], created_at: NOW }] };
+    return { status: 401, body: {} };
+  }, '?build=23');
+  await settle();
+  loadLibrary(page);
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+  await settle();
+  assert.equal(page.element('review').hidden, false);
+  assert.ok(texts(page.element('comment-list')).includes('<script>test</script>'));
+  assert.ok(texts(page.element('recording-list')).includes('Download'));
+  const view = dashboard(page);
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library);
+  assert.equal(library.review.id, 23);
+  assert.equal(typeof library.review.schedule, 'function');
+  await page.context.refresh();
+  assert.equal(view.latest().view, 'welcome');
+  assert.equal(page.element('builds').hidden, true);
+  assert.deepEqual(page.element('comment-list').children, []);
+  assert.deepEqual(page.element('recording-list').children, []);
+});
+
 const model = (id: string, fields: Record<string, unknown>) => ({ id, state: 'booted', ...fields });
 
 /** Two Macs with devices of several systems and versions, one with no version reported. */
@@ -832,6 +1417,234 @@ function groupsOf(page: ReturnType<typeof fleetPage>): Array<[string, string[]]>
   });
 }
 
+function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false) {
+  const history: Dashboard[] = [];
+  page.context.connectFleetDashboard((snapshot: Dashboard) => history.push(snapshot), {
+    buildReview: sharedBuilds, buildPicker: sharedBuilds,
+  });
+  return {
+    latest: () => history.at(-1)!,
+    workspace(): FleetView {
+      const snapshot = history.at(-1)!;
+      assert.ok('groups' in snapshot);
+      return snapshot;
+    },
+  };
+}
+
+test('a Viewer comment link hands one review to the shared inspector without fetching duplicate feeds', async () => {
+  const page = fleetPage(address => address === '/api/v1/builds/23'
+    ? { status: 200, body: sampleBuild } : { status: 401, body: {} }, '?build=23');
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.location.hash = '#comment-19';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library);
+  assert.equal(library.review.id, 23);
+  assert.equal(library.panel, true);
+  assert.equal(library.linkedComment, 19);
+  assert.equal(library.review.edit, null);
+  assert.deepEqual(page.asked.filter(path => path.startsWith('/api/v1/')), ['/api/v1/builds/23']);
+  await page.context.refresh();
+  assert.equal(view.latest().view, 'welcome');
+});
+
+test('the app breadcrumb selects its catalog and lets the user change apps', async () => {
+  const page = fleetPage(address => {
+    if (address.endsWith('/apps')) return { status: 200, body: [{ id: 3, name: 'Other' }, { id: 4, name: 'Notes' }] };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [], total: 0 } };
+    return { status: 401, body: {} };
+  }, '?app=4');
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+  await settle();
+  const library = view.workspace().library;
+  assert.ok(library && 'apps' in library);
+  assert.equal(library.selected, 4);
+  library.selectApp(3);
+  await settle();
+  assert.equal(page.location.search, '?app=3');
+  assert.match(page.asked.at(-1)!, /app_id=3/);
+});
+
+async function testPicker(hosts: unknown[], platform = 'ios') {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/builds/23') return { status: 200, body: { ...sampleBuild, platform } };
+    if (address.endsWith('config.json')) return { status: 200, body: { hostId: 'test' } };
+    if (address.endsWith('pairing')) return { status: 200, body: { code: '123456' } };
+    return { status: 401, body: {} };
+  }, '?build=23');
+  await settle();
+  const opened: string[] = [];
+  Object.assign(page.location, { assign: (address: string) => opened.push(address) });
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  const render = (hosts: unknown[]) => page.render(mixedFleet({ accounts: true, role: 'viewer', hosts }));
+  render(hosts);
+  await settle();
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library && library.review.test);
+  library.review.test();
+  const machines = () => {
+    const picker = view.workspace().picker;
+    assert.ok(picker && 'hosts' in picker);
+    return picker;
+  };
+  const devices = () => {
+    const picker = view.workspace().picker;
+    assert.ok(picker && 'groups' in picker);
+    return picker;
+  };
+  return { page, render, opened, view, machines, devices };
+}
+
+test('the build picker respects platform, hiding, CPU admission, boot exceptions and memory-only limits', async () => {
+  const phone = { ...device('A', 'booted'), kind: 'simulator' };
+  const stopped = { ...phone, id: 'B', state: 'shutdown' };
+  const busy = { sessions: true, load_limit: 80, level: 'overloaded', devices: [phone] };
+  const memory = { ...busy, load: loaded(42, 93), overload: { memory: true } };
+  const targets = [
+    mac('CPU', { ...busy, load: loaded(95, 45), overload: { cpu: true } }),
+    mac('Starting', { ...busy, load: loaded(95, 45, { starting_device: true }), overload: { cpu: false } }),
+    mac('Memory', { ...memory, devices: [phone, stopped] }),
+    mac('Full', { ...memory, devices: [stopped] }),
+    mac('Hidden', { devices: [{ ...phone, hidden: true }] }),
+    mac('Hardware', { devices: [{ ...phone, kind: 'physical' }] }),
+    mac('Offline', { devices: [phone], connected: false }),
+    mac('Other', { devices: [{ ...phone, platform: 'android', kind: 'emulator' }] }),
+  ];
+  const { machines, devices, page } = await testPicker(targets);
+  assert.deepEqual(Array.from(machines().hosts, host => [host.id, host.blocked]),
+    [['CPU', true], ['Starting', false], ['Memory', false], ['Full', true]]);
+  assert.match(machines().hosts[0].note, /processor/);
+  assert.match(machines().hosts[1].state, /Starting a device/);
+  assert.equal(machines().hosts[1].free, '2 of 4');
+  machines().select('Memory');
+  const entries = devices().groups[0].entries;
+  assert.deepEqual(Array.from(entries, entry => entry.available), [true, false]);
+  await entries[1].open();
+  assert.deepEqual(page.posted, []);
+  devices().select(null);
+  assert.equal(machines().hosts.length, 4);
+  const android = await testPicker(targets, 'android');
+  assert.deepEqual(Array.from(android.machines().hosts, host => host.id), ['Other']);
+});
+
+test('test devices filter by original name and version, update holds live and reject stale opens', async () => {
+  const phone = { ...device('A', 'booted'), kind: 'simulator', name: 'Front desk', originalName: 'Test Phone', favorite: true };
+  const waiting = { holder: 'member', member: { id: 'm_me' }, state: 'waiting', until: NOW + 60 };
+  const host = mac('studio', { sessions: true, ends_sessions: true, devices: [
+    { ...phone, id: 'B', os_version: '18.0', name: 'Other', originalName: 'Another', session: { holder: 'agent' } },
+    { ...phone, id: 'C', os_version: '', session: waiting }, phone,
+  ] });
+  const { machines, devices, view, opened, page, render } = await testPicker([host]);
+  assert.equal(view.workspace().waiting.length, 1);
+  machines().select('studio');
+  assert.deepEqual(Array.from(devices().groups, group => group.key), ['iOS 26.0', 'iOS 18.0', 'unknown']);
+  assert.equal(devices().groups[1].entries[0].available, false);
+  assert.equal(devices().groups[2].entries[0].available, true);
+  devices().find('test phone', 'iOS 26.0');
+  assert.equal(devices().groups.length, 1);
+  const original = devices().groups[0].entries[0];
+  assert.equal(original.name, 'Front desk');
+  render([{ ...host, devices: [{ ...phone, session: { holder: 'local' } }] }]);
+  await original.open();
+  assert.equal(devices().groups[0].entries[0].available, false);
+  render([]);
+  assert.equal(devices().host, null);
+  render([host]);
+  assert.equal(devices().words, 'test phone');
+  const cancelled = devices().groups[0].entries[0];
+  devices().close();
+  await cancelled.open();
+  assert.equal(view.workspace().picker, null);
+  assert.deepEqual(page.posted, []);
+  const review = view.workspace().library;
+  assert.ok(review && 'review' in review && review.review.test);
+  review.review.test();
+  machines().select('studio');
+  await devices().groups[0].entries[0].open();
+  assert.deepEqual(opened, ['/h/studio/?device=A&build=23#pair=123456']);
+  assert.equal(page.posted.length, 1);
+  assert.equal(view.workspace().picker, null);
+});
+
+test('the workspace replaces the built-in list and keeps its filters, favorites and access rules', async () => {
+  const page = fleetPage(undefined, '?find=iphone');
+  await settle();
+  const fleet = mixedFleet({ accounts: true, role: 'admin', workspace: 'Test fleet' });
+  Object.assign(fleet.hosts[0].devices[1], { favorite: true });
+  Object.assign(fleet.hosts[0].devices[2], { hidden: true });
+  page.render(fleet);
+  assert.ok(page.groups().length);
+  const view = dashboard(page);
+  assert.equal(page.groups().length, 0);
+  assert.equal(page.hosts().length, 0);
+  const initial = view.workspace();
+  assert.equal(initial.title, 'Test fleet');
+  assert.equal(initial.view, 'macs');
+  assert.equal(initial.finding.words, 'iphone');
+  assert.equal(initial.total, 5);
+  assert.equal(initial.groups[0].label, 'Favorites');
+  assert.equal(initial.groups[0].entries[0].name, 'Old iPhone');
+  assert.equal(typeof initial.groups[0].entries[0].edit, 'function');
+  assert.equal(initial.groups.flatMap(group => group.entries).length, 3);
+  initial.find({ words: 'Pixel', version: '' }, true);
+  const revealed = view.workspace();
+  assert.equal(revealed.total, 6);
+  assert.equal(revealed.groups[0].entries[0].name, 'Test Pixel');
+  assert.equal(page.location.search, '?find=Pixel');
+  page.render({ ...fleet, role: 'viewer' });
+  assert.equal(view.workspace().hidden, false);
+  assert.equal(view.workspace().groups.length, 0);
+  view.workspace().find({ words: '', version: 'iOS 26.0' }, true);
+  assert.equal(view.workspace().hidden, false);
+  assert.equal(page.location.search, '?version=iOS+26.0');
+  const entries = view.workspace().groups[0].entries;
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].edit, null);
+  await entries[0].toggleFavorite!();
+  assert.deepEqual(page.posted.at(-1), { address: '/api/account', body: {
+    host: 'Studio Mac', device: 'A', action: 'favorite', enabled: true,
+  } });
+  assert.equal(view.latest().view, 'welcome');
+  assert.equal('groups' in view.latest(), false);
+});
+
+test('the workspace restricts account-only views and clears a waiting session on sign-out', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  assert.equal(view.latest().view, 'welcome');
+  page.location.hash = '#runs';
+  page.render(mixedFleet());
+  assert.equal(view.workspace().view, 'macs');
+  assert.equal(view.workspace().groups[0].entries[0].toggleFavorite, null);
+  const fleet = mixedFleet({ accounts: true, role: 'qa' });
+  Object.assign(fleet.hosts[0], { ends_sessions: true });
+  Object.assign(fleet.hosts[0].devices[0], { session: {
+    holder: 'member', member: { id: fleet.member_id }, state: 'waiting', until: NOW + 120,
+  } });
+  page.render(fleet);
+  assert.equal(view.workspace().view, 'runs');
+  page.location.hash = '#builds';
+  page.showView();
+  assert.equal(view.workspace().view, 'builds');
+  page.location.hash = '#macs';
+  page.showView();
+  const [waiting] = view.workspace().waiting;
+  assert.equal(waiting.name, 'Test iPhone');
+  assert.equal(typeof waiting.end, 'function');
+  await view.workspace().refresh();
+  assert.equal(view.latest().view, 'welcome');
+  assert.equal('waiting' in view.latest(), false);
+});
+
 test('the device list groups every Mac’s devices by system version, newest first, unknown last', async () => {
   const page = fleetPage();
   await settle();
@@ -860,6 +1673,29 @@ test('the device list groups every Mac’s devices by system version, newest fir
   version.listeners.get('change')!({});
   assert.deepEqual(groupsOf(page), [['Version not reported', ['Mystery']]]);
   assert.equal(page.location.search, '?version=unknown');
+});
+
+test('favorites move to the top once; only administrators can reveal hidden devices', async () => {
+  const page = fleetPage();
+  await settle();
+  const fleet = mixedFleet({ accounts: true, role: 'admin' });
+  Object.assign(fleet.hosts[0].devices[1], { favorite: true });
+  Object.assign(fleet.hosts[0].devices[2], { hidden: true, name: 'Release phone', originalName: 'Test Pixel' });
+  page.render(fleet);
+  assert.deepEqual(groupsOf(page)[0], ['Favorites', ['Old iPhone']]);
+  assert.equal(page.found(), '5 devices');
+  assert.equal(groupsOf(page).flatMap(([, names]) => names).filter(name => name === 'Old iPhone').length, 1);
+  const visibility = page.element('show-hidden');
+  Object.assign(visibility, { checked: true });
+  visibility.listeners.get('change')!({});
+  assert.equal(page.found(), '6 devices');
+  const search = page.element('search');
+  search.value = 'Pixel';
+  search.listeners.get('input')!({});
+  assert.deepEqual(groupsOf(page), [['Android 16', ['Release phone']]]);
+  page.render({ ...fleet, role: 'viewer' });
+  assert.equal(page.element('visibility').hidden, true);
+  assert.deepEqual(groupsOf(page), []);
 });
 
 test('words find a device by its name, model, system or Mac, and the search is kept in the address', async () => {
