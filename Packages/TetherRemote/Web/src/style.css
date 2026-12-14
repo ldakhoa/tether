@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source not "./fleet";
 
 /* Tether in a browser, styled after Tether's macOS Tahoe / Liquid Glass window:
    semantic tokens aligned with TetherTheme, Tailwind CSS v4 utilities, and Base UI primitives.

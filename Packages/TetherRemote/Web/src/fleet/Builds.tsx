@@ -1,9 +1,10 @@
-import { ArrowLeft, Box, Boxes, ChevronRight, ListChecks, Timer } from 'lucide-react';
+import { Button, buttonVariants } from './components/ui/button.tsx';
+import { Choice, SearchField } from './Filters.tsx';
+import { Badge } from './components/ui/badge.tsx';
+import { ArrowLeft, Box, Boxes, ChevronRight, ListChecks, MonitorSmartphone, Timer } from 'lucide-react';
 import { memo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FleetReview } from '../components/FleetReview.tsx';
-import { MacFilterField } from '../ui/MacControls.tsx';
-import { MacSelect } from '../ui/MacSelect.tsx';
 import type { BuildLibrary, BuildRow } from './dashboard.ts';
 
 type Catalog = Extract<BuildLibrary, { apps: unknown }>;
@@ -16,12 +17,12 @@ function Apps({ catalog }: { catalog: Catalog }) {
   const visible = words ? apps.filter(app => app.name.toLowerCase().includes(words)) : apps;
   return <>
     <div className="fleet-app-picker">
-      <MacSelect variant="boxed" ariaLabel="App" value={selected == null ? null : String(selected)}
+      <Choice ariaLabel="App" value={selected == null ? null : String(selected)}
         options={apps.map(app => ({ value: String(app.id), label: app.name }))}
         onValueChange={value => selectApp(Number(value))} />
     </div>
     <div className="fleet-app-list">
-      {filterable && <div className="mb-2 flex"><MacFilterField value={search} placeholder="Find an app" ariaLabel="Find an app" onChange={setSearch} /></div>}
+      {filterable && <div className="mb-2 flex"><SearchField value={search} placeholder="Find an app" ariaLabel="Find an app" onChange={setSearch} /></div>}
       {visible.map(app => <button type="button" key={app.id} aria-pressed={selected === app.id} onClick={() => selectApp(app.id)}
         className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-hover aria-pressed:bg-selection aria-pressed:font-medium aria-pressed:text-accent-text">
         <Box size={15} className="shrink-0" aria-hidden /><span className="min-w-0 wrap-anywhere">{app.name}</span>
@@ -41,16 +42,16 @@ function Build({ build, review = false }: { build: BuildRow; review?: boolean })
       {build.deletion && <div className="countdown mt-1 flex items-center gap-1 text-xs"><Timer size={13} aria-hidden />{build.deletion}</div>}
     </div>
     <div className="flex flex-wrap items-center gap-2">
-      <span className="fleet-review-status" data-status={build.status}>{build.status}</span>
-      {build.edit && <button type="button" className="push-button small" onClick={build.edit}>Edit…</button>}
-      <button type="button" className="push-button small primary" disabled={!build.test} onClick={build.test ?? undefined}
-        title={build.status === 'Done' ? 'Reopen the review to test this build again.' : undefined}>Test…</button>
+      <Badge className="fleet-review-status" data-status={build.status}>{build.status}</Badge>
+      {build.edit && <Button variant="outline" size="sm" onClick={build.edit}>Edit…</Button>}
+      <Button size="sm" disabled={!build.test} onClick={build.test ?? undefined}
+        title={build.status === 'Done' ? 'Reopen the review to test this build again.' : undefined}>Test…</Button>
     </div>
     {review && <div className="flex w-full flex-wrap items-center gap-2 border-t border-separator pt-3">
-      <a className="push-button small" href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Flow Runs</a>
-      {build.schedule && <button type="button" className="push-button small ml-auto" onClick={build.schedule}>
+      <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#runs`}><ListChecks size={14} aria-hidden />Flow Runs</a>
+      {build.schedule && <Button variant="outline" size="sm" className="ml-auto" onClick={build.schedule}>
         {build.deletion ? 'Keep Build…' : 'Schedule Deletion…'}
-      </button>}
+      </Button>}
     </div>}
   </article>;
 }
@@ -78,15 +79,26 @@ function Releases({ catalog }: { catalog: Catalog }) {
       <Boxes size={26} aria-hidden />{catalog.empty}
     </div>}
     {(catalog.previous || catalog.next) && <div className="flex flex-wrap items-center gap-2">
-      <button type="button" className="push-button small" onClick={catalog.previous ?? undefined} disabled={!catalog.previous}>Previous</button>
+      <Button variant="outline" size="sm" onClick={catalog.previous ?? undefined} disabled={!catalog.previous}>Previous</Button>
       <span className="text-xs tabular-nums text-secondary">Page {catalog.page} of {catalog.pages}</span>
-      <button type="button" className="push-button small" onClick={catalog.next ?? undefined} disabled={!catalog.next}>Next</button>
+      <Button variant="outline" size="sm" onClick={catalog.next ?? undefined} disabled={!catalog.next}>Next</Button>
     </div>}
   </div>;
 }
 
 export const Builds = memo(function Builds({ library }: { library: BuildLibrary | null }) {
   if (!library) return null;
+  const waiting = document.getElementById('fleet-waiting');
+  if ('apps' in library && !library.apps.length && waiting) return createPortal(
+    <div className="mx-auto flex max-w-sm flex-col items-center gap-3 px-4 py-16 text-center">
+      <div className="grid size-11 place-items-center rounded-xl border border-border bg-muted text-muted-foreground"><Box size={22} strokeWidth={1.6} aria-hidden /></div>
+      <div>
+        <h3 className="text-sm font-semibold">No builds yet</h3>
+        <p className="mt-1 text-[13px] text-muted-foreground">Shared builds appear here for testing and review. You can already explore the fleet without a build.</p>
+      </div>
+      <a className={buttonVariants({ variant: 'outline' })} href="#macs"><MonitorSmartphone size={14} aria-hidden />Browse Devices</a>
+    </div>, waiting,
+  );
   if ('review' in library) return createPortal(<>
     <button type="button" className="mb-3 inline-flex items-center gap-1 text-xs text-accent-text hover:underline" onClick={library.back}>
       <ArrowLeft size={13} aria-hidden />All Builds

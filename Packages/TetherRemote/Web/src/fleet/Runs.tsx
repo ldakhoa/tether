@@ -1,6 +1,8 @@
+import { Button, buttonVariants } from './components/ui/button.tsx';
+import { Switch } from './components/ui/switch.tsx';
+import { Badge } from './components/ui/badge.tsx';
 import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
 import { memo, useState } from 'react';
-import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { elapsed, failureCause, outcomeLabel, requestedServices } from './dashboard.ts';
 import type { RunDetails, RunFlow, RunResults, RunSummary } from './dashboard.ts';
 
@@ -10,9 +12,9 @@ function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'
   const Symbol = state === 'environment' ? TriangleAlert : state === 'failed' ? CircleX
     : state === 'passed' ? CircleCheck : CircleDashed;
   return (
-    <span className="fleet-outcome" data-state={state}>
+    <Badge className="fleet-outcome" data-state={state}>
       <Symbol size={14} strokeWidth={2} aria-hidden />{outcomeLabel(result)}
-    </span>
+    </Badge>
   );
 }
 
@@ -36,10 +38,10 @@ function Summary({ run, expanded = false }: { run: RunSummary; expanded?: boolea
       <div className="border-t border-separator pt-2.5 text-xs tabular-nums">{counts.join(' · ')}</div>
       {expanded && (build || ci?.jobUrl) && <div className="flex flex-wrap gap-2">
         {build && <>
-          <a className="push-button small" href={`/?build=${build.id}#builds`}>Open Build</a>
-          <a className="push-button small" href={`/?build=${build.id}#runs`}>Runs for This Build</a>
+          <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#builds`}>Open Build</a>
+          <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#runs`}>Runs for This Build</a>
         </>}
-        {ci?.jobUrl && /^https?:\/\//i.test(ci.jobUrl) && <a className="push-button small" href={ci.jobUrl} rel="noreferrer noopener" target="_blank">
+        {ci?.jobUrl && /^https?:\/\//i.test(ci.jobUrl) && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={ci.jobUrl} rel="noreferrer noopener" target="_blank">
           Open CI Job <ExternalLink size={12} aria-hidden />
         </a>}
       </div>}
@@ -59,9 +61,9 @@ function Suggestion({ yaml }: { yaml: string }) {
   }
   return <div className="mt-1 flex flex-wrap items-center gap-2">
     <pre className="min-w-0 flex-1 basis-40 select-text">{yaml}</pre>
-    <button type="button" className="push-button small" onClick={copy}>
+    <Button variant="outline" size="sm" onClick={copy}>
       <ClipboardCopy size={12} aria-hidden /><span aria-live="polite">{label}</span>
-    </button>
+    </Button>
   </div>;
 }
 
@@ -92,9 +94,9 @@ function Timeline({ flow }: { flow: RunFlow }) {
       </div>
       {subtitle && <p className="mt-1 text-xs text-secondary">{subtitle}</p>}
       {flow.failureMessage && <p className="mt-2 whitespace-pre-wrap font-medium">{flow.failureMessage}</p>}
-      {flow.movie?.play && <button type="button" className="push-button small mt-2" onClick={flow.movie.play}>
+      {flow.movie?.play && <Button variant="outline" size="sm" className="mt-2" onClick={flow.movie.play}>
         <Play size={12} aria-hidden />Play Video
-      </button>}
+      </Button>}
       {flow.movie?.note && <p className="mt-2 text-xs text-secondary">{flow.movie.note}</p>}
       {preview && <Screen preview={preview} name={flow.name} />}
       {steps.length > 0 && <details open={expanded ?? flow.status === 'failed'} className="mt-2"
@@ -128,7 +130,7 @@ function Details({ run }: { run: RunDetails }) {
           <div className="font-medium">{device.name}</div>
           <div className="text-xs text-secondary">{device.flow ? `Running ${device.flow}` : 'Waiting for a flow'}</div>
         </div>
-        <a className="push-button small" href={device.href} aria-label={`Watch ${device.name}`} target="_blank" rel="noopener noreferrer">
+        <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={device.href} aria-label={`Watch ${device.name}`} target="_blank" rel="noopener noreferrer">
           <Eye size={13} aria-hidden /> Watch
         </a>
       </div>)}
@@ -143,7 +145,7 @@ function Details({ run }: { run: RunDetails }) {
     <div className="mt-2 flex items-center justify-between gap-2">
       <h2 className="text-base font-semibold">Flows</h2>
       {failures.length > 0 && <div className="flex items-center gap-2 text-xs">Failures only
-        <MacSwitch ariaLabel="Failures only" checked={failuresOnly} onCheckedChange={setFailuresOnly} />
+        <Switch aria-label="Failures only" checked={failuresOnly} onCheckedChange={setFailuresOnly} />
       </div>}
     </div>
     {flows.map(flow => <Timeline key={flow.idx} flow={flow} />)}
@@ -157,12 +159,12 @@ export const Runs = memo(function Runs({ results }: { results: RunResults | null
     {results.items.map(run => <Summary key={run.id} run={run} />)}
     {!results.items.length && <div className="fleet-card flex flex-col items-center gap-2 p-7 text-center text-secondary">
       <ListChecks size={26} aria-hidden />
-      <h3 className="text-sm font-medium text-primary">No runs found</h3>
+      <h3 className="text-sm font-medium text-foreground">No runs found</h3>
       <p>Change the filters or record a run from the command line.</p>
     </div>}
     <div className="flex gap-2">
-      {results.newer && <a className="push-button small" href={results.newer}>Newer</a>}
-      {results.older && <a className="push-button small" href={results.older}>Older</a>}
+      {results.newer && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={results.newer}>Newer</a>}
+      {results.older && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={results.older}>Older</a>}
     </div>
   </div>;
 });

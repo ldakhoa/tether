@@ -1,26 +1,81 @@
-@import "../style.css";
+@import "tailwindcss" source(none);
+@source "./";
+@source "../components/FleetReview.tsx";
+@source "../ui/MacTooltip.tsx";
+@source "../ui/MacControls.tsx";
+
+@theme inline {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--highlight);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--overloaded);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-separator: var(--border);
+  --color-accent-text: var(--accent);
+  --color-hover: var(--highlight);
+  --color-selection: var(--selection);
+  --color-pressed: var(--selection);
+  --color-elevated: var(--card);
+  --color-error: var(--overloaded);
+  --color-warning: var(--busy);
+}
 
 :root {
-  --text: var(--primary-text);
-  --secondary: var(--secondary-text);
-  --background: var(--window-background);
-  --card: var(--elevated-background);
-  --grid: var(--separator);
-  --cpu: var(--accent-text);
-  --online: color-mix(in srgb, var(--success) 71%, var(--primary-text));
+  color-scheme: light dark;
+  --background: light-dark(#fff, #101113);
+  --foreground: light-dark(#22242a, #edeef1);
+  --sidebar: light-dark(#f7f8fa, #151619);
+  --card: light-dark(#fff, #16171a);
+  --popover: light-dark(#fff, #202125);
+  --primary: light-dark(#5557c7, #6365d6);
+  --primary-foreground: #fff;
+  --muted: light-dark(#f6f7f9, #1b1c20);
+  --muted-foreground: light-dark(#60636e, #a4a6b0);
+  --highlight: light-dark(#eff0f4, #26272d);
+  --selection: light-dark(#e7e8ee, #2a2b32);
+  --border: light-dark(#e6e7eb, #2a2b31);
+  --input: light-dark(#d9dbe2, #383a42);
+  --ring: light-dark(#6668df, #9799ff);
+  --text: var(--foreground);
+  --secondary: var(--muted-foreground);
+  --separator: var(--border);
+  --accent: light-dark(#5052ba, #adafff);
+  --grid: var(--border);
+  --cpu: var(--ring);
+  --memory: light-dark(#0a8d88, #54c5be);
+  --online: light-dark(#138057, #54c398);
   --calm: var(--online);
-  --busy: color-mix(in srgb, var(--warning) 72%, var(--primary-text));
-  --overloaded: color-mix(in srgb, var(--error) 80%, var(--primary-text));
+  --busy: light-dark(#996000, #f2b860);
+  --overloaded: light-dark(#bc3046, #ff8894);
 }
 
 body {
-  height: auto;
-  min-height: 100%;
-  overflow: visible;
-  background: var(--window-background);
-  color: var(--primary-text);
-  font: 13px/1.45 var(--font);
+  min-height: 100dvh;
+  background: var(--background);
+  color: var(--foreground);
+  font: 13px/1.45 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
 }
+
+button:enabled, select:enabled, summary { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+input, progress { accent-color: var(--primary); }
+:where(a, summary, button, input, select, textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.thin-scroll { scrollbar-width: thin; }
 
 body[data-dashboard] { padding: 0; }
 body.watch-page { height: 100dvh; overflow: hidden; }
@@ -35,7 +90,7 @@ body[data-dashboard] #run-filters,
 
 body[data-dashboard="workspace"] {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: 216px minmax(0, 1fr);
   align-items: start;
 }
 
@@ -45,61 +100,57 @@ body[data-dashboard="workspace"] > #fleet-shell {
   z-index: 10;
   height: 100dvh;
   overflow-y: auto;
-  padding: 23px 13px 13px;
-  background: var(--sidebar-background);
+  padding: 15px 12px 12px;
+  background: var(--sidebar);
   border-right: 1px solid var(--separator);
 }
 
 body[data-dashboard] > main {
   width: 100%;
   min-width: 0;
-  max-width: 1100px;
-  padding: 26px clamp(16px, 4vw, 52px) 48px;
+  max-width: 1260px;
+  padding: 24px clamp(20px, 3vw, 44px) 48px;
 }
 
-body.account[data-dashboard] > main { max-width: 824px; }
+body.account[data-dashboard] > main { max-width: 780px; }
 body[data-dashboard="entry"] { padding: min(15vh, 110px) 16px 32px; }
 body[data-dashboard="entry"] > main { max-width: 396px; padding: 20px 0; }
 body[data-dashboard="entry"] #message, #account-link { text-align: center; }
-body.account[data-dashboard] #access { margin: 0; padding: 22px; }
+body.account[data-dashboard] #access { margin: 0; padding: 22px; box-shadow: 0 6px 24px #00000008; }
+body[data-dashboard="entry"] .fleet-emblem { width: 36px; height: 36px; border-radius: 10px; }
 
 .fleet-emblem {
-  @apply grid size-8 shrink-0 place-items-center rounded-[9px] bg-accent text-on-accent;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 1px 3px rgb(0 0 0 / 0.12);
+  @apply grid size-6 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground;
 }
 
 .fleet-nav { @apply flex flex-col gap-0.5; }
 .fleet-link {
-  @apply flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-primary no-underline;
+  @apply flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13px] font-medium text-foreground no-underline transition-colors;
 }
-.fleet-link svg { color: var(--accent-text); }
-.fleet-link:hover, .fleet-account:hover, .fleet-icon:hover { background: var(--hover-fill); }
-.fleet-link[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
-.fleet-link[aria-current="page"] svg { color: inherit; }
-.fleet-account { @apply flex w-full items-center gap-2 rounded-lg border-0 p-1.5 text-primary; }
-.fleet-icon { @apply grid size-7 shrink-0 place-items-center rounded-lg border-0 p-0 text-secondary; }
-.fleet-icon[aria-pressed="true"] { color: var(--warning); }
-.fleet-heading { @apply mb-2 px-1 text-xs font-semibold text-secondary; }
-.fleet-dot { @apply mt-1.5 size-1.5 shrink-0 rounded-full bg-tertiary; }
-[data-tone="free"] .fleet-dot { background: var(--success); }
+.fleet-link svg { color: var(--secondary); }
+.fleet-link:hover { background: var(--highlight); }
+.fleet-link[aria-current="page"] { background: var(--selection); }
+.fleet-link[aria-current="page"] svg { color: var(--accent); }
+.fleet-heading { @apply mb-2 px-1 text-xs font-medium text-muted-foreground; }
+.fleet-dot { @apply mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground; }
+[data-tone="free"] .fleet-dot { background: var(--online); }
 [data-tone="mine"] .fleet-dot { background: var(--accent); }
-[data-tone="held"] .fleet-dot { background: var(--warning); }
-[data-tone="off"] .fleet-dot { background: var(--error); }
+[data-tone="held"] .fleet-dot { background: var(--busy); }
+[data-tone="off"] .fleet-dot { background: var(--overloaded); }
 
 .fleet-card, main section {
-  background: var(--elevated-background);
-  border: 1px solid var(--card-border);
-  border-radius: 13px;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.035);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 9px;
 }
 
 main section { padding: 16px 18px; }
 main section h2 { font-size: 15px; font-weight: 600; }
 main section h3 { font-size: 13px; font-weight: 600; }
-main .toolbar > h2 { font-size: 21px; font-weight: 600; letter-spacing: -0.015em; }
-main #app-title { font-size: 16px; }
-main #message:not(:empty) { padding: 10px 14px; background: var(--control-fill); border-radius: 10px; margin-bottom: 16px; }
-#account-link { display: block; color: var(--accent-text); }
+main .toolbar > h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.025em; }
+main #app-title { font-size: 15px; }
+main #message:not(:empty) { padding: 10px 14px; background: var(--muted); border-radius: 8px; margin-bottom: 16px; }
+#account-link { display: block; color: var(--accent); }
 main .detail { font-size: 12px; line-height: 1.55; }
 main .actions { flex-wrap: wrap; }
 main .toolbar { gap: 10px; }
@@ -107,60 +158,55 @@ main li { padding: 11px 0; }
 main .chart .grid { display: inline; }
 main .chart { height: 180px; }
 main :is(#run-controls, #resource-controls) { margin: 12px 0; }
-main #resource-controls { flex: 0 1 326px; }
+main #resource-controls { display: flex; flex: 1 1 100%; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 main #run-controls:empty { display: none; }
 main #apps-panel { padding: 8px; }
 .fleet-app-picker { display: none; }
-.fleet-review-status {
-  @apply mr-1 rounded-full px-2 py-1 text-xs font-medium text-secondary;
-  background: color-mix(in srgb, currentColor 9%, transparent);
-}
+.fleet-review-status { margin-right: 4px; }
+#fleet-releases [data-status="Done"], #fleet-review [data-status="Done"] { color: var(--online); }
+#fleet-releases [data-status="Rejected"], #fleet-review [data-status="Rejected"] { color: var(--overloaded); }
 #fleet-releases summary::-webkit-details-marker { display: none; }
 #fleet-releases .group { display: block; }
 main :is(.run-state, .review-state) { font-size: 12px; font-weight: 500; }
-main form :is(input:not([type="checkbox"]), textarea, select), main li select {
-  color: var(--primary-text);
-  background: var(--input-background);
-  border: 1px solid var(--input-border);
-  border-radius: var(--radius-control);
-  padding: 6px 9px;
-  font: inherit;
+main :is(input:not([type="checkbox"], [type="radio"], [data-slot]), textarea, select:not([data-slot])) {
+  @apply min-h-8 min-w-0 rounded-md border border-input bg-card px-2.5 py-1 text-[13px] text-foreground shadow-xs disabled:opacity-50;
 }
+main input[type="file"] { @apply border-dashed p-3; }
+main input[type="file"]::file-selector-button { @apply mr-2 rounded bg-muted px-2 py-1 font-medium; }
 
-main dialog {
+dialog {
   margin: auto;
-  box-shadow: var(--sheet-shadow);
-  border-radius: var(--radius-sheet);
-  background: var(--elevated-background);
+  border-radius: 12px;
+  background: var(--popover);
+  box-shadow: 0 20px 70px #0003;
   max-height: calc(100dvh - 32px);
   overflow: auto;
 }
-main dialog::backdrop { background: var(--scrim); backdrop-filter: blur(4px); }
-main button:not([class]), main button:is(.primary, .failure, .destructive):not(.push-button) {
-  font: 500 12px/1.4 var(--font);
-  padding: 5px 12px;
-  background: var(--push-button);
-  border: 0;
-  border-radius: var(--radius-control);
-  box-shadow: var(--push-button-shadow);
-  color: var(--primary-text);
+dialog::backdrop { background: #07081166; }
+button:is(:not([class]), [class=""], .primary, .failure, .destructive), .push-button {
+  @apply inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-card px-3 py-1 text-xs font-medium text-foreground no-underline shadow-xs transition-colors;
 }
-main button:not([class]):hover:not(:disabled) { background: var(--push-button-hover); }
-main button.primary:not(.push-button), main #entry button { background: var(--accent); color: var(--on-accent); }
-main button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-main button:is(.failure, .destructive):not(.push-button) { color: var(--overloaded); }
+button:is(:not([class]), [class=""], .failure, .destructive):enabled:hover, .push-button:hover { background: var(--highlight); }
+button.primary, main form button[type="submit"]:not(.destructive, .failure), main #entry button {
+  @apply border-transparent bg-primary text-primary-foreground;
+}
+main button:is(.primary, [type="submit"]):enabled:hover { background: color-mix(in srgb, var(--primary) 90%, var(--foreground)); }
+main button:is(.failure, .destructive) { color: var(--overloaded); }
 main button:disabled { opacity: 0.5; }
-main :is(input, textarea, select):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-main .mac-filter-field input { padding: 0; outline: none; }
-
-.fleet-outcome {
-  @apply inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium text-secondary;
-  background: color-mix(in srgb, currentColor 9%, transparent);
-}
+main #entry button { width: 100%; margin-top: 4px; }
+.fleet-review-panel .text-primary { color: var(--foreground); }
+.mac-segmented { @apply flex rounded-lg border border-border bg-muted p-0.5; }
+.mac-segmented-item { @apply h-7 flex-1 rounded-md px-2 text-xs font-medium text-muted-foreground; }
+.mac-segmented-item[aria-pressed="true"] { @apply bg-card text-foreground shadow-xs; }
+.mac-tooltip { @apply rounded-md bg-foreground text-background shadow-md; }
 .fleet-outcome[data-state="failed"] { color: var(--overloaded); }
 .fleet-outcome[data-state="environment"] { color: var(--busy); }
 .fleet-outcome[data-state="passed"] { color: var(--online); }
-.fleet-outcome[data-state="running"] { color: var(--accent-text); }
+.fleet-outcome[data-state="running"] { color: var(--accent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { transition: none; animation: none; }
+}
 
 @media (min-width: 768px) {
   body[data-dashboard="workspace"]:has(> #fleet-shell > [data-compact="true"]) { grid-template-columns: 64px minmax(0, 1fr); }
@@ -174,8 +220,7 @@ main .mac-filter-field input { padding: 0; outline: none; }
   body[data-dashboard="workspace"] > #fleet-shell {
     height: auto;
     padding: 12px 12px 9px;
-    background: var(--glass);
-    backdrop-filter: var(--glass-blur);
+    background: var(--sidebar);
     border: 0;
     border-bottom: 1px solid var(--separator);
   }
@@ -184,6 +229,16 @@ main .mac-filter-field input { padding: 0; outline: none; }
   .fleet-link { gap: 6px; padding: 6px 9px; font-size: 12px; }
   main section { padding: 13px; }
   main .toolbar > h2 { font-size: 19px; }
+}
+
+@media (max-width: 560px) {
+  .fleet-nav { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; }
+  .fleet-link { flex-direction: column; justify-content: center; gap: 3px; padding: 5px 1px; font-size: 11px; }
+  .fleet-link span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .fleet-nav:has(> :nth-child(6)) .fleet-link { font-size: 10px; }
+  [role="search"] > div:has(input[type="search"]) { flex-basis: 100%; }
+  #resource-controls [role="group"] { width: 100%; }
+  #resource-controls button { flex: 1; padding-inline: 4px; }
 }
 
 @media (max-width: 940px) {

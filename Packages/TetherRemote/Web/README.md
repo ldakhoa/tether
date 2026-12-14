@@ -6,8 +6,10 @@ target bundles and `WebClientServer` serves. That folder is generated and not ch
 
 - `index.html`: the page shell mounting `#root`.
 - `src/main.tsx`, `src/App.tsx`, `src/components/`: the TypeScript React UI components.
-- `src/fleet/`: the fleet dashboard entry, sharing the theme, Tailwind styles and Base UI controls
-  in `src/ui/`. The hub supplies the HTML and data controllers in `Core/crates/tether-hub/web/`;
+- `src/fleet/`: the fleet dashboard entry. Its shadcn/ui controls use the Base UI primitives,
+  with their own light and dark colours and Tailwind stylesheet. `components.json` directs new
+  components to `src/fleet/components/ui/`. The device page excludes that tree from its Tailwind
+  scan. The hub supplies the HTML and data controllers in `Core/crates/tether-hub/web/`;
   the dashboard subscribes to them instead of starting a second fleet polling loop. The build
   picker uses those same load and session reports. `src/components/FleetReview.tsx` serves both
   the build page and the device inspector; only the visible review feed refreshes.

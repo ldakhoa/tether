@@ -1,4 +1,3 @@
-import '../themeBoot.ts';
 import './style.css';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut,
@@ -9,10 +8,10 @@ import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { LiveStore } from '../lib/liveStore.ts';
-import { MacFilterField, MacSegmentedControl } from '../ui/MacControls.tsx';
-import { MacMenu, MacMenuItem, MacMenuSeparator } from '../ui/MacMenu.tsx';
-import { MacSelect } from '../ui/MacSelect.tsx';
-import { MacTooltip, MacTooltipProvider } from '../ui/MacTooltip.tsx';
+import { Button } from './components/ui/button.tsx';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
+import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
+import { Choice, SearchField } from './Filters.tsx';
 import { roleName } from './dashboard.ts';
 import type { Dashboard, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
@@ -60,27 +59,19 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
   }, []);
   const label = compact ? 'Expand Sidebar' : 'Collapse Sidebar';
   return (
-    <div data-compact={compact} className="flex h-full min-w-0 flex-col gap-3 md:gap-6">
+    <div data-compact={compact} className="flex h-full min-w-0 flex-col gap-3 md:gap-5">
       <div className="flex min-w-0 items-center gap-2.5 px-1">
-        <div className="fleet-emblem fleet-brand"><PanelsTopLeft size={18} strokeWidth={1.75} aria-hidden /></div>
+        <div className="fleet-emblem fleet-brand"><PanelsTopLeft size={15} aria-hidden /></div>
         <div className="fleet-brand min-w-0 flex-1">
-          <h1 className="truncate text-[15px] font-semibold" title={model.title}>{model.title}</h1>
-          <div className="hidden text-[11px] text-secondary md:block">{model.view === 'settings' ? 'Tether fleet' : 'Workspace'}</div>
+          <h1 className="truncate text-sm font-semibold tracking-tight" title={model.title}>{model.title}</h1>
         </div>
         <div className="hidden md:block">
-          <MacTooltip label={label} shortcut={navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'} side="right">
-            <button type="button" className="fleet-icon" aria-label={label} aria-expanded={!compact}
-              onClick={() => setCompact(current => !current)}><PanelLeft size={17} aria-hidden /></button>
-          </MacTooltip>
+          <Tooltip label={<>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'}</kbd></>} side="right">
+            <Button variant="ghost" size="icon-sm" aria-label={label} aria-expanded={!compact}
+              onClick={() => setCompact(current => !current)}><PanelLeft size={16} aria-hidden /></Button>
+          </Tooltip>
         </div>
-        {model.view !== 'settings' && <div className="md:hidden"><MacMenu trigger={
-          <button type="button" aria-label="Account menu" className="fleet-icon"><CircleUserRound size={19} aria-hidden /></button>
-        }>
-          <div className="max-w-52 truncate px-2.5 py-1 text-xs text-secondary">{model.member}</div>
-          <MacMenuSeparator />
-          {model.accounts && <MacMenuItem label="Settings…" icon={<Settings size={14} />} onClick={() => location.assign('/account')} />}
-          <MacMenuItem label={model.accounts ? 'Sign Out' : 'Leave Fleet'} icon={<LogOut size={14} />} onClick={model.leave} />
-        </MacMenu></div>}
+        {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
       </div>
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
         {model.view === 'settings' ? <>
@@ -94,26 +85,32 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
           {model.accounts && <NavigationItem label="Settings" href="/account" icon={Settings} />}
         </>}
       </div>
-      <div className="mt-auto hidden min-w-0 border-t border-separator pt-3 md:block">
-        {model.view === 'settings' ? <Identity model={model} /> : (
-          <MacMenu side="top" align="start" trigger={
-            <button type="button" aria-label={`Account menu for ${model.member}`} className="fleet-account">
-              <Identity model={model} /><ChevronDown size={14} className="shrink-0 text-secondary" aria-hidden />
-            </button>
-          }>
-            {model.accounts && <MacMenuItem label="Settings…" icon={<Settings size={14} />} onClick={() => location.assign('/account')} />}
-            <MacMenuItem label={model.accounts ? 'Sign Out' : 'Leave Fleet'} icon={<LogOut size={14} />} onClick={model.leave} />
-          </MacMenu>
-        )}
+      <div className="mt-auto hidden min-w-0 border-t border-border pt-2 md:flex">
+        {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}
       </div>
     </div>
   );
 }
 
+function AccountMenu({ model, mobile = false }: { model: FleetView; mobile?: boolean }) {
+  return <DropdownMenu modal={false}>
+    <DropdownMenuTrigger render={<Button variant="ghost" size={mobile ? 'icon' : 'default'}
+      className={mobile ? '' : 'fleet-account h-auto w-full px-1.5 py-1.5 text-foreground'}
+      aria-label={mobile ? 'Account menu' : `Account menu for ${model.member}`} />}>
+      {mobile ? <CircleUserRound size={19} aria-hidden /> : <><Identity model={model} /><ChevronDown size={14} aria-hidden /></>}
+    </DropdownMenuTrigger>
+    <DropdownMenuContent side={mobile ? 'bottom' : 'top'} align={mobile ? 'end' : 'start'}>
+      <div className="mb-1 truncate border-b border-border px-2 py-1.5 text-xs text-muted-foreground">{model.member}</div>
+      {model.accounts && <DropdownMenuItem onClick={() => location.assign('/account')}><Settings size={14} aria-hidden />Settings…</DropdownMenuItem>}
+      <DropdownMenuItem onClick={model.leave}><LogOut size={14} aria-hidden />{model.accounts ? 'Sign Out' : 'Leave Fleet'}</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
+}
+
 function Identity({ model }: { model: FleetView | SettingsView }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-      <span className="grid size-8 shrink-0 place-items-center rounded-full bg-pressed text-sm font-semibold" aria-hidden>
+      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/12 text-xs font-semibold text-primary" aria-hidden>
         {Array.from(model.member.trim())[0]?.toUpperCase() || 'T'}
       </span>
       <span className="fleet-member min-w-0"><span className="block truncate font-medium">{model.member}</span>
@@ -136,17 +133,23 @@ function Filter({ field, label, all }: { field: string; label: string; all?: str
     control.dispatchEvent(new Event(event));
   }
   if (control instanceof HTMLInputElement) {
-    return <MacFilterField className="basis-44" value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
+    return <SearchField className="basis-44" value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
   }
-  const options = Array.from(control.options, option => ({ value: option.value, label: option.value ? option.label : all || option.label }));
-  return <MacSelect value={value} ariaLabel={label} options={options} onValueChange={update} />;
+  const options = Array.from(control.options, option => ({ value: option.value, label: option.value ? option.label : all || option.label, disabled: option.disabled }));
+  return <Choice value={value} ariaLabel={label} options={options} onValueChange={update} />;
 }
 
 function Workspace({ fleet }: { fleet: FleetView }) {
   if (fleet.view === 'macs') return createPortal(<Overview fleet={fleet} />, document.getElementById('fleet-overview')!);
   if (fleet.view === 'resources') {
-    return createPortal(<MacSegmentedControl ariaLabel="Time range" value={fleet.range} options={fleet.ranges}
-      onChange={fleet.setRange} />, document.getElementById('resource-controls')!);
+    return createPortal(<>
+      <h2 className="text-lg font-semibold tracking-tight">Resources</h2>
+      <div role="group" aria-label="Time range" className="inline-flex rounded-lg border border-border bg-muted p-0.5">
+        {fleet.ranges.map(option => <Button key={option.value} size="sm" variant="ghost" aria-pressed={option.value === fleet.range}
+          className="aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-xs" disabled={option.disabled}
+          onClick={() => fleet.setRange(option.value)}>{option.label}</Button>)}
+      </div>
+    </>, document.getElementById('resource-controls')!);
   }
   const runs = fleet.view === 'runs';
   const filters = createPortal(
@@ -186,10 +189,10 @@ function DashboardApp() {
     <h1 className="text-center text-xl font-semibold">{model.title}</h1>
     {model.view === 'access' && <a href="/" className="text-xs text-accent-text">Back to Fleet</a>}
   </div>;
-  return <MacTooltipProvider>
+  return <TooltipProvider delay={400}>
     <Sidebar model={model} />
     {model.view !== 'settings' && <Workspace key={model.memberId} fleet={model} />}
-  </MacTooltipProvider>;
+  </TooltipProvider>;
 }
 
 const shell = document.getElementById('fleet-shell');

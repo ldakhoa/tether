@@ -1,9 +1,9 @@
+import { Button } from './components/ui/button.tsx';
+import { Choice, SearchField } from './Filters.tsx';
+import { Switch } from './components/ui/switch.tsx';
+import { Tooltip } from './components/ui/tooltip.tsx';
 import { Clock3, Ellipsis, Laptop, Monitor, RefreshCw, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { MacFilterField } from '../ui/MacControls.tsx';
-import { MacSelect } from '../ui/MacSelect.tsx';
-import { MacSwitch } from '../ui/MacSwitch.tsx';
-import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { DeviceRow, FleetView, MacRow, SessionRow } from './dashboard.ts';
 
 export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolean }) {
@@ -11,9 +11,9 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
     : device.platform === 'tvOS' ? Tv : Smartphone;
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
   return (
-    <div role="listitem" className="flex items-center gap-3 px-3.5 py-3 sm:px-4">
-      <div className="hidden sm:grid size-9 shrink-0 place-items-center rounded-xl bg-control text-primary">
-        <Symbol size={21} strokeWidth={1.55} aria-hidden />
+    <div role="listitem" className="flex items-center gap-3 px-2.5 py-2.5 hover:bg-muted/60 sm:px-4">
+      <div className="hidden shrink-0 text-muted-foreground sm:block">
+        <Symbol size={18} strokeWidth={1.65} aria-hidden />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4">
         <div className="min-w-0 flex-1 wrap-anywhere">
@@ -29,16 +29,16 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-        {device.toggleFavorite && <MacTooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
-          <button type="button" className="fleet-icon" aria-label={favoriteLabel} aria-pressed={device.favorite}
-            onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></button>
-        </MacTooltip>}
-        {device.edit && <MacTooltip label="Edit Name and Visibility">
-          <button type="button" className="fleet-icon" aria-label={`Edit name and visibility for ${device.name}`}
-            onClick={device.edit}><Ellipsis size={17} aria-hidden /></button>
-        </MacTooltip>}
-        <button type="button" className="push-button small ml-1" onClick={device.open} disabled={!canOpen}
-          aria-label={`Open ${device.name} on ${device.host}`}>Open</button>
+        {device.toggleFavorite && <Tooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
+          <Button variant="ghost" size="icon-sm" className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
+            onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
+        </Tooltip>}
+        {device.edit && <Tooltip label="Edit Name and Visibility">
+          <Button variant="ghost" size="icon-sm" aria-label={`Edit name and visibility for ${device.name}`}
+            onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
+        </Tooltip>}
+        <Button variant="outline" size="sm" className="ml-1" onClick={device.open} disabled={!canOpen}
+          aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
       </div>
     </div>
   );
@@ -53,12 +53,12 @@ function Waiting({ session, canOpen }: { session: SessionRow; canOpen: boolean }
         <div className="font-medium">{session.name}</div>
         <div className="text-xs text-secondary">{session.detail}</div>
       </div>
-      {session.end && <button type="button" className="push-button small" aria-label={`End your session on ${session.name}`}
+      {session.end && <Button variant="outline" size="sm" aria-label={`End your session on ${session.name}`}
         disabled={ending} onClick={async (event) => {
           setEnding(true);
           try { await session.end?.(event.currentTarget); } finally { setEnding(false); }
-        }}>End</button>}
-      <button type="button" className="push-button small primary" disabled={!canOpen || ending} onClick={session.resume}>Resume</button>
+        }}>End</Button>}
+      <Button size="sm" disabled={!canOpen || ending} onClick={session.resume}>Resume</Button>
     </div>
   );
 }
@@ -109,28 +109,28 @@ export function Overview({ fleet }: { fleet: FleetView }) {
     <div className="flex flex-col gap-5">
       <div className="flex items-center gap-3">
         <div className="flex-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">Devices</h1>
+          <h1 className="text-lg font-semibold tracking-tight">Devices</h1>
           <p className="text-xs text-secondary" role="status">{fleet.found}</p>
         </div>
-        <MacTooltip label="Refresh Devices">
-          <button type="button" className="glass-button" aria-label="Refresh Devices" onClick={fleet.refresh}>
+        <Tooltip label="Refresh Devices">
+          <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden />
-          </button>
-        </MacTooltip>
+          </Button>
+        </Tooltip>
       </div>
       <WaitingSessions fleet={fleet} />
       <div role="search" aria-label="Devices" className="flex flex-wrap items-center gap-2">
-        <MacFilterField ariaLabel="Find devices" placeholder="Name, model, system or Mac" value={finding.words}
+        <SearchField ariaLabel="Find devices" placeholder="Name, model, system or Mac" value={finding.words}
           className="basis-44" onChange={words => find({ ...finding, words }, hidden)} />
-        <MacSelect ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
+        <Choice ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
           className="max-w-52" onValueChange={version => find({ ...finding, version }, hidden)} />
         {fleet.role === 'admin' && <div className="flex items-center gap-2 pl-1 text-xs">
-          <span>Show hidden</span><MacSwitch checked={hidden} ariaLabel="Show hidden devices" onCheckedChange={next => find(finding, next)} />
+          <span>Show hidden</span><Switch checked={hidden} aria-label="Show hidden devices" onCheckedChange={next => find(finding, next)} />
         </div>}
       </div>
       {fleet.groups.map(group => (
         <div key={group.key}>
-          <h2 className="fleet-heading">{group.label}<span className="ml-2 font-normal tabular-nums">{group.entries.length}</span></h2>
+          <h2 className="fleet-heading">{group.label} <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal tabular-nums">{group.entries.length}</span></h2>
           <div className="fleet-card divide-y divide-separator" role="list" aria-label={group.label}>
             {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen} />)}
           </div>
@@ -138,7 +138,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
       ))}
       {!fleet.groups.length && <div className="fleet-card flex flex-col items-center gap-2 px-6 py-7 text-center">
         <Laptop size={30} strokeWidth={1.45} className="text-secondary" aria-hidden />
-        {finding.words || finding.version ? <button type="button" className="push-button" onClick={() => find({ words: '', version: '' }, hidden)}>Clear Filters</button>
+        {finding.words || finding.version ? <Button variant="outline" onClick={() => find({ words: '', version: '' }, hidden)}>Clear Filters</Button>
           : <p className="max-w-sm text-secondary">{connected ? 'Devices will appear here when a Mac reports them.' : 'Connect a Mac to make its devices available here.'}</p>}
       </div>}
       <div>
@@ -148,7 +148,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         </div>
         <div className="grid gap-3">
           {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac}>
-            <button type="button" className="push-button small" disabled={!fleet.canOpen || !mac.connected} onClick={mac.open}>Open Mac</button>
+            <Button variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected} onClick={mac.open}>Open Mac</Button>
           </MacCard>)}
           {!fleet.hosts.length && <p className="text-secondary">No Macs have been added to this fleet yet.</p>}
         </div>

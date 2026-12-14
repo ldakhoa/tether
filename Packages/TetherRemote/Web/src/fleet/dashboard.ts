@@ -1,4 +1,8 @@
-import type { SelectOption } from '../ui/MacSelect.tsx';
+export interface SelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean;
+}
 
 export interface DeviceRow {
   key: string;

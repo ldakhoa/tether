@@ -1,3 +1,4 @@
+import { Button } from './components/ui/button.tsx';
 import { Activity, CircleCheck, CircleDashed, CircleX, Copy, Download } from 'lucide-react';
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -48,8 +49,8 @@ function WatchActivity({ store, container }: { store: LiveStore<Timeline>; conta
         </div>;
       })}
       {file && <div className="watch-export">
-        <button type="button" className="push-button small" onClick={file.copy}><Copy size={13} aria-hidden />Copy YAML</button>
-        <button type="button" className="push-button small" onClick={file.download}><Download size={13} aria-hidden />Download</button>
+        <Button variant="outline" size="sm" onClick={file.copy}><Copy size={13} aria-hidden />Copy YAML</Button>
+        <Button variant="outline" size="sm" onClick={file.download}><Download size={13} aria-hidden />Download</Button>
         <small role="status">{notice}</small>
       </div>}
     </details>)}
