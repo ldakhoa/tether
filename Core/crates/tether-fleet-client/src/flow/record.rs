@@ -252,6 +252,10 @@ impl Run {
 }
 
 impl Recording {
+    pub(super) fn run_id(&self) -> Option<&str> {
+        self.run.as_ref().map(|run| run.id.as_str())
+    }
+
     pub fn begin(
         parsed: &Parsed,
         flows: &[Flow],
@@ -260,7 +264,8 @@ impl Recording {
         tier: Option<&tether_hub_link::agent::services::ServiceTier>,
     ) -> Result<Self, String> {
         let fleet = parsed.value("hub");
-        let ci = parsed.value("ci-job-url").is_some()
+        let ci = parsed.value("summary").is_some()
+            || parsed.value("ci-job-url").is_some()
             || CI_FIELDS
                 .iter()
                 .any(|(name, _, _)| parsed.value(name).is_some())

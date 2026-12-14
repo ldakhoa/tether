@@ -1,5 +1,6 @@
 use std::fs;
-use std::os::unix::fs::DirBuilderExt;
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -8,6 +9,8 @@ use serde_json::{Value, json};
 
 use super::format::Flow;
 use super::record::Recording;
+use crate::remote_connect::RemoteUrl;
+use crate::spec::Parsed;
 use crate::{render, session::exit};
 
 pub use tether_core::flow::{Evidence, Problem};
@@ -186,7 +189,96 @@ fn suite(xml: &mut String, name: &str, cases: &[&Case]) {
     xml.push_str("</testsuite>\n");
 }
 
-pub fn finish(cases: &[Case], as_json: bool, path: Option<&str>, recording: Recording) -> i32 {
+fn dashboard_origin(raw: &str) -> Result<String, String> {
+    let origin = RemoteUrl::origin(raw, "--dashboard-origin")?;
+    if !origin.tls() {
+        return Err("--dashboard-origin requires HTTPS".into());
+    }
+    Ok(origin.url())
+}
+
+fn same_output(left: &Path, right: &Path) -> bool {
+    if let (Ok(first), Ok(second)) = (left.metadata(), right.metadata()) {
+        return first.dev() == second.dev() && first.ino() == second.ino();
+    }
+    let resolve = |path: &Path| {
+        let parent = path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        parent
+            .canonicalize()
+            .ok()
+            .map(|dir| dir.join(path.file_name().unwrap_or_default()))
+    };
+    left == right || resolve(left).is_some_and(|file| Some(file) == resolve(right))
+}
+
+pub(super) fn validate_summary(parsed: &Parsed) -> Result<(), String> {
+    for flag in ["summary", "dashboard-origin"] {
+        if parsed.values(flag).len() > 1 {
+            return Err(format!("pass --{flag} only once"));
+        }
+    }
+    if let Some(raw) = parsed.value("dashboard-origin") {
+        if parsed.value("summary").is_none() {
+            return Err("--dashboard-origin requires --summary".into());
+        }
+        dashboard_origin(raw)?;
+    }
+    if let Some(path) = parsed.value("summary") {
+        if parsed.positionals.first().is_none_or(|mode| mode != "run") {
+            return Err("--summary requires flow run".into());
+        }
+        if path.is_empty()
+            || parsed
+                .value("junit")
+                .is_some_and(|xml| same_output(Path::new(xml), Path::new(path)))
+        {
+            return Err("--summary needs a file separate from --junit".into());
+        }
+    }
+    Ok(())
+}
+
+fn markdown(cases: &[Case], code: i32, id: Option<&str>, origin: Option<&str>) -> String {
+    let outcome = match code {
+        exit::OK => "Passed",
+        exit::FAILED => "Product failure",
+        130 | 143 => "Cancelled",
+        _ => "Environment or reporting problem",
+    };
+    let mut text = format!("\n## Fleet flow run · {outcome}\n\n");
+    if let Some(id) = id {
+        if let Some(origin) = origin {
+            text.push_str(&format!("[Open run]({origin}/?run={id}#runs) · "));
+        }
+        text.push_str(&format!("Run `{id}`\n\n"));
+    }
+    text.push_str("| Flow | Result | Steps | Time |\n| ---: | :--- | ---: | ---: |\n");
+    for (index, case) in cases.iter().enumerate() {
+        let result = match (
+            case.status,
+            case.problem.as_ref().map(|problem| problem.kind),
+        ) {
+            ("passed", _) => "Passed",
+            ("skipped", _) => "Skipped",
+            ("failed", Some("product")) => "Product failure",
+            ("failed", _) => "Environment problem",
+            _ => "Not run",
+        };
+        text.push_str(&format!(
+            "| {} | {result} | {} | {} ms |\n",
+            index + 1,
+            case.steps.len(),
+            case.duration_ms
+        ));
+    }
+    text.push('\n');
+    text
+}
+
+pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recording) -> i32 {
     let count = |kind| {
         cases
             .iter()
@@ -204,7 +296,7 @@ pub fn finish(cases: &[Case], as_json: bool, path: Option<&str>, recording: Reco
     } else {
         exit::OK
     };
-    if let Some(path) = path
+    if let Some(path) = parsed.value("junit")
         && let Err(error) = fs::write(path, junit(cases, failures, errors, skipped))
     {
         diagnostic!("could not write {path}: {error}");
@@ -212,9 +304,32 @@ pub fn finish(cases: &[Case], as_json: bool, path: Option<&str>, recording: Reco
             code = exit::USAGE;
         }
     }
-    let code = recording.finish(code);
+    let id = recording.run_id().map(str::to_owned);
+    let mut code = recording.finish(code);
+    if let Some(path) = parsed.value("summary") {
+        let origin = parsed
+            .value("dashboard-origin")
+            .and_then(|raw| dashboard_origin(raw).ok());
+        let text = markdown(cases, code, id.as_deref(), origin.as_deref());
+        if let Err(error) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+        {
+            diagnostic!("could not append flow summary: {error}");
+            if code == exit::OK {
+                code = exit::USAGE;
+            }
+        }
+    }
     if as_json {
-        render::print_json(&json!({"flows":cases, "exit_code":code}));
+        let mut report = json!({"flows":cases, "exit_code":code});
+        if let Some(id) = id {
+            report["run_id"] = json!(id);
+        }
+        render::print_json(&report);
     } else {
         for case in cases {
             if let Some(device) = &case.device {

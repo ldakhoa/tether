@@ -485,6 +485,43 @@ fn unsafe_or_empty_files_and_invalid_metadata_never_reach_the_network() {
 }
 
 #[test]
+fn summaries_reject_aliased_reports_and_require_reporting_for_dashboard_links() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    fs::write(root.join("case.yml"), "steps: [back]").unwrap();
+    fs::write(root.join("public.md"), "prior job\n").unwrap();
+    fs::hard_link(root.join("public.md"), root.join("local.xml")).unwrap();
+    let summary = ["flow", "run", "case.yml", "--summary", "public.md"];
+    let conflict = invoke(cli(root).args(summary).args(["--junit", "local.xml"]), 2);
+    assert!(conflict.contains("separate from --junit"));
+    assert_eq!(
+        fs::read_to_string(root.join("public.md")).unwrap(),
+        "prior job\n"
+    );
+    for stage in ["check", "import"] {
+        let response = invoke(
+            cli(root).args(["flow", stage, "case.yml", "--summary", "public.md"]),
+            2,
+        );
+        assert!(response.contains("requires flow run"));
+    }
+    let response = invoke(
+        cli(root).args(summary).args([
+            "--hub",
+            "http://localhost",
+            "--no-record",
+            "--dashboard-origin",
+            "https://review.example.com",
+        ]),
+        2,
+    );
+    assert!(response.contains("requires run reporting"));
+    let result = fs::read_to_string(root.join("public.md")).unwrap();
+    assert!(result.contains("Environment problem"));
+    assert!(!result.contains("http") && !result.contains("case.yml"));
+}
+
+#[test]
 fn check_is_offline_sorted_and_bounded_and_run_has_no_local_fallback() {
     let home = tempdir().unwrap();
     let folder = home.path().join("flows");

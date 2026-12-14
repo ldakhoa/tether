@@ -76,6 +76,16 @@ pub const OPTIONS: &[Opt] = &[
         "Write a JUnit XML report, one case per file.",
     ),
     Opt::value(
+        "summary",
+        "path",
+        "Append a Markdown run summary with numbered flows, outcomes and timings. No private hub address.",
+    ),
+    Opt::value(
+        "dashboard-origin",
+        "origin",
+        "Include an explicitly public HTTPS dashboard link in --summary for recorded runs.",
+    ),
+    Opt::value(
         "hub",
         "origin",
         "Run on a trusted fleet using a device control TETHER_HUB_API_TOKEN. Optional TETHER_HUB_RUN_TOKEN records the run.",
@@ -169,6 +179,7 @@ pub const OPTIONS: &[Opt] = &[
 
 pub fn validate(parsed: &Parsed) -> Result<(), String> {
     let mode = parsed.positionals.first().map(String::as_str);
+    report::validate_summary(parsed)?;
     if parsed.has("share-video") && (mode != Some("run") || parsed.has("no-record")) {
         return Err("--share-video requires flow run with fleet reporting".into());
     }
@@ -271,13 +282,14 @@ pub fn run(
                 case.fail(Problem::environment(&message));
             }
         }
-        report::finish(
-            &cases,
-            globals.json,
-            parsed.value("junit"),
-            Recording::default(),
-        )
+        report::finish(&cases, globals.json, parsed, Recording::default())
     };
+    if parsed.value("dashboard-origin").is_some()
+        && parsed.value("record-hub").is_none()
+        && (parsed.value("hub").is_none() || run_token.is_none() || parsed.has("no-record"))
+    {
+        return setup_error(None, "--dashboard-origin requires run reporting".into());
+    }
     let (variables, within) = match options(parsed) {
         Ok(options) => options,
         Err(error) => return setup_error(None, error),
@@ -365,5 +377,5 @@ pub fn run(
             runner::execute(&flows, &mut cases, globals, options, &mut recording);
         }
     }
-    report::finish(&cases, globals.json, parsed.value("junit"), recording)
+    report::finish(&cases, globals.json, parsed, recording)
 }

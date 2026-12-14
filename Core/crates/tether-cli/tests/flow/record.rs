@@ -376,6 +376,7 @@ fn no_matching_app_skips_declared_and_explicit_targets_without_sending_private_v
 #[test]
 fn streams_in_order_with_separate_mcp_auth_and_public_metadata() {
     let world = allow();
+    std::fs::write(world.folder().join("report.md"), "Existing job summary\n").unwrap();
     let bridge = world.bridge();
     std::fs::create_dir(world.folder().join("local-only")).unwrap();
     std::fs::write(
@@ -406,6 +407,10 @@ fn streams_in_order_with_separate_mcp_auth_and_public_metadata() {
             "abcd1234",
             "--ci-job-url",
             "https://ci.example.com/jobs/12",
+            "--summary",
+            "report.md",
+            "--dashboard-origin",
+            "https://DASHBOARD.example.com:443/",
             "--url",
             &format!("http://{bridge}"),
             "--junit",
@@ -427,6 +432,25 @@ fn streams_in_order_with_separate_mcp_auth_and_public_metadata() {
     );
     assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
     assert_eq!(ran.json()["flows"][0]["file"], "local-only/test.yml");
+    assert_eq!(ran.json()["run_id"], RUN_ID);
+    let summary = std::fs::read_to_string(world.folder().join("report.md")).unwrap();
+    assert!(summary.starts_with("Existing job summary\n\n## Fleet flow run · Passed"));
+    assert!(summary.contains(&format!(
+        "[Open run](https://dashboard.example.com/?run={RUN_ID}#runs)"
+    )));
+    assert!(summary.contains("| 1 | Passed | 1 |"));
+    assert!(summary.contains("| 2 | Skipped | 0 |"));
+    for private in [
+        "127.0.0.1",
+        "local-only",
+        "private input",
+        "Slow",
+        "release/1",
+        HUB_TOKEN,
+        TOKEN,
+    ] {
+        assert!(!summary.contains(private));
+    }
     assert!(ran.stderr.contains(&format!("fleet run {RUN_ID}")));
     assert!(!ran.stderr.contains("?run="));
     assert!(
@@ -658,6 +682,8 @@ fn private_input_redacts_the_entire_run_including_other_files() {
         &[
             "secret.yml",
             "other.yml",
+            "--summary",
+            "public.md",
             "--share-live",
             "--share-selectors",
             "--share-screenshots",
@@ -682,6 +708,11 @@ fn private_input_redacts_the_entire_run_including_other_files() {
         json!({"status":"failed","failureKind":"product","exitCode":1})
     );
     let payload = serde_json::to_string(&posts).unwrap();
+    let summary = std::fs::read_to_string(world.folder().join("public.md")).unwrap();
+    assert!(summary.contains(RUN_ID));
+    assert!(summary.contains("| 1 | Product failure | 2 |"));
+    assert!(summary.contains("| 2 | Environment problem |"));
+    assert!(!summary.contains("http") && !ran.stderr.contains("?run="));
     for private in [
         ".yml",
         "Sensitive",
@@ -695,8 +726,56 @@ fn private_input_redacts_the_entire_run_including_other_files() {
         "withheld",
         "artifacts",
     ] {
+        assert!(!summary.contains(private));
         assert!(!payload.contains(private), "{payload}");
     }
+}
+
+#[test]
+fn summary_never_interpolates_flow_text_and_write_errors_respect_exit_priority() {
+    let world = allow();
+    std::fs::write(
+        world.folder().join("input.yml"),
+        "name: '[click](https://secret.invalid)'\nsteps: [{button: home}]",
+    )
+    .unwrap();
+    let command = |file, output| {
+        run(
+            &world.socket,
+            &[
+                "flow",
+                "run",
+                file,
+                "--within",
+                "0.001",
+                "--summary",
+                output,
+                "--json",
+            ],
+            &[],
+        )
+    };
+    let passed = command("input.yml", "summary.md");
+    assert_eq!(passed.code, 0, "{} {}", passed.stderr, passed.stdout);
+    assert!(passed.json().get("run_id").is_none());
+    assert_eq!(command("missing.yml", "summary.md").code, 2);
+    let summary = std::fs::read_to_string(world.folder().join("summary.md")).unwrap();
+    assert_eq!(summary.matches("## Fleet flow run").count(), 2);
+    assert!(summary.contains("Environment problem"));
+    assert!(!summary.contains("https") && !summary.contains(".yml"));
+    let failed_write = command("input.yml", ".");
+    assert_eq!(failed_write.code, 2);
+    assert!(
+        failed_write
+            .stderr
+            .contains("could not append flow summary")
+    );
+    std::fs::write(
+        world.folder().join("error.yml"),
+        "steps: [{visible: NotThere}]",
+    )
+    .unwrap();
+    assert_eq!(command("error.yml", ".").code, 1);
 }
 
 #[test]
@@ -713,9 +792,24 @@ fn recording_errors_never_replace_the_local_product_outcome() {
         (201, json!({"id":"../../unexpected"})),
         (200, json!({"id":RUN_ID})),
     ] {
-        let (ran, posts) = record(&world, &["pass.yml"], &[], move |_| {
-            Some((status, body.clone()))
-        });
+        let (ran, posts) = record(
+            &world,
+            &[
+                "pass.yml",
+                "--summary",
+                "failed.md",
+                "--dashboard-origin",
+                "https://public.example.com",
+            ],
+            &[],
+            move |_| Some((status, body.clone())),
+        );
+        assert!(ran.json().get("run_id").is_none());
+        assert!(
+            !std::fs::read_to_string(world.folder().join("failed.md"))
+                .unwrap()
+                .contains("https")
+        );
         assert_eq!(ran.code, 2);
         assert_eq!(ran.json()["exit_code"], 2);
         assert_eq!(ran.json()["flows"][0]["status"], "passed");
@@ -779,6 +873,40 @@ fn rejects_unsafe_origins_and_invalid_reporting_options_before_actions() {
     let world = allow();
     std::fs::write(world.folder().join("file.yml"), "steps: [{button: home}]").unwrap();
     for args in [
+        vec!["--dashboard-origin", "https://public.example.com"],
+        vec!["--summary", "a", "--summary", "b"],
+        vec!["--summary", "report", "--junit", "./report"],
+        vec![
+            "--summary",
+            "a",
+            "--dashboard-origin",
+            "https://public.example.com",
+        ],
+        vec!["--summary", "a", "--dashboard-origin", "http://localhost"],
+        vec![
+            "--summary",
+            "a",
+            "--dashboard-origin",
+            "https://user:password@example.com",
+        ],
+        vec![
+            "--summary",
+            "a",
+            "--dashboard-origin",
+            "https://example.com/?query",
+        ],
+        vec![
+            "--summary",
+            "a",
+            "--dashboard-origin",
+            "https://example.com/#fragment",
+        ],
+        vec![
+            "--summary",
+            "a",
+            "--dashboard-origin",
+            "https://example.com/path",
+        ],
         vec!["--share-selectors"],
         vec!["--share-screenshots"],
         vec!["--share-live"],
