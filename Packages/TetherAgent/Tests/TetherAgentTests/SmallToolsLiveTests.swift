@@ -536,6 +536,12 @@ struct TouchReachLiveTests {
                     _ = try await call("tap", ["identifier": .string(field)])
                     _ = try await call("wait_for", ["identifier": "shift", "timeout_ms": 12000])
                     _ = try await call("settle", [:])
+                    let query: [String: JSON] = ["format": "json", "keyboard_only": .bool(true)]
+                    let geometry = try await call("describe_ui", query)
+                    let layout = try JSONDecoder().decode(JSON.self, from: Data(geometry.utf8))
+                    #expect(layout["keyboard"]?.array.count == 4)
+                    #expect(layout["action"]?.array.count == (field == "field-done" ? 4 : 0))
+                    #expect(layout["root"] == nil)
                     if mode == "cli" {
                         let actions = try ScrollFlow.run("steps: [ime_action]", executable: executable, device: udid, socket: socket)
                         #expect(actions.count == 1)
@@ -544,6 +550,8 @@ struct TouchReachLiveTests {
                     }
                     _ = try await call("wait_for", ["label": .string("submitted-" + field)])
                     _ = try await call("settle", [:])
+                    let dismissed = try await call("describe_ui", query)
+                    #expect(try JSONDecoder().decode(JSON.self, from: Data(dismissed.utf8))["keyboard"] == .null)
                     let hidden = try await client.call("press_key", ["key": "ime_action", "device": .string(udid)])
                     try #require(hidden.isError && hidden.text.contains("on-screen keyboard"), "\(hidden.text)")
                 }

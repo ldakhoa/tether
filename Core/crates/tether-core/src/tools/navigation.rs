@@ -682,7 +682,7 @@ pub(super) async fn keyboard_geometry(
     device: &DeviceDescriptor,
 ) -> Result<ToolOutput, ToolFailure> {
     let orientation = native.orientation();
-    let revision = native.display_change_token();
+    let display = native.display_info();
     let report = match (device.kind, device.platform) {
         (DeviceKind::Simulator, DevicePlatform::Ios | DevicePlatform::IpadOs) => {
             let session = UprightSession::wrap(native.clone()).await;
@@ -706,7 +706,7 @@ pub(super) async fn keyboard_geometry(
             ));
         }
     };
-    if orientation != native.orientation() || revision != native.display_change_token() {
+    if orientation != native.orientation() || display != native.display_info() {
         return Err(ToolFailure::Failed(
             "The screen changed while checking the keyboard.".into(),
         ));
