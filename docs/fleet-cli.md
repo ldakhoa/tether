@@ -67,6 +67,12 @@ approve tools from a trusted SDK and JDK. Setup offers to run `sdkmanager` for m
 components, including an API 35 Google APIs image if no native image is installed. Review
 licenses in the SDK manager.
 
+After finding the tools, setup can show and append `ANDROID_HOME` and `PATH` exports to
+`~/.zshrc` or `~/.bashrc`. This has a separate confirmation and is optional. It skips custom
+zsh configuration directories and does not replace existing Android settings or follow profile
+links. Open a new shell to pick up the exports. For other shells, add `platform-tools`,
+`emulator` and `cmdline-tools/latest/bin` under the SDK directory to `PATH` yourself.
+
 When the AVD directory is empty, setup offers to create four stopped devices: `Tether-Compact`,
 `Tether-Phone`, `Tether-Large` and `Tether-Tablet`. It selects the newest native phone image
 from the standard Google APIs, Play Store and default packages. It respects `ANDROID_AVD_HOME`,

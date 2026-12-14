@@ -219,6 +219,11 @@ pub(super) fn setup() -> bool {
             checks = sdk.checks();
         }
     }
+    if !checks.iter().any(|check| check.status == Status::Fail)
+        && let Some(root) = &sdk.root
+    {
+        super::shell::offer(root);
+    }
     if missing(&checks, "avd")
         && checks
             .iter()
