@@ -532,7 +532,12 @@ actor HostClientSession {
                     guard await runner.allowsAppLogs(), holds.deviceScope(deviceID) == .full,
                           let access = await holds.currentAccess(sessionID, deviceID),
                           !self.closed, self.sessions[deviceID] === session else { throw CancellationError() }
-                    let text = try await logWatch.read(request, session: session, access: access, tools: permission)
+                    var scoped = request
+                    if scoped.bundleID != nil {
+                        let permitted = await runner.allowsProcessTracking()
+                        if !server.offersToBrowser("list_apps") || !permitted { scoped.bundleID = nil }
+                    }
+                    let text = try await logWatch.read(scoped, session: session, access: access, tools: permission)
                     guard await holds.currentAccess(sessionID, deviceID) === access, !self.closed,
                           self.sessions[deviceID] === session, !session.remoteAccessEnded, !Task.isCancelled else { throw CancellationError() }
                     var sent = false

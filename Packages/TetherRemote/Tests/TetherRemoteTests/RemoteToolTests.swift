@@ -74,8 +74,14 @@ private final class FakeFlowRunner: RemoteFlowRunner {
 
 private struct LogRunner: RemoteAppLogRunner {
     var asks = false
-    func tools() async -> [RemoteTool] { [RemoteTool(name: "read_logs", title: "Logs")] }
-    func askingTools() async -> Set<String> { asks ? ["read_logs"] : [] }
+    var listApps = false
+    var askForApps = false
+    func tools() async -> [RemoteTool] {
+        var offered = [RemoteTool(name: "read_logs", title: "Logs")]
+        if listApps { offered.append(RemoteTool(name: "list_apps", title: "Apps")) }
+        return offered
+    }
+    func askingTools() async -> Set<String> { asks ? ["read_logs"] : askForApps ? ["list_apps"] : [] }
     func validateLogDevice(_ deviceID: String) async throws {
         guard deviceID == "FAKE-IPHONE" else { throw CancellationError() }
     }
@@ -98,6 +104,27 @@ private func failure(_ body: () async throws -> Void) async -> RemoteError? {
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct RemoteToolTests {
+    @Test(arguments: [LogRunner(), LogRunner(listApps: true), LogRunner(listApps: true, askForApps: true)])
+    private func lifecycleRequiresAppListingWithoutApproval(_ runner: LogRunner) async throws {
+        let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: DeviceSessions { _ in })
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession(member: FleetMember(id: "member", name: "Tester"))
+        defer { browser.close() }
+        let phone = "FAKE-IPHONE"
+        browser.show([phone])
+        let stream = try await browser.startStream(deviceID: phone, maxFPS: 5)
+        defer { browser.stopStream(stream) }
+        let fake = try #require(try await loop.registry.session(for: DeviceID(phone)) as? FakeSession)
+        fake.setApps([AppInfo(bundleID: "org.notes", name: "Notes", processID: 820)])
+        let args = #"{"watch":"\#(UUID().uuidString)","level":"info","seconds":60,"process":"Notes","bundleID":"org.notes"}"#
+        async let pending = browser.callTool(BrowserLogWatch.tool, on: phone, argumentsJSON: args)
+        try await Task.sleep(for: .milliseconds(100))
+        fake.appendLog(LogEntry(date: Date(), process: "Notes", message: "live event"))
+        let batch = try await pending
+        #expect(batch.text.contains("live event"))
+        #expect(batch.text.contains("App running") == (runner.listApps && !runner.askForApps))
+    }
+
     @Test func liveAppLogsNeverAcquireAHoldOrDeliverAfterRelease() async throws {
         let sessions = DeviceSessions { _ in }
         let loop = try await BrowserLoopback(toolRunner: LogRunner(), deviceSessions: sessions)

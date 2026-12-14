@@ -23,6 +23,11 @@ struct BrowserLogWatchTests {
     }
 
     @Test func filterRejectsUnsafeProcessesAndInvalidWindows() throws {
+        for identifier in ["", "org.notes\n", "org/notes", String(repeating: "a", count: 256)] {
+            var invalid = request
+            invalid.bundleID = identifier
+            #expect(throws: RemoteToolRefusal.self) { try invalid.filter() }
+        }
         #expect(try request.filter().process == "Notes")
         for name in ["", " ", "Notes/Debug", "Notes\nDemo", String(repeating: "a", count: 256)] {
             let bad = BrowserLogWatch.Request(watch: UUID(), process: name, level: "info", seconds: 60)
@@ -32,6 +37,28 @@ struct BrowserLogWatchTests {
             let bad = BrowserLogWatch.Request(watch: UUID(), process: "Notes", level: "info", seconds: seconds)
             #expect(throws: RemoteToolRefusal.self) { try bad.filter() }
         }
+    }
+
+    @Test func silentRunsReportInitialStateReplacementExitAndReopen() async throws {
+        let monitor = BrowserLogWatch(sampleInterval: .milliseconds(20))
+        let target = BrowserLogWatch.Request(watch: UUID(), process: "Notes", level: "error", seconds: 60, bundleID: "org.notes")
+        func events(_ pid: Int32?) async throws -> [String] {
+            session.setApps([AppInfo(bundleID: "org.notes.other", name: "Notes", processID: 80),
+                             AppInfo(bundleID: "org.notes", name: "Notes", processID: pid)])
+            let text = try await monitor.read(target, session: session, access: access, tools: tools)
+            let payload = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+            let entries = try #require(payload["entries"] as? [[String: Any]])
+            return try entries.map { entry in
+                let event = try #require(entry["event"] as? String)
+                let process = try #require(entry["pid"] as? Int)
+                return "\(event):\(process)"
+            }
+        }
+        #expect(try await events(42) == ["running:42"])
+        #expect(try await events(43) == ["exited:42", "started:43"])
+        #expect(try await events(nil) == ["exited:43"])
+        #expect(try await events(43) == ["started:43"])
+        await monitor.stop()
     }
 
     @Test func streamSurvivesBetweenCallsWithoutRepeatingOrMixingProcesses() async throws {
