@@ -1,17 +1,21 @@
 import { Search, X } from 'lucide-react';
+import { createContext, useContext } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { NativeSelect } from './components/ui/native-select.tsx';
 import { cn } from './lib/utils.ts';
 import type { SelectOption } from './dashboard.ts';
 
+export const FilterShortcuts = createContext(false);
+
 export function SearchField({ value, ariaLabel, placeholder, className, onChange, group = 'main' }: {
   group?: 'main' | 'apps' | 'members' | 'tokens' | 'hooks';
   value: string; ariaLabel: string; placeholder: string; className?: string; onChange: (words: string) => void;
 }) {
+  const enabled = useContext(FilterShortcuts);
   return <div className={cn('relative min-w-0 flex-1', className)}>
     <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-    <Input type="search" data-list-search={group} aria-keyshortcuts={group === 'main' ? '/' : undefined}
+    <Input type="search" data-list-search={group} aria-keyshortcuts={enabled && group === 'main' ? '/' : undefined}
       value={value} aria-label={ariaLabel} placeholder={placeholder} autoComplete="off" spellCheck={false}
       className="px-8 [&::-webkit-search-cancel-button]:hidden" onChange={event => onChange(event.target.value)}
       onKeyDown={event => {

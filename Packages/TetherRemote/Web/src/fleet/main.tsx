@@ -1,6 +1,6 @@
 import './style.css';
 import {
-  Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut, Radio,
+  Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, Keyboard, KeyRound, ListChecks, LogOut, Radio,
   MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -12,8 +12,10 @@ import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
-import { Choice, SearchField } from './Filters.tsx';
-import { navigateList, recoverListFocus } from './listKeys.ts';
+import { Choice, FilterShortcuts, SearchField } from './Filters.tsx';
+import { recoverListFocus } from './listKeys.ts';
+import { Keys, ShortcutGuide } from './ShortcutGuide.tsx';
+import { pageKey } from './shortcuts.ts';
 import { commands, destinations, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
@@ -33,7 +35,7 @@ declare function connectSettingsDashboard(draw: Draw, features: { profile: boole
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
-  refresh: RefreshCw, clear: SlidersHorizontal,
+  refresh: RefreshCw, clear: SlidersHorizontal, keyboard: Keyboard,
   '#sessions': Radio,
   '/': ArrowLeft, '#macs': MonitorSmartphone, '/#builds': Boxes, '/#runs': ListChecks, '#resources': Activity, '/account': Settings,
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
@@ -49,10 +51,12 @@ function NavigationItem({ href, label, active, count }: Destination) {
   );
 }
 
-function JumpTo({ model, onDismiss }: { model: FleetView | SettingsView; onDismiss: () => void }) {
+function JumpTo({ model, onDismiss, showShortcuts, enabled }: {
+  model: FleetView | SettingsView; onDismiss: () => void; showShortcuts: () => void; enabled: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
-  const matches = useMemo(() => commands(model, query), [model, query]);
+  const matches = useMemo(() => commands(model, query, showShortcuts), [model, query, showShortcuts]);
   const [selection, select] = useState<string | null>(null);
   const selected = selection === null && matches.length ? 0 : matches.findIndex(item => item.key === selection);
   useLayoutEffect(() => {
@@ -94,6 +98,7 @@ function JumpTo({ model, onDismiss }: { model: FleetView | SettingsView; onDismi
     <div id="jump-results" role="listbox" aria-label="Commands" className="max-h-[min(400px,55dvh)] overflow-auto p-1.5">
       {matches.map(({ key, label, icon, group, detail }, index) => {
         const Symbol = navigationIcons[icon] ?? Settings;
+        const shortcut = pageKey(key);
         return <div key={key} role="presentation">
           {group !== matches[index - 1]?.group && <div aria-hidden className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">{group}</div>}
           <div role="option" id={`jump-${index}`} aria-selected={index === selected}
@@ -101,6 +106,7 @@ function JumpTo({ model, onDismiss }: { model: FleetView | SettingsView; onDismi
             onPointerMove={event => { if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) select(key); }} onClick={() => go(index)}>
             <span className="sr-only">{group}: </span><Symbol size={15} className="shrink-0 text-muted-foreground" aria-hidden />
             <span className="min-w-0 wrap-anywhere">{label}</span>
+            {enabled && (shortcut || key === 'keyboard') && <span className="ml-auto"><Keys keys={shortcut ? ['G', shortcut] : ['?']} /></span>}
             {detail && <span className="ml-auto max-w-1/2 text-right text-xs wrap-anywhere text-muted-foreground">{detail}</span>}
           </div>
         </div>;
@@ -110,9 +116,11 @@ function JumpTo({ model, onDismiss }: { model: FleetView | SettingsView; onDismi
   </dialog>, document.body);
 }
 
-function Sidebar({ model }: { model: FleetView | SettingsView }) {
+function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; enabled: boolean; toggle: (value: boolean) => void }) {
   const links = destinations(model);
   const [searching, setSearching] = useState(false);
+  const [help, setHelp] = useState(false);
+  const showShortcuts = useCallback(() => setHelp(true), []);
   const [compact, setCompact] = useState(() => {
     try { return localStorage.getItem('tether.fleet.compact') === 'true'; } catch { return false; }
   });
@@ -122,7 +130,7 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)
-        || document.querySelector('dialog[open], [role="menu"]')) return;
+        || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="alertdialog"]')) return;
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault();
         if (!event.repeat) setSearching(true);
@@ -149,6 +157,10 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
         <div className="fleet-brand ml-1 min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold tracking-tight" title={model.title}>{model.title}</h1>
         </div>
+        <Tooltip label={<>Keyboard shortcuts{enabled && <kbd>?</kbd>}</>} side="bottom">
+          <Button variant="ghost" size="icon" className="md:size-7" aria-label="Keyboard shortcuts"
+            aria-keyshortcuts={enabled ? '?' : undefined} onClick={showShortcuts}><Keyboard size={16} aria-hidden /></Button>
+        </Tooltip>
         <Tooltip label={<>Jump to<kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd></>} side="bottom">
           <Button variant="ghost" size="icon" className="md:size-7" aria-label="Jump to"
             aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearching(true)}><Search size={16} aria-hidden /></Button>
@@ -161,7 +173,9 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
         </div>
         {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
       </div>
-      {searching && <JumpTo model={model} onDismiss={() => setSearching(false)} />}
+      {searching && <JumpTo model={model} onDismiss={() => setSearching(false)} enabled={enabled} showShortcuts={showShortcuts} />}
+      <ShortcutGuide links={links} workspace={model.view !== 'settings'} open={help} show={showShortcuts}
+        close={() => setHelp(false)} enabled={enabled} toggle={toggle} />
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
         {links.map(link => <NavigationItem key={link.href} {...link} />)}
       </div>
@@ -227,11 +241,9 @@ function Workspace({ fleet }: { fleet: FleetView }) {
       lastControl.current = target instanceof HTMLElement && target.dataset.listKey && !target.closest('dialog') ? target : null;
     };
     document.addEventListener('focusin', remember);
-    document.addEventListener('keydown', navigateList);
     return () => {
       lastControl.current = null;
       document.removeEventListener('focusin', remember);
-      document.removeEventListener('keydown', navigateList);
     };
   }, [fleet.view]);
   useLayoutEffect(() => {
@@ -343,6 +355,13 @@ function Invitations({ items }: { items: NonNullable<SettingsView['invitations']
 
 function DashboardApp() {
   const model = useSyncExternalStore(current.subscribe, current.getSnapshot);
+  const [enabled, setEnabled] = useState(() => {
+    try { return localStorage.getItem('tether.fleet.characterShortcuts') !== 'false'; } catch { return true; }
+  });
+  function toggle(value: boolean) {
+    setEnabled(value);
+    try { localStorage.setItem('tether.fleet.characterShortcuts', String(value)); } catch {}
+  }
   const entry = model.view === 'welcome' || model.view === 'access';
   useLayoutEffect(() => {
     document.body.dataset.dashboard = entry ? 'entry' : 'workspace';
@@ -354,14 +373,14 @@ function DashboardApp() {
     {model.view === 'access' && <a href="/" className="text-xs text-accent-text">Back to Fleet</a>}
   </div>;
   return <TooltipProvider delay={400}>
-    <Sidebar model={model} />
+    <Sidebar model={model} enabled={enabled} toggle={toggle} />
     {model.view === 'settings' && model.profile && <Profile key={model.profile.id} settings={model.profile} />}
     {model.view === 'settings' && model.grace && <DisconnectGrace key={`${model.grace.seconds}:${model.grace.custom}`} policy={model.grace} />}
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
     {model.view === 'settings' && !!model.members?.length && <Members members={model.members} />}
     {model.view === 'settings' && model.tokens && <Tokens key={`${model.tokens.owner}:${model.tokens.role}`} settings={model.tokens} />}
     {model.view === 'settings' && model.hooks && <Webhooks key={model.hooks.owner} request={model.hooks.request} />}
-    {model.view !== 'settings' && <Workspace key={model.memberId} fleet={model} />}
+    {model.view !== 'settings' && <FilterShortcuts value={enabled}><Workspace key={model.memberId} fleet={model} /></FilterShortcuts>}
   </TooltipProvider>;
 }
 

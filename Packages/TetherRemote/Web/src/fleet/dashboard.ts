@@ -329,7 +329,7 @@ export interface Command {
   run: () => void;
 }
 
-export function commands(model: FleetView | SettingsView, query: string): Command[] {
+export function commands(model: FleetView | SettingsView, query: string, showShortcuts?: () => void): Command[] {
   const words = query.trim();
   const terms = words.toLowerCase().split(/\s+/);
   const results: Command[] = [];
@@ -340,6 +340,7 @@ export function commands(model: FleetView | SettingsView, query: string): Comman
   for (const page of destinations(model)) {
     add({ key: page.href, group: 'Pages', label: page.label, icon: page.href, run: () => location.assign(page.href) });
   }
+  if (showShortcuts) add({ key: 'keyboard', group: 'Actions', label: 'Keyboard shortcuts', icon: 'keyboard', run: showShortcuts }, 'help keys ?');
   if (model.view === 'settings') return results;
   add({ key: 'refresh', group: 'Actions', label: 'Refresh fleet', icon: 'refresh', run: model.refresh });
   const { finding } = model;
