@@ -45,7 +45,8 @@ impl HostActions for SessionMac {
     async fn session_grace(&self, grace: Duration) {
         self.graces.lock().unwrap().push(grace);
     }
-    async fn members(&self, members: Vec<String>) {
+    async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
+        assert!(administrators.is_empty());
         self.member_lists.lock().unwrap().push(members);
     }
     async fn admission(&self, settings: FleetAdmission) {

@@ -453,8 +453,12 @@ actor HostClientSession {
         let link = self.link
         let server = self.server
         let offersAppUpload = version >= 9 && runner is any RemoteAppInstaller
+        let connection = id
         Task {
             var tools = await runner.tools().filter { server.offersToBrowser($0.name) }
+            if let sessions = server.deviceSessions, !(await sessions.mayManageDevices(connection)) {
+                tools.removeAll { DeviceSessions.managementTools.contains($0.name) }
+            }
             if server.simulatorNetwork != nil, tools.contains(where: { $0.name == "set_device_setting" }),
                !(await runner.askingTools()).contains("set_device_setting") {
                 tools.append(RemoteTool(name: BrowserSimulatorNetwork.tool, title: "Simulator Network"))

@@ -322,7 +322,9 @@ pub trait FfiHubLinkHost: Send + Sync {
 
     /// The ids of every member of the fleet now: end the sessions of members not among them.
     /// Called in order, one at a time, when [`FfiHubLinkConfig::sessions`] is on.
-    async fn members(&self, ids: Vec<String>);
+    async fn members(&self, ids: Vec<String>, administrators: Vec<String>);
+
+    fn manages_devices(&self) -> bool;
 
     /// The fleet's load limit in percent (none: no limit) and the agents' cap per Mac (none: the
     /// Mac works it out). Called after each welcome from a hub that sets them, when
@@ -436,8 +438,12 @@ impl HostActions for Actions {
         self.0.disconnect_grace(grace.as_secs()).await;
     }
 
-    async fn members(&self, members: Vec<String>) {
-        self.0.members(members).await;
+    async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
+        self.0.members(members, administrators).await;
+    }
+
+    fn manages_devices(&self) -> bool {
+        self.0.manages_devices()
     }
 
     async fn admission(&self, settings: FleetAdmission) {
@@ -689,7 +695,11 @@ mod tests {
         async fn session_grace(&self, _: u64) {}
         async fn disconnect_grace(&self, _: u64) {}
 
-        async fn members(&self, _: Vec<String>) {}
+        async fn members(&self, _: Vec<String>, _: Vec<String>) {}
+
+        fn manages_devices(&self) -> bool {
+            false
+        }
 
         async fn admission(&self, load_limit: Option<u32>, agent_devices: Option<u32>) {
             self.admissions

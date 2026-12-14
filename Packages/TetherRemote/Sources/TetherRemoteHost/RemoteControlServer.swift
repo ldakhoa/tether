@@ -1216,7 +1216,15 @@ public final class RemoteControlServer: Sendable {
     /// noting the captures a browser starts and stops.
     /// Runs a browser's call that came on the connection `session`.
     func runBrowserTool(_ call: RemoteToolCall, session: UUID, on runner: any RemoteToolRunner) async throws -> RemoteToolOutput {
-        try await browserRecordings.run(call, session: session) {
+        if let deviceSessions, DeviceSessions.managementTools.contains(call.tool) {
+            guard allowsBrowserTools, await deviceSessions.mayManageDevices(session) else {
+                throw RemoteToolRefusal("Device management is unavailable.")
+            }
+            if !call.deviceID.isEmpty, await deviceSessions.currentAccess(session, call.deviceID) == nil {
+                throw RemoteToolRefusal("The device session changed.")
+            }
+        }
+        return try await browserRecordings.run(call, session: session) {
             try await browserCapture.run(call, on: runner)
         }
     }

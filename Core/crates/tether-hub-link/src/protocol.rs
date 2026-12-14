@@ -77,6 +77,7 @@ pub const FEATURE_ADMISSION: &str = "admission";
 /// lists it, and offers End on its page only for such a Mac.
 pub const FEATURE_END_SESSION: &str = "end_session";
 pub const FEATURE_TRANSFER_SESSION: &str = "transfer_session";
+pub const FEATURE_MANAGE_DEVICES: &str = "manage_devices";
 pub const FEATURE_DISCONNECT_GRACE: &str = "disconnect_grace";
 
 /// The load limit when nobody sets one: a Mac whose processor or memory use is over 80% takes no
@@ -266,6 +267,8 @@ pub enum HubMessage {
     /// members no longer listed (an invite was removed).
     Members {
         members: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        administrators: Vec<String>,
     },
     DisconnectGrace {
         seconds: u64,

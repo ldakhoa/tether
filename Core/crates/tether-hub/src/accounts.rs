@@ -282,6 +282,13 @@ impl Team {
         self.people.is_empty()
     }
 
+    pub fn administrator_keys(&self) -> impl Iterator<Item = &str> {
+        self.people
+            .iter()
+            .filter(|person| person.role == Role::Admin)
+            .map(|person| person.key.as_str())
+    }
+
     pub fn identities(&self) -> impl Iterator<Item = (&str, &str)> {
         self.people
             .iter()

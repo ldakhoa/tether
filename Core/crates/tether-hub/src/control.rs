@@ -71,6 +71,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     admission: lists(FEATURE_ADMISSION),
                     end_session: lists(FEATURE_END_SESSION),
                     transfer_session: lists(FEATURE_TRANSFER_SESSION),
+                    manage_devices: lists(tether_hub_link::protocol::FEATURE_MANAGE_DEVICES),
                     device_agent: lists(FEATURE_DEVICE_AGENT),
                 },
             )
@@ -121,9 +122,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
     };
     let (mut sink, mut stream) = socket.split();
     let mut ended = "closed the link";
-    let members = HubMessage::Members {
-        members: shared.member_ids(),
-    };
+    let members = shared.members_message();
     let welcomed = sink.send(text(&welcome)).await.is_ok()
         && (!features.sessions || sink.send(text(&members)).await.is_ok());
     if !welcomed {

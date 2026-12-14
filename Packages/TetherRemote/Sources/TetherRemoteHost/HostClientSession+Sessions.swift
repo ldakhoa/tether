@@ -39,6 +39,13 @@ extension HostClientSession {
     /// request gets a `Failed` reply, input an `InputRefused` (once for its reason).
     func admitsUnderSessions(_ message: ClientMessage) async -> Bool {
         guard let sessions = server.deviceSessions else { return true }
+        if case .callTool(let requestID, _, let tool, _) = message, DeviceSessions.managementTools.contains(tool),
+           !(await sessions.mayManageDevices(id)) {
+            link.send(.reply(requestId: requestID, result: .failed(RemoteError(
+                code: .unsupported, message: "Only fleet administrators can create or delete devices."
+            ))))
+            return false
+        }
         switch message {
         case .boot(let requestID, let deviceID), .shutdown(let requestID, let deviceID),
              .setPosture(let requestID, let deviceID, _), .callTool(let requestID, let deviceID, _, _),

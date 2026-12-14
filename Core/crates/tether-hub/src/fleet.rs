@@ -81,6 +81,7 @@ pub struct HostFeatures {
     /// It ends a member's session when the hub asks on the member's behalf.
     pub end_session: bool,
     pub transfer_session: bool,
+    pub manage_devices: bool,
 }
 
 /// What the hub tells every Mac of the fleet that keeps sessions.
@@ -123,6 +124,7 @@ pub struct LiveHost {
     /// Whether the Mac ends a member's session when the hub asks.
     pub end_session: bool,
     pub transfer_session: bool,
+    pub manage_devices: bool,
     /// The latest load report, if the Mac sends them (a Mac from before load reports does not).
     pub load: Option<LiveLoad>,
     /// Cancelled when the Mac goes: ends its control channel and everything proxied to it.
@@ -420,21 +422,30 @@ impl Shared {
             self.save_sessions();
         }
         // Macs that keep sessions end those of members whose invite went.
-        let members = HubMessage::Members {
-            members: self.member_ids(),
-        };
+        let members = self.members_message();
         for host in lock(&self.hosts).values().filter(|host| host.sessions) {
-            let _ = host.sender.try_send(members.clone());
+            if host.sender.try_send(members.clone()).is_err() {
+                host.cancel.cancel();
+            }
         }
     }
 
     /// The ids of every member of the fleet now, one per invite.
-    pub fn member_ids(&self) -> Vec<String> {
-        lock(&self.registry)
-            .fleet
-            .identities()
-            .map(|(key, _)| secrets::member_id(key))
-            .collect()
+    pub fn members_message(&self) -> HubMessage {
+        let registry = lock(&self.registry);
+        HubMessage::Members {
+            members: registry
+                .fleet
+                .identities()
+                .map(|(key, _)| secrets::member_id(key))
+                .collect(),
+            administrators: registry
+                .fleet
+                .team
+                .administrator_keys()
+                .map(secrets::member_id)
+                .collect(),
+        }
     }
 
     pub fn fleet(&self) -> Fleet {
@@ -491,6 +502,7 @@ impl Shared {
             admission: features.sessions && features.admission,
             end_session: features.sessions && features.end_session,
             transfer_session: features.sessions && features.transfer_session,
+            manage_devices: features.sessions && features.manage_devices,
             device_agent: features.sessions && features.admission && features.device_agent,
             load: None,
             cancel,
@@ -690,6 +702,7 @@ impl Shared {
                     // Whether a member may end their own session on this Mac from the fleet page.
                     "ends_sessions": live.is_some_and(|host| host.end_session),
                     "transfers_sessions": live.is_some_and(|host| host.transfer_session),
+                    "manages_devices": live.is_some_and(|host| host.manage_devices),
                     "device_agent": live.is_some_and(|host| host.device_agent),
                     "devices": devices,
                 })

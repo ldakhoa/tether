@@ -86,6 +86,7 @@ public final class HubLink: Sendable {
         /// Which link `status_changed` calls are still listened to: a link replaced after the
         /// port changed reports `Stopped` late, and that is not this object's state.
         var generation = 0
+        var connection = UUID()
         var tasks: [Task<Void, Never>] = []
     }
 
@@ -217,6 +218,18 @@ public final class HubLink: Sendable {
         state.withLock { $0.generation == generation && !$0.stopped }
     }
 
+    fileprivate var offersManagement: Bool { server.offersBrowserTools }
+
+    fileprivate func membershipCheck(generation: Int) -> @Sendable () -> Bool {
+        let connection = state.withLock { $0.connection }
+        return { [weak self] in
+            self?.state.withLock { state in
+                guard case .connected = state.status else { return false }
+                return !state.stopped && state.generation == generation && state.connection == connection
+            } ?? false
+        }
+    }
+
     fileprivate func permitsAgent(generation: Int) -> Bool {
         state.withLock { $0.allowsAgents && $0.generation == generation && !$0.stopped }
     }
@@ -298,6 +311,7 @@ public final class HubLink: Sendable {
             if let generation, generation != state.generation { return false }
             if state.stopped, status != .stopped { return false }
             guard state.status != status else { return false }
+            if case .connected = state.status { state.connection = UUID() }
             state.status = status
             return true
         }
@@ -436,8 +450,12 @@ private final class LinkHost: FfiHubLinkHost {
         return result
     }
 
-    func members(ids: [String]) async {
-        await sessions?.endSessions(ofMembersNotIn: Set(ids))
+    func managesDevices() -> Bool { owner?.offersManagement == true }
+
+    func members(ids: [String], administrators: [String]) async {
+        guard let owner, owner.isCurrent(generation: generation) else { return }
+        await sessions?.endSessions(ofMembersNotIn: Set(ids), administrators: Set(administrators),
+                                    current: owner.membershipCheck(generation: generation))
     }
 
     func admission(loadLimitPercent: UInt32?, agentDevices: UInt32?) async {

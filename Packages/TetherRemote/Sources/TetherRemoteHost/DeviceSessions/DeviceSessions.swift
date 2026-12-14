@@ -120,6 +120,8 @@ public actor DeviceSessions {
     public private(set) var grace: TimeInterval
     private var disconnectGrace: TimeInterval?
     private var fleetMembers: Set<String> = []
+    private var administrators: Set<String> = []
+    private var membershipCurrent: @Sendable () -> Bool = { false }
     var holds: [String: Hold] = [:]
     var connections: [UUID: Connection] = [:]
     var devices: [String: SessionDevice] = [:]
@@ -491,9 +493,21 @@ public actor DeviceSessions {
         await endSessions(where: { $0.person?.key == key }, reason: reason)
     }
 
+    nonisolated static let managementTools: Set<String> = ["create_simulator", "duplicate_emulator", "delete_simulator"]
+
+    func mayManageDevices(_ connection: UUID) -> Bool {
+        guard let person = connections[connection]?.person else { return false }
+        guard let member = person.memberID else { return true }
+        return administrators.contains(member) && membershipCurrent()
+    }
+
     /// Ends the sessions of hub members who are no longer in the fleet: their invite was removed.
-    public func endSessions(ofMembersNotIn members: Set<String>) async {
+    public func endSessions(
+        ofMembersNotIn members: Set<String>, administrators: Set<String> = [], current: @escaping @Sendable () -> Bool = { true }
+    ) async {
         fleetMembers = members
+        self.administrators = administrators.intersection(members)
+        membershipCurrent = current
         await endSessions(where: { holder in
             guard let member = holder.person?.memberID else { return false }
             return !members.contains(member)

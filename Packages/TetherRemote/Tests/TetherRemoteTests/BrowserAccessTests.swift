@@ -91,8 +91,8 @@ struct BrowserLoopback {
     }
 
     /// Pairs a new client through the WebSocket at `port` and returns its session.
-    func pairedSession(port: UInt16? = nil, origin: String? = nil) async throws -> RemoteSession {
-        guard case .open(let code, _, _, _) = try server.beginPairing() else { throw TestFailure("pairing did not open") }
+    func pairedSession(port: UInt16? = nil, origin: String? = nil, member: FleetMember? = nil) async throws -> RemoteSession {
+        guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else { throw TestFailure("pairing did not open") }
         let port = port ?? httpPort
         let connection = try RemoteClientConnection.pair(config: credentials.config, code: code)
         return try await RemoteSession.open(

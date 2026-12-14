@@ -10,6 +10,7 @@ const PASSWORD: &str = "correct horse passing";
 
 #[derive(Default)]
 struct GraceMac {
+    administrators: std::sync::Mutex<Vec<String>>,
     defaults: std::sync::Mutex<Vec<u64>>,
     updates: std::sync::Mutex<Vec<u64>>,
 }
@@ -32,12 +33,63 @@ impl tether_hub_link::HostActions for GraceMac {
         true
     }
 
+    fn manages_devices(&self) -> bool {
+        true
+    }
+
+    async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
+        assert!(administrators.iter().all(|id| members.contains(id)));
+        *self.administrators.lock().unwrap() = administrators;
+    }
+
     async fn session_grace(&self, grace: std::time::Duration) {
         self.defaults.lock().unwrap().push(grace.as_secs());
     }
 
     async fn disconnect_grace(&self, grace: std::time::Duration) {
         self.updates.lock().unwrap().push(grace.as_secs());
+    }
+}
+
+#[tokio::test]
+async fn management_uses_member_ids_and_tracks_role_changes_without_reconnecting() {
+    let fleet = Fleet::start("management-roles").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let tester = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "qa").await)).await);
+    let id = fleet.get("/api/account", &tester).await.json()["profile"]["id"].clone();
+    let admin_id = fleet.get("/api/fleet", &admin).await.json()["member_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let tester_id = fleet.get("/api/fleet", &tester).await.json()["member_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = PageServer::start("studio").await;
+    let mac = std::sync::Arc::new(GraceMac::default());
+    let _connector = fleet
+        .connect_actions(&fleet.add_mac("Studio Mac"), &page, mac.clone(), true)
+        .await;
+    support::eventually("admin roles arrive", async || {
+        *mac.administrators.lock().unwrap() == [admin_id.clone()]
+    })
+    .await;
+    assert_eq!(
+        fleet.get("/api/fleet", &admin).await.json()["hosts"][0]["manages_devices"],
+        true
+    );
+    for role in ["admin", "viewer"] {
+        assert_eq!(
+            action(&fleet, &admin, json!({"action":"role","role":role,"id":id}))
+                .await
+                .status,
+            StatusCode::OK
+        );
+        support::eventually("Mac receives new role", async || {
+            let ids = mac.administrators.lock().unwrap();
+            ids.contains(&admin_id) && ids.contains(&tester_id) == (role == "admin")
+        })
+        .await;
     }
 }
 

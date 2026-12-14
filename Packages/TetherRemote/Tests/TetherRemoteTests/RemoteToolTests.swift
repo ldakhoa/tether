@@ -19,12 +19,15 @@ final class FakeToolRunner: RemoteToolRunner {
     private let state = Mutex(State())
     let answer: @Sendable (RemoteToolCall) -> RemoteToolOutput
     let hostToolNames: [String]
+    let deviceToolNames: [String]
 
     init(
         hostTools: [String] = [],
+        deviceTools: [String] = [],
         answer: @escaping @Sendable (RemoteToolCall) -> RemoteToolOutput = { _ in RemoteToolOutput(text: #"{"apps":[]}"#) }
     ) {
         self.hostToolNames = hostTools
+        self.deviceToolNames = deviceTools
         self.answer = answer
     }
 
@@ -33,7 +36,7 @@ final class FakeToolRunner: RemoteToolRunner {
 
     func tools() async -> [RemoteTool] {
         [RemoteTool(name: "list_apps", title: "List apps"), RemoteTool(name: "slow", title: "Slow")]
-            + hostToolNames.map { RemoteTool(name: $0, title: $0) }
+            + (hostToolNames + deviceToolNames).map { RemoteTool(name: $0, title: $0) }
     }
 
     func hostTools() async -> Set<String> { Set(hostToolNames) }
@@ -82,6 +85,34 @@ private func failure(_ body: () async throws -> Void) async -> RemoteError? {
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct RemoteToolTests {
+    @Test func deviceManagementRequiresLiveFleetAdministratorRightsBeforeClaimingADevice() async throws {
+        let runner = FakeToolRunner(hostTools: ["create_simulator"], deviceTools: ["delete_simulator", "duplicate_emulator"])
+        let sessions = DeviceSessions { _ in }
+        let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession(member: FleetMember(id: "member", name: "Admin"))
+        defer { browser.close() }
+        let phone = "FAKE-IPHONE"
+        let live = Shared(true)
+        #expect(try await browser.tools().map(\.name) == ["list_apps", "slow"])
+        await sessions.endSessions(ofMembersNotIn: ["member"], administrators: ["someone-else"])
+        for tool in DeviceSessions.managementTools {
+            let error = await failure { _ = try await browser.callTool(tool, on: tool == "create_simulator" ? "" : phone) }
+            #expect(error?.code == .unsupported)
+        }
+        #expect(await sessions.state(of: phone) == nil)
+        #expect(runner.calls.isEmpty)
+        await sessions.endSessions(ofMembersNotIn: ["member"], administrators: ["member"], current: { live.withLock { $0 } })
+        #expect(try await browser.tools().count == 5)
+        _ = try await browser.callTool("create_simulator", on: "")
+        _ = try await browser.callTool("delete_simulator", on: phone)
+        live.withLock { $0 = false }
+        #expect(await failure { _ = try await browser.callTool("delete_simulator", on: phone) } != nil)
+        await sessions.endSessions(ofMembersNotIn: ["member"])
+        #expect(await failure { _ = try await browser.callTool("create_simulator", on: "") } != nil)
+        #expect(runner.calls.map(\.tool) == ["create_simulator", "delete_simulator"])
+    }
+
     @Test func replayRequiresAnExistingHoldAndStopsWhenItEnds() async throws {
         let runner = FakeFlowRunner()
         let sessions = DeviceSessions { _ in }

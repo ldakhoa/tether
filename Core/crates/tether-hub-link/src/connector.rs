@@ -84,7 +84,11 @@ pub trait HostActions: Send + Sync + 'static {
     /// The ids of every member of the fleet now: end the sessions of members not among them.
     /// Called only when [`ConnectorConfig::sessions`] is on, after the welcome and whenever the
     /// hub's members change, one call at a time and in order.
-    async fn members(&self, _members: Vec<String>) {}
+    async fn members(&self, _members: Vec<String>, _administrators: Vec<String>) {}
+
+    fn manages_devices(&self) -> bool {
+        false
+    }
 
     /// The hub that just welcomed this Mac sets the fleet's limits on what the Mac takes on.
     /// Called only when [`ConnectorConfig::sessions`] is on and the hub lists
@@ -425,6 +429,9 @@ impl Link {
             if self.actions.supports_transfer() {
                 capabilities.push(FEATURE_TRANSFER_SESSION.to_owned());
             }
+            if self.actions.manages_devices() {
+                capabilities.push(crate::protocol::FEATURE_MANAGE_DEVICES.to_owned());
+            }
             if self.actions.allows_agents() {
                 capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
             }
@@ -495,7 +502,7 @@ impl Link {
         });
         // The hub's member lists, applied one at a time and in order; a list that arrives while
         // the one before is still being applied replaces any that waited.
-        let (members_tx, members_rx) = watch::channel(None::<Vec<String>>);
+        let (members_tx, members_rx) = watch::channel(None);
         let (grace_tx, mut grace_rx) = watch::channel(None::<Duration>);
         let _grace = (updates_grace
             && shares_sessions
@@ -605,9 +612,9 @@ impl Link {
                                     grace_tx.send_replace(Some(grace));
                                 }
                             }
-                            Ok(HubMessage::Members { members }) => {
+                            Ok(HubMessage::Members { members, administrators }) => {
                                 if self.sessions {
-                                    members_tx.send_replace(Some(members));
+                                    members_tx.send_replace(Some((members, administrators)));
                                 }
                             }
                             Ok(HubMessage::TransferSession { request, administrator, device, session, replacement })
@@ -731,7 +738,7 @@ async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
 /// Hands each member list the hub sends to [`HostActions::members`], in order.
 async fn apply_members(
     actions: Arc<dyn HostActions>,
-    mut lists: watch::Receiver<Option<Vec<String>>>,
+    mut lists: watch::Receiver<Option<(Vec<String>, Vec<String>)>>,
     cancel: CancellationToken,
 ) {
     loop {
@@ -743,10 +750,10 @@ async fn apply_members(
                 }
             }
         }
-        let Some(members) = lists.borrow_and_update().clone() else {
+        let Some((members, administrators)) = lists.borrow_and_update().clone() else {
             continue;
         };
-        let _ = timeout(ACTION_TIMEOUT, actions.members(members)).await;
+        let _ = timeout(ACTION_TIMEOUT, actions.members(members, administrators)).await;
     }
 }
 
@@ -1388,7 +1395,8 @@ mod tests {
         async fn session_grace(&self, grace: Duration) {
             self.graces.lock().unwrap().push(grace);
         }
-        async fn members(&self, members: Vec<String>) {
+        async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
+            assert!(administrators.is_empty());
             self.member_lists.lock().unwrap().push(members);
         }
         async fn admission(&self, settings: FleetAdmission) {
