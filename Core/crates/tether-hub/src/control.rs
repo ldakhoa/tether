@@ -6,9 +6,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::protocol::{
     CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_ADMISSION,
-    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_RUNTIMES, FEATURE_SESSIONS,
-    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION,
-    truncate,
+    FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
+    FEATURE_RUNTIMES, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage,
+    HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
@@ -65,6 +65,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
             (
                 version,
                 HostFeatures {
+                    disconnect_grace: lists(FEATURE_DISCONNECT_GRACE),
                     runtimes: lists(FEATURE_RUNTIMES),
                     sessions: lists(FEATURE_SESSIONS),
                     admission: lists(FEATURE_ADMISSION),
@@ -101,6 +102,12 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
     if features.runtimes {
         supported.push(FEATURE_RUNTIMES.to_owned());
     }
+    let updates_grace = features.sessions && features.disconnect_grace;
+    let mut grace = shared.disconnect_grace.subscribe();
+    if updates_grace {
+        supported.push(FEATURE_DISCONNECT_GRACE.to_owned());
+        grace.mark_changed();
+    }
     let welcome = HubMessage::Welcome {
         protocol: PROTOCOL_VERSION,
         host_id: record.id.clone(),
@@ -135,6 +142,13 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     let _ = timeout(Duration::from_secs(2), sink.send(close_frame(code, &reason))).await;
                     ended = "was disconnected";
                     break;
+                }
+                Ok(()) = grace.changed(), if updates_grace => {
+                    let seconds = (*grace.borrow_and_update()).unwrap_or(shared.session_grace.as_secs());
+                    if sink.send(text(&HubMessage::DisconnectGrace { seconds })).await.is_err() {
+                        ended = "went away";
+                        break;
+                    }
                 }
                 Some(message) = outgoing.recv() => {
                     if sink.send(text(&message)).await.is_err() {

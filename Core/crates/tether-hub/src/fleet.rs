@@ -70,6 +70,7 @@ pub struct LiveLoad {
 /// What a Mac said in its hello it does beyond the base link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostFeatures {
+    pub disconnect_grace: bool,
     pub runtimes: bool,
     pub device_agent: bool,
     /// It keeps one person per device and says who holds each one.
@@ -104,6 +105,7 @@ impl Default for FleetRules {
 
 /// A connected Mac.
 pub struct LiveHost {
+    disconnect_grace: bool,
     pub device_agent: bool,
     /// Tells this connection from a later one of the same Mac.
     pub connection: u64,
@@ -193,6 +195,7 @@ pub enum CircuitError {
 }
 
 pub struct Shared {
+    pub disconnect_grace: tokio::sync::watch::Sender<Option<u64>>,
     pub(crate) watches: crate::http::Watches,
     pub uploads: Arc<tokio::sync::Semaphore>,
     pub inspections: tokio::sync::Semaphore,
@@ -315,6 +318,7 @@ impl Shared {
             })
             .collect();
         Ok(Self {
+            disconnect_grace: tokio::sync::watch::Sender::new(fleet.team.disconnect_grace()),
             watches: Default::default(),
             sign_ins: crate::accounts::SignIns::default(),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -353,6 +357,14 @@ impl Shared {
             } else {
                 match self.state.load_with_fingerprint() {
                     Ok((fleet, fingerprint)) => {
+                        let grace = fleet.team.disconnect_grace();
+                        self.disconnect_grace.send_if_modified(|current| {
+                            if *current == grace {
+                                return false;
+                            }
+                            *current = grace;
+                            true
+                        });
                         registry.fleet = fleet;
                         registry.fingerprint = fingerprint;
                         true
@@ -471,6 +483,7 @@ impl Shared {
             devices: Vec::new(),
             runtimes: None,
             reports_runtimes: features.runtimes,
+            disconnect_grace: features.sessions && features.disconnect_grace,
             tether_version,
             sessions: features.sessions,
             admission: features.sessions && features.admission,
@@ -654,6 +667,7 @@ impl Shared {
                     // Whether the Mac keeps one person per device: each device then says who
                     // holds it in `session` (none when free).
                     "sessions": sessions,
+                    "disconnect_grace": live.is_some_and(|host| host.disconnect_grace),
                     // Whether the Mac applies the fleet's load limit, and which of its readings
                     // are over it now (none when it is under, or does not apply it).
                     "admission": admission,

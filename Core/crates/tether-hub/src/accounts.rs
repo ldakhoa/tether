@@ -35,6 +35,8 @@ pub struct Team {
     people: Vec<Person>,
     links: Vec<Link>,
     workspace: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    disconnect_grace: Option<u64>,
     #[serde(default)]
     devices: BTreeMap<String, Display>,
 }
@@ -350,6 +352,11 @@ impl Team {
         &self.workspace
     }
 
+    pub fn disconnect_grace(&self) -> Option<u64> {
+        self.disconnect_grace
+            .filter(|seconds| valid_grace(*seconds))
+    }
+
     pub fn actor(&self, key: &str) -> Option<crate::library::Actor> {
         let person = self.person(key).ok()?;
         Some(crate::library::Actor {
@@ -461,6 +468,11 @@ pub fn initialize(
     })
 }
 
+fn valid_grace(seconds: u64) -> bool {
+    use tether_hub_link::sessions::{MAX_GRACE, MIN_GRACE};
+    (MIN_GRACE.as_secs()..=MAX_GRACE.as_secs()).contains(&seconds)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -500,6 +512,10 @@ pub enum Action {
     Workspace {
         name: String,
     },
+    DisconnectGrace {
+        seconds: u64,
+    },
+    ResetDisconnectGrace,
     Invite {
         email: String,
         role: Role,
@@ -780,6 +796,15 @@ fn change(
             }
         }
         Action::Workspace { name } => team.workspace = label(&name)?,
+        Action::DisconnectGrace { seconds } => {
+            if !valid_grace(seconds) {
+                return Err(Error::Invalid(
+                    "Use a disconnect grace period from 10 to 86400 seconds.",
+                ));
+            }
+            team.disconnect_grace = Some(seconds);
+        }
+        Action::ResetDisconnectGrace => team.disconnect_grace = None,
         Action::RevokeInvitation { id } => {
             let index = team
                 .links

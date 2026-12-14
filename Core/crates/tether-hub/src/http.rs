@@ -504,7 +504,15 @@ fn local_setup(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<
 fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> Response<Body> {
     let member = member(shared, request.headers());
     let fleet = shared.fleet();
-    let settings = member.and_then(|member| fleet.team.settings(&member.key).ok());
+    let mut settings = member.and_then(|member| fleet.team.settings(&member.key).ok());
+    if let Some(data) = &mut settings
+        && data["profile"]["role"] == "admin"
+    {
+        data["disconnect_grace"] = json!({
+            "seconds": fleet.team.disconnect_grace(),
+            "default": shared.session_grace.as_secs(),
+        });
+    }
     json_response(shared, StatusCode::OK, settings.unwrap_or_else(|| json!({
         "initialized": fleet.has_accounts(), "setup": !fleet.has_accounts() && local_setup(shared, request, peer),
     })))
@@ -631,7 +639,8 @@ fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
             "role": role,
             // The id Macs know this member by, so the page tells the member's own devices.
             "member_id": member.id,
-            "session_grace_seconds": shared.session_grace.as_secs(),
+            "session_grace_seconds": fleet.team.disconnect_grace().unwrap_or(shared.session_grace.as_secs()),
+            "default_grace_seconds": shared.session_grace.as_secs(),
             "hosts": hosts,
             // Without the browser page the fleet page says so instead of offering to open Macs.
             "page": shared.page.is_some(),

@@ -151,6 +151,7 @@ fn answer<B>(shared: &Shared, info: &HubInfo, request: &Request<B>) -> Response<
 
 /// The running hub's answer.
 fn live(shared: &Shared, info: &HubInfo) -> Value {
+    let grace = *shared.disconnect_grace.borrow();
     json!({
         "hub": {
             "running": true,
@@ -159,7 +160,8 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
             "public_origin": info.public_origin,
             "started_at": info.started_at,
             // How long a device session waits for a holder who went away, on every Mac.
-            "session_grace_seconds": shared.session_grace.as_secs(),
+            "session_grace_seconds": grace.unwrap_or(shared.session_grace.as_secs()),
+            "default_grace_seconds": shared.session_grace.as_secs(),
             // Above this share of processor or memory use a Mac hands out no free device; null
             // is no limit. The agents' cap per Mac; null lets each Mac work it out.
             "load_limit_percent": shared.load_limit,

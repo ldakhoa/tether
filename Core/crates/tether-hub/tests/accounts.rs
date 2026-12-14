@@ -8,6 +8,117 @@ use tether_hub_link::LinkStatus;
 
 const PASSWORD: &str = "correct horse passing";
 
+#[derive(Default)]
+struct GraceMac {
+    defaults: std::sync::Mutex<Vec<u64>>,
+    updates: std::sync::Mutex<Vec<u64>>,
+}
+
+#[async_trait::async_trait]
+impl tether_hub_link::HostActions for GraceMac {
+    async fn start_pairing(
+        &self,
+        _: &str,
+        _: Option<tether_hub_link::MemberRef>,
+    ) -> Result<String, String> {
+        unreachable!()
+    }
+
+    async fn devices(&self) -> Vec<tether_hub_link::DeviceSummary> {
+        vec![]
+    }
+
+    fn supports_disconnect_grace(&self) -> bool {
+        true
+    }
+
+    async fn session_grace(&self, grace: std::time::Duration) {
+        self.defaults.lock().unwrap().push(grace.as_secs());
+    }
+
+    async fn disconnect_grace(&self, grace: std::time::Duration) {
+        self.updates.lock().unwrap().push(grace.as_secs());
+    }
+}
+
+#[tokio::test]
+async fn disconnect_grace_updates_connected_macs_survives_restart_and_resets_to_operator_default() {
+    let mut fleet =
+        Fleet::start_with_grace("account-grace", std::time::Duration::from_secs(90)).await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let change = |seconds| json!({"action":"disconnect_grace","seconds":seconds});
+    let reset = json!({"action":"reset_disconnect_grace"});
+    assert_eq!(
+        fleet.get("/api/account", &admin).await.json()["disconnect_grace"],
+        json!({"default":90,"seconds":null})
+    );
+    assert!(
+        fleet
+            .get("/api/account", &viewer)
+            .await
+            .json()
+            .get("disconnect_grace")
+            .is_none()
+    );
+    for body in [change(10), reset.clone()] {
+        assert_eq!(
+            action(&fleet, &viewer, body).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    for body in [
+        change(9),
+        change(86401),
+        change(-1),
+        json!({"action":"disconnect_grace"}),
+        json!({"action":"disconnect_grace","seconds":1.5}),
+    ] {
+        assert_eq!(
+            action(&fleet, &admin, body).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let page = PageServer::start("grace").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mac = std::sync::Arc::new(GraceMac::default());
+    let connector = fleet
+        .connect_actions(&token, &page, mac.clone(), true)
+        .await;
+    let wait = async |seconds| {
+        support::eventually("disconnect grace reaches Mac", async || {
+            mac.updates.lock().unwrap().last() == Some(&seconds)
+        })
+        .await
+    };
+    wait(90).await;
+    for seconds in [10, 86400] {
+        assert_eq!(
+            action(&fleet, &admin, change(seconds)).await.status,
+            StatusCode::OK
+        );
+        wait(seconds as u64).await;
+        assert_eq!(
+            fleet.get("/api/fleet", &viewer).await.json()["session_grace_seconds"],
+            seconds
+        );
+    }
+    assert_eq!(*mac.defaults.lock().unwrap(), [90]);
+    drop(connector);
+    fleet.restart().await;
+    mac.updates.lock().unwrap().clear();
+    let _connector = fleet
+        .connect_actions(&token, &page, mac.clone(), true)
+        .await;
+    wait(86400).await;
+    assert_eq!(action(&fleet, &admin, reset).await.status, StatusCode::OK);
+    wait(300).await;
+    assert_eq!(
+        fleet.get("/api/account", &admin).await.json()["disconnect_grace"],
+        json!({"default":300,"seconds":null})
+    );
+}
+
 #[tokio::test]
 async fn only_admins_can_end_another_members_exact_session() {
     let fleet = Fleet::start("account-session-end").await;
