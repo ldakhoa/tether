@@ -636,6 +636,42 @@ test('pasted text is prepared before it is typed, and dropped when the device ca
   assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'YES' }]);
 });
 
+test('a paste that starts while a copy is on its way types what that copy brings', async (t) => {
+  const f = fixture(t);
+  f.input.destroy();
+  const sent = [];
+  let pending: Promise<string | null> | null = null;
+  const input = new InputController({
+    protocol: wasm, connection: { send: (message) => sent.push(message) }, mirror: f.mirror, stage: f.stage,
+    pendingCopy: () => pending,
+  } as any);
+  t.after(() => input.destroy());
+  f.mirror.capabilities = { keyboard: true };
+  (globalThis as any).document.activeElement = f.stage;
+  const paste = () => {
+    const event = Object.assign(new Event('paste', { cancelable: true }), { clipboardData: { getData: () => 'old' } });
+    (globalThis as any).document.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  let arrive: (text: string | null) => void;
+  pending = new Promise((resolve) => { arrive = resolve; });
+  assert.equal(paste(), true);
+  assert.deepEqual(sent, []);
+  arrive!('new');
+  await pending;
+  assert.deepEqual(sent, [{ type: 'text', deviceId: 'test-phone', text: 'new' }]);
+  // A copy that brought nothing leaves the paste what the browser held.
+  pending = Promise.resolve(null);
+  paste();
+  await pending;
+  await Promise.resolve();
+  assert.deepEqual(sent.at(-1), { type: 'text', deviceId: 'test-phone', text: 'old' });
+  // With no copy on its way the paste goes at once.
+  pending = null;
+  paste();
+  assert.equal(sent.length, 3);
+});
+
 test('⌘C copies the page’s selected text, and goes to the device without one', (t) => {
   const f = fixture(t);
   f.mirror.capabilities = { keyboard: true };

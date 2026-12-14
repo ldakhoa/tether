@@ -1,7 +1,7 @@
 // One session with Tether: the WebSocket, the protocol client on top of it, requests and their
 // replies, the ping and feedback timer, and reconnecting when the connection drops.
 
-import { HANDSHAKE_TIMEOUT_MS, loadConfig, openSocket, writeBytes } from './transport.ts';
+import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, loadConfig, openSocket, writeBytes } from './transport.ts';
 import type { HostConfig } from './transport.ts';
 import { nowUs } from './protocol.ts';
 import { bench } from './bench.ts';
@@ -174,6 +174,7 @@ export class Connection {
       if (attempt === this.#attempt) {
         this.#scheduleRetry(error instanceof TypeError
           ? 'Tether is not reachable. Is it running, with browser access on?'
+          : error instanceof HostUnreachable ? sentence(error.message)
           : `Tether is not reachable. ${sentence(errorMessage(error))}`.trim());
       }
       return;

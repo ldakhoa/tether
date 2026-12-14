@@ -97,6 +97,12 @@ export interface InputControllerOptions {
    * all. False leaves the key to go to the device as any other (see `DeviceCopier`).
    */
   copy?: (deviceId: string, cut: boolean, press: () => void) => boolean;
+  /**
+   * What a copy from a device that is still on its way will put on this computer's clipboard
+   * (`DeviceCopier.pending`). A paste waits for it and types that text instead of what the
+   * browser's clipboard held when the paste began.
+   */
+  pendingCopy?: () => Promise<string | null> | null;
   /** Whether this computer's keyboard has a ⌘ key; without one Control copies and pastes. */
   commandKey?: boolean;
   /**
@@ -114,6 +120,7 @@ export class InputController {
   #touchVisuals: InputControllerOptions['touchVisuals'];
   #prepareText?: (text: string) => string | null;
   #copy: InputControllerOptions['copy'];
+  #pendingCopy: InputControllerOptions['pendingCopy'];
   #commandKey: boolean;
   #crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
   #capturesKeyboard = false;
@@ -132,10 +139,12 @@ export class InputController {
   #cleanups: Array<() => void> = [];
 
   constructor({
-    protocol, connection, mirror, stage, touchVisuals, prepareText, copy, commandKey = hasCommandKey(), crownFor,
+    protocol, connection, mirror, stage, touchVisuals, prepareText, copy, pendingCopy, commandKey = hasCommandKey(),
+    crownFor,
   }: InputControllerOptions) {
     this.#prepareText = prepareText;
     this.#copy = copy;
+    this.#pendingCopy = pendingCopy;
     this.#commandKey = commandKey;
     this.#crownFor = crownFor;
     this.#protocol = protocol;
@@ -854,10 +863,20 @@ export class InputController {
       return;
     }
     const text = event.clipboardData?.getData('text/plain');
-    if (!text) return;
+    const pending = this.#pendingCopy?.();
+    if (!text && !pending) return;
     event.preventDefault();
-    const typed = this.#prepareText ? this.#prepareText(text) : text;
-    if (typed !== null) this.#send({ type: 'text', deviceId, text: typed });
+    const type = (value: string | null | undefined) => {
+      if (!value || this.#held) return;
+      const typed = this.#prepareText ? this.#prepareText(value) : value;
+      if (typed !== null) this.#send({ type: 'text', deviceId, text: typed });
+    };
+    if (!pending) {
+      type(text);
+      return;
+    }
+    // The copy bounds its own wait; whatever it brings is what this paste means.
+    void pending.then((copied) => type(copied ?? text));
   }
 }
 

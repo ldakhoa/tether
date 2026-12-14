@@ -77,6 +77,8 @@ export class DeviceCopier {
   /** Devices that answered that they have no clipboard here: their keys go straight to them. */
   #without = new Set<string>();
   #toldOld = false;
+  /** The copy still on its way, as the text it will put on this computer's clipboard. */
+  #inFlight: Promise<string | null> | null = null;
 
   constructor(options: CopierOptions) {
     this.#options = options;
@@ -86,6 +88,16 @@ export class DeviceCopier {
   reset(): void {
     this.#without.clear();
     this.#toldOld = false;
+  }
+
+  /**
+   * What a copy that is still on its way will put on this computer's clipboard: its text once it
+   * is written there, or null when it puts nothing there (it failed, was too slow or the browser
+   * refused). Null when no copy is on its way. A paste that starts meanwhile waits for it, as the
+   * browser's paste would otherwise bring what the clipboard held before.
+   */
+  pending(): Promise<string | null> | null {
+    return this.#inFlight;
   }
 
   /**
@@ -125,6 +137,18 @@ export class DeviceCopier {
     // Each rejection is read below, or does not matter once another has been said.
     text.catch(() => {});
     written?.catch(() => {});
+    // Bounded by the copy's own limit, as a browser's write may never settle.
+    let gaveUp: ReturnType<typeof setTimeout> | undefined;
+    const inFlight = written
+      ? Promise.race([
+        Promise.all([text, written]).then(([value]) => value, () => null),
+        new Promise<null>((resolve) => { gaveUp = setTimeout(() => resolve(null), timeoutMs); }),
+      ]).finally(() => clearTimeout(gaveUp))
+      : Promise.resolve(null);
+    this.#inFlight = inFlight;
+    void inFlight.then(() => {
+      if (this.#inFlight === inFlight) this.#inFlight = null;
+    });
 
     let reply: CopyAnswer;
     try {

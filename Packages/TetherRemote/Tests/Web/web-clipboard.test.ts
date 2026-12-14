@@ -208,3 +208,37 @@ test('a call that fails is said in its own words', async () => {
   assert.deepEqual(f.said, ['The device is not booted.']);
   assert.equal(f.pressed(), 0);
 });
+
+test('while a copy is on its way, pending gives the text it puts on the clipboard', async () => {
+  let arrive: (answer: CopyAnswer) => void;
+  const f = fixture({ answer: () => new Promise((resolve) => { arrive = resolve; }) });
+  assert.equal(f.copier.pending(), null);
+  f.take();
+  const pending = f.copier.pending();
+  assert.ok(pending);
+  arrive!({ copied: true, text: 'new text' });
+  assert.equal(await pending, 'new text');
+  await settled();
+  assert.equal(f.copier.pending(), null);
+});
+
+test('a copy that puts nothing on the clipboard gives a waiting paste nothing', async () => {
+  for (const options of [
+    { answer: async () => ({ copied: false as const, pressed: true, reason: 'Nothing is selected.' }) },
+    { browser: 'refuses' as const },
+    { secure: false },
+  ]) {
+    const f = fixture(options);
+    f.take();
+    assert.equal(await f.copier.pending(), null);
+  }
+});
+
+test('a waiting paste is given up on with the copy', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture({ answer: () => new Promise(() => {}), timeoutMs: 5000 });
+  f.take();
+  const pending = f.copier.pending();
+  t.mock.timers.tick(5000);
+  assert.equal(await pending, null);
+});

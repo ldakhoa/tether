@@ -42,6 +42,9 @@ function pageAddress(): string {
   return typeof location.href === 'string' ? location.href : `${location.protocol}//${location.host}/`;
 }
 
+/** Why the page cannot reach Tether, in the words of the server that answered in its place. */
+export class HostUnreachable extends Error {}
+
 /**
  * Reads `config.json` beside the page: `/config.json` when the page is served at the root, and
  * `/h/<id>/config.json` when a fleet hub serves it under `/h/<id>/`.
@@ -49,6 +52,9 @@ function pageAddress(): string {
 export async function loadConfig(page: string = pageAddress()): Promise<HostConfig> {
   const response = await fetch(new URL('config.json', page), { cache: 'no-store' });
   if (!response.ok) {
+    // A fleet hub says why in a sentence, such as that the Mac is not connected to it now.
+    const said = await response.json().then((body: { error?: unknown }) => body?.error, () => undefined);
+    if (typeof said === 'string' && said.trim() !== '') throw new HostUnreachable(said.trim());
     throw new Error(`The page could not read its settings (HTTP ${response.status}).`);
   }
   const config = (await response.json()) as Partial<HostConfig>;
