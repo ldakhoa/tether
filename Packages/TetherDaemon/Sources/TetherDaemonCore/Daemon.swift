@@ -160,7 +160,10 @@ public enum Daemon {
                 throw DaemonOptionError(message: "--tailscale: \(problem). Connect Tailscale, or run without --tailscale.")
             }
             if let hub = options.hub, let token = options.hubToken {
-                hubLink = try HubLink(server: try await browser.remoteServer(), hub: hub, token: token.value, load: load)
+                hubLink = try HubLink(
+                    server: try await browser.remoteServer(), hub: hub, token: token.value, load: load,
+                    agents: options.fleetAgentAccess ? server : nil
+                )
             }
             try await server.start()
         } catch {
@@ -175,6 +178,7 @@ public enum Daemon {
         let hubAwake = hubLink.map {
             DaemonStayAwake.follow($0.statusUpdates(), hub: $0.hub, kind: options.stayAwake, output: output)
         }
+        hubLink?.setAllowsAgents(options.fleetAgentAccess)
         hubLink?.start()
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)

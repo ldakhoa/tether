@@ -51,6 +51,54 @@ struct DeviceSessionsDaemonTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1))) func aPairedBrowserCanReplayButCannotReclaimAReleasedSession() async throws {
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions", "--load-limit", "off"])
+        let browser = try await pairedBrowser(daemon)
+        let device = "FAKE-IPHONE"
+        let verify = #"{"mode":"verify","step":{"tap":{"id":"sign-in"}}}"#
+        #expect(try await browser.tools().contains { $0.name == "flow_step" })
+        browser.show([device])
+        let checked = try await browser.callTool("flow_step", on: device, argumentsJSON: #"{"mode":"check","step":{"tap":{"id":"sign-in"}}}"#)
+        #expect(checked.text == #"{"status":"ready"}"#)
+        let executed = try await browser.callTool("flow_step", on: device, argumentsJSON: verify)
+        #expect(executed.text.contains(#""status":"passed""#), "\(executed.text)")
+        #expect(!executed.text.contains("Sign In"))
+        await #expect(throws: RemoteSessionError.self) {
+            try await browser.callTool("flow_step", on: device, argumentsJSON: #"{"mode":"match","step":{"erase_device":{}}}"#)
+        }
+        try await browser.endSession(on: device)
+        await #expect(throws: RemoteSessionError.self) {
+            try await browser.callTool("flow_step", on: device, argumentsJSON: verify)
+        }
+        browser.close()
+        try await daemon.stop()
+    }
+
+    @Test(.timeLimit(.minutes(1))) func browserConfirmationCannotReplaceApprovalOnAnUnattendedDaemon() async throws {
+        let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions", "--load-limit", "off", "--allow", "all"])
+        let browser = try await pairedBrowser(daemon)
+        let device = "FAKE-IPHONE"
+        browser.show([device])
+        #expect(try await !browser.tools().contains { $0.name == "clear_app_data" })
+        await #expect(throws: RemoteSessionError.self) {
+            try await browser.callTool("clear_app_data", on: device, argumentsJSON: #"{"bundle_id":"com.example.Notes"}"#)
+        }
+        for mode in ["check", "match", "verify"] {
+            let result = try await browser.callTool(
+                "flow_step", on: device, argumentsJSON: #"{"mode":"\#(mode)","step":{"clear_state":"com.example.Notes"}}"#)
+            let report = try #require(JSONSerialization.jsonObject(with: Data(result.text.utf8)) as? [String: Any])
+            #expect(report["status"] as? String == (mode == "check" ? "ready" : "failed"))
+            if mode != "check" { #expect(report["kind"] as? String == "environment") }
+            #expect(!result.text.contains("com.example.Notes"))
+        }
+        try await browser.endSession(on: device)
+        await #expect(throws: RemoteSessionError.self) {
+            try await browser.callTool("flow_step", on: device, argumentsJSON: #"{"mode":"verify","step":{"clear_state":"com.example.Notes"}}"#)
+        }
+        browser.close()
+        try await daemon.stop()
+    }
+
     @Test(.timeLimit(.minutes(1))) func anAgentIsRefusedTheDeviceABrowserHoldsAndReleasesItsOwn() async throws {
         let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions"])
         let browser = try await pairedBrowser(daemon)

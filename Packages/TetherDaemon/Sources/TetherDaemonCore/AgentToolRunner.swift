@@ -54,6 +54,15 @@ final class AgentToolRunner: RemoteToolRunner {
     }
 }
 
+extension AgentToolRunner: RemoteFlowRunner {
+    func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
+        guard let server else { throw CancellationError() }
+        return try await server.replayStep(
+            clientID: call.clientID, clientName: call.clientName, deviceID: call.deviceID,
+            argumentsJSON: call.argumentsJSON, permitted: permitted)
+    }
+}
+
 extension AgentToolRunner: RemoteAppInstaller {
     /// How long an upload's install may take, waiting for the person's answer included.
     static let installTimeout: Duration = .seconds(15 * 60)

@@ -32,9 +32,13 @@ struct SoundNoticeTests {
     @Test func soundIsOffUnlessAskedForAndTheStartSaysWhich() throws {
         let plain = try DaemonOptions.parse(["--web"], environment: [:])
         #expect(!plain.deviceSound)
+        #expect(!plain.browserMicrophone)
+        let input = try DaemonOptions.parse(["--web", "--browser-microphone"], environment: [:])
+        #expect(input.browserMicrophone && !input.deviceSound)
         #expect(DaemonSoundNotice.notice(options: plain)?.hasPrefix("Device sound is off") == true)
         let on = try DaemonOptions.parse(["--web", "--device-sound"], environment: [:])
         #expect(on.deviceSound)
+        #expect(!on.browserMicrophone)
         let notice = try #require(DaemonSoundNotice.notice(options: on))
         #expect(notice.hasPrefix("Device sound is on"))
         #expect(notice.contains("System Audio Recording Only"))

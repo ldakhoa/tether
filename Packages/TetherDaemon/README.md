@@ -27,7 +27,7 @@ make standalone DEBUG=1   # faster debug build
 | `tether-recording-inspect` | Offline recording frame/diff/change analyzer (`tether record frame\|diff\|changes`) |
 | `TetherSimCamera.dylib` | Simulator camera injection helper |
 | `TetherDuoAngleWatcher` | iPhone Duo hinge-angle watcher helper |
-| `TetherAndroidAgent.dex` | Android H.264 mirroring, multi-touch and keyboard helper when built with the Android SDK and a JDK |
+| `TetherAndroidAgent.dex` | Android H.264 mirroring, multi-touch, keyboard input and emulator [touch checks](../../docs/flows.md#touch-checks) when built with the Android SDK and a JDK |
 
 ## Quick start
 

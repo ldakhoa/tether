@@ -36,6 +36,7 @@ public struct DaemonOptions: Sendable {
     /// The fleet hub to join (its origin), and this Mac's token for it.
     public private(set) var hub: String?
     public private(set) var hubToken: HubToken?
+    public private(set) var fleetAgentAccess = false
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
     /// Whether the real iPhones, iPads and Android devices connected to this Mac are served, to
@@ -57,6 +58,7 @@ public struct DaemonOptions: Sendable {
     /// Whether a browser that asks hears the device it shows (`DeviceSoundHub`): off unless
     /// `--device-sound`.
     public private(set) var deviceSound = DeviceSoundHub.defaultEnabled
+    public private(set) var browserMicrophone = false
 
     /// The environment variable `--hub` reads this Mac's host token from, when no
     /// `--hub-token-file` is given.
@@ -90,12 +92,14 @@ public struct DaemonOptions: Sendable {
           --hub <address>      Join this fleet hub (https://, or http:// on this Mac) until the daemon stops.
                                Every member of the hub can pair a browser with this Mac without anyone
                                at the Mac approving; tool approvals still come here or from --allow
+          --fleet-agent-access Let device tokens read screens, control virtual devices and request library installs.
+                               Needs --hub and cannot be combined with --real-devices.
           --hub-token-file <path>
                                Read this Mac's host token from a file only you can read (default:
                                the TETHER_HUB_TOKEN environment variable)
           --allow-display-sleep
                                While joined to the hub, keep this Mac awake but let its display sleep
-                               (by default both stay awake)
+                               (or set TETHER_ALLOW_DISPLAY_SLEEP=1; by default both stay awake)
           --no-real-devices    Leave out the real iPhones, iPads and Android devices connected to this
                                Mac: only simulators and emulators are served
           --real-devices       Serve real devices to the hub's members too (with --hub they are left
@@ -112,6 +116,7 @@ public struct DaemonOptions: Sendable {
           --agent-devices <count|auto>
                                How many devices agents may keep started at once, an Android emulator
                                counting as two (default auto: half the Mac's memory in GB, 1 to 8)
+          --browser-microphone Let a paired browser send its microphone to a supported virtual device.
           --device-sound       Let a browser hear the device it shows. A simulator is then captured
                                with macOS's System Audio Recording permission and is silent on this
                                Mac while captured (off by default)
@@ -219,6 +224,7 @@ public struct DaemonOptions: Sendable {
                     throw DaemonOptionError(message: "--hub: \(error.message)")
                 }
             case "--hub-token-file": hubTokenFile = path(try value())
+            case "--fleet-agent-access": options.fleetAgentAccess = true
             case "--allow-display-sleep": options.stayAwake = .macOnly
             case "--real-devices", "--no-real-devices":
                 let wanted = flag == "--real-devices"
@@ -228,6 +234,7 @@ public struct DaemonOptions: Sendable {
                 realDevices = wanted
             case "--device-sessions": options.deviceSessions = true
             case "--device-sound": options.deviceSound = true
+            case "--browser-microphone": options.browserMicrophone = true
             case "--no-device-sound": options.deviceSound = false
             case "--session-grace":
                 let text = try value()
@@ -280,6 +287,9 @@ public struct DaemonOptions: Sendable {
         }
         if options.help { return options }
         options.realDevices = realDevices ?? (options.hub == nil)
+        if options.fleetAgentAccess, options.hub == nil || options.realDevices {
+            throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
         if options.hub != nil { options.deviceSessions = true }
         if !options.realDevices, !options.physicalSimulators.isEmpty {
             throw DaemonOptionError(message: options.hub == nil
@@ -288,6 +298,10 @@ public struct DaemonOptions: Sendable {
         }
         if let hub = options.hub {
             options.hubToken = try hubToken(hub: hub, file: hubTokenFile, environment: environment)
+            if let value = environment["TETHER_ALLOW_DISPLAY_SLEEP"],
+               ["1", "true", "yes", "on"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                options.stayAwake = .macOnly
+            }
             // The hub serves the page; this Mac serves only /config.json, /ws and /downloads/,
             // which it does without a built page.
             options.web = true

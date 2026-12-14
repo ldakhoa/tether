@@ -59,9 +59,10 @@ final class DaemonBrowser: AgentBrowserControl {
         self.agents = agents
     }
 
-    func stop() {
+    func stop() async {
         closed = true
         starting?.cancel()
+        await remote?.setDeviceSound(false)
         remote?.stop()
         remote = nil
     }
@@ -111,7 +112,8 @@ final class DaemonBrowser: AgentBrowserControl {
             webAPIOnly: options.webAPIOnly,
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
             allowsTailscale: options.tailscale, toolRunner: AgentToolRunner(server: agent), agents: agents,
-            deviceSessions: sessions, deviceSound: options.deviceSound
+            deviceSessions: sessions, allowsSimulatorNetwork: ProcessInfo.processInfo.environment["TETHER_SIMULATOR_NETWORK"] == "1",
+            deviceSound: options.deviceSound, browserMicrophone: options.browserMicrophone
         )
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)

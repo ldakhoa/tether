@@ -14,6 +14,19 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func fleetAgentsRequireExplicitAccessAndVirtualDevicesOnly() throws {
+        let hub = ["--hub", "https://fleet.example.com"]
+        let environment = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let flag = ["--fleet-agent-access"]
+        #expect(try !DaemonOptions.parse(hub, environment: environment).fleetAgentAccess)
+        let enabled = try DaemonOptions.parse(hub + flag, environment: environment)
+        #expect(enabled.fleetAgentAccess && enabled.deviceSessions && !enabled.realDevices)
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(flag, environment: environment) }
+        #expect(throws: DaemonOptionError.self) {
+            try DaemonOptions.parse(hub + flag + ["--real-devices"], environment: environment)
+        }
+    }
+
     @Test func joiningAHubReadsTheTokenFromAPrivateFileAndServesTheEndpoints() throws {
         let file = try tokenFile("thub_host_test\n", mode: 0o600)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }

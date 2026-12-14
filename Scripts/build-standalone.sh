@@ -30,6 +30,7 @@ staging="$(mktemp -d "$PWD/build/.standalone.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 
 if [[ "$mode" != --web-only ]]; then
+    source Scripts/lib/rust-bindings.sh
     Scripts/build-core.sh "${binding_flags[@]+${binding_flags[@]}}"
     if [[ -d "$web_source" ]]; then
         Scripts/build-remote-core.sh --native-only "${binding_flags[@]+${binding_flags[@]}}"
@@ -39,8 +40,8 @@ if [[ "$mode" != --web-only ]]; then
     Scripts/build-android-agent.sh --optional
 
     jobs="${JOBS:-8}"
-    daemon=(swift build --package-path Packages/TetherDaemon -c "$configuration" -j "$jobs" -Xswiftc -warnings-as-errors)
-    recording=(swift build --package-path Packages/TetherRecording -c "$configuration" -j "$jobs")
+    daemon=(swift build --package-path Packages/TetherDaemon --arch "$MAC_ARCH" -c "$configuration" -j "$jobs" -Xswiftc -warnings-as-errors)
+    recording=(swift build --package-path Packages/TetherRecording --arch "$MAC_ARCH" -c "$configuration" -j "$jobs")
     "${recording[@]}" --product tether-recording-inspect
     "${daemon[@]}" --product tether-daemon
     daemon_bin="$("${daemon[@]}" --show-bin-path)"
@@ -50,6 +51,12 @@ if [[ "$mode" != --web-only ]]; then
     cp Core/build/{tether,tether-mcp} "$daemon_bin/tether-daemon" "$recording_bin/tether-recording-inspect" "$staging/bin/"
     cp Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib \
        Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher "$staging/bin/"
+    for helper in tether tether-mcp tether-daemon tether-recording-inspect TetherSimCamera.dylib TetherDuoAngleWatcher; do
+        lipo -verify_arch "$MAC_ARCH" "$staging/bin/$helper" || {
+            echo "Missing $MAC_ARCH slice in $helper." >&2
+            exit 1
+        }
+    done
     android_agent=Packages/TetherAndroid/Agent/build/TetherAndroidAgent.dex
     if [[ -f "$android_agent" ]]; then
         cp "$android_agent" "$staging/bin/"

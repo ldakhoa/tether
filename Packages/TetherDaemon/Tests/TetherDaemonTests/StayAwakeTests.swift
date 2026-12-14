@@ -107,6 +107,19 @@ private final class FakePowerAssertions: PowerAssertions {
         system.release(id)
     }
 
+    @Test func theDisplaySleepEnvironmentAppliesOnlyToJoinedHosts() throws {
+        for value in ["1", " TRUE ", "yes", "On", "0", "false", "", "no", "invalid"] {
+            let environment = ["TETHER_HUB_TOKEN": "thub_host_env", "TETHER_ALLOW_DISPLAY_SLEEP": value]
+            let joined = try DaemonOptions.parse(["--hub", hub], environment: environment)
+            let enabled = ["1", " TRUE ", "yes", "On"].contains(value)
+            #expect(joined.stayAwake == (enabled ? .macOnly : .macAndDisplay))
+            let direct = try DaemonOptions.parse([], environment: environment)
+            #expect(direct.stayAwake == .macAndDisplay)
+            let explicit = try DaemonOptions.parse(["--hub", hub, "--allow-display-sleep"], environment: environment)
+            #expect(explicit.stayAwake == .macOnly)
+        }
+    }
+
     @Test func theOptionNeedsAHubAndSaysItselfAtStartup() throws {
         let joined = try DaemonOptions.parse(
             ["--hub", hub, "--allow-display-sleep"], environment: ["TETHER_HUB_TOKEN": "thub_host_env"]
