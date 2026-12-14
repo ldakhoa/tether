@@ -61,9 +61,10 @@ export function FlowCaptureLayer(props: CaptureProps) {
   const [suggest, setSuggest] = useState(false);
   const [pictures, setPictures] = useState(false);
   const [detect, setDetect] = useState(false);
+  const [remember, setRemember] = useState(false);
   const canDetect = props.canMatch && !!props.keyboardDevice;
   if (capture) return <CaptureBar {...props} capture={capture} suggest={suggest} pictures={pictures && props.canMatch}
-    detect={detect} stopDetecting={() => setDetect(false)} />;
+    detect={detect} stopDetecting={() => setDetect(false)} remember={remember && canDetect} />;
   return (
     <Sheet title="Capture Flow" onCancel={props.onClose}>
       <p>Turn actions you send to this device into a test you can run with <code>tether flow</code>. Steps stay in this tab until you save them. Leaving this device or losing the connection discards them.</p>
@@ -82,6 +83,12 @@ export function FlowCaptureLayer(props: CaptureProps) {
           ? 'Check keyboard bounds during capture. Group recognized keys into a private input and add Done or Search only if the keyboard closes. Wait for each check before tapping.'
           : 'Detection is unavailable. Turn it off to start capture.'}</span>
       </label>}
+      {(canDetect || remember) && <label className="flex items-start gap-2">
+        <input className="mt-0.5" type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+        <span><strong className="text-primary">Keep matched field values in this tab</strong><br />{canDetect
+          ? 'Test data only. Read the screen twice after typing pauses. Wait for confirmation before Done or Search. Only input names go in YAML unless you choose Keep as Text.'
+          : 'Field reading is unavailable. Turn it off to start capture.'}</span>
+      </label>}
       <label className="flex items-start gap-2 text-primary">
         <input className="mt-0.5" type="checkbox" checked={coordinates} onChange={(event) => setCoordinates(event.target.checked)} />
         Include positions for swipes and unmatched touches
@@ -89,7 +96,7 @@ export function FlowCaptureLayer(props: CaptureProps) {
       <p>Positions can reveal keyboard or PIN taps. Choose Group Keys before touching the on-screen keyboard, or pause. Computer keystrokes and pasted text become placeholders. The file never includes pictures or links.</p>
       <div className="flex justify-end gap-2">
         <button type="button" className="push-button" onClick={props.onClose}>Cancel</button>
-        <button type="button" className="push-button primary" disabled={detect && !canDetect} onClick={() => setCapture(new FlowCapture(coordinates))}>Start Capture</button>
+        <button type="button" className="push-button primary" disabled={(detect || remember) && !canDetect} onClick={() => setCapture(new FlowCapture(coordinates))}>Start Capture</button>
       </div>
     </Sheet>
   );
@@ -154,8 +161,8 @@ function FieldValue({ capture, steps, index, connection, deviceId, canRead }: {
 }
 
 function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, kept, keyboardDevice, build,
-  onClose, capture, suggest, pictures, detect, stopDetecting }: CaptureProps & {
-  capture: FlowCapture; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void;
+  onClose, capture, suggest, pictures, detect, stopDetecting, remember }: CaptureProps & {
+  capture: FlowCapture; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void; remember: boolean;
 }) {
   const { steps, paused, grouping, matching, omitted, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
   const [page, setPage] = useState<'capture' | 'edit' | 'range' | 'after' | 'changes' | 'export' | 'discard' | Pass>('capture');
@@ -265,6 +272,14 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
         && takePicture(frame, display, viewport(display));
       capture.receive(input, display, now, live && samePicture(pending.picture, live) ? pending.picture : undefined, moving);
       const state = capture.getSnapshot();
+      if (remember && !document.hidden && capture.canReadTyping) {
+        const token = request.current;
+        const active = () => token === request.current && !document.hidden;
+        setNotice('Checking field…');
+        void capture.readTyping(() => readTree(connection, deviceId), active).then(saved => {
+          if (active()) setNotice(saved ? 'Value kept for replay' : 'Supply input at replay');
+        });
+      }
       if (state.matching) return;
       const sample = before.current;
       before.current = null;
@@ -320,7 +335,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       capture.screenChanged();
       document.removeEventListener('visibilitychange', pauseHidden);
     };
-  }, [capture, connection, canMatch, deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight, pictures, frame, preparePicture, detect]);
+  }, [capture, connection, canMatch, deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight, pictures, frame, preparePicture, detect, remember]);
 
   useLayoutEffect(() => {
     if (!pictures || paused || !capture.canPhotograph) return;

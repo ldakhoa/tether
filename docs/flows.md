@@ -335,11 +335,18 @@ input, even when detection is on.
 ### Reading a test field
 
 On an iPhone or iPad simulator or Android emulator, match a field by ID, tap it and type.
-Before pressing Done or moving to another control, while the same field still has
-focus, open **Review…** and choose **Read Focused Field** on the last typing step. This reads
-the screen's accessibility tree once. Only do this on test screens. The tab keeps the final
-value for Match and Verify, including any corrections or composed characters. It doesn't need
-the individual keys. **Forget Value** goes back to asking for input each time.
+On test screens only, you can keep the final value for Match and Verify, including corrections
+and composed characters. The tab doesn't need the individual keys. Choose one of two ways:
+
+- **Once:** while the field still has focus, open **Review…** and choose **Read Focused Field**
+  on the last typing step. This reads the screen's accessibility tree once.
+- **During capture:** turn on **Keep matched field values in this tab** before starting. After
+  typing pauses, Tether reads the tree twice. It keeps a value only if both reads agree on the
+  same focused field and its text. Wait for **Value kept for replay** before pressing Done,
+  moving away or opening Review. Typing again discards the previous reading. This option is off
+  by default and works with [automatic key grouping](#automatic-key-grouping).
+
+Choose **Forget Value** in Review to ask for input again at replay.
 
 The ID must be unique and the enabled field fully on screen. Android must explicitly report a
 nonsecure text field. On Apple simulators, the native text field must belong to the foreground
