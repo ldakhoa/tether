@@ -11,6 +11,18 @@ use tether_hub_link::agent::{Reply, Request, VIDEO_BYTES, VIDEO_CHUNK};
 
 use crate::http_client::HttpClient;
 
+pub(crate) fn decode_chunk(encoded: &str, bytes: u64, seq: u64) -> Option<Vec<u8>> {
+    if !(8..=VIDEO_BYTES).contains(&bytes) || seq >= bytes.div_ceil(VIDEO_CHUNK) {
+        return None;
+    }
+    let length = VIDEO_CHUNK.min(bytes - seq * VIDEO_CHUNK) as usize;
+    if encoded.len() != length.div_ceil(3) * 4 {
+        return None;
+    }
+    let data = STANDARD.decode(encoded).ok()?;
+    (data.len() == length && (seq != 0 || &data[4..8] == b"ftyp")).then_some(data)
+}
+
 #[derive(Clone)]
 pub(super) struct Publisher {
     sender: mpsc::SyncSender<Clip>,
@@ -266,15 +278,7 @@ impl Capture {
             return None;
         }
         for seq in 0..bytes.div_ceil(VIDEO_CHUNK) {
-            let length = VIDEO_CHUNK.min(bytes - seq * VIDEO_CHUNK) as usize;
-            let encoded = fetch(seq)?;
-            if encoded.len() != length.div_ceil(3) * 4 {
-                return None;
-            }
-            let data = STANDARD.decode(encoded).ok()?;
-            if data.len() != length || (seq == 0 && &data[4..8] != b"ftyp") {
-                return None;
-            }
+            let data = decode_chunk(&fetch(seq)?, bytes, seq)?;
             self.file.write_all(&data).ok()?;
         }
         self.file.rewind().ok()?;

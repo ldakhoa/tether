@@ -6,7 +6,7 @@ mod record;
 pub mod replay;
 mod report;
 mod runner;
-mod video;
+pub(crate) mod video;
 
 pub(crate) use live::watch_url;
 
