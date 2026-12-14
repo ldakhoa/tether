@@ -109,6 +109,14 @@ export function MacCard({ mac, children }: { mac: Omit<MacRow, 'open'>; children
         ))}
       </dl>
       {mac.note && <p className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
+      {mac.rescan && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2 text-xs text-secondary">
+        <span role="status" className="min-w-28 flex-1">{mac.rescan.pending ? 'Requesting rescan…'
+          : mac.rescan.wait ? `Rescan requested · retry in ${mac.rescan.wait}s` : 'Devices, runtimes and images'}</span>
+        <Button variant="ghost" size="sm" aria-label={`Rescan devices and runtimes on ${mac.name}`}
+          disabled={!mac.rescan.request} focusableWhenDisabled onClick={mac.rescan.request ?? undefined}>
+          <RefreshCw className={mac.rescan.pending ? 'motion-safe:animate-spin' : ''} size={13} aria-hidden />Rescan
+        </Button>
+      </div>}
       {mac.inventory && <details className="group mt-3 border-t border-separator pt-2 text-xs">
         <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-secondary hover:text-foreground">
           <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />

@@ -508,7 +508,7 @@ function fleetPage(
       const sent = options?.body ? JSON.parse(options.body) : undefined;
       if (options?.method === 'POST') posted.push({ address, body: sent });
       const { status, body } = answer(address, sent);
-      return { ok: status === 200, status, json: async () => body };
+      return { ok: status >= 200 && status < 300, status, json: async () => body };
     },
   });
   const script = new URL('../../../../Core/crates/tether-hub/web/fleet.js', import.meta.url);
@@ -1847,6 +1847,50 @@ test('test devices filter by original name and version, update holds live and re
   assert.deepEqual(opened, ['/h/studio/?device=A&build=23#pair=123456']);
   assert.equal(page.posted.length, 1);
   assert.equal(view.workspace().picker, null);
+});
+
+test('rescan is per Mac, coalesces requests and honors role, capabilities and cooldown', async () => {
+  const host = mac('My Mac', { rescan_after: 0 });
+  const current = mixedFleet({ hosts: [host], role: 'admin', accounts: true });
+  const page = fleetPage(address => {
+    if (address.endsWith('/rescan')) return { status: 202, body: { ok: true } };
+    return { status: 200, body: { ...current, hosts: [{ ...host, rescan_after: 15 }] } };
+  });
+  await settle();
+  const view = dashboard(page);
+  const control = () => view.workspace().hosts[0].rescan;
+  page.render(current);
+  const command = commands(view.workspace(), 'rescan my mac').find(item => item.key === 'rescan:My Mac');
+  assert.ok(command);
+  const stale = control()?.request;
+  const sending = command.run();
+  assert.equal(control()?.pending, true);
+  assert.equal(control()?.request, null);
+  await stale?.();
+  await sending;
+  assert.equal(control()?.pending, false);
+  assert.equal(control()?.wait, 15);
+  assert.equal(control()?.request, null);
+  for (const override of [{ role: 'viewer' }, { role: 'qa' }, { hosts: [{ ...host, connected: false }] },
+    ...[undefined, null, -1, 1.5, '0'].map(rescan_after => ({ hosts: [{ ...host, rescan_after }] }))]) {
+    page.render({ ...current, ...override });
+    assert.equal(control(), null);
+    assert.ok(!commands(view.workspace(), 'rescan').some(item => item.key.startsWith('rescan:')));
+    await stale?.();
+  }
+  assert.deepEqual(page.posted, [{ address: '/api/hosts/My%20Mac/rescan', body: {} }]);
+});
+
+test('rescan failures leave the Mac available for retry without pairing or navigating', async () => {
+  const current = mixedFleet({ role: 'admin', accounts: true, hosts: [mac('studio', { rescan_after: 0 })] });
+  const page = fleetPage(address => address.endsWith('/rescan') ? { status: 503, body: { error: 'The Mac is busy.' } }
+    : { status: 200, body: current });
+  await settle();
+  const view = dashboard(page);
+  await view.workspace().hosts[0].rescan?.request?.();
+  assert.equal(page.message(), 'The Mac is busy.');
+  assert.equal(typeof view.workspace().hosts[0].rescan?.request, 'function');
+  assert.deepEqual(page.posted.map(item => item.address), ['/api/hosts/studio/rescan']);
 });
 
 test('management opens only a review dialog on an enabled Mac for an administrator and a free virtual device', async () => {

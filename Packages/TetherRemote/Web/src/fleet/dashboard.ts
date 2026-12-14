@@ -49,6 +49,7 @@ export function shareSessionURL(href: string | null, current: string): string | 
 
 export interface MacRow {
   create?: (() => Promise<void>) | null;
+  rescan?: { pending: boolean; wait: number; request: (() => Promise<void>) | null } | null;
   inventory?: { label: string; available: string[]; missing: string[] } | null;
   id: string;
   name: string;
@@ -349,9 +350,11 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
       run: () => model.find({ words: '', version: '', group: finding.group }, model.hidden) });
   }
   if (!words) return results;
-  if (model.view === 'macs' && model.role === 'admin' && model.canOpen) {
+  if (model.view === 'macs' && model.role === 'admin') {
     for (const host of model.hosts) {
-      if (host.create) add({ key: `create:${host.id}`, group: 'Actions', label: 'New device…', detail: host.name,
+      if (host.rescan?.request) add({ key: `rescan:${host.id}`, group: 'Actions', label: 'Rescan devices and runtimes', detail: host.name,
+        icon: 'refresh', run: host.rescan.request }, 'refresh inventory images');
+      if (model.canOpen && host.create) add({ key: `create:${host.id}`, group: 'Actions', label: 'New device…', detail: host.name,
         icon: '#macs', run: host.create }, 'add create simulator emulator android ios');
     }
   }

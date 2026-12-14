@@ -794,6 +794,36 @@ function renderWaiting(fleet, canOpen, now) {
   }
 }
 
+const rescanRequests = new Set();
+
+function rescanControl(fleet, host) {
+  if (fleet.role !== 'admin' || !host.connected || !Number.isSafeInteger(host.rescan_after) || host.rescan_after < 0) return null;
+  const key = JSON.stringify([fleet.member_id, host.id]);
+  const pending = rescanRequests.has(key);
+  const request = async () => {
+    if (lastFleet !== fleet || busy || rescanRequests.has(key)) return;
+    rescanRequests.add(key);
+    publishDashboard();
+    const current = () => lastFleet?.member_id === fleet.member_id && lastFleet?.role === 'admin';
+    try {
+      const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/rescan`, {});
+      if (!current()) return;
+      if (response.status === 401) return await signedOut(response);
+      if (!response.ok) {
+        const reason = await errorText(response, 'The Mac could not rescan.');
+        if (current()) say(reason);
+      }
+      if (current()) await refresh();
+    } catch {
+      if (current()) say('The hub did not answer.');
+    } finally {
+      rescanRequests.delete(key);
+      if (current()) publishDashboard();
+    }
+  };
+  return { pending, wait: host.rescan_after, request: pending || host.rescan_after ? null : request };
+}
+
 function runtimeInventory(host) {
   if (!host.connected || lastFleet?.role !== 'admin' || !host.runtimes) return null;
   const names = values => Array.isArray(values)
@@ -949,7 +979,7 @@ function publishDashboard() {
     })) : [],
     hosts: overview ? fleet.hosts.map(host => ({
       ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),
-      create: manage(host, null),
+      create: manage(host, null), rescan: rescanControl(fleet, host),
     })) : [],
     range, ranges: RANGES.map(option => ({ value: option.id, label: option.label })),
     setRange, refresh, leave: () => document.getElementById('leave').click(),

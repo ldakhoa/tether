@@ -361,6 +361,15 @@ person at a time. Without either, nothing here shows and every browser can use e
 
 ### Creating and managing devices
 
+In **Fleet → Devices**, **Refresh Devices** reads the hub's latest reports. To check for
+devices created outside Fleet or newly installed runtimes and Android system images,
+administrators can choose **Rescan** on a connected Mac's card or search for “Rescan” and
+the Mac's name in **Jump to**. This requires a hub and Mac that support rescanning.
+The Mac checks its backends without pairing, booting a device or taking a session.
+“Rescan requested” means the hub queued the request, not that every backend responded.
+The list updates as changes arrive. If a device backend fails, its previous list can remain
+visible. Each Mac accepts one request every 15 seconds.
+
 In **Fleet → Devices**, an administrator can choose **New device…**, select a connected Mac
 and choose from its installed runtimes or Android system images. To permanently delete a free
 virtual device and its data, choose **… → Delete from Mac…** and confirm the device's original
