@@ -169,6 +169,20 @@ struct AccessibilityMappingTests {
         #expect(SimulatorMapping.traits(subrole: nil, selected: false).isEmpty)
     }
 
+    @Test func focusedFieldTraitsRequireCompleteTextAndNeverTrustTheSubroleAlone() {
+        func traits(_ subrole: String?, focused: Bool = true, verified: Bool = true) -> [String] {
+            SimulatorMapping.traits(subrole: subrole, selected: false, focused: focused, verifiedFieldText: verified)
+        }
+        #expect(traits(nil) == ["focused", "nonSecure"])
+        #expect(traits("AXSearchField") == ["searchField", "focused", "nonSecure"])
+        #expect(traits("AXSecureTextField") == ["secureTextField", "focused", "secure"])
+        #expect(traits(nil, focused: false).isEmpty)
+        #expect(traits(nil, verified: false) == ["focused"])
+        #expect(traits("AXNonSecure", verified: false) == ["focused"])
+        #expect(traits("AXFocused", focused: false).isEmpty)
+        #expect(!traits("AXUnknown").contains("nonSecure"))
+    }
+
     @Test func aFieldIsNamedByItsPlaceholderAndHoldsOnlyWhatWasTyped() {
         // Empty: the translator repeats the placeholder as the value.
         let empty = SimulatorMapping.fieldText(label: nil, value: "Confirm password", placeholder: "Confirm password")

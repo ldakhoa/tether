@@ -17,6 +17,8 @@
 
 @interface TSBAXNode ()
 @property (nonatomic, readwrite, copy, nullable) NSString *placeholder;
+@property (nonatomic, readwrite) BOOL focused;
+@property (nonatomic, readwrite) BOOL verifiedFieldText;
 - (instancetype)initWithRole:(nullable NSString *)role subrole:(nullable NSString *)subrole label:(nullable NSString *)label value:(nullable NSString *)value identifier:(nullable NSString *)identifier help:(nullable NSString *)help frame:(CGRect)frame enabled:(BOOL)enabled selected:(BOOL)selected focused:(BOOL)focused pid:(int)pid children:(NSArray<TSBAXNode *> *)children;
 @end
 
@@ -232,7 +234,25 @@ static TSBAXNode *TSBAXReadElement(NSAccessibilityElement *element, NSString *to
             [children addObject:TSBAXReadElement(child, token, depth + 1, pid, walk, context)];
         }
     }
-    return TSBAXMakeNode(element, pid, children);
+    TSBAXNode *node = TSBAXMakeNode(element, pid, children);
+    if (TSBAXIsTextInputRole(node.role)) {
+        @try {
+            node.focused = element.isAccessibilityFocused;
+            if (node.focused && node.enabled && node.identifier.length && pid > 0 && [(id<TSBAXPTranslationObject>)translation pid] == pid &&
+                [node.role isEqualToString:NSAccessibilityTextFieldRole] && (!node.subrole || [node.subrole isEqualToString:NSAccessibilitySearchFieldSubrole])) {
+                NSInteger count = element.accessibilityNumberOfCharacters;
+                if (!node.value.length || [node.value isEqualToString:node.placeholder]) {
+                    node.verifiedFieldText = (count == 0 || count == (NSInteger)node.value.length) && element.isAccessibilityFocused;
+                } else if (node.value.length < 1000 && count == (NSInteger)node.value.length) {
+                    NSString *text = [element accessibilityStringForRange:NSMakeRange(0, node.value.length)];
+                    node.verifiedFieldText = [text isEqualToString:node.value] && element.isAccessibilityFocused;
+                }
+            }
+        } @catch (NSException *exception) {
+            node.verifiedFieldText = NO;
+        }
+    }
+    return node;
 }
 
 static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArray<TSBAXNode *> *children) {
@@ -246,10 +266,11 @@ static TSBAXNode *TSBAXMakeNode(NSAccessibilityElement *element, int pid, NSArra
             placeholder = nil;
         }
     }
+    NSString *subrole = TSBAXString(element.accessibilitySubrole);
     TSBAXNode *node = [[TSBAXNode alloc] initWithRole:role
-                                   subrole:TSBAXString(element.accessibilitySubrole)
+                                   subrole:subrole
                                      label:TSBAXString(element.accessibilityLabel)
-                                     value:TSBAXString(element.accessibilityValue)
+                                     value:[subrole isEqualToString:NSAccessibilitySecureTextFieldSubrole] ? nil : TSBAXString(element.accessibilityValue)
                                 identifier:TSBAXString(element.accessibilityIdentifier)
                                       help:TSBAXString(element.accessibilityHelp)
                                      frame:element.accessibilityFrame
@@ -503,6 +524,7 @@ static TSBAXNode *TSBAXWithout(TSBAXNode *node, NSSet<TSBAXNode *> *removed) {
     TSBAXNode *copy = [[TSBAXNode alloc] initWithRole:node.role subrole:node.subrole label:node.label value:node.value identifier:node.identifier help:node.help
                                      frame:node.frame enabled:node.enabled selected:node.selected focused:node.focused pid:node.pid children:children];
     copy.placeholder = node.placeholder;
+    copy.verifiedFieldText = node.verifiedFieldText;
     return copy;
 }
 

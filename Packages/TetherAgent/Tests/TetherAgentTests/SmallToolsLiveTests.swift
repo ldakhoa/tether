@@ -117,6 +117,20 @@ private enum ProbeApp {
                     go.accessibilityIdentifier = "field-go"
                     go.delegate = self
                     controller.view.addSubview(go)
+                    if ProcessInfo.processInfo.environment["TETHER_PROBE"] == "touch" {
+                        done.text = "한글 Example 👩‍💻"
+                        done.autocorrectionType = .no
+                        done.autocapitalizationType = .none
+                        let locked = UITextField(frame: CGRect(x: 20, y: 380, width: 300, height: 40))
+                        locked.borderStyle = .roundedRect
+                        locked.placeholder = "test field"
+                        locked.isSecureTextEntry = true
+                        locked.returnKeyType = .done
+                        locked.text = "testing"
+                        locked.accessibilityIdentifier = "field-third"
+                        locked.delegate = self
+                        controller.view.addSubview(locked)
+                    }
                     if ProcessInfo.processInfo.environment["TETHER_PROBE"] == "scroll" {
                         done.removeFromSuperview()
                         go.removeFromSuperview()
@@ -152,6 +166,7 @@ private enum ProbeApp {
                 }
                 func textFieldShouldReturn(_ textField: UITextField) -> Bool {
                     label.text = "submitted-" + (textField.accessibilityIdentifier ?? "unknown")
+                    if textField.isSecureTextEntry && textField.text != "updated" { label.text = "field-not-replaced" }
                     textField.resignFirstResponder()
                     return true
                 }
@@ -473,6 +488,54 @@ struct TouchReachLiveTests {
             }
             try #require(!tapped.isError && tapped.text.contains("verified"), "\(tapped.text)")
             _ = try await call("wait_for", ["label": "pressed-partial"])
+            func fields() async throws -> [JSON] {
+                let text = try await call("describe_ui", ["format": "json"])
+                let tree = try JSONDecoder().decode(JSON.self, from: Data(text.utf8))
+                try #require(tree["omitted"] == 0)
+                func flatten(_ element: JSON) -> [JSON] { [element] + (element["children"]?.array ?? []).flatMap(flatten) }
+                return flatten(try #require(tree["root"]))
+            }
+            for field in ["field-done", "field-third", "field-go"] {
+                _ = try await call("tap", ["identifier": .string(field)])
+                _ = try await call("wait_for", ["identifier": "shift", "timeout_ms": 12000])
+                _ = try await call("settle", [:])
+                let elements = try await fields()
+                let focused = elements.filter { $0["traits"]?.array.contains("focused") == true }
+                try #require(focused.count == 1)
+                let current = focused[0]
+                #expect(current["identifier"]?.string == field)
+                let readable = elements.filter { $0["traits"]?.array.contains("nonSecure") == true }
+                #expect(readable.count == (field == "field-third" ? 0 : 1))
+                if field == "field-done" {
+                    #expect(current["value"]?.string == "한글 Example 👩‍💻")
+                    #expect(current["traits"]?.array.contains("nonSecure") == true)
+                    for mode in ["match", "verify"] {
+                        let input = "test-" + mode
+                        try await replayOnTestDevice(server, udid, mode: mode, step: ["type": ["secret": "QUERY", "clear": true]], input: input)
+                        _ = try await call("settle", [:])
+                        let updated = try await fields().filter { $0["traits"]?.array.contains("nonSecure") == true }
+                        try #require(updated.count == 1)
+                        #expect(updated[0]["identifier"]?.string == field)
+                        #expect(updated[0]["value"]?.string == input)
+                    }
+                } else {
+                    #expect(current["value"] == nil)
+                }
+                let locked = try #require(elements.first { $0["identifier"] == "field-third" })
+                #expect(locked["traits"]?.array.contains("secure") == true)
+                #expect(locked["value"] == nil)
+                if field == "field-third" {
+                    _ = try await call("fill", ["fields": [["identifier": "field-third", "text": "updated"]]])
+                    _ = try await call("settle", [:])
+                    let replaced = try #require(try await fields().first { $0["identifier"] == "field-third" })
+                    #expect(replaced["value"] == nil)
+                }
+                _ = try await call("press_key", ["key": "ime_action"])
+                _ = try await call("wait_for", ["label": .string("submitted-" + field)])
+                _ = try await call("settle", [:])
+                let dismissed = try await fields()
+                #expect(!dismissed.contains { $0["traits"]?.array.contains("nonSecure") == true })
+            }
             for turn in ["landscape_left", "landscape_right"] {
                 _ = try await call("rotate", ["orientation": .string(turn)])
                 _ = try await call("settle", [:])

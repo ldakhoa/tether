@@ -930,7 +930,8 @@ public final class SimulatorSession: DeviceSession {
         let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
             TSBAccessibility.readTree(of: bridgeDevice, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize) { root, extras, truncated, error in
                 if let root {
-                    let merged = AccessibilityConversion.merge(extras.map(AccessibilityConversion.element(from:)), into: AccessibilityConversion.element(from: root))
+                    let app = AccessibilityConversion.element(from: root, complete: !truncated)
+                    let merged = AccessibilityConversion.merge(extras.map(AccessibilityConversion.element(from:)), into: app)
                     let empty = root.children.isEmpty && root.label == nil
                     resume(.success(AccessibilitySnapshot(root: merged, truncated: truncated, applicationWasEmpty: empty, applicationFrame: root.frame)))
                 } else {
@@ -1464,6 +1465,10 @@ struct AccessibilitySnapshot: Sendable {
 
 enum AccessibilityConversion {
     static func element(from node: TSBAXNode) -> UIElement {
+        element(from: node, complete: false)
+    }
+
+    static func element(from node: TSBAXNode, complete: Bool) -> UIElement {
         let named = SimulatorMapping.fieldText(label: node.label, value: node.value, placeholder: node.placeholder)
         return UIElement(
             role: SimulatorMapping.role(fromAX: node.role),
@@ -1473,8 +1478,10 @@ enum AccessibilityConversion {
             hint: node.help,
             frame: node.frame,
             isEnabled: node.enabled,
-            traits: SimulatorMapping.traits(subrole: node.subrole, selected: node.selected),
-            children: node.children.map(element(from:))
+            traits: SimulatorMapping.traits(
+                subrole: node.subrole, selected: node.selected, focused: node.focused,
+                verifiedFieldText: complete && node.verifiedFieldText),
+            children: node.children.map { element(from: $0, complete: complete) }
         )
     }
 

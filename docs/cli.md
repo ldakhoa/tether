@@ -102,6 +102,12 @@ and iPadOS simulators; [remote.md](remote.md) says when a simulator's clipboard 
 (3), from a person declining an approval (4) and from nobody being there to approve (7), so a
 script can stop instead of retrying.
 
+On iPhone and iPad simulators, `describe_ui` marks the focused text input with `focused`.
+For native fields with an identifier, `nonSecure` means Tether could also verify the complete
+text or confirm the field was empty. A missing trait is not permission to read the field.
+Secure text fields have the `secure` trait and no value. `fill` still replaces their contents
+unless you request `clear: false`.
+
 ## When nothing answers
 
 When no Tether answers, a command starts one: the app this `tether` belongs to, or the standalone

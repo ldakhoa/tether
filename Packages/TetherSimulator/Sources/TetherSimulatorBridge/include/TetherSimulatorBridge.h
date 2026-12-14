@@ -275,6 +275,7 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL enabled;
 @property (nonatomic, readonly) BOOL selected;
 @property (nonatomic, readonly) BOOL focused;
+@property (nonatomic, readonly) BOOL verifiedFieldText;
 /// Process of the application the element belongs to, or 0.
 @property (nonatomic, readonly) int pid;
 @property (nonatomic, readonly, copy) NSArray<TSBAXNode *> *children;
