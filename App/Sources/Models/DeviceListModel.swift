@@ -270,7 +270,7 @@ final class DeviceListModel {
     /// The whole list in the Recent order, whatever order the sidebar shows, for remote control's
     /// clients. A list can reach them before `apply` has seen it, so its use is noted first.
     func inRecentOrder(_ devices: [DeviceDescriptor], now: Date = .now) -> [DeviceDescriptor] {
-        if devices != self.devices { noteUse(of: devices, now: now) }
+        if devices != self.devices { noteUse(of: devices.filter { $0.backendID != FleetUSBDevices.backendID }, now: now) }
         return SidebarArrangement.recentOrder(of: devices, lastUsed: lastUsed)
     }
 
