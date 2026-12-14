@@ -1,0 +1,1084 @@
+mod support;
+
+#[path = "library/devices.rs"]
+mod devices;
+#[path = "library/videos.rs"]
+mod videos;
+
+use std::io::Write;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use futures_util::{SinkExt, StreamExt};
+use http::StatusCode;
+use rawzip::{CompressionMethod, ZipArchiveWriter};
+use serde_json::{Value, json};
+use support::{Answer, Fleet};
+use tether_hub_link::{HubAddress, dial::Dialer};
+use tokio_tungstenite::tungstenite::Message;
+
+const FORM: &str = "multipart/form-data; boundary=TestBoundary";
+
+fn png() -> Vec<u8> {
+    STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=").unwrap()
+}
+
+fn apk() -> Vec<u8> {
+    let mut archive = ZipArchiveWriter::new(Vec::new());
+    let (mut entry, config) = archive
+        .new_file("AndroidManifest.xml")
+        .compression_method(CompressionMethod::STORE)
+        .start()
+        .unwrap();
+    let mut writer = config.wrap(&mut entry);
+    writer.write_all(br#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.notes" android:versionCode="9" android:versionName="1.2"><application android:label="Notes"/></manifest>"#).unwrap();
+    let (_, description) = writer.finish().unwrap();
+    entry.finish(description).unwrap();
+    archive.finish().unwrap()
+}
+
+fn multipart(name: &str, bytes: &[u8], fields: &[(&str, &str)]) -> Vec<u8> {
+    let mut data = format!("--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+    data.extend_from_slice(bytes);
+    for (key, value) in fields {
+        write!(
+            data,
+            "\r\n--TestBoundary\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}"
+        )
+        .unwrap();
+    }
+    data.extend_from_slice(b"\r\n--TestBoundary--\r\n");
+    data
+}
+
+async fn send(fleet: &Fleet, cookie: &str, method: &str, path: &str, fields: Value) -> Answer {
+    fleet
+        .send(
+            method,
+            path,
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", cookie),
+                ("content-type", "application/json"),
+            ],
+            fields.to_string(),
+        )
+        .await
+}
+
+async fn upload(fleet: &Fleet, cookie: &str, route: &str, data: Vec<u8>) -> Answer {
+    fleet
+        .send(
+            "POST",
+            route,
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", cookie),
+                ("content-type", FORM),
+            ],
+            data,
+        )
+        .await
+}
+
+fn session(answer: Answer) -> String {
+    assert!(answer.status.is_success(), "{}", answer.text());
+    answer
+        .header("set-cookie")
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+async fn admin(fleet: &Fleet) -> String {
+    session(send(fleet,"","POST","/api/account",json!({"action":"setup","name":"Admin","email":"admin@example.com","password":"correct horse passing"})).await)
+}
+
+fn ok(answer: Answer) -> Value {
+    assert!(
+        answer.status.is_success(),
+        "{} {}",
+        answer.status,
+        answer.text()
+    );
+    answer.json()
+}
+
+async fn add(fleet: &Fleet, admin: &str) -> Value {
+    ok(upload(
+        fleet,
+        admin,
+        "/api/v1/builds",
+        multipart(
+            "sample.apk",
+            &apk(),
+            &[("label", "Review me"), ("comment", "From CI")],
+        ),
+    )
+    .await)
+}
+
+fn count(fleet: &Fleet) -> usize {
+    std::fs::read_dir(fleet.state_dir.join("library"))
+        .unwrap()
+        .count()
+}
+
+#[tokio::test]
+async fn reviews_overrides_filtering_and_retention_survive_a_restart() {
+    let mut fleet = Fleet::start("library-reviews").await;
+    let admin = admin(&fleet).await;
+    let first = add(&fleet, &admin).await;
+    assert_eq!(first["version_name"], "1.2");
+    assert_eq!(first["build_number"], "9");
+    assert_eq!(first["name"], "Notes");
+    assert_eq!(first["process_name"], "com.example.notes");
+    assert_eq!(first["app_id"], add(&fleet, &admin).await["app_id"]);
+    assert_eq!(
+        fleet
+            .get("/api/v1/builds/1/file", &admin)
+            .await
+            .body
+            .as_ref(),
+        apk()
+    );
+    let edited = ok(send(
+        &fleet,
+        &admin,
+        "PATCH",
+        "/api/v1/builds/1",
+        json!({"status_label":"Done","version_name":"2.3","build_number":"17"}),
+    )
+    .await);
+    assert!(edited["completed_at"].is_number());
+    assert_eq!(edited["binary"]["build_number"], "9");
+    assert_eq!(
+        fleet.get("/api/v1/builds/1/file", &admin).await.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        ok(fleet
+            .get("/api/v1/builds?q=review+ME&status=Done&app_id=1", &admin)
+            .await)["total"],
+        1
+    );
+    assert_eq!(
+        ok(fleet.get("/api/v1/builds?q=17", &admin).await)["total"],
+        0
+    );
+    assert_eq!(
+        ok(fleet.get("/api/v1/builds?limit=1&page=1", &admin).await)["items"][0],
+        edited
+    );
+    let restored = ok(send(
+        &fleet,
+        &admin,
+        "PATCH",
+        "/api/v1/builds/1",
+        json!({"version_name":null,"status_label":"In Progress"}),
+    )
+    .await);
+    assert_eq!(restored["version_name"], "1.2");
+    assert_eq!(restored["build_number"], "17");
+    assert!(restored["completed_at"].is_null());
+    for build in [1, 2] {
+        ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            &format!("/api/v1/builds/{build}/schedule-deletion"),
+            json!({}),
+        )
+        .await);
+    }
+    ok(send(
+        &fleet,
+        &admin,
+        "DELETE",
+        "/api/v1/builds/2/schedule-deletion",
+        json!({}),
+    )
+    .await);
+    fleet.restart().await;
+    assert_eq!(
+        ok(fleet.get("/api/v1/comments?build_id=1", &admin).await)[0]["body"],
+        "From CI"
+    );
+    assert_eq!(count(&fleet), 2);
+    fleet.stop().await;
+    let deadline = chrono::Utc::now().timestamp() + 8 * 86400;
+    drop(tether_hub::history::History::open(&fleet.state_dir, deadline).unwrap());
+    assert_eq!(count(&fleet), 1);
+    fleet.restart().await;
+    assert_eq!(
+        fleet.get("/api/v1/builds/1", &admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(ok(fleet.get("/api/v1/builds/2", &admin).await)["delete_after"].is_null());
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn apps_move_whole_reviews_and_remove_all_files() {
+    let mut fleet = Fleet::start("library-apps").await;
+    let admin = admin(&fleet).await;
+    add(&fleet, &admin).await;
+    let image = b"\x89PNG\r\n\x1a\nimage";
+    ok(upload(
+        &fleet,
+        &admin,
+        "/api/v1/comments",
+        multipart("a.png", image, &[("build_id", "1"), ("body", "Details")]),
+    )
+    .await);
+    let video = b"\x1a\x45\xdf\xa3recording";
+    let movie = ok(upload(
+        &fleet,
+        &admin,
+        "/api/v1/recordings/upload?buildId=1",
+        multipart("a.webm", video, &[]),
+    )
+    .await);
+    assert_eq!(count(&fleet), 3);
+    let app = json!({"name":"App","platform":"ios","bundle_id_key":"com.example.ios"});
+    ok(send(&fleet, &admin, "POST", "/api/v1/apps", app.clone()).await);
+    assert_eq!(
+        send(&fleet, &admin, "POST", "/api/v1/apps", app)
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/v1/apps/2/merge",
+        json!({"platform":"android","fromAppId":1}),
+    )
+    .await);
+    let apps = ok(fleet.get("/api/v1/apps", &admin).await);
+    assert_eq!(apps.as_array().unwrap().len(), 1);
+    assert_eq!(apps[0]["bundle_ids"]["android"], "com.example.notes");
+    let split = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/v1/apps/2/split",
+        json!({"name":"Android Notes","platform":"android"}),
+    )
+    .await);
+    assert_eq!(
+        ok(fleet.get("/api/v1/builds/1", &admin).await)["app_id"],
+        split["appId"]
+    );
+    let comments = ok(fleet.get("/api/v1/comments?build_id=1", &admin).await);
+    let photo = fleet
+        .get(
+            comments[1]["attachments"][0]["file_path"].as_str().unwrap(),
+            &admin,
+        )
+        .await;
+    assert_eq!(photo.header("content-type").as_deref(), Some("image/png"));
+    assert_eq!(photo.body.as_ref(), image);
+    let recordings = ok(fleet.get("/api/v1/recordings?buildId=1", &admin).await);
+    assert_eq!(
+        recordings[0]["expiresAt"].as_i64().unwrap() - recordings[0]["createdAt"].as_i64().unwrap(),
+        72 * 3600
+    );
+    let url = movie["url"].as_str().unwrap();
+    assert_eq!(fleet.get(url, &admin).await.body.as_ref(), video);
+    ok(send(&fleet, &admin, "DELETE", "/api/v1/apps/3", json!({})).await);
+    assert_eq!(count(&fleet), 0);
+    assert_eq!(fleet.get(url, &admin).await.status, StatusCode::NOT_FOUND);
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn replay_watch_is_not_a_run_and_stops_on_sign_out_or_token_revocation() {
+    let fleet = Fleet::start("watch-replay").await;
+    let admin = admin(&fleet).await;
+    let link = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"invite","role":"viewer","email":"viewer@example.com"}),
+    )
+    .await);
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let viewer = session(send(&fleet,"","POST","/api/account",json!({"action":"accept","name":"Viewer","secret":secret,"password":"correct horse passing"})).await);
+    let token = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Replay","write":true,"host":false}),
+    )
+    .await);
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut publisher = dial
+        .open("/api/v1/watch", token["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    let ready: Value =
+        serde_json::from_str(publisher.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(ready["maxLongEdge"], 1280);
+    let path = format!("/api/watch/{}", ready["id"].as_str().unwrap());
+    let mut first = fleet.socket(&path, Some(&viewer), None).await.unwrap();
+    let mut second = fleet.socket(&path, Some(&admin), None).await.unwrap();
+    publisher.send(Message::Binary(png().into())).await.unwrap();
+    for socket in [&mut first, &mut second] {
+        assert_eq!(
+            watch_message(socket).await,
+            Message::text(r#"{"state":"live"}"#)
+        );
+        assert_eq!(watch_message(socket).await, Message::Binary(png().into()));
+    }
+    assert!(
+        send(&fleet, &viewer, "POST", "/api/leave", json!({}))
+            .await
+            .status
+            .is_success()
+    );
+    assert_eq!(
+        watch_message(&mut first).await,
+        Message::text(r#"{"state":"ended"}"#)
+    );
+    assert!(fleet.socket(&path, Some(&viewer), None).await.is_err());
+    let account = ok(fleet.get("/api/account", &admin).await);
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"revoke","id":account["tokens"][0]["id"]}),
+    )
+    .await);
+    assert_eq!(
+        watch_message(&mut second).await,
+        Message::text(r#"{"state":"ended"}"#)
+    );
+    let mut late = fleet.socket(&path, Some(&admin), None).await.unwrap();
+    assert_eq!(
+        watch_message(&mut late).await,
+        Message::text(r#"{"state":"ended"}"#)
+    );
+    assert_eq!(
+        ok(fleet.get("/api/v1/runs", &admin).await)["items"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn live_run_views_are_bounded_ephemeral_and_never_forward_input() {
+    let fleet = Fleet::start("run-watch").await;
+    let cookie = admin(&fleet).await;
+    let issue = async |write| {
+        ok(send(
+            &fleet,
+            &cookie,
+            "POST",
+            "/api/account",
+            json!({
+                "action":"token", "name":"Runner", "host":false, "write":write
+            }),
+        )
+        .await)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let token = issue(true).await;
+    let bearer = format!("Bearer {token}");
+    let post = async |path: &str, fields: Value| {
+        ok(fleet
+            .send(
+                "POST",
+                path,
+                &[
+                    ("authorization", &bearer),
+                    ("content-type", "application/json"),
+                ],
+                fields.to_string(),
+            )
+            .await)
+    };
+    let run = post(
+        "/api/v1/runs",
+        json!({"client":"runner", "flows":[{"name":"One"},{"name":"Two"}]}),
+    )
+    .await;
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    let publish = format!("{path}/watch/0");
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    assert!(dial.open(&publish, &issue(false).await).await.is_err());
+    assert!(dial.open(&publish, &issue(true).await).await.is_err());
+    assert!(fleet.socket(&publish, Some(&cookie), None).await.is_err());
+    assert!(dial.open(&format!("{path}/watch/6"), &token).await.is_err());
+    let mut runner = dial.open(&publish, &token).await.unwrap();
+    assert!(dial.open(&publish, &token).await.is_err());
+    let ready: Value =
+        serde_json::from_str(runner.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    assert_eq!(ready["maxLongEdge"], 1280);
+    let id = ready["id"].as_str().unwrap();
+    assert_ne!(ready["id"], run["id"]);
+    let view = format!("/api/watch/{id}");
+    assert!(fleet.socket(&view, None, None).await.is_err());
+    assert!(
+        fleet
+            .socket(&view, Some(&cookie), Some("https://example.com"))
+            .await
+            .is_err()
+    );
+    let mut second = dial.open(&format!("{path}/watch/1"), &token).await.unwrap();
+    let details = ok(fleet.get(&path, &cookie).await);
+    assert_eq!(details["watchSessionId"], id);
+    assert_eq!(details["watchSessionIds"].as_array().unwrap().len(), 2);
+    assert_eq!(details["watchDevices"][1]["slot"], 1);
+    assert!(!fleet.get("/api/v1/runs", &cookie).await.text().contains(id));
+    let mut viewers = Vec::new();
+    for _ in 0..4 {
+        let mut socket = fleet.socket(&view, Some(&cookie), None).await.unwrap();
+        assert_eq!(
+            watch_message(&mut socket).await,
+            Message::text(r#"{"state":"live"}"#)
+        );
+        viewers.push(socket);
+    }
+    let mut extra = fleet.socket(&view, Some(&cookie), None).await.unwrap();
+    assert_eq!(
+        watch_message(&mut extra).await,
+        Message::text(r#"{"state":"full"}"#)
+    );
+    let frame = Message::Binary(png().into());
+    runner.send(frame.clone()).await.unwrap();
+    let activity = json!({"flow":1,"step":1,"action":"type","status":"passed","characters":6});
+    runner
+        .send(Message::text(activity.to_string()))
+        .await
+        .unwrap();
+    for viewer in &mut viewers {
+        let received = [watch_message(viewer).await, watch_message(viewer).await];
+        assert!(received.contains(&frame));
+        assert!(received.contains(&Message::text(activity.to_string())));
+    }
+    let mut invalid = viewers.pop().unwrap();
+    invalid.send(Message::text("tap")).await.unwrap();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), invalid.next())
+        .await
+        .unwrap();
+    let mut again = fleet.socket(&view, Some(&cookie), None).await.unwrap();
+    assert_eq!(
+        watch_message(&mut again).await,
+        Message::text(r#"{"state":"live"}"#)
+    );
+    assert_eq!(watch_message(&mut again).await, frame);
+    let mut unsafe_action = activity;
+    unsafe_action["text"] = json!("never forward this");
+    runner
+        .send(Message::text(unsafe_action.to_string()))
+        .await
+        .unwrap();
+    assert_eq!(
+        watch_message(&mut again).await,
+        Message::text(r#"{"state":"ended"}"#)
+    );
+    let remaining = ok(fleet.get(&path, &cookie).await);
+    assert!(!remaining.to_string().contains(id));
+    assert!(!remaining.to_string().contains("characters"));
+    let second_id = remaining["watchSessionId"].as_str().unwrap();
+    let mut other = fleet
+        .socket(&format!("/api/watch/{second_id}"), Some(&cookie), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        watch_message(&mut other).await,
+        Message::text(r#"{"state":"live"}"#)
+    );
+    post(
+        &format!("{path}/finish"),
+        json!({"status":"aborted","exitCode":2}),
+    )
+    .await;
+    assert_eq!(
+        watch_message(&mut other).await,
+        Message::text(r#"{"state":"ended"}"#)
+    );
+    assert!(dial.open(&publish, &token).await.is_err());
+    assert!(!fleet.get(&path, &cookie).await.text().contains(second_id));
+    second.close(None).await.unwrap();
+}
+
+async fn watch_message(
+    socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) -> Message {
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let message = socket.next().await.unwrap().unwrap();
+            if !matches!(message, Message::Ping(_)) {
+                return message;
+            }
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn run_accepts_ten_thousand_touch_receipts_but_never_truncates_one_more() {
+    let fleet = Fleet::start("library-long-run").await;
+    let admin = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Runner","host":false,"write":true}),
+    )
+    .await);
+    let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
+    let post = async |route: &str, input: Value| {
+        fleet
+            .send(
+                "POST",
+                route,
+                &[
+                    ("authorization", &bearer),
+                    ("content-type", "application/json"),
+                ],
+                input.to_string(),
+            )
+            .await
+    };
+    let run = ok(post(
+        "/api/v1/runs",
+        json!({"client":"test runner","flows":[{"name":"Long"}]}),
+    )
+    .await);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    let route = format!("{path}/flows/0");
+    let step = json!({"name":"tap","status":"passed","reach":"unchecked","reachNote":"The device did not verify which element received the touch.","durationMs":30});
+    assert_eq!(
+        post(
+            &route,
+            json!({"status":"passed","durationMs":300030,"steps":vec![step.clone();10_001]})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    ok(post(
+        &route,
+        json!({"status":"passed","durationMs":300000,"steps":vec![step;10_000]}),
+    )
+    .await);
+    let detail = ok(fleet.get(&path, &admin).await);
+    assert_eq!(
+        detail["flows"][0]["steps"].as_array().unwrap().len(),
+        10_000
+    );
+}
+
+#[tokio::test]
+async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds() {
+    let fleet = Fleet::start("library-runs").await;
+    let admin = admin(&fleet).await;
+    add(&fleet, &admin).await;
+    let token = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Builds","host":false,"write":true}),
+    )
+    .await);
+    let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
+    let create = json!({"client":"test runner","buildId":1,"ci":{"provider":"CI","jobUrl":"https://example.com/job/2"},"flows":[{"name":"Welcome"},{"name":"Payment"}]});
+    let post = async |route: &str, input: Value| {
+        fleet
+            .send(
+                "POST",
+                route,
+                &[
+                    ("authorization", &bearer),
+                    ("content-type", "application/json"),
+                ],
+                input.to_string(),
+            )
+            .await
+    };
+    let run = ok(post("/api/v1/runs", create).await);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    let finish = format!("{path}/finish");
+    let image = format!("{path}/flows/0/screenshot");
+    let screenshot = async |bytes: Vec<u8>| {
+        fleet
+            .send("POST", &image, &[("authorization", &bearer)], bytes)
+            .await
+    };
+    assert_eq!(screenshot(png()).await.status, StatusCode::CONFLICT);
+    let device = json!({"sessionId":"session","deviceName":"Test Phone","runReset":{"done":["prepare"],"failed":[]}});
+    ok(post(&format!("{path}/device"), device.clone()).await);
+    ok(post(&format!("{path}/flows/0/start"), device).await);
+    let running = ok(fleet.get(&path, &admin).await);
+    assert_eq!(running["flows"][0]["status"], "running");
+    assert_eq!(running["flows"][1]["status"], "pending");
+    assert_eq!(
+        running["deviceReset"]["devices"][0]["runReset"]["done"][0],
+        "prepare"
+    );
+    assert_eq!(
+        post(&finish, json!({"status":"passed","exitCode":0}))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    let body = json!({"status":"failed","durationMs":20,"failureKind":"product","failureMessage":"Not visible","steps":[{"name":"tap","durationMs":20,"status":"failed","index":1,"typedText":"not retained","suggestions":[{"yaml":"tap: Next"}]}]});
+    ok(post(&format!("{path}/flows/0"), body).await);
+    assert_eq!(
+        upload(&fleet, &admin, &image, png()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    for write in [false, true] {
+        let alternative = ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            "/api/account",
+            json!({"action":"token","name":"Second","host":false,"write":write}),
+        )
+        .await);
+        let key = format!("Bearer {}", alternative["token"].as_str().unwrap());
+        let headers = [("authorization", key.as_str())];
+        assert_eq!(
+            fleet.send("POST", &image, &headers, png()).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            fleet
+                .send(
+                    "POST",
+                    &finish,
+                    &headers,
+                    r#"{"status":"failed","exitCode":1}"#
+                )
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            fleet.send("GET", &path, &headers, "").await.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        screenshot(b"<svg/>".to_vec()).await.status,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        ok(fleet.get(&path, &admin).await)["flows"][0]["screenshotNote"],
+        "not-image"
+    );
+    assert_eq!(
+        screenshot(vec![0; 5 * 1024 * 1024 + 1]).await.status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(
+        ok(fleet.get(&path, &admin).await)["flows"][0]["screenshotNote"],
+        "too-large"
+    );
+    ok(screenshot(png()).await);
+    ok(screenshot(png()).await);
+    assert_eq!(
+        screenshot(Vec::new()).await.status,
+        StatusCode::UNSUPPORTED_MEDIA_TYPE
+    );
+    assert_eq!(
+        post(
+            &format!("{path}/flows/0"),
+            json!({"status":"skipped","steps":[],"durationMs":0})
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    let count = || fleet.state_dir.join("library").read_dir().unwrap().count();
+    assert_eq!(count(), 2);
+    let fail = json!({"status":"failed","exitCode":1});
+    ok(post(&finish, fail.clone()).await);
+    assert_eq!(post(&finish, fail).await.status, StatusCode::CONFLICT);
+    assert_eq!(screenshot(png()).await.status, StatusCode::CONFLICT);
+    assert_eq!(fleet.get(&image, "").await.status, StatusCode::UNAUTHORIZED);
+    let shot = fleet.get(&image, &admin).await;
+    assert_eq!(shot.header("content-type").as_deref(), Some("image/png"));
+    assert_eq!(shot.header("cache-control").as_deref(), Some("no-store"));
+    assert_eq!(shot.body, png());
+    let report = ok(fleet.get(&path, &admin).await);
+    assert_eq!(report["flows"][0]["hasScreenshot"], true);
+    assert!(report["flows"][0]["screenshotNote"].is_null());
+    assert_eq!(report["failureKind"], "product");
+    assert_eq!(report["build"]["appName"], "Notes");
+    assert_eq!(report["flows"][0]["device"]["deviceName"], "Test Phone");
+    assert_eq!(
+        report["flows"][0]["steps"][0]["suggestions"][0]["yaml"],
+        "tap: Next"
+    );
+    assert_eq!(report["flows"][1]["status"], "not-run");
+    assert!(!report.to_string().contains("not retained"));
+    let matching = ok(fleet
+        .get(
+            "/api/v1/runs?ci=1&status=failed&flow=WEL&build=1&failureKind=product",
+            &admin,
+        )
+        .await);
+    assert_eq!(matching["items"][0]["id"], run["id"]);
+    assert_eq!(
+        ok(fleet
+            .get("/api/v1/runs?failureKind=environment", &admin)
+            .await)["items"],
+        json!([])
+    );
+    assert_eq!(
+        fleet
+            .get("/api/v1/runs?failureKind=invalid", &admin)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    ok(send(&fleet, &admin, "DELETE", "/api/v1/apps/1", json!({})).await);
+    assert_eq!(fleet.get(&path, &admin).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        fleet.get(&image, &admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(count(), 0);
+}
+
+#[tokio::test]
+async fn service_tier_is_checked_and_recorded_without_extra_fields() {
+    let fleet = Fleet::start("library-tiers").await;
+    let admin = admin(&fleet).await;
+    let create =
+        |tier: Value| json!({"client":"local","flows":[{"name":"smoke"}],"serviceTier":tier});
+    for tier in [
+        json!("slim"),
+        json!({"name":"slim","keep":["private-value"]}),
+        json!({"name":"lean","keep":["siri","siri"]}),
+        json!({"name":"slim","keep":[],"token":"private-value"}),
+    ] {
+        let response = send(&fleet, &admin, "POST", "/api/v1/runs", create(tier)).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST);
+    }
+    let created = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/v1/runs",
+        create(json!({"name":"slim","keep":["siri","push"]})),
+    )
+    .await);
+    let list = ok(fleet.get("/api/v1/runs", &admin).await);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let detail = ok(fleet
+        .get(
+            &format!("/api/v1/runs/{}", created["id"].as_str().unwrap()),
+            &admin,
+        )
+        .await);
+    assert_eq!(
+        detail["serviceTier"],
+        json!({"name":"slim","keep":["push","siri"]})
+    );
+    assert_eq!(list["items"][0]["serviceTier"], detail["serviceTier"]);
+}
+
+#[tokio::test]
+async fn run_pages_use_stable_cursors_and_enforce_owner_and_viewer_roles() {
+    let mut fleet = Fleet::start("library-pagination").await;
+    let admin = admin(&fleet).await;
+    let request = json!({"client":"local","flows":[{"name":"smoke"}]});
+    let mut invalid = request.clone();
+    invalid["ci"] = json!({"jobUrl":"javascript:alert()"});
+    assert_eq!(
+        send(&fleet, &admin, "POST", "/api/v1/runs", invalid)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    for _ in 0..3 {
+        ok(send(&fleet, &admin, "POST", "/api/v1/runs", request.clone()).await);
+    }
+    let first = ok(fleet.get("/api/v1/runs?limit=2&ci=0", &admin).await);
+    let older = ok(fleet
+        .get(
+            &format!("/api/v1/runs?limit=2&before={}", first["nextCursor"]),
+            &admin,
+        )
+        .await);
+    assert!(older["nextCursor"].is_null());
+    assert_eq!(older["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ok(fleet
+            .get(
+                &format!("/api/v1/runs?limit=2&after={}", older["prevCursor"]),
+                &admin
+            )
+            .await),
+        first
+    );
+    let run = format!("/api/v1/runs/{}", older["items"][0]["id"].as_str().unwrap());
+    let image = format!("{run}/flows/0/screenshot");
+    let passed = json!({"status":"passed","steps":[],"durationMs":2});
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        &format!("{run}/flows/0"),
+        passed.clone(),
+    )
+    .await);
+    ok(upload(&fleet, &admin, &image, png()).await);
+    ok(send(&fleet, &admin, "POST", &format!("{run}/flows/0"), passed).await);
+    assert_eq!(
+        fleet.get(&image, &admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    ok(upload(&fleet, &admin, &image, png()).await);
+    for role in ["qa", "viewer"] {
+        let link = ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            "/api/account",
+            json!({"action":"invite","role":role,"email":format!("{role}@example.com")}),
+        )
+        .await);
+        let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+        let other = session(send(&fleet,"","POST","/api/account",json!({"action":"accept","name":role,"secret":secret,"password":"correct horse passing"})).await);
+        assert_eq!(fleet.get(&run, &other).await.status, StatusCode::OK);
+        assert_eq!(
+            upload(&fleet, &other, &image, png()).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(fleet.get(&image, &other).await.body, png());
+        assert_eq!(
+            send(
+                &fleet,
+                &other,
+                "POST",
+                &format!("{run}/finish"),
+                json!({"status":"failed","exitCode":2})
+            )
+            .await
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        if role == "viewer" {
+            assert_eq!(
+                send(&fleet, &other, "POST", "/api/v1/runs", request.clone())
+                    .await
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        &format!("{run}/finish"),
+        json!({"status":"failed","failureKind":"environment","exitCode":2}),
+    )
+    .await);
+    fleet.stop().await;
+    let now = chrono::Utc::now().timestamp();
+    drop(tether_hub::history::History::open(&fleet.state_dir, now + 8 * 86400).unwrap());
+    fleet.restart().await;
+    assert_eq!(fleet.get(&run, &admin).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        fleet.state_dir.join("library").read_dir().unwrap().count(),
+        0
+    );
+    assert_eq!(
+        ok(fleet
+            .get(
+                "/api/v1/runs?status=aborted&failureKind=environment",
+                &admin
+            )
+            .await)["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn only_accounts_and_scoped_api_tokens_reach_builds() {
+    let mut fleet = Fleet::start("library-access").await;
+    let legacy = fleet.join().await;
+    assert_eq!(
+        fleet.get("/api/v1/apps", &legacy).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let admin = admin(&fleet).await;
+    let route = "/api/v1/builds";
+    for write in [false, true] {
+        let token = ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            "/api/account",
+            json!({"action":"token","name":"Checks","write":write,"host":false}),
+        )
+        .await);
+        let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
+        if !write {
+            let denied = fleet
+                .send(
+                    "POST",
+                    "/api/v1/comments",
+                    &[
+                        ("authorization", &bearer),
+                        ("cookie", &admin),
+                        ("origin", &fleet.origin()),
+                        ("content-type", FORM),
+                    ],
+                    multipart("test.png", b"\x89PNG\r\n\x1a\nimage", &[("build_id", "1")]),
+                )
+                .await;
+            assert_eq!(denied.status, StatusCode::FORBIDDEN);
+        }
+        let answer = fleet
+            .send(
+                "POST",
+                route,
+                &[
+                    ("authorization", &bearer),
+                    ("content-type", FORM),
+                    ("cookie", &admin),
+                ],
+                multipart("sample.apk", &apk(), &[]),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            if write {
+                StatusCode::CREATED
+            } else {
+                StatusCode::FORBIDDEN
+            },
+            "{}",
+            answer.text()
+        );
+    }
+    let link = ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        "/api/account",
+        json!({"action":"invite","role":"viewer","email":"viewer@example.com"}),
+    )
+    .await);
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let viewer = session(send(&fleet,"","POST","/api/account",json!({"action":"accept","name":"Viewer","secret":secret,"password":"correct horse passing"})).await);
+    assert_eq!(
+        fleet.get("/api/v1/builds/1/file", &viewer).await.status,
+        StatusCode::OK
+    );
+    for (method, path) in [
+        ("PATCH", "/api/v1/builds/1"),
+        ("DELETE", "/api/v1/apps/1"),
+        ("POST", "/api/v1/builds/1/schedule-deletion"),
+    ] {
+        assert_eq!(
+            send(&fleet, &viewer, method, path, json!({})).await.status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            fleet
+                .send(method, path, &[("cookie", &admin)], "{}")
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    for user in [&admin, &viewer] {
+        ok(send(
+            &fleet,
+            user,
+            "POST",
+            "/api/v1/comments",
+            json!({"build_id":1,"body":"Hello"}),
+        )
+        .await);
+    }
+    assert_eq!(
+        send(&fleet, &viewer, "DELETE", "/api/v1/comments/1", json!({}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    ok(send(&fleet, &viewer, "DELETE", "/api/v1/comments/2", json!({})).await);
+    assert_eq!(
+        upload(
+            &fleet,
+            &viewer,
+            "/api/v1/comments",
+            multipart("a.jpg", b"not an image", &[("build_id", "1")])
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        upload(
+            &fleet,
+            &admin,
+            route,
+            multipart("bad.apk", &apk(), &[("status", "Unexpected")])
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(count(&fleet), 1);
+    let note = b"--TestBoundary\r\nContent-Disposition: form-data; name=\"build_id\"\r\n\r\n1\r\n\
+        --TestBoundary\r\nContent-Disposition: form-data; name=\"body\"\r\n\r\nBrowser comment\r\n--TestBoundary--\r\n";
+    ok(upload(&fleet, &viewer, "/api/v1/comments", note.to_vec()).await);
+    let photo = b"--TestBoundary\r\nContent-Disposition: form-data; name=\"build_id\"\r\n\r\n1\r\n\
+        --TestBoundary\r\nContent-Disposition: form-data; name=\"body\"\r\n\r\n\r\n\
+        --TestBoundary\r\nContent-Disposition: form-data; name=\"attachment\"; filename=\"image.webp\"\r\n\
+        Content-Type: image/webp\r\n\r\nRIFF1234WEBPtest\r\n--TestBoundary--\r\n";
+    let comment = ok(upload(&fleet, &viewer, "/api/v1/comments", photo.to_vec()).await);
+    let comments = ok(fleet.get("/api/v1/comments?build_id=1", &admin).await);
+    assert_eq!(comments[1]["body"], "Browser comment");
+    assert_eq!(comments[2]["id"], comment["id"]);
+    assert_eq!(comments[2]["author"], "Viewer");
+    assert_eq!(comments[2]["body"], "");
+    let attachment = &comments[2]["attachments"][0];
+    assert_eq!(attachment["mime"], "image/webp");
+    let path = attachment["file_path"].as_str().unwrap();
+    assert_eq!(
+        fleet.get(path, &admin).await.body.as_ref(),
+        b"RIFF1234WEBPtest"
+    );
+    assert_eq!(fleet.get(path, "").await.status, StatusCode::UNAUTHORIZED);
+    let movie = ok(upload(
+        &fleet,
+        &viewer,
+        "/api/v1/recordings/upload?buildId=1",
+        multipart("recording.webm", b"\x1a\x45\xdf\xa3recording", &[]),
+    )
+    .await);
+    let recordings = ok(fleet.get("/api/v1/recordings?buildId=1", &admin).await);
+    assert_eq!(recordings[0]["author"], "Viewer");
+    assert_eq!(recordings[0]["url"], movie["url"]);
+    assert_eq!(recordings[0]["buildId"], 1);
+    let path = movie["url"].as_str().unwrap();
+    assert_eq!(fleet.get(path, &viewer).await.status, StatusCode::OK);
+    assert_eq!(fleet.get(path, "").await.status, StatusCode::UNAUTHORIZED);
+    fleet.stop().await;
+}
