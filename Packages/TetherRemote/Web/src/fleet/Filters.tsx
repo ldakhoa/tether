@@ -6,7 +6,7 @@ import { cn } from './lib/utils.ts';
 import type { SelectOption } from './dashboard.ts';
 
 export function SearchField({ value, ariaLabel, placeholder, className, onChange, group = 'main' }: {
-  group?: 'main' | 'apps' | 'members' | 'tokens';
+  group?: 'main' | 'apps' | 'members' | 'tokens' | 'hooks';
   value: string; ariaLabel: string; placeholder: string; className?: string; onChange: (words: string) => void;
 }) {
   return <div className={cn('relative min-w-0 flex-1', className)}>

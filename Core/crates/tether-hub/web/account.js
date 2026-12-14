@@ -14,12 +14,21 @@ let teamMembers = [];
 let enhancedMembers = false;
 let tokenSettings = null;
 let enhancedTokens = false;
+let enhancedHooks = false;
 let enhancedInvitations = false;
 let enhancedGrace = false;
 let gracePolicy = null;
 
 function connectSettingsDashboard(draw, features) {
   dashboard = draw;
+  enhancedHooks = Boolean(features?.hooks && byId('hook-controls'));
+  if (enhancedHooks) {
+    hookGeneration++;
+    editHook(null);
+    byId('hook-list').replaceChildren();
+    byId('hook-list').closest('section').hidden = true;
+    hookForm.closest('section').hidden = true;
+  }
   enhancedInvitations = Boolean(features?.invitations);
   enhancedMembers = Boolean(features?.members && byId('member-filter'));
   if (enhancedMembers) byId('members').replaceChildren();
@@ -48,6 +57,7 @@ function publishSettings() {
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
     members: enhancedMembers && location.hash === '#team' && profile.role === 'admin' ? teamMembers : [],
     tokens: enhancedTokens && location.hash === '#tokens' ? tokenSettings : null,
+    hooks: enhancedHooks && location.hash === '#hooks' && profile.role !== 'viewer' ? { owner: profile.id, request: requestHooks } : null,
     tabs: tabs.map(tab => ({ label: tab.textContent, href: tab.hash, active: tab.hasAttribute('aria-current') })) });
 }
 
@@ -283,6 +293,18 @@ async function hooks(method = 'GET', id, fields) {
   return result;
 }
 
+let pendingHookChange = null;
+async function requestHooks(method, id, fields) {
+  if (method === 'GET') {
+    await pendingHookChange?.catch(() => {});
+    return hooks();
+  }
+  if (pendingHookChange) throw new Error('Wait for the current webhook change to finish.');
+  pendingHookChange = hooks(method, id, fields);
+  try { return await pendingHookChange; }
+  finally { pendingHookChange = null; }
+}
+
 async function drawHooks() {
   const serial = ++hookGeneration;
   const list = byId('hook-list');
@@ -422,7 +444,7 @@ function showTab() {
   const selected = Array.from(tabs).find(tab => !tab.hidden && tab.hash === location.hash) || tabs[0];
   if (selected.hash === '#defaults') loadVideoPolicy();
   else { videoGeneration++; videoPolicy = null; }
-  if (selected.hash === '#hooks') drawHooks();
+  if (selected.hash === '#hooks' && !enhancedHooks) drawHooks();
   else { hookGeneration++; editHook(null); byId('hook-list').replaceChildren(); }
   for (const tab of tabs) {
     byId(tab.hash.slice(1)).hidden = tab !== selected;

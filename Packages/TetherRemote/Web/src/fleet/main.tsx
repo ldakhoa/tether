@@ -23,11 +23,12 @@ import { Runs } from './Runs.tsx';
 import { Builds } from './Builds.tsx';
 import { Members } from './Members.tsx';
 import { Tokens } from './Tokens.tsx';
+import { Webhooks } from './Webhooks.tsx';
 import { mountActivity } from './WatchActivity.tsx';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
-declare function connectSettingsDashboard(draw: Draw, features: { invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean }): void;
+declare function connectSettingsDashboard(draw: Draw, features: { invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean; hooks: boolean }): void;
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
@@ -357,6 +358,7 @@ function DashboardApp() {
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
     {model.view === 'settings' && !!model.members?.length && <Members members={model.members} />}
     {model.view === 'settings' && model.tokens && <Tokens key={`${model.tokens.owner}:${model.tokens.role}`} settings={model.tokens} />}
+    {model.view === 'settings' && model.hooks && <Webhooks key={model.hooks.owner} request={model.hooks.request} />}
     {model.view !== 'settings' && <Workspace key={model.memberId} fleet={model} />}
   </TooltipProvider>;
 }
@@ -366,7 +368,7 @@ const activity = document.getElementById('watch-activity');
 if (activity) mountActivity(activity);
 if (shell) {
   const draw: Draw = model => current.set(model);
-  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { invitations: true, disconnectGrace: true, members: true, tokens: true });
+  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { invitations: true, disconnectGrace: true, members: true, tokens: true, hooks: true });
   else connectFleetDashboard(draw, { buildReview: true, buildPicker: true });
   createRoot(shell).render(<DashboardApp />);
 }

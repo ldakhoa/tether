@@ -27,7 +27,14 @@ doesn't follow redirects. No hub cookie, access token or signing key travels wit
 
 ## Register a webhook
 
-Administrators, developers and QA members can manage the team's registrations. For API requests
+Administrators, developers and QA members can manage the team's registrations. In **Settings ▸
+Webhooks**, choose **New webhook**, enter the approved destination and choose whether to sign
+notifications. Start paused if the receiver isn't ready. Filter by destination, delivery or
+signing status to find a registration. Pausing cancels pending deliveries; resuming only
+subscribes to future review changes. Editing a registration keeps its secret unless you choose
+to replace or remove it.
+
+For API requests
 use a personal write token as a bearer token, or a signed-in account cookie with a same-origin
 `Origin` header on changes. Read-only tokens and Mac tokens can't even list webhooks.
 
