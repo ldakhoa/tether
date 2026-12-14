@@ -53,6 +53,176 @@ async fn invite(fleet: &Fleet, admin: &str, role: &str) -> Value {
     .json()
 }
 
+async fn pending(fleet: &Fleet, admin: &str) -> Vec<Value> {
+    fleet.get("/api/account", admin).await.json()["invitations"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn pending_invitations_are_private_and_replacements_have_distinct_ids() {
+    let mut fleet = Fleet::start("pending-links").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let owner = fleet.get("/api/account", &admin).await.json()["profile"]["id"].clone();
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let issue = json!({"action":"invite","role":"qa","email":"New@example.com"});
+    let first = action(&fleet, &admin, issue.clone()).await.json();
+    let initial = pending(&fleet, &admin).await;
+    assert_eq!(initial.len(), 1);
+    let stale = json!({"action":"revoke_invitation","id":initial[0]["id"]});
+    let second = action(&fleet, &admin, issue).await.json();
+    let reset = action(&fleet, &admin, json!({"action":"reset","id":owner}))
+        .await
+        .json();
+    fleet.restart().await;
+    let links = pending(&fleet, &admin).await;
+    assert_eq!(links.len(), 1);
+    let id = links[0]["id"].as_str().unwrap();
+    assert_ne!(id, initial[0]["id"]);
+    assert_eq!(
+        links[0],
+        json!({"id":id,"email":"new@example.com","role":"qa","issuer":owner,"expires":second["expires"]})
+    );
+    let stored = std::fs::read_to_string(fleet.state_dir.join("hub.json")).unwrap();
+    assert!(!stored.contains(id));
+    assert!(!stored.contains(accept(&second)["secret"].as_str().unwrap()));
+    assert!(
+        fleet
+            .get("/api/account", &viewer)
+            .await
+            .json()
+            .get("invitations")
+            .is_none()
+    );
+    let revoke = json!({"action":"revoke_invitation","id":id});
+    assert_eq!(
+        action(&fleet, &viewer, revoke.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        action(&fleet, &admin, stale).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(pending(&fleet, &admin).await, links);
+    assert_eq!(
+        action(&fleet, &admin, revoke.clone()).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        action(&fleet, &admin, revoke).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert!(pending(&fleet, &admin).await.is_empty());
+    for link in [first, second] {
+        assert_eq!(
+            action(&fleet, "", accept(&link)).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        action(&fleet, "", accept(&reset)).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn losing_admin_rights_permanently_revokes_issued_links_only() {
+    for remove in [false, true] {
+        let fleet = Fleet::start(if remove {
+            "remove-issuer"
+        } else {
+            "demote-issuer"
+        })
+        .await;
+        let admin = cookie(action(&fleet, "", setup()).await);
+        let other =
+            cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "admin").await)).await);
+        let id = fleet.get("/api/account", &other).await.json()["profile"]["id"].clone();
+        let own = action(
+            &fleet,
+            &admin,
+            json!({"action":"invite","email":"own@example.com","role":"qa"}),
+        )
+        .await
+        .json();
+        let issued = action(
+            &fleet,
+            &other,
+            json!({"action":"invite","email":"other@example.com","role":"admin"}),
+        )
+        .await
+        .json();
+        let reset = action(&fleet, &other, json!({"action":"reset","id":id}))
+            .await
+            .json();
+        assert_eq!(pending(&fleet, &admin).await.len(), 2);
+        let change = if remove {
+            json!({"action":"remove","id":id})
+        } else {
+            json!({"action":"role","role":"qa","id":id})
+        };
+        assert_eq!(action(&fleet, &admin, change).await.status, StatusCode::OK);
+        if !remove {
+            assert_eq!(
+                action(
+                    &fleet,
+                    &admin,
+                    json!({"action":"role","role":"admin","id":id})
+                )
+                .await
+                .status,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(pending(&fleet, &admin).await.len(), 1);
+        for link in [issued, reset] {
+            assert_eq!(
+                action(&fleet, "", accept(&link)).await.status,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            action(&fleet, "", accept(&own)).await.status,
+            StatusCode::OK
+        );
+        assert!(pending(&fleet, &admin).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn legacy_invites_can_be_revoked_and_expired_links_are_not_listed() {
+    let mut fleet = Fleet::start("legacy-links").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let legacy = invite(&fleet, &admin, "developer").await;
+    let expired = action(
+        &fleet,
+        &admin,
+        json!({"action":"invite","email":"old@example.com","role":"qa"}),
+    )
+    .await
+    .json();
+    fleet.stop().await;
+    let file = fleet.state_dir.join("hub.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let links = state["team"]["links"].as_array_mut().unwrap();
+    links[0].as_object_mut().unwrap().remove("issuer");
+    links[1]["expires"] = json!(1);
+    std::fs::write(file, state.to_string()).unwrap();
+    fleet.restart().await;
+    let pending = pending(&fleet, &admin).await;
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0]["issuer"].is_null());
+    let revoke = json!({"action":"revoke_invitation","id":pending[0]["id"]});
+    assert_eq!(action(&fleet, &admin, revoke).await.status, StatusCode::OK);
+    for link in [legacy, expired] {
+        assert_eq!(
+            action(&fleet, "", accept(&link)).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+}
+
 async fn api(fleet: &Fleet, token: &str) -> StatusCode {
     fleet
         .send(

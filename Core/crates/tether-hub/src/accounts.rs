@@ -74,10 +74,27 @@ struct Token {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Link {
     hash: String,
+    #[serde(default)]
+    issuer: Option<String>,
     email: String,
     role: Role,
     reset: Option<String>,
     expires: i64,
+}
+
+impl Link {
+    fn invitation_id(&self) -> String {
+        secrets::hash(&format!("tether-hub invitation {}", self.hash))
+    }
+
+    fn valid(&self, team: &Team, time: i64) -> bool {
+        self.expires > time
+            && self.issuer.as_ref().is_none_or(|id| {
+                team.people
+                    .iter()
+                    .any(|person| person.id == *id && person.role == Role::Admin)
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -292,6 +309,19 @@ impl Team {
         let mut result = json!({"profile":person.summary(), "workspace":self.workspace});
         if person.role == Role::Admin {
             result["members"] = self.people.iter().map(Person::summary).collect();
+            let time = now();
+            result["invitations"] = self
+                .links
+                .iter()
+                .rev()
+                .filter(|link| link.reset.is_none() && link.valid(self, time))
+                .map(|link| {
+                    json!({
+                        "id":link.invitation_id(), "email":link.email, "role":link.role,
+                        "issuer":link.issuer, "expires":link.expires,
+                    })
+                })
+                .collect();
         }
         result["tokens"] = person.tokens.iter().map(|token| json!({
             "id":token.id, "name":token.name, "host":token.host, "write":token.write,
@@ -454,6 +484,9 @@ pub enum Action {
         email: String,
         role: Role,
     },
+    RevokeInvitation {
+        id: String,
+    },
     Reset {
         id: String,
     },
@@ -520,14 +553,19 @@ pub fn apply(
             name,
             password,
         } => {
-            let valid = |link: &Link| link.expires > now() && secrets::matches(&link.hash, &secret);
-            if !team.links.iter().any(valid) {
+            let locate = |team: &Team| {
+                let time = now();
+                team.links.iter().position(|link| {
+                    secrets::matches(&link.hash, &secret) && link.valid(team, time)
+                })
+            };
+            if locate(&team).is_none() {
                 return Err(Error::Expired);
             }
             let digest = Password::new(&password)?;
             let (key, email) = state.update(|fleet| {
                 let team = &mut fleet.team;
-                let position = team.links.iter().position(valid).ok_or(Error::Expired)?;
+                let position = locate(team).ok_or(Error::Expired)?;
                 let link = team.links.remove(position);
                 let key = if let Some(id) = link.reset {
                     let person = team
@@ -718,7 +756,16 @@ fn change(
             }
         }
         Action::Workspace { name } => team.workspace = label(&name)?,
+        Action::RevokeInvitation { id } => {
+            let index = team
+                .links
+                .iter()
+                .position(|link| link.reset.is_none() && link.invitation_id() == id)
+                .ok_or(Error::Invalid("This invitation is no longer pending."))?;
+            team.links.remove(index);
+        }
         Action::Invite { .. } | Action::Reset { .. } => {
+            let issuer = Some(person.id.clone());
             let (email, role, reset) = match action {
                 Action::Invite { email, role } => {
                     let email = address(&email)?;
@@ -750,6 +797,7 @@ fn change(
             team.links.retain(|link| link.email != email);
             team.links.push(Link {
                 hash: secrets::hash(&secret),
+                issuer,
                 email,
                 role,
                 reset,
@@ -774,6 +822,7 @@ fn change(
                     target.role = role;
                     disconnect = Some(target.key.clone());
                     if role != Role::Admin {
+                        team.links.retain(|link| link.issuer.as_ref() != Some(id));
                         target.revoke(&mut fleet.hosts, |token| {
                             token.host.is_some() || (role == Role::Viewer && token.devices)
                         });
@@ -781,7 +830,8 @@ fn change(
                 }
             } else {
                 target.revoke(&mut fleet.hosts, |_| true);
-                team.links.retain(|link| link.email != target.email);
+                team.links
+                    .retain(|link| link.email != target.email && link.issuer.as_ref() != Some(id));
                 team.people.remove(index);
             }
         }
