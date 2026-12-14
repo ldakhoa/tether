@@ -4,13 +4,15 @@
 // decoded. The rotate button's context menu turns either way or picks an orientation, as the Mac's
 // does.
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Mic, MicOff, Trash2 } from 'lucide-react';
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { pageMicrophone } from '../lib/microphone.ts';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
 import { IDLE_NOTE, STALL_NOTES, pictureActivity } from '../lib/sessionStatus.ts';
 import type { Decoding } from '../lib/sessionStatus.ts';
-import { SHORTCUTS } from '../lib/shortcuts.ts';
+import { SESSION_RECORD, SHORTCUTS } from '../lib/shortcuts.ts';
 import { formatDuration } from '../lib/tools.ts';
 import type {
   Device, DeviceCapabilities, FoldableState, HardwareButton, MirrorStatus, Orientation, Posture,
@@ -25,7 +27,24 @@ import { SpeakerButton } from './Speaker.tsx';
 import { McpPill } from './McpPill.tsx';
 import { DecodingIndicator, KeyboardIndicator } from './SessionIndicators.tsx';
 
+function MicrophoneButton({ streamId, session }: { streamId?: number; session?: string | null }) {
+  const streams = useSyncExternalStore(pageMicrophone.available.subscribe, pageMicrophone.available.getSnapshot);
+  const status = useSyncExternalStore(pageMicrophone.status.subscribe, pageMicrophone.status.getSnapshot);
+  useLayoutEffect(() => () => pageMicrophone.stop(), [streamId, session]);
+  if (!streamId || !session || !streams.has(streamId)) return null;
+  const label = status === 'live' ? 'Stop Sharing Microphone' : status === 'waiting' ? 'Cancel Microphone Sharing' : 'Share Microphone with Device';
+  const Glyph = status === 'off' ? MicOff : Mic;
+  return <MacTooltip label={label} side="top">
+    <button type="button" id="button-microphone" className="capsule-button" aria-label={label}
+      aria-pressed={status === 'live'} data-microphone={status} onClick={() => void pageMicrophone.toggle(streamId)}>
+      <Glyph className="icon w-4 h-4" aria-hidden />
+    </button>
+  </MacTooltip>;
+}
+
 interface ToolbarProps {
+  microphoneStream?: number;
+  microphoneSession?: string | null;
   device: Device | null;
   connected: boolean;
   mirrorStatus: MirrorStatus;
@@ -50,6 +69,7 @@ interface ToolbarProps {
   /** Opens the Open URL box; absent when the host cannot open links. */
   onOpenURL?: () => void;
   onToggleRecording: () => void;
+  onDiscardRecording?: () => void;
   onRotateLeft: () => void;
   onRotateRight: () => void;
   /** The mirror's orientation, ticked in the picker. */
@@ -191,6 +211,7 @@ export function Toolbar({
   onScreenshot,
   onOpenURL,
   onToggleRecording,
+  onDiscardRecording,
   onRotateLeft,
   onRotateRight,
   orientation,
@@ -200,12 +221,17 @@ export function Toolbar({
   agents = null,
   onShowAgentActivity = () => {},
   speaker = null,
+  microphoneStream,
+  microphoneSession,
 }: ToolbarProps) {
   const isAndroid = device?.platform === 'android';
   const flipFoldable = isAndroidFlip(device);
   const shown = mirrorDeviceId === device?.id ? mirrorStatus : 'idle';
   const pillState = shown === 'idle' && device?.state === 'booted' && connected ? 'starting' : shown;
   const pillLabel = MIRROR_STATES[pillState];
+  const preparingRecording = recording && recordingStartedAt === null && onDiscardRecording !== undefined;
+  const recordLabel = preparingRecording ? 'Cancel Recording' : recording ? 'Stop Recording'
+    : onDiscardRecording ? 'Start Recording' : 'Record Screen';
 
   const reason = posture && !posture.settable.length && !posture.angleSettable
     ? posture.unsupportedReason ?? 'This device can’t be folded from here.'
@@ -317,15 +343,16 @@ export function Toolbar({
 
         {canRecord && (
           <MacTooltip
-            label={recording ? 'Stop Recording' : 'Record Screen'}
-            shortcut={SHORTCUTS.record.symbols}
+            label={recordLabel}
+            shortcut={onDiscardRecording ? SESSION_RECORD.symbols : SHORTCUTS.record.symbols}
             side="top"
           >
             <button
               id="button-record"
               type="button"
               className="capsule-button record-button inline-flex items-center justify-center"
-              aria-label={recording ? 'Stop Recording' : 'Record Screen'}
+              aria-label={recordLabel}
+              aria-keyshortcuts={onDiscardRecording ? 'Meta+Shift+Y Meta+Alt+R' : 'Meta+Alt+R'}
               aria-pressed={recording}
               data-recording={String(recording)}
               disabled={!(connected && device?.state === 'booted') || recordingBusy}
@@ -337,7 +364,16 @@ export function Toolbar({
           </MacTooltip>
         )}
 
+        {recording && !preparingRecording && onDiscardRecording && (
+          <MacTooltip label="Discard Recording" side="top">
+            <button type="button" className="capsule-button" aria-label="Discard Recording" onClick={onDiscardRecording}>
+              <Trash2 className="icon w-4 h-4" aria-hidden />
+            </button>
+          </MacTooltip>
+        )}
+
         {speaker?.control && <SpeakerButton control={speaker.control} onClick={speaker.onClick} />}
+        <MicrophoneButton streamId={microphoneStream} session={microphoneSession} />
       </div>
 
       {/* Capsule 2: Rotate (click = left, Option-click = right, a context menu for either and an

@@ -32,6 +32,8 @@ export const SHORTCUTS: Record<ShortcutAction, Shortcut> = {
   sidebar: { code: 'KeyS', control: true, symbols: '⌃⌘S' },
 };
 
+export const SESSION_RECORD: Shortcut = { code: 'KeyY', shift: true, symbols: '⇧⌘Y' };
+
 /** The shortcuts that act on the device, switched off on one someone else holds. */
 export const ACTING_SHORTCUTS: ReadonlySet<ShortcutAction> = new Set<ShortcutAction>([
   'home', 'rotateLeft', 'rotateRight', 'openURL', 'keyboard',
@@ -59,9 +61,11 @@ const DIALOGS = 'dialog[open], [aria-modal="true"]';
 
 export function shortcutFor(
   event: Pick<KeyboardEvent, 'code' | 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  sessionRecording = false,
 ): ShortcutAction | null {
   if (!event.metaKey) return null;
   const code = /^[a-z]$/i.test(event.key) ? `Key${event.key.toUpperCase()}` : event.code;
+  if (sessionRecording && code === SESSION_RECORD.code && event.shiftKey && !event.ctrlKey && !event.altKey) return 'record';
   const match = (Object.keys(SHORTCUTS) as ShortcutAction[]).find((action) => {
     const shortcut = SHORTCUTS[action];
     return shortcut.code === code
