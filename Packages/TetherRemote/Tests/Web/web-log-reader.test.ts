@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildProcess, isFrameworkLog, processOptions, validProcess } from '../../Web/src/lib/logProcess.ts';
-import { LogReader } from '../../Web/src/lib/logReader.ts';
+import { buildLogWindow, LogReader, logWatchMode } from '../../Web/src/lib/logReader.ts';
 import { LOG_LIMIT, LOG_POLL_MS, parseLogLine } from '../../Web/src/lib/tools.ts';
 import type { RemoteResult } from '../../Web/src/types.ts';
 
@@ -10,6 +10,64 @@ const first = '2026-12-06T10:42:07.123Z notice Notes Demo[4120] (org.example.not
 const other = '2026-12-06T10:42:07.124Z notice OtherApp[401] (org.example.notes/app) Notes Demo';
 const reply = (text: string): RemoteResult => ({ type: 'tool', text, isError: false, truncated: false });
 const page = () => Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+
+test('only the holder following the exact build process reads outside Reports', () => {
+  const held = { hold: 0, available: true, visible: false, follow: true, buildProcess: true };
+  assert.equal(logWatchMode(held), 'session');
+  for (const visible of [false, true]) {
+    assert.equal(logWatchMode({ ...held, visible, hold: null }), 'off');
+    assert.equal(logWatchMode({ ...held, visible, available: false }), 'off');
+    for (const change of [{ follow: false }, { hold: 'direct' as const }, { buildProcess: false }]) {
+      assert.equal(logWatchMode({ ...held, visible, ...change }), visible ? 'panel' : 'off');
+    }
+  }
+});
+
+test('a session retains observed runs across empty polls and relaunch without duplicating a repeated snapshot', async () => {
+  const firstRun = { time: new Date(Date.now() - 5000).toISOString(), level: 'info', process: 'Notes Demo', pid: 4120,
+    subsystem: null, category: null, message: 'Same message' };
+  const secondRun = { ...firstRun, time: new Date(Date.now() - 1000).toISOString(), pid: 72 };
+  const snapshots = [[firstRun, firstRun, { ...firstRun, process: 'Other' }], [], [secondRun], [secondRun],
+    [firstRun, secondRun]];
+  const reader = new LogReader(async (_, args) => {
+    assert.equal(args?.process, 'Notes Demo');
+    assert.equal(args?.format, 'json');
+    const entries = snapshots.shift();
+    if (!entries) throw new Error('Access denied');
+    return reply(JSON.stringify({ entries, omitted: 0, at_limit: false }));
+  }, 'info', 60, 'Notes Demo', 'session');
+  const stop = reader.watch(page(), true);
+  try {
+    await Promise.resolve();
+    const pids = () => reader.getSnapshot().lines.map(line => line.pid);
+    assert.deepEqual(pids(), [4120, 4120]);
+    await reader.refresh();
+    assert.deepEqual(pids(), [4120, 4120]);
+    for (const expected of [[4120, 4120, 72], [4120, 4120, 72], [4120, 72]]) {
+      await reader.refresh();
+      assert.deepEqual(pids(), expected);
+    }
+    await reader.refresh();
+    assert.deepEqual(reader.getSnapshot(), { lines: [], status: 'Access denied', busy: false });
+  } finally { stop(); }
+});
+
+test('session retention is bounded and ignores stale notes, clock skew, anonymous and legacy entries', () => {
+  const now = Date.parse('2026-12-06T10:42:08.000Z');
+  const entry = { time: new Date(now - 60000).toISOString(), level: 'info', process: 'Notes Demo', pid: 4120,
+    subsystem: undefined, source: { subsystem: null, category: null }, message: 'Started', text: first };
+  const previous = [entry, parseLogLine(first), parseLogLine(note), { ...entry, pid: undefined },
+    ...[now - 60001, now + 1].map(time => ({ ...entry, time: new Date(time).toISOString() }))];
+  assert.deepEqual(buildLogWindow(previous, [], 60, now), [entry]);
+  const latest = { ...entry, pid: 81, time: new Date(now).toISOString() };
+  for (const history of [Array(LOG_LIMIT).fill(entry), Array(20).fill({ ...entry, text: 'x'.repeat(65536) })]) {
+    const result = buildLogWindow(history, [latest], 60, now);
+    assert.ok(result[0].note);
+    assert.equal(result.at(-1), latest);
+    assert.ok(result.length <= LOG_LIMIT + 1);
+    assert.ok(result.slice(1).reduce((total, line) => total + line.text.length, 0) <= 512 * 1024);
+  }
+});
 
 test('only low-priority framework metadata is quiet, never message text, notes or warnings', async () => {
   const base = { time: '2026-12-06T10:42:07.123Z', level: 'info', process: 'Notes Demo', pid: 123,

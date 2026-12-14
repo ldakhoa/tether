@@ -29,6 +29,37 @@ interface LogState {
   busy: boolean;
 }
 
+export function logWatchMode(options: {
+  hold: number | 'direct' | null; available: boolean; buildProcess: boolean; visible: boolean; follow: boolean;
+}) {
+  if (!options.available || options.hold === null) return 'off';
+  if (typeof options.hold === 'number' && options.buildProcess && options.follow) return 'session';
+  return options.visible ? 'panel' : 'off';
+}
+
+export function buildLogWindow(previous: LogEntry[], current: LogEntry[], seconds: number, now = Date.now()): LogEntry[] {
+  const active = new Set(current.map(line => line.pid));
+  const notes = current.filter(line => line.note);
+  const cutoff = now - seconds * 1000;
+  const earlier = previous.filter((line): line is Extract<LogEntry, { time: string }> => {
+    if (line.note || !line.source || !line.pid || active.has(line.pid)) return false;
+    const time = Date.parse(line.time);
+    return time >= cutoff && time <= now;
+  });
+  if (!earlier.length) return current;
+  const entries = earlier.concat(current.filter(line => !line.note));
+  entries.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
+  let remaining = 512 * 1024;
+  let start = entries.length;
+  while (start > 0 && entries.length - start < LOG_LIMIT) {
+    remaining -= entries[start - 1].text.length;
+    if (remaining < 0) break;
+    start--;
+  }
+  if (start && !notes.length) notes.push({ note: true, text: '… Older lines left out of this session.' });
+  return [...notes, ...entries.slice(start)];
+}
+
 export class LogReader extends LiveStore<LogState> {
   #call: CallTool;
   #level: string;
@@ -37,14 +68,16 @@ export class LogReader extends LiveStore<LogState> {
   #generation = 0;
   #active = false;
   #structured: boolean;
+  #session: boolean;
 
-  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured = false) {
+  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured: boolean | 'session' = false) {
     super({ lines: [], status: '', busy: false });
     this.#call = call;
     this.#level = level;
     this.#seconds = seconds;
     this.#process = process;
-    this.#structured = structured;
+    this.#structured = Boolean(structured);
+    this.#session = structured === 'session' && Boolean(process);
   }
 
   watch(page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>, follow: boolean) {
@@ -95,8 +128,9 @@ export class LogReader extends LiveStore<LogState> {
       if (generation !== this.#generation) return;
       const parsed = this.#structured && reply.type === 'tool' && reply.text.trimStart().startsWith('{')
         ? structuredLogs(reply) : parseLogs(reply);
-      const lines = this.#process ? parsed.filter((line) => line.process === this.#process
+      const matches = this.#process ? parsed.filter((line) => line.process === this.#process
         || (line.note && /^… (?:Showing the newest|\d+ older lines left out)/.test(line.text))) : parsed;
+      const lines = this.#session && this.#structured ? buildLogWindow(state.lines, matches, this.#seconds) : matches;
       const status = lines.length ? '' : `No log lines in the last ${Math.round(this.#seconds / 60)} min.`;
       this.set({ lines, status, busy: false });
     } catch (error) {
