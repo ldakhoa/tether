@@ -830,8 +830,8 @@ unchanged.
 
 ### Check a selector patch offline
 
-Use the patch file from the failure folder or save **Runs ▸ Review patch ▸ Copy Patch**
-as `selector-1.patch.json`. To try it on a new copy, run
+Use the patch file from the failure folder or choose **Runs ▸ Review patch ▸ Download**.
+To try the first suggestion on a new copy, run
 
 ```sh
 tether-fleet flow check checkout.yaml \

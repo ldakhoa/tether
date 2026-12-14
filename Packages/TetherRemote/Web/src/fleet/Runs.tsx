@@ -1,7 +1,7 @@
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
-import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
+import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, Download, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
@@ -63,7 +63,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
   );
 }
 
-function Snippet({ text, action }: { text: string; action: string }) {
+function Snippet({ text, action, filename }: { text: string; action: string; filename?: string }) {
   const [label, setLabel] = useState(action);
   async function copy() {
     try {
@@ -78,16 +78,21 @@ function Snippet({ text, action }: { text: string; action: string }) {
     <Button variant="outline" size="sm" onClick={copy}>
       <ClipboardCopy size={12} aria-hidden /><span aria-live="polite">{label}</span>
     </Button>
+    {filename && <a download={filename} href={`data:application/json;charset=utf-8,${encodeURIComponent(text)}`}
+      aria-label={`Download ${filename}`} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+      <Download size={12} aria-hidden />Download
+    </a>}
   </div>;
 }
 
-function Suggestion({ yaml, patch }: SelectorSuggestion) {
+function Suggestion({ yaml, patch, position }: SelectorSuggestion & { position: number }) {
   return <div className="py-1">
     <Snippet text={yaml} action="Copy Selector" />
     {patch?.[0] && <details className="mt-1">
       <summary className="cursor-pointer text-xs text-accent-text">Review patch · <code>{patch[0].path}</code></summary>
       <p className="mt-2 text-xs text-secondary">Check that this path still points to the intended control. Apply only one patch to the original flow.</p>
-      <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" />
+      <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" filename={`selector-${position + 1}.patch.json`} />
+      <p className="mt-2 text-xs text-secondary">Check a new YAML copy with <code>tether-fleet flow check</code> using <code>--selector-patch</code> and <code>--write-copy</code>.</p>
     </details>}
   </div>;
 }
@@ -152,7 +157,7 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
             <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
             {step.suggestions?.length ? <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>
-              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion} />)}
+              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion} position={position} />)}
             </div> : null}
           </div>
         </li>)}</ol>
