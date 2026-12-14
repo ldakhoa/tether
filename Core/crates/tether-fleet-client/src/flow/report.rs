@@ -329,9 +329,23 @@ fn markdown(cases: &[Case], code: i32, id: Option<&str>, origin: Option<&str>) -
             _ => "Not run",
         };
         let result = if case.attempts.is_empty() {
-            result.into()
+            result.to_owned()
         } else {
             format!("{result} ({} attempts)", case.attempts.len())
+        };
+        let result = if let ("failed", Some(id), Some(origin)) = (case.status, id, origin) {
+            let step = case
+                .steps
+                .iter()
+                .position(|step| step.status == "failed")
+                .map(|position| format!("&step={}", position + 1))
+                .unwrap_or_default();
+            format!(
+                "[{result}]({origin}/?run={id}&case={}{step}#runs)",
+                index + 1
+            )
+        } else {
+            result
         };
         text.push_str(&format!(
             "| {} | {result} | {} | {} ms |\n",

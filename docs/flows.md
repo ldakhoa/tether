@@ -293,6 +293,13 @@ changes where the CLI sends credentials. It grants no access. Without a validate
 there is no link or JSON `run_id`. A run ID means the hub created a record, not that every
 subsequent update succeeded.
 
+With that origin set, each failed result in the summary links to its first failed step, or
+to the flow for failures without a step. A flaky result links to the original failure, not
+the successful retry. Links contain only the origin, run ID and one-based flow and step
+numbers. If step details never reached the hub, the link opens the flow instead. In Fleet,
+use **Copy failure link** to share the same location with a teammate who has access. Use
+**Previous failure** and **Next failure** to move through the report without leaving it.
+
 ## Review a code suite offline
 
 Use `tether` or `tether-fleet` to plan a migration without loading a project, running source

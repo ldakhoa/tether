@@ -665,6 +665,49 @@ fn only_opted_in_reports_include_checked_selectors_on_the_failed_step() {
 }
 
 #[test]
+fn summary_links_failed_steps_by_ordinal_without_publishing_their_contents() {
+    let world = allow();
+    std::fs::write(
+        world.folder().join("skip.yml"),
+        "tags: [skip]\nsteps: [back]",
+    )
+    .unwrap();
+    std::fs::write(
+        world.folder().join("private.yml"),
+        "name: Private\nsteps: [{button: home}, {visible: Missing}]",
+    )
+    .unwrap();
+    let (ran, posts) = record(
+        &world,
+        &[
+            "skip.yml",
+            "private.yml",
+            "--exclude-tags",
+            "skip",
+            "--within",
+            "0.001",
+            "--summary",
+            "report.md",
+            "--dashboard-origin",
+            "https://dashboard.example.com",
+        ],
+        &[],
+        |_| None,
+    );
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    assert!(
+        posts.iter().any(
+            |(path, body)| path.ends_with("/flows/1") && body["steps"][1]["status"] == "failed"
+        )
+    );
+    let summary = std::fs::read_to_string(world.folder().join("report.md")).unwrap();
+    assert!(summary.contains(&format!("| 2 | [Product failure](https://dashboard.example.com/?run={RUN_ID}&case=2&step=2#runs) | 2 |")), "{summary}");
+    for private in ["case=1", "Private", ".yml", "Missing", "home", TOKEN] {
+        assert!(!summary.contains(private));
+    }
+}
+
+#[test]
 fn retry_keeps_the_first_failure_and_marks_a_recovered_flow_flaky() {
     let world = allow();
     let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
@@ -687,6 +730,8 @@ fn retry_keeps_the_first_failure_and_marks_a_recovered_flow_flaky() {
             "retry.xml",
             "--summary",
             "retry.md",
+            "--dashboard-origin",
+            "https://dashboard.example.com",
         ],
         &[],
         |_| None,
@@ -713,7 +758,7 @@ fn retry_keeps_the_first_failure_and_marks_a_recovered_flow_flaky() {
     assert!(
         std::fs::read_to_string(world.folder().join("retry.md"))
             .unwrap()
-            .contains("Flaky (2 attempts)")
+            .contains(&format!("[Flaky (2 attempts)](https://dashboard.example.com/?run={RUN_ID}&case=1&step=1#runs)"))
     );
 }
 
