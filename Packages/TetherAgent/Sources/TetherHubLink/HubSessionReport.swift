@@ -13,6 +13,7 @@ struct HubSessionReport: Equatable, Sendable {
 
     let holder: Holder
     let sessionID: String
+    let installation: String?
     /// When the session started, in whole seconds since 1970.
     let since: Int64
     /// While the holder is away, when the session ends unless they come back.
@@ -20,6 +21,7 @@ struct HubSessionReport: Equatable, Sendable {
 
     init(_ state: DeviceSessionState) {
         sessionID = state.sessionID.uuidString
+        installation = state.installation
         switch state.holder {
         case .agent: holder = .agent
         case .person(let person):

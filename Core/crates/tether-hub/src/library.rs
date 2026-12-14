@@ -419,6 +419,36 @@ pub fn build(database: &Connection, build_id: i64) -> Result<Value> {
     Ok(database.query_row(&format!("{BUILD} WHERE b.id=?1"), [build_id], build_row)?)
 }
 
+pub fn installed_build(database: &Connection, receipt: &str, platform: &str) -> Option<Value> {
+    let platform = match platform.to_ascii_lowercase().as_str() {
+        "android" => "android",
+        "ios" | "ipados" => "ios",
+        _ => return None,
+    };
+    let (number, digest) = receipt.split_once(':')?;
+    let id = number.parse::<i64>().ok()?;
+    if id <= 0
+        || number != id.to_string()
+        || digest.len() != 64
+        || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let mut query = database.prepare_cached(
+        "SELECT b.id,a.name,b.bundle_id,COALESCE(b.version_name,b.file_version),COALESCE(b.build_number,b.file_number),b.label
+         FROM builds b JOIN apps a ON a.id=b.app_id WHERE b.id=?1 AND b.package_sha256=?2 AND b.platform=?3",
+    ).ok()?;
+    query
+        .query_row(params![id, digest, platform], |row| {
+            let text = |index: usize| row.get::<_, Option<String>>(index);
+            Ok(
+                json!({"id":id,"name":text(1)?,"bundle_id":text(2)?,"version_name":text(3)?,
+                  "build_number":text(4)?,"version_label":text(5)?}),
+            )
+        })
+        .ok()
+}
+
 pub fn builds(database: &Connection, fields: &Value) -> Result<Value> {
     let limit = fields["limit"]
         .as_str()

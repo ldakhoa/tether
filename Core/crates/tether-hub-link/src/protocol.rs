@@ -312,6 +312,8 @@ impl MemberRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// `held`, or `waiting` while the holder is away and the session waits for them until
     /// `until`. A string, so that a hub shows a state it does not know yet.
@@ -414,6 +416,9 @@ impl DeviceSummary {
             truncate(text);
         }
         if let Some(session) = self.session.as_mut() {
+            session.installation = session.installation.take().filter(|value| {
+                session.holder == HOLDER_MEMBER && session.id.is_some() && value.len() <= 84
+            });
             if let Some(id) = &mut session.id {
                 truncate(id);
             }
@@ -582,6 +587,7 @@ mod tests {
             service_tier: None,
             state: "booted".into(),
             session: Some(SessionSummary {
+                installation: None,
                 id: None,
                 state: SESSION_WAITING.into(),
                 holder: HOLDER_MEMBER.into(),

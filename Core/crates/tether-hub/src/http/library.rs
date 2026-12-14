@@ -212,6 +212,23 @@ async fn execute(
             }
             return Err(error.into());
         }
+        if let Reply::File(asset) = &reply
+            && request.route.starts_with("builds/")
+            && database.query_row(
+                "SELECT package_sha256 IS NULL FROM builds WHERE file=?1",
+                [&asset.file],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            drop(database);
+            let _permit = worker.uploads.try_acquire().map_err(|_| unavailable())?;
+            let digest = package_digest(&folder.join(&asset.file))?;
+            worker.history.database().execute(
+                "UPDATE builds SET package_sha256=?1 WHERE file=?2 AND package_sha256 IS NULL",
+                rusqlite::params![digest, asset.file],
+            )?;
+            return Ok(reply);
+        }
         if let Some(run) = request.route.strip_prefix("runs/") {
             if request.method == Method::GET
                 && !run.contains('/')
@@ -609,6 +626,25 @@ impl Upload {
             },
         ))
     }
+}
+
+fn package_digest(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    Ok(digest
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 async fn stream(shared: &Shared, asset: library::Download) -> Result<Response<Body>> {

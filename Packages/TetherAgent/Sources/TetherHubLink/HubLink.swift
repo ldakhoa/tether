@@ -453,7 +453,8 @@ private final class LinkHost: FfiHubLinkHost {
         case .local: .local
         case .agent: .agent
         }
-        return FfiHubSession(id: report.sessionID, holder: holder, since: report.since, waitingUntil: report.waitingUntil)
+        return FfiHubSession(id: report.sessionID, installation: report.installation, holder: holder,
+                             since: report.since, waitingUntil: report.waitingUntil)
     }
 
     func statusChanged(status: FfiHubLinkStatus) {

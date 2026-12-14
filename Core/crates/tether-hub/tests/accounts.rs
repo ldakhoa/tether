@@ -141,6 +141,7 @@ async fn only_admins_can_end_another_members_exact_session() {
         let mut device = devices[0].clone();
         device.id = format!("device-{index}");
         device.session = Some(tether_hub_link::SessionSummary {
+            installation: None,
             id: Some(format!("hold-{index}")),
             state: "held".into(),
             holder: holder.into(),

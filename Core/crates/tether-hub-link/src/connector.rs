@@ -1336,6 +1336,7 @@ mod tests {
                 service_tier: None,
                 state: "booted".into(),
                 session: Some(crate::protocol::SessionSummary {
+                    installation: None,
                     id: None,
                     state: crate::protocol::SESSION_HELD.into(),
                     holder: crate::protocol::HOLDER_MEMBER.into(),

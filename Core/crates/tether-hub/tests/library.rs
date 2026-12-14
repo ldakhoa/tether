@@ -126,6 +126,105 @@ fn count(fleet: &Fleet) -> usize {
 }
 
 #[tokio::test]
+async fn session_builds_require_a_matching_download_member_platform_and_digest() {
+    use support::{PageServer, StandIn, eventually};
+    use tether_hub_link::{MemberRef, SessionSummary};
+    let fleet = Fleet::start("session-builds").await;
+    let admin = admin(&fleet).await;
+    let owner = fleet.get("/api/fleet", &admin).await.json()["member_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    add(&fleet, &admin).await;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &apk());
+    let hash = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let receipt = format!("1:{hash}");
+    let page = PageServer::start("studio").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mut mac = StandIn::new("Phone");
+    let devices = &mut std::sync::Arc::get_mut(&mut mac).unwrap().devices;
+    let template = devices.pop().unwrap();
+    for (index, installation) in [
+        receipt.clone(),
+        format!("1:{}", "0".repeat(64)),
+        format!("2:{hash}"),
+        "malformed".to_owned(),
+        receipt.clone(),
+        receipt.clone(),
+        receipt.clone(),
+        receipt.clone(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut device = template.clone();
+        device.id = format!("device-{index}");
+        device.platform = if index == 4 { "iOS" } else { "Android" }.into();
+        device.session = Some(SessionSummary {
+            installation: Some(installation),
+            id: (index != 5).then(|| format!("hold-{index}")),
+            state: "waiting".into(),
+            holder: if index == 6 { "local" } else { "member" }.into(),
+            since: 1,
+            until: Some(4_000_000_000),
+            member: Some(MemberRef {
+                id: if index == 7 {
+                    "removed".into()
+                } else {
+                    owner.clone()
+                },
+                name: "Member".into(),
+            }),
+        });
+        devices.push(device);
+    }
+    let _connector = fleet.connect_actions(&token, &page, mac, true).await;
+    let listing =
+        async || fleet.get("/api/fleet", &admin).await.json()["hosts"][0]["devices"].clone();
+    eventually("Mac reports the sessions", async || {
+        listing().await[0]["session"]["id"] == "hold-0"
+    })
+    .await;
+    assert!(listing().await[0]["session"]["build"].is_null());
+    assert_eq!(
+        fleet
+            .get("/api/v1/builds/1/file", &admin)
+            .await
+            .body
+            .as_ref(),
+        apk()
+    );
+    let rows = listing().await;
+    assert!(!rows.to_string().contains(&hash));
+    assert!(!rows.to_string().contains("installation"));
+    assert_eq!(
+        rows[0]["session"]["build"],
+        json!({"id":1,"name":"Notes","version_name":"1.2","build_number":"9","version_label":"Review me","bundle_id":"com.example.notes"})
+    );
+    for row in &rows.as_array().unwrap()[1..] {
+        assert!(row["session"].get("build").is_none(), "{row}");
+    }
+    ok(send(
+        &fleet,
+        &admin,
+        "PATCH",
+        "/api/v1/builds/1",
+        json!({"version_name":"2.3"}),
+    )
+    .await);
+    assert_eq!(
+        listing().await[0]["session"]["build"]["version_name"],
+        "2.3"
+    );
+    ok(send(&fleet, &admin, "DELETE", "/api/v1/apps/1", json!({})).await);
+    assert!(listing().await[0]["session"].get("build").is_none());
+}
+
+#[tokio::test]
 async fn reviews_overrides_filtering_and_retention_survive_a_restart() {
     let mut fleet = Fleet::start("library-reviews").await;
     let admin = admin(&fleet).await;

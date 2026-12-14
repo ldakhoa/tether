@@ -308,7 +308,7 @@ pub async fn handle(
         (Method::GET, "/api/account") => account(&shared, &request, &peer),
         (Method::POST, "/api/account") => change_account(&shared, request, &peer).await,
         (Method::GET, "/api/v1/fleet") => fleet_api(&shared, request.headers()),
-        (Method::GET, "/api/fleet") => fleet(&shared, request.headers()),
+        (Method::GET, "/api/fleet") => fleet(&shared, request.headers()).await,
         (Method::GET, "/api/resources") => resources(shared.clone(), &request).await,
         (Method::POST, path) if path.starts_with("/api/hosts/") => {
             let rest = path.strip_prefix("/api/hosts/").unwrap_or_default();
@@ -619,12 +619,21 @@ fn fleet_api(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
     )
 }
 
-fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
+async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
     let Some(member) = member(shared, headers) else {
         return not_member(shared);
     };
     let fleet = shared.fleet();
-    let mut hosts = shared.listing();
+    let reader = shared.clone();
+    let builds = fleet.team.actor(&member.key).is_some();
+    let Ok(mut hosts) = tokio::task::spawn_blocking(move || reader.device_listing(builds)).await
+    else {
+        return error(
+            shared,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The fleet is busy. Try again.",
+        );
+    };
     let role = fleet.team.dashboard(&member.key, &mut hosts);
     if role == Some(crate::accounts::Role::Admin) {
         shared.attach_runtimes(&mut hosts);

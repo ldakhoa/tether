@@ -67,6 +67,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE flow_runs ADD COLUMN service_tier TEXT;",
     include_str!("run-videos.sql"),
     "ALTER TABLE builds ADD COLUMN process_name TEXT;",
+    "ALTER TABLE builds ADD COLUMN package_sha256 TEXT;",
 ];
 
 /// One report, as the hub records it.

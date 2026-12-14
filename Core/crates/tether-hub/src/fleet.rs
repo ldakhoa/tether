@@ -616,6 +616,10 @@ impl Shared {
 
     /// Each Mac of the fleet with its connection state, load and devices, in the fleet's order.
     pub fn listing(&self) -> Vec<serde_json::Value> {
+        self.device_listing(false)
+    }
+
+    pub fn device_listing(&self, include_builds: bool) -> Vec<serde_json::Value> {
         self.refresh();
         let last_seen = self.history.last_seen();
         let fleet = self.fleet();
@@ -625,19 +629,26 @@ impl Shared {
             .map(|(key, name)| (secrets::member_id(key), name.to_owned()))
             .collect();
         let hosts = lock(&self.hosts);
-        fleet
+        let mut installs = Vec::new();
+        let mut listing: Vec<serde_json::Value> = fleet
             .hosts
             .iter()
-            .map(|record| {
+            .enumerate()
+            .map(|(host_index, record)| {
                 let live = hosts.get(&record.id);
                 let sessions = live.is_some_and(|host| host.sessions);
                 let mut devices = live.map(|host| host.devices.clone()).unwrap_or_default();
-                for session in devices.iter_mut().filter_map(|device| device.session.as_mut()) {
+                for (index, device) in devices.iter_mut().enumerate() {
+                    let Some(session) = device.session.as_mut() else { continue };
+                    let receipt = session.installation.take();
                     if session.holder == HOLDER_MEMBER
                         && let Some(member) = session.member.as_mut()
                         && let Some(name) = names.get(&member.id)
                     {
                         member.name = name.clone();
+                        if include_builds && session.id.is_some() && let Some(receipt) = receipt {
+                            installs.push((host_index, index, receipt));
+                        }
                     }
                 }
                 let load = live.and_then(|host| host.load);
@@ -679,7 +690,21 @@ impl Shared {
                     "devices": devices,
                 })
             })
-            .collect()
+            .collect();
+        drop(hosts);
+        if !installs.is_empty() {
+            let database = self.history.database();
+            for (host, device, receipt) in installs {
+                let device = &mut listing[host]["devices"][device];
+                if let Some(platform) = device["platform"].as_str()
+                    && let Some(build) =
+                        crate::library::installed_build(&database, &receipt, platform)
+                {
+                    device["session"]["build"] = build;
+                }
+            }
+        }
+        listing
     }
 
     // MARK: Pairing

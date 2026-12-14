@@ -159,6 +159,7 @@ pub enum FfiHubHolder {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiHubSession {
     pub id: String,
+    pub installation: Option<String>,
     pub holder: FfiHubHolder,
     /// When it started, in seconds since 1970.
     pub since: i64,
@@ -182,6 +183,7 @@ impl From<FfiHubSession> for SessionSummary {
         };
         SessionSummary {
             id: Some(session.id),
+            installation: session.installation.filter(|_| member.is_some()),
             state: if session.waiting_until.is_some() {
                 SESSION_WAITING
             } else {
@@ -629,6 +631,7 @@ mod tests {
                 state: "booted".into(),
                 session: Some(FfiHubSession {
                     id: "hold-1".into(),
+                    installation: None,
                     holder: FfiHubHolder::Member {
                         member: FfiFleetMember {
                             id: "m_1".into(),
