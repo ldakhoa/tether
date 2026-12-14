@@ -235,15 +235,15 @@ pub async fn handle(
         (Method::GET, "/api/fleet") => fleet(&shared, request.headers()),
         (Method::GET, "/api/resources") => resources(shared.clone(), &request).await,
         (Method::POST, path) if path.starts_with("/api/hosts/") => {
-            match path
-                .strip_prefix("/api/hosts/")
-                .and_then(|rest| rest.strip_suffix("/pairing"))
-            {
-                Some(id) => {
-                    let id = id.to_owned();
-                    pairing(&shared, request, &id).await
-                }
-                None => error(&shared, StatusCode::NOT_FOUND, "Nothing here."),
+            let rest = path.strip_prefix("/api/hosts/").unwrap_or_default();
+            if let Some(id) = rest.strip_suffix("/pairing") {
+                let id = id.to_owned();
+                pairing(&shared, request, &id).await
+            } else if let Some(id) = rest.strip_suffix("/end-session") {
+                let id = id.to_owned();
+                end_session(&shared, request, &id).await
+            } else {
+                error(&shared, StatusCode::NOT_FOUND, "Nothing here.")
             }
         }
         (_, path) if path.starts_with("/h/") => {
@@ -545,6 +545,30 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
     match shared.request_pairing(id, requester, member).await {
         Ok(code) => json_response(shared, StatusCode::OK, json!({ "code": code })),
         Err(reason) => error(shared, StatusCode::BAD_GATEWAY, &reason),
+    }
+}
+
+/// `POST /api/hosts/<id>/end-session` with `{"device": "<id>"}`: ends the signed-in member's
+/// own session on a device of Mac `id`, which frees the device (and shuts it down if the session
+/// started it). The Mac checks that the member holds the device; the hub only passes on who asks.
+async fn end_session(shared: &Shared, request: Request<Incoming>, id: &str) -> Response<Body> {
+    let Some(member) = member(shared, request.headers()) else {
+        return not_member(shared);
+    };
+    let Some(device) = read_json(request)
+        .await
+        .and_then(|body| body.get("device")?.as_str().map(str::to_owned))
+        .filter(|device| !device.is_empty() && device.len() <= 200)
+    else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "Say which device's session to end.",
+        );
+    };
+    match shared.request_end(id, &member.id, &device).await {
+        Ok(()) => json_response(shared, StatusCode::OK, json!({ "ended": true })),
+        Err(reason) => error(shared, StatusCode::CONFLICT, &reason),
     }
 }
 

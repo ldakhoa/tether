@@ -137,7 +137,7 @@ For anything else, such as a tunnel, run the hub with `tether hub serve` and joi
 ### Settings
 
 Every setting has one option and one environment variable; an option wins over its variable.
-`serve` reads all four, the other commands the state folder (and `health` the address).
+`serve` reads all of them, the other commands the state folder (and `health` the address).
 
 | Setting | Option | Variable | Default |
 | --- | --- | --- | --- |
@@ -146,6 +146,8 @@ Every setting has one option and one environment variable; an option wins over i
 | Address people open | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: the hub answers only to loopback names |
 | Browser page | `--web-root` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in, when it holds the page |
 | Grace period of a session | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`; seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours (see [One person per device](#one-person-per-device)) |
+| Load limit of every Mac | `--load-limit` | `TETHER_HUB_LOAD_LIMIT` | `80`; a percentage from 1 to 99, or `off` (see [When a Mac is full](#when-a-mac-is-full)) |
+| Devices agents may keep started on each Mac | `--agent-devices` | `TETHER_HUB_AGENT_DEVICES` | `auto`: each Mac works it out from its memory; or a number from 1 to 64 |
 
 `tether-hub health` asks the hub on the address to listen on whether it is up (over loopback when
 it listens on every address) and exits 0 when it answers, 1 when it does not. `tether-hub status`
@@ -313,8 +315,25 @@ Changes made with `host` and `invite` apply to a running hub without a restart.
 
 ## Opening a device
 
-The fleet page lists each Mac, whether it is connected, and its devices. Open goes to the page at
-`/h/<id>/?device=<id>`. When the browser has not paired with that Mac yet, the fleet page
+The fleet page lists the devices of every connected Mac above the Macs themselves, grouped by
+system version (the newest version of each system first, devices whose Mac reports no version
+last). To find one:
+
+- **Find** keeps the devices whose name, model, system, version or Mac's name holds every word
+  typed, in any case: `lab ipad`, `iphone 17`, `android 16`.
+- **System** keeps one version, "Any version" by default.
+- Both are kept in the page's address (`?find=lab&version=iOS+26.0`), so a reload or a link shows
+  the same list. The line under them says how many devices are shown, and is read out when it
+  changes; the list follows the Macs every five seconds without a reload.
+
+On a Mac that keeps one person per device, each device says one of: on and free; off and free
+(open it to start it); in use by a named member, by someone at that Mac (never named) or by an
+agent, and for how long; waiting for a named member, with the time left; your session waiting for
+you; cannot be started now (the Mac is over its load limit on memory), or cannot be taken now (it
+is over the limit on its processor); or unavailable, with the Mac's reason. A device waiting for its
+turn to start also says why. Elsewhere a device says only its state.
+
+Open goes to the page at `/h/<id>/?device=<id>`. When the browser has not paired with that Mac yet, the fleet page
 first asks the Mac for a pairing code through the hub and adds it to the address
 (`#pair=<code>`), and the page pairs as it does when Tether opens it. A browser keeps a separate
 pairing for each Mac.
@@ -351,6 +370,28 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
 Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
 fleet's holders apart, not the Mac's own user.
 
+### Simulators and the Mac's clipboard
+
+Simulator's **Edit ▸ Automatically Sync Pasteboard** gives every simulator the Mac's clipboard.
+With it on, whoever holds a simulator on a shared Mac can paste in it what was last copied on that
+Mac, by anyone, and what they copy there reaches the Mac and the other simulators. `tether serve`
+says so once as it starts, in its output and in the daemon's log, when it keeps sessions and the
+setting is on. Turn it off in Simulator, or with
+`defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false`; Tether reads the
+setting and never changes it.
+
+### Device sound
+
+A Mac started with `tether serve --hub … --device-sound` lets the person holding a device hear it
+in the page; someone watching another person's device gets the picture and no sound, and the page
+says why. While someone holds a simulator on such a Mac, Tether records it and so keeps it silent
+on the Mac, whether or not they listen, so an office Mac does not play the devices people use from
+afar. The sound travels inside the same end-to-end encrypted connection as the picture, at most
+about 100 kbit/s per listener, and the hub forwards it as it forwards everything else, without
+reading it. The first simulator recorded makes macOS ask the Mac's user for System Audio Recording
+([Sound](remote.md#sound)); answer it once at the Mac before leaving it to the fleet. `tether hub
+serve --join` starts its own Mac without sound.
+
 ### Members and the hub
 
 - **Who a member is.** When a member opens a device on a Mac they have not paired with, the hub
@@ -374,6 +415,55 @@ fleet's holders apart, not the Mac's own user.
   itself is never named to the hub, only "someone at that Mac", and agents are never named.
   With sessions, the hub counts a device as free when nobody holds it and it is not unavailable,
   whether it is running or not.
+
+## When a Mac is full
+
+A Mac that keeps one person per device also says no when it is full, so a busy Mac stays usable
+for the people already on it. Nothing here applies to a Mac that keeps no sessions.
+
+- **The load limit.** While the Mac's processor or memory use is over the limit, 80% unless the
+  hub says otherwise (`--load-limit`, or `off` for none), nobody gets a free device on it: the
+  page and the agent are told "This Mac is too busy to take another device now: its processor is
+  over 80% in use. Try again later, or pick another Mac." Whoever holds a device keeps it.
+  Processor use does not count while a device on the Mac is starting, since a boot fills the
+  processor for a minute. Over the limit on memory alone, a person may still take a device that is
+  already running, which needs no more memory; an agent may not. The Mac decides by the same
+  readings it reports to the hub; with no reading in the last 15 seconds, it refuses nothing.
+- **One device starts at a time.** A second start waits for the first to finish, at most a
+  minute, then goes ahead anyway; the person sees "Another device is starting on this Mac; yours is
+  next." in the device's place and on the fleet page. A person's start goes ahead of an agent's.
+  An agent's boot, restart or erase waits the same way, at most 30 seconds: its answer then says
+  how long it waited, or, if the Mac is still busy, that nothing was started and to try again in
+  about 30 seconds. A start also waits, with a sentence of its own, while the Mac's memory is at
+  least 95% in use, for at most the same time.
+- **The agents' cap.** Devices the agents started and still hold count against a cap: half the
+  Mac's memory in gigabytes, at least 1 and at most 8, an Android emulator counting as two (the
+  hub's `--agent-devices`, or the Mac's own `tether serve --agent-devices`, sets another). Devices a
+  person started, and devices that were already running when the agents took them, never count.
+  Past the cap, the agents' device that has gone longest without a tool call is freed and shut
+  down, when that was more than a minute ago and freeing it makes room; otherwise the start is
+  refused with the count, and `release_device` frees one. A device the agents took while it was
+  off and could not start (by the cap, or by a wait that ran out) is free again at once, rather
+  than after their grace period; one they held while it ran stays theirs.
+- **One limit per fleet.** The hub sends its load limit and cap to each Mac when the Mac connects,
+  and the Mac uses them instead of its own options; a Mac's own `--agent-devices` still wins over
+  the hub's cap. A Mac that is not joined uses `tether serve --load-limit` and `--agent-devices`.
+
+The fleet page shows a Mac over the limit with the reason, in words as well as colour, and a
+shut-down device on a Mac over the limit on memory as one that cannot be started now.
+
+### Ending a session from the hub
+
+Above the list of devices, the fleet page shows a member the sessions that wait for them on every
+Mac: the device, its Mac and the time left, the one that ends soonest first. **Resume** opens the
+device on its Mac's page, from any browser the member joined with, and **End** ends the session
+without opening the device:
+`POST /api/hosts/<id>/end-session` with `{"device": "<device id>"}`, from the hub's page (a
+member's cookie, same origin). The hub asks the Mac, which ends the session only if the member the
+hub names holds it, frees the device and shuts it down if the session started it; any browser of
+that member still showing it is told so. The hub answers 200 with `{"ended": true}` when it is done, and 409 with the
+Mac's sentence when it is not (no such session, or someone else's), or when the Mac cannot be
+asked (not connected, or a Tether from before this, which cannot end a session from the hub).
 
 ## Watching the Macs' load
 
@@ -471,6 +561,18 @@ Sessions follow the same rule, both ways:
 | From before sessions | With sessions | The Mac ignores the member the hub names with a pairing and the grace period; it keeps no sessions, and the fleet page and `status` show its devices without one. |
 | With sessions | From before sessions | The Mac keeps sessions for the people at its page, with its own grace period, and tells the hub nothing about them; each pairing the hub asks for is a person of its own. |
 | With sessions | With sessions | As described in [One person per device](#one-person-per-device). |
+
+So do the load limit, the agents' cap and ending a session from the hub:
+
+| Mac | Hub | What happens |
+| --- | --- | --- |
+| From before the load limit | With it | The Mac ignores the hub's limit and cap and hands out devices as before; the fleet page shows it with no limit, offers no End for its sessions, and never calls it too busy. |
+| With the load limit | From before it | The Mac uses its own `--load-limit` and `--agent-devices`, still refuses devices when it is full and starts one device at a time, and tells the hub nothing new. |
+| With the load limit | With it | As described in [When a Mac is full](#when-a-mac-is-full). |
+
+A Mac also sends each device's model, and why an unavailable device is unavailable; a hub from
+before ignores both, and a Mac from before sends neither, so the fleet page finds its devices by
+name and system alone and calls an unavailable one just that.
 
 ## Keeping the page and the Macs in step
 

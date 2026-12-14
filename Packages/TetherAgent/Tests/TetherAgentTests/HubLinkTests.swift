@@ -233,6 +233,37 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(HubSessionReport.member(id: "", name: "Test team", keepsSessions: true) == nil)
     }
 
+    @Test(.timeLimit(.minutes(1))) func readsThisMacsLoadWithinAFewSeconds() async throws {
+        let load = MacLoad()
+        for _ in 0..<150 {
+            if let reading = load.latest() {
+                #expect((0...100).contains(reading.memoryPercent) && reading.memoryPercent > 0)
+                #expect((0...100).contains(reading.cpuPercent))
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("No reading of this Mac's load in 15 seconds")
+    }
+
+    @Test func tellsTheHubEachDevicesModelAndWhyItIsUnavailable() {
+        func device(_ state: DeviceState, model: String, reason: String?) -> DeviceDescriptor {
+            DeviceDescriptor(
+                id: DeviceID(rawValue: "00000000-0000-0000-0000-00000000A001"), name: "Test iPhone",
+                kind: .simulator, platform: .iOS, osVersion: "26.0", modelName: model, state: state,
+                backendID: "fake", unavailabilityReason: reason
+            )
+        }
+        let off = hubDevice(device(.unavailable, model: "iPhone 17 Pro", reason: "Unlock the device to use it."), session: nil, start: nil)
+        #expect(off.model == "iPhone 17 Pro")
+        #expect(off.unavailableReason == "Unlock the device to use it.")
+        #expect(off.osVersion == "26.0")
+        // A reason left over from before is not sent for a device that is usable now, nor an empty one.
+        #expect(hubDevice(device(.booted, model: "", reason: "Old reason"), session: nil, start: nil).unavailableReason == nil)
+        #expect(hubDevice(device(.unavailable, model: "", reason: " "), session: nil, start: nil).unavailableReason == nil)
+        #expect(hubDevice(device(.booted, model: "", reason: nil), session: nil, start: nil).model == nil)
+    }
+
     @Test func reportsTheServersDevicesInItsOrder() async throws {
         let registry = DeviceRegistry(backends: [FakeBackend()])
         let server = try await makeServer(registry: registry)

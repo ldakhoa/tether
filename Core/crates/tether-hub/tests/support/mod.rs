@@ -371,6 +371,9 @@ impl StandIn {
                 os_version: Some("26.0".into()),
                 state: "booted".into(),
                 session: None,
+                start: None,
+                model: None,
+                unavailable_reason: None,
             }],
             code: "123456".into(),
             requesters: Mutex::new(Vec::new()),
@@ -501,6 +504,8 @@ impl Fleet {
             public_origin: None,
             web_root: web_root.clone(),
             session_grace: grace,
+            load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            agent_devices: None,
         };
         let hub = match limit {
             Some(limit) => Hub::start_with_connection_limit(config, limit).await,
@@ -662,6 +667,8 @@ impl Fleet {
             public_origin: None,
             web_root: self.web_root.clone(),
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+            load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            agent_devices: None,
         })
         .await
         .unwrap();

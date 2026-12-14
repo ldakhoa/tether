@@ -160,6 +160,10 @@ fn live(shared: &Shared, info: &HubInfo) -> Value {
             "started_at": info.started_at,
             // How long a device session waits for a holder who went away, on every Mac.
             "session_grace_seconds": shared.session_grace.as_secs(),
+            // Above this share of processor or memory use a Mac hands out no free device; null
+            // is no limit. The agents' cap per Mac; null lets each Mac work it out.
+            "load_limit_percent": shared.load_limit,
+            "agent_devices": shared.agent_devices,
             "database": {
                 "path": shared.history.path().display().to_string(),
                 "bytes": shared.history.size_bytes(),

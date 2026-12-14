@@ -502,6 +502,8 @@ async fn says_so_when_started_without_the_page() {
         public_origin: None,
         web_root: Some(empty.clone()),
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+        load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+        agent_devices: None,
     })
     .await;
     match refused {
@@ -1122,6 +1124,9 @@ fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary
         os_version: Some("26.0".into()),
         state: state.into(),
         session: None,
+        start: None,
+        model: None,
+        unavailable_reason: None,
     }
 }
 
@@ -1257,7 +1262,10 @@ async fn lists_a_mac_from_before_load_reports_and_tolerates_newer_messages() {
         }
     };
     assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome["features"], serde_json::json!(["load", "sessions"]));
+    assert_eq!(
+        welcome["features"],
+        serde_json::json!(["load", "sessions", "admission"])
+    );
     let devices = |state: &str| {
         serde_json::json!({"type": "devices", "devices": [
             {"id": "00000000-0000-0000-0000-00000000A001", "name": "Test iPhone", "kind": "simulator",
@@ -1365,6 +1373,8 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         public_origin: None,
         web_root: None,
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+        load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+        agent_devices: None,
     })
     .await;
     let error = second.err().expect("a second hub is refused").to_string();

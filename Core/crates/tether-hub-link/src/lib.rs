@@ -11,6 +11,7 @@
 //! it never reads what passes through them: the browser and the Mac speak Tether's encrypted
 //! remote protocol end to end, so the hub forwards ciphertext for the stream and input.
 
+pub mod admission;
 pub mod byte_stream;
 pub mod connector;
 pub mod dial;

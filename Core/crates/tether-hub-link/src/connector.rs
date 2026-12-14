@@ -18,12 +18,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::byte_stream::WsByteStream;
 use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
-use crate::load::{LoadMeter, LoadSource, SystemLoad};
+use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
 use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
-    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_LOAD, FEATURE_SESSIONS,
-    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL,
-    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
+    CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
+    FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
+    HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES,
+    MemberRef, PROTOCOL_VERSION,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
@@ -56,6 +57,28 @@ pub trait HostActions: Send + Sync + 'static {
     /// Called only when [`ConnectorConfig::sessions`] is on, after the welcome and whenever the
     /// hub's members change, one call at a time and in order.
     async fn members(&self, _members: Vec<String>) {}
+
+    /// The hub that just welcomed this Mac sets the fleet's limits on what the Mac takes on.
+    /// Called only when [`ConnectorConfig::sessions`] is on and the hub lists
+    /// [`FEATURE_ADMISSION`], after each welcome.
+    async fn admission(&self, _settings: FleetAdmission) {}
+
+    /// Member `member` asks, from the hub's page, to end their session on device `device`. End it
+    /// only when it is that member's; otherwise fail with a sentence for them. Called only when
+    /// [`ConnectorConfig::sessions`] is on.
+    async fn end_session(&self, _member: &str, _device: &str) -> Result<(), String> {
+        Err("This Mac does not end sessions for the hub.".into())
+    }
+}
+
+/// The limits a hub sets for every Mac of its fleet, from its welcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FleetAdmission {
+    /// A Mac over this percentage of processor or memory use takes no new session; `None` when
+    /// the hub turned the limit off.
+    pub load_limit_percent: Option<u32>,
+    /// How many devices the agents may keep running; `None` when the hub leaves it to each Mac.
+    pub agent_devices: Option<u32>,
 }
 
 /// How to reach the hub and what to connect circuits to. Its `Debug` leaves the token out.
@@ -77,6 +100,9 @@ pub struct ConnectorConfig {
     pub load_source: Option<Arc<dyn LoadSource>>,
     /// How often to report the load ([`LOAD_INTERVAL`] unless a test wants it sooner).
     pub load_interval: Duration,
+    /// Readings shared with the rest of the Mac. When set, the link reports these rather than
+    /// reading `load_source` itself, so the hub sees the readings the Mac decides with.
+    pub load_watch: Option<Arc<LoadWatch>>,
     /// Whether this Mac keeps one person per device. The hello then says so, and a hub that shows
     /// sessions is told who holds each device ([`DeviceSummary::session`]); a hub that does not
     /// is told nothing about them.
@@ -93,6 +119,7 @@ impl ConnectorConfig {
             device_poll_interval: Some(Duration::from_secs(5)),
             load_source: Some(SystemLoad::shared()),
             load_interval: LOAD_INTERVAL,
+            load_watch: None,
             sessions: false,
         }
     }
@@ -108,6 +135,7 @@ impl std::fmt::Debug for ConnectorConfig {
             .field("device_poll_interval", &self.device_poll_interval)
             .field("reports_load", &self.load_source.is_some())
             .field("load_interval", &self.load_interval)
+            .field("shares_readings", &self.load_watch.is_some())
             .field("sessions", &self.sessions)
             .finish()
     }
@@ -188,6 +216,7 @@ impl Connector {
             poll: config.device_poll_interval,
             load_source: config.load_source,
             load_interval: config.load_interval.max(Duration::from_millis(10)),
+            load_watch: config.load_watch,
             sessions: config.sessions,
             actions,
             status: status_tx,
@@ -242,6 +271,7 @@ struct Link {
     poll: Option<Duration>,
     load_source: Option<Arc<dyn LoadSource>>,
     load_interval: Duration,
+    load_watch: Option<Arc<LoadWatch>>,
     sessions: bool,
     actions: Arc<dyn HostActions>,
     status: watch::Sender<LinkStatus>,
@@ -329,8 +359,12 @@ impl Link {
         let hello = HostMessage::Hello {
             protocol: PROTOCOL_VERSION,
             tether_version: self.tether_version.clone(),
+            // A Mac that keeps sessions also keeps its devices within what it can take, and ends
+            // a member's session when the hub asks for them.
             features: if self.sessions {
-                vec![FEATURE_SESSIONS.to_owned()]
+                [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION]
+                    .map(str::to_owned)
+                    .to_vec()
             } else {
                 Vec::new()
             },
@@ -343,6 +377,7 @@ impl Link {
             host_name,
             features,
             session_grace,
+            admission,
         } = match timeout(WELCOME_TIMEOUT, welcome(&mut socket)).await {
             Err(_) => return dropped("The hub did not answer.".into(), false),
             Ok(Err(ended)) => return ended,
@@ -354,6 +389,13 @@ impl Link {
             self.sessions && features.iter().any(|feature| feature == FEATURE_SESSIONS);
         if shares_sessions && let Some(grace) = session_grace {
             let _ = timeout(ACTION_TIMEOUT, self.actions.session_grace(grace)).await;
+        }
+        // The fleet's limits count only when both sides apply them: a Mac whose hub does not set
+        // them keeps its own.
+        let shares_admission =
+            self.sessions && features.iter().any(|feature| feature == FEATURE_ADMISSION);
+        if shares_admission {
+            let _ = timeout(ACTION_TIMEOUT, self.actions.admission(admission)).await;
         }
         self.status
             .send_replace(LinkStatus::Connected { host_id, host_name });
@@ -368,7 +410,10 @@ impl Link {
             outgoing.clone(),
             self.devices_changed.clone(),
             self.poll,
-            shares_sessions,
+            Shares {
+                sessions: shares_sessions,
+                admission: shares_admission,
+            },
             starting_tx,
             session.clone(),
         ));
@@ -385,16 +430,22 @@ impl Link {
         });
         // A hub from before load reports closes the link on a message it does not know, so load
         // goes only to a hub that says it takes it.
-        let _load = match &self.load_source {
-            Some(source) if features.iter().any(|feature| feature == FEATURE_LOAD) => {
-                Some(AbortOnDrop(tokio::spawn(report_load(
-                    source.clone(),
-                    self.load_interval,
-                    starting,
-                    outgoing.clone(),
-                    session.clone(),
-                ))))
-            }
+        let takes_load = features.iter().any(|feature| feature == FEATURE_LOAD);
+        let _load = match (&self.load_watch, &self.load_source) {
+            (Some(watch), _) if takes_load => Some(AbortOnDrop(tokio::spawn(report_load(
+                Readings::Shared(watch.clone()),
+                self.load_interval,
+                starting,
+                outgoing.clone(),
+                session.clone(),
+            )))),
+            (None, Some(source)) if takes_load => Some(AbortOnDrop(tokio::spawn(report_load(
+                Readings::Own(LoadMeter::new(source.clone())),
+                self.load_interval,
+                starting,
+                outgoing.clone(),
+                session.clone(),
+            )))),
             _ => None,
         };
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
@@ -452,6 +503,27 @@ impl Link {
                                 if self.sessions {
                                     members_tx.send_replace(Some(members));
                                 }
+                            }
+                            Ok(HubMessage::EndSession { request, member, device }) => {
+                                let actions = self.actions.clone();
+                                let outgoing = outgoing.clone();
+                                let sessions = self.sessions;
+                                tokio::spawn(async move {
+                                    let result = if sessions {
+                                        timeout(ACTION_TIMEOUT, actions.end_session(&member, &device))
+                                            .await
+                                            .unwrap_or_else(|_| Err("The Mac did not end the session in time.".into()))
+                                    } else {
+                                        Err("This Mac does not keep one person per device.".into())
+                                    };
+                                    let (ended, reason) = match result {
+                                        Ok(()) => (true, None),
+                                        Err(reason) => (false, Some(reason)),
+                                    };
+                                    let _ = outgoing
+                                        .send(HostMessage::SessionEndAnswer { request, ended, reason })
+                                        .await;
+                                });
                             }
                             // A newer hub's message this version does not know, or a repeated
                             // welcome: neither needs an answer.
@@ -537,15 +609,23 @@ async fn apply_members(
     }
 }
 
+/// What a device report tells the hub beyond the base protocol.
+#[derive(Clone, Copy)]
+struct Shares {
+    /// Who holds each device: only to a hub that shows sessions.
+    sessions: bool,
+    /// Which device waits to start: only to a hub that takes the fleet's admission.
+    admission: bool,
+}
+
 /// Sends the devices after the welcome and whenever they change, and says in `starting` whether
-/// one of them is starting up. Who holds each device goes only to a hub that shows sessions
-/// (`shares_sessions`).
+/// one of them is starting up.
 async fn report_devices(
     actions: Arc<dyn HostActions>,
     outgoing: mpsc::Sender<HostMessage>,
     changed: Arc<Notify>,
     poll: Option<Duration>,
-    shares_sessions: bool,
+    shares: Shares,
     starting: watch::Sender<bool>,
     cancel: CancellationToken,
 ) {
@@ -553,9 +633,12 @@ async fn report_devices(
     loop {
         if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
             devices.truncate(MAX_DEVICES);
-            if !shares_sessions {
-                for device in &mut devices {
+            for device in &mut devices {
+                if !shares.sessions {
                     device.session = None;
+                }
+                if !shares.admission {
+                    device.start = None;
                 }
             }
             starting.send_if_modified(|current| {
@@ -591,13 +674,12 @@ async fn report_devices(
 /// Sends the Mac's load every `interval`, the first one interval after the welcome. A device
 /// counts as starting in a report when it was starting at any time since the last one.
 async fn report_load(
-    source: Arc<dyn LoadSource>,
+    mut readings: Readings,
     interval: Duration,
     mut starting: watch::Receiver<bool>,
     outgoing: mpsc::Sender<HostMessage>,
     cancel: CancellationToken,
 ) {
-    let mut meter = LoadMeter::new(source);
     let mut ticker = tokio::time::interval(interval);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     ticker.reset();
@@ -617,10 +699,33 @@ async fn report_load(
         }
         let starting_device = started_since_report || *starting.borrow();
         started_since_report = false;
-        if let Some(report) = meter.read(starting_device)
+        if let Some(report) = readings.read(starting_device)
             && outgoing.send(HostMessage::Load(report)).await.is_err()
         {
             return;
+        }
+    }
+}
+
+/// Where the link's load reports come from: readings shared with the rest of the Mac, or a meter
+/// of the link's own.
+enum Readings {
+    Shared(Arc<LoadWatch>),
+    Own(LoadMeter),
+}
+
+impl Readings {
+    fn read(&mut self, starting_device: bool) -> Option<crate::protocol::LoadReport> {
+        match self {
+            Self::Shared(watch) => {
+                watch
+                    .latest(LOAD_FRESH_FOR)
+                    .map(|reading| crate::protocol::LoadReport {
+                        starting_device,
+                        ..reading.report
+                    })
+            }
+            Self::Own(meter) => meter.read(starting_device),
         }
     }
 }
@@ -639,6 +744,7 @@ struct Welcomed {
     host_name: String,
     features: Vec<String>,
     session_grace: Option<Duration>,
+    admission: FleetAdmission,
 }
 
 /// Waits for the hub's welcome: the id and name it gives this Mac, the features it takes and the
@@ -660,6 +766,8 @@ async fn welcome(socket: &mut WebSocketStream<HubStream>) -> Result<Welcomed, En
                     host_name,
                     features,
                     session_grace_seconds,
+                    load_limit_percent,
+                    agent_devices,
                     ..
                 }) => {
                     // A grace the Mac's own option could not take is clamped into its range.
@@ -667,11 +775,24 @@ async fn welcome(socket: &mut WebSocketStream<HubStream>) -> Result<Welcomed, En
                         Duration::from_secs(seconds)
                             .clamp(crate::sessions::MIN_GRACE, crate::sessions::MAX_GRACE)
                     });
+                    // No limit given is the default; 0 turns it off; more than 100 can never be
+                    // passed, which is off as well.
+                    let load_limit_percent = match load_limit_percent
+                        .unwrap_or(crate::protocol::DEFAULT_LOAD_LIMIT_PERCENT)
+                    {
+                        0 | 100.. => None,
+                        percent => Some(percent),
+                    };
+                    let admission = FleetAdmission {
+                        load_limit_percent,
+                        agent_devices: agent_devices.map(|count| count.clamp(1, MAX_AGENT_DEVICES)),
+                    };
                     return Ok(Welcomed {
                         host_id,
                         host_name,
                         features,
                         session_grace,
+                        admission,
                     });
                 }
                 _ => {
@@ -883,6 +1004,9 @@ mod tests {
                 os_version: None,
                 state: "booting".into(),
                 session: None,
+                start: None,
+                model: None,
+                unavailable_reason: None,
             }]
         }
     }
@@ -1012,7 +1136,7 @@ mod tests {
             let (starting_tx, starting) = watch::channel(false);
             let cancel = CancellationToken::new();
             let task = tokio::spawn(report_load(
-                Arc::new(Steady::default()),
+                Readings::Own(LoadMeter::new(Arc::new(Steady::default()))),
                 Duration::from_millis(20),
                 starting,
                 outgoing,
@@ -1044,6 +1168,7 @@ mod tests {
         pairings: std::sync::Mutex<Vec<Option<MemberRef>>>,
         graces: std::sync::Mutex<Vec<Duration>>,
         member_lists: std::sync::Mutex<Vec<Vec<String>>>,
+        admissions: std::sync::Mutex<Vec<FleetAdmission>>,
     }
 
     #[async_trait::async_trait]
@@ -1074,6 +1199,12 @@ mod tests {
                     since: 1_800_000_000,
                     until: None,
                 }),
+                start: Some(crate::protocol::StartSummary {
+                    reason: crate::protocol::START_AFTER_ANOTHER.into(),
+                    until: 1_800_000_060,
+                }),
+                model: None,
+                unavailable_reason: None,
             }]
         }
         async fn session_grace(&self, grace: Duration) {
@@ -1081,6 +1212,16 @@ mod tests {
         }
         async fn members(&self, members: Vec<String>) {
             self.member_lists.lock().unwrap().push(members);
+        }
+        async fn admission(&self, settings: FleetAdmission) {
+            self.admissions.lock().unwrap().push(settings);
+        }
+        async fn end_session(&self, member: &str, device: &str) -> Result<(), String> {
+            if member == "member-1" && device == "00000000-0000-0000-0000-00000000A001" {
+                Ok(())
+            } else {
+                Err("That session is not yours to end.".into())
+            }
         }
     }
 
@@ -1133,6 +1274,16 @@ mod tests {
         welcome: serde_json::Value,
         then: Vec<serde_json::Value>,
     ) -> (Vec<serde_json::Value>, Arc<Holding>) {
+        link_until(sessions, welcome, then, &["pairing_code"])
+    }
+
+    /// As [`link_with`], until the Mac has sent a message of every type in `until`.
+    fn link_until(
+        sessions: bool,
+        welcome: serde_json::Value,
+        then: Vec<serde_json::Value>,
+        until: &[&str],
+    ) -> (Vec<serde_json::Value>, Arc<Holding>) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1150,9 +1301,16 @@ mod tests {
                     .await
                     .expect("the Mac answered in time")
                     .unwrap();
-                let answered = message["type"] == "pairing_code";
                 sent.push(message);
-                if answered {
+                // A type named twice in `until` waits for two messages of it.
+                let done = until.iter().all(|kind| {
+                    let wanted = until.iter().filter(|other| *other == kind).count();
+                    sent.iter()
+                        .filter(|message| message["type"] == *kind)
+                        .count()
+                        >= wanted
+                });
+                if done {
                     break;
                 }
             }
@@ -1185,7 +1343,10 @@ mod tests {
                 pairing_request(true),
             ],
         );
-        assert_eq!(sent[0]["features"], serde_json::json!(["sessions"]));
+        assert_eq!(
+            sent[0]["features"],
+            serde_json::json!(["sessions", "admission", "end_session"])
+        );
         let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
         assert_eq!(devices["devices"][0]["session"]["holder"], "member");
         assert_eq!(*actions.graces.lock().unwrap(), [Duration::from_secs(120)]);
@@ -1227,6 +1388,119 @@ mod tests {
         assert!(actions.member_lists.lock().unwrap().is_empty());
         // The pairing works; what the Mac does with the member is its own business.
         assert_eq!(sent.last().unwrap()["code"], "123456");
+    }
+
+    // MARK: Admission and ending sessions, with Macs and hubs from before and after them
+
+    fn end_session(request: u64, member: &str) -> serde_json::Value {
+        serde_json::json!({
+            "type": "end_session", "request": request, "member": member,
+            "device": "00000000-0000-0000-0000-00000000A001",
+        })
+    }
+
+    #[test]
+    fn a_new_mac_takes_the_limits_of_a_new_hub_and_ends_sessions_for_it() {
+        let (sent, actions) = link_until(
+            true,
+            serde_json::json!({
+                "features": ["sessions", "admission"], "session_grace_seconds": 120,
+                "load_limit_percent": 70, "agent_devices": 3,
+            }),
+            vec![
+                end_session(1, "member-1"),
+                end_session(2, "member-2"),
+                pairing_request(true),
+            ],
+            &["pairing_code", "session_end_answer", "session_end_answer"],
+        );
+        assert_eq!(
+            *actions.admissions.lock().unwrap(),
+            [FleetAdmission {
+                load_limit_percent: Some(70),
+                agent_devices: Some(3)
+            }]
+        );
+        // A start that waits is shown to a hub that takes it.
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert_eq!(devices["devices"][0]["start"]["reason"], "another_starting");
+        // The member's own session ends; someone else's does not.
+        let answers: Vec<_> = sent
+            .iter()
+            .filter(|m| m["type"] == "session_end_answer")
+            .collect();
+        let mine = answers.iter().find(|m| m["request"] == 1).unwrap();
+        assert_eq!(mine["ended"], true);
+        assert!(mine.get("reason").is_none());
+        let theirs = answers.iter().find(|m| m["request"] == 2).unwrap();
+        assert_eq!(theirs["ended"], false);
+        assert_eq!(theirs["reason"], "That session is not yours to end.");
+    }
+
+    #[test]
+    fn a_new_mac_keeps_its_own_limits_with_an_old_hub() {
+        // A hub from before admission: it lists sessions only and sets no limits, so the Mac is
+        // told nothing and keeps its own, and the hub is not sent the start that waits.
+        let (sent, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"], "session_grace_seconds": 120 }),
+            vec![pairing_request(true)],
+        );
+        assert!(actions.admissions.lock().unwrap().is_empty());
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("start").is_none(), "{devices}");
+        assert_eq!(devices["devices"][0]["session"]["holder"], "member");
+    }
+
+    #[test]
+    fn a_hub_without_a_limit_leaves_the_default_and_zero_turns_it_off() {
+        let (_, defaults) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions", "admission"] }),
+            vec![pairing_request(true)],
+        );
+        assert_eq!(
+            *defaults.admissions.lock().unwrap(),
+            [FleetAdmission {
+                load_limit_percent: Some(80),
+                agent_devices: None
+            }]
+        );
+        let (_, off) = link_with(
+            true,
+            serde_json::json!({
+                "features": ["sessions", "admission"], "load_limit_percent": 0,
+                "agent_devices": 0,
+            }),
+            vec![pairing_request(true)],
+        );
+        assert_eq!(
+            *off.admissions.lock().unwrap(),
+            [FleetAdmission {
+                load_limit_percent: None,
+                agent_devices: Some(1)
+            }]
+        );
+    }
+
+    #[test]
+    fn an_old_mac_answers_an_end_it_cannot_do_with_a_refusal() {
+        // A Mac that keeps no sessions lists none of the features, so a new hub never asks; one
+        // that asks anyway is told no rather than left waiting.
+        let (sent, actions) = link_until(
+            false,
+            serde_json::json!({ "features": ["load", "sessions", "admission"], "load_limit_percent": 50 }),
+            vec![end_session(1, "member-1"), pairing_request(true)],
+            &["pairing_code", "session_end_answer"],
+        );
+        assert!(actions.admissions.lock().unwrap().is_empty());
+        let answer = sent
+            .iter()
+            .find(|m| m["type"] == "session_end_answer")
+            .unwrap();
+        assert_eq!(answer["ended"], false);
+        let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
+        assert!(devices["devices"][0].get("start").is_none());
     }
 
     #[test]

@@ -78,6 +78,9 @@ fn device(text: &str) -> Result<DeviceSummary, String> {
         os_version: None,
         state: "booted".into(),
         session: None,
+        start: None,
+        model: None,
+        unavailable_reason: None,
     })
 }
 

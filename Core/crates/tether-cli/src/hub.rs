@@ -34,7 +34,7 @@ pub struct Request {
     /// What the options gave; the environment fills the rest when the command runs.
     pub settings: Settings,
     /// `serve --join`: also join this Mac to the hub, served with these `tether serve` options.
-    pub mac: Option<serve::Request>,
+    pub mac: Option<Box<serve::Request>>,
     /// With `--join`: the name this Mac gets in the hub when it is added.
     pub name: Option<String>,
 }

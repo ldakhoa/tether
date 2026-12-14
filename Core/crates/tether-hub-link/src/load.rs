@@ -17,8 +17,16 @@
 //! everything on it slows down.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::protocol::LoadReport;
+use tokio::sync::watch;
+use tokio::time::Instant;
+
+use crate::protocol::{LOAD_INTERVAL, LoadReport};
+
+/// How recent a reading must be for a Mac to act on it: a Mac with no reading this recent takes
+/// new sessions as if it were idle, rather than refuse people because it cannot tell.
+pub const LOAD_FRESH_FOR: Duration = Duration::from_secs(3 * LOAD_INTERVAL.as_secs());
 
 /// The machine's counters at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +84,70 @@ impl LoadMeter {
             memory_total_bytes: now.memory_total_bytes,
             starting_device,
         })
+    }
+}
+
+/// One reading of a [`LoadWatch`]: the load over the interval before `at`. `starting_device` is
+/// always false here; whoever reports it says whether a device was starting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading {
+    pub report: LoadReport,
+    pub at: Instant,
+}
+
+/// Readings of one [`LoadSource`], taken every interval by a task of its own and shared by
+/// everything on the Mac that needs them: the link reports them to the hub, and the Mac's device
+/// sessions decide with the same readings whether it takes a new session. The task stops when
+/// the watch is dropped.
+pub struct LoadWatch {
+    latest: watch::Receiver<Option<Reading>>,
+    task: tokio::task::AbortHandle,
+}
+
+impl LoadWatch {
+    /// Starts reading `source` every `interval`, on the current Tokio runtime. The first reading
+    /// comes one interval from now.
+    pub fn start(source: Arc<dyn LoadSource>, interval: Duration) -> Arc<Self> {
+        let (sender, latest) = watch::channel(None);
+        let interval = interval.max(Duration::from_millis(10));
+        let task = tokio::spawn(async move {
+            let mut meter = LoadMeter::new(source);
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.reset();
+            loop {
+                ticker.tick().await;
+                if let Some(report) = meter.read(false) {
+                    sender.send_replace(Some(Reading {
+                        report,
+                        at: Instant::now(),
+                    }));
+                }
+            }
+        });
+        Arc::new(Self {
+            latest,
+            task: task.abort_handle(),
+        })
+    }
+
+    /// The latest reading, when it is no older than `max_age`.
+    pub fn latest(&self, max_age: Duration) -> Option<Reading> {
+        (*self.latest.borrow()).filter(|reading| reading.at.elapsed() <= max_age)
+    }
+}
+
+impl Drop for LoadWatch {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl std::fmt::Debug for LoadWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoadWatch")
+            .field("latest", &*self.latest.borrow())
+            .finish()
     }
 }
 
@@ -224,6 +296,26 @@ mod tests {
             memory_used_bytes: used,
             memory_total_bytes: 1000,
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watch_keeps_the_latest_reading_while_it_is_recent() {
+        let source = Scripted(Mutex::new(vec![
+            counters(0, 1000, 500),
+            counters(500, 2000, 700),
+        ]));
+        let watch = LoadWatch::start(Arc::new(source), Duration::from_secs(5));
+        assert_eq!(watch.latest(LOAD_FRESH_FOR), None);
+        tokio::time::sleep(Duration::from_millis(5100)).await;
+        let reading = watch
+            .latest(LOAD_FRESH_FOR)
+            .expect("a reading after one interval");
+        assert_eq!(reading.report.cpu_percent, 50.0);
+        assert_eq!(reading.report.memory_percent, 70.0);
+        // The source has nothing more: the reading grows old and stops counting.
+        tokio::time::sleep(LOAD_FRESH_FOR).await;
+        assert_eq!(watch.latest(LOAD_FRESH_FOR), None);
+        assert!(watch.latest(Duration::from_secs(60)).is_some());
     }
 
     #[test]

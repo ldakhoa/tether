@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
+use tether_hub_link::admission;
 use tether_hub_link::protocol::{
     CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL, LoadReport,
     MemberRef,
@@ -46,6 +47,8 @@ pub const SESSION_LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const MAX_PENDING_CIRCUITS: usize = 32;
 /// How long a Mac has to answer a pairing request.
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a Mac has to end a session a member asked to end. The Mac gives itself 15 seconds.
+const END_TIMEOUT: Duration = Duration::from_secs(20);
 /// How old a Mac's latest load report may be and still be shown as its load: four reports'
 /// time, so one late report does not blank the card.
 pub const LOAD_STALE_AFTER: Duration = LOAD_INTERVAL.saturating_mul(4);
@@ -63,6 +66,39 @@ pub struct LiveLoad {
     pub at: i64,
 }
 
+/// What a Mac said in its hello it does beyond the base link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HostFeatures {
+    /// It keeps one person per device and says who holds each one.
+    pub sessions: bool,
+    /// It takes the fleet's load limit and agents' cap, refuses a free device while over the
+    /// limit, and says when a device waits to start.
+    pub admission: bool,
+    /// It ends a member's session when the hub asks on the member's behalf.
+    pub end_session: bool,
+}
+
+/// What the hub tells every Mac of the fleet that keeps sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FleetRules {
+    /// How long a session waits for a holder who went away.
+    pub session_grace: Duration,
+    /// The load limit in percent; `None` is none.
+    pub load_limit: Option<u32>,
+    /// The agents' cap per Mac; `None` is worked out by each Mac.
+    pub agent_devices: Option<u32>,
+}
+
+impl Default for FleetRules {
+    fn default() -> Self {
+        Self {
+            session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+            load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            agent_devices: None,
+        }
+    }
+}
+
 /// A connected Mac.
 pub struct LiveHost {
     /// Tells this connection from a later one of the same Mac.
@@ -73,6 +109,10 @@ pub struct LiveHost {
     pub tether_version: String,
     /// Whether the Mac keeps one person per device and says who holds each one.
     pub sessions: bool,
+    /// Whether the Mac applies the fleet's load limit (see [`HostFeatures::admission`]).
+    pub admission: bool,
+    /// Whether the Mac ends a member's session when the hub asks.
+    pub end_session: bool,
     /// The latest load report, if the Mac sends them (a Mac from before load reports does not).
     pub load: Option<LiveLoad>,
     /// Cancelled when the Mac goes: ends its control channel and everything proxied to it.
@@ -81,6 +121,7 @@ pub struct LiveHost {
     pub close: Arc<Mutex<Option<(u16, String)>>>,
     pairing: Arc<tokio::sync::Mutex<()>>,
     pairings: HashMap<u64, oneshot::Sender<Result<String, String>>>,
+    ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
     pending_circuits: usize,
 }
 
@@ -134,6 +175,12 @@ pub struct Shared {
     /// How long a device session waits for a holder who went away, on every Mac of the fleet
     /// that keeps sessions.
     pub session_grace: Duration,
+    /// The share of processor or memory use above which a Mac of the fleet hands out no free
+    /// device; `None` is no limit. Sent to each Mac that keeps sessions.
+    pub load_limit: Option<u32>,
+    /// How many devices agents may keep started on one Mac; `None` lets each Mac work it out
+    /// from its memory.
+    pub agent_devices: Option<u32>,
     registry: Mutex<Registry>,
     hosts: Mutex<HashMap<String, LiveHost>>,
     circuits: Mutex<HashMap<String, PendingCircuit>>,
@@ -212,7 +259,7 @@ impl Shared {
         history: History,
         policy: OriginPolicy,
         page: Option<WebPage>,
-        session_grace: Duration,
+        rules: FleetRules,
     ) -> std::io::Result<Self> {
         let (fleet, fingerprint) = state.load_with_fingerprint()?;
         let invites: Vec<String> = fleet
@@ -241,7 +288,9 @@ impl Shared {
             policy,
             shutdown: CancellationToken::new(),
             page,
-            session_grace,
+            session_grace: rules.session_grace,
+            load_limit: rules.load_limit,
+            agent_devices: rules.agent_devices,
             registry: Mutex::new(Registry { fleet, fingerprint }),
             hosts: Mutex::new(HashMap::new()),
             circuits: Mutex::new(HashMap::new()),
@@ -370,7 +419,7 @@ impl Shared {
         record: &HostRecord,
         sender: mpsc::Sender<HubMessage>,
         tether_version: String,
-        sessions: bool,
+        features: HostFeatures,
         cancel: CancellationToken,
         close: Arc<Mutex<Option<(u16, String)>>>,
     ) -> u64 {
@@ -381,12 +430,15 @@ impl Shared {
             sender,
             devices: Vec::new(),
             tether_version,
-            sessions,
+            sessions: features.sessions,
+            admission: features.sessions && features.admission,
+            end_session: features.sessions && features.end_session,
             load: None,
             cancel,
             close,
             pairing: Arc::new(tokio::sync::Mutex::new(())),
             pairings: HashMap::new(),
+            ends: HashMap::new(),
             pending_circuits: 0,
         };
         if let Some(previous) = lock(&self.hosts).insert(record.id.clone(), live) {
@@ -419,9 +471,12 @@ impl Shared {
         if let Some(host) = lock(&self.hosts).get_mut(id)
             && host.connection == connection
         {
-            if !host.sessions {
-                for device in &mut devices {
+            for device in &mut devices {
+                if !host.sessions {
                     device.session = None;
+                }
+                if !host.admission {
+                    device.start = None;
                 }
             }
             host.devices = devices;
@@ -505,6 +560,18 @@ impl Shared {
                 }
                 let load = live.and_then(|host| host.load);
                 let stale = load.is_none_or(|load| load.received.elapsed() > LOAD_STALE_AFTER);
+                let admission = live.is_some_and(|host| host.admission);
+                // Which readings are over the fleet's limit, from the same report the Mac decides
+                // with; only for a Mac that applies the limit, and only while the report is
+                // recent (the Mac refuses nothing without one either).
+                let overload = load
+                    .filter(|load| {
+                        admission && load.received.elapsed() <= tether_hub_link::load::LOAD_FRESH_FOR
+                    })
+                    .zip(self.load_limit)
+                    .map(|(load, limit)| admission::overload(&load.report, limit))
+                    .filter(|over| over.any())
+                    .map(|over| serde_json::json!({ "cpu": over.cpu, "memory": over.memory }));
                 serde_json::json!({
                     "id": record.id,
                     "name": record.name,
@@ -518,6 +585,13 @@ impl Shared {
                     // Whether the Mac keeps one person per device: each device then says who
                     // holds it in `session` (none when free).
                     "sessions": sessions,
+                    // Whether the Mac applies the fleet's load limit, and which of its readings
+                    // are over it now (none when it is under, or does not apply it).
+                    "admission": admission,
+                    "load_limit": self.load_limit.filter(|_| admission),
+                    "overload": overload,
+                    // Whether a member may end their own session on this Mac from the fleet page.
+                    "ends_sessions": live.is_some_and(|host| host.end_session),
                     "devices": devices,
                 })
             })
@@ -582,6 +656,58 @@ impl Shared {
         if let Some(host) = lock(&self.hosts).get_mut(id)
             && host.connection == connection
             && let Some(reply) = host.pairings.remove(&request)
+        {
+            let _ = reply.send(result);
+        }
+    }
+
+    // MARK: Ending a session
+
+    /// Asks Mac `id` to end the session `member` has on `device`, and waits for its answer. The
+    /// Mac ends it only when the member holds the device.
+    pub async fn request_end(&self, id: &str, member: &str, device: &str) -> Result<(), String> {
+        let request = self.next_number();
+        let (reply, answer) = oneshot::channel();
+        let sender = {
+            let mut hosts = lock(&self.hosts);
+            let host = hosts
+                .get_mut(id)
+                .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
+            if !host.end_session {
+                return Err(
+                    "This Mac runs an older Tether that cannot end a session from here; open the device and end it there.".to_owned(),
+                );
+            }
+            host.ends.insert(request, reply);
+            host.sender.clone()
+        };
+        let asked = sender
+            .send(HubMessage::EndSession {
+                request,
+                member: member.to_owned(),
+                device: device.to_owned(),
+            })
+            .await;
+        let result = if asked.is_err() {
+            Err("This Mac is not connected to the hub.".to_owned())
+        } else {
+            match tokio::time::timeout(END_TIMEOUT, answer).await {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) => Err("The Mac disconnected before it answered.".to_owned()),
+                Err(_) => Err("The Mac did not answer in time.".to_owned()),
+            }
+        };
+        if let Some(host) = lock(&self.hosts).get_mut(id) {
+            host.ends.remove(&request);
+        }
+        result
+    }
+
+    /// Delivers a Mac's answer to end request `request`.
+    pub fn answer_end(&self, id: &str, connection: u64, request: u64, result: Result<(), String>) {
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+            && let Some(reply) = host.ends.remove(&request)
         {
             let _ = reply.send(result);
         }

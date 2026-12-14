@@ -89,6 +89,13 @@ pub struct HubConfig {
     /// it ends ([`tether_hub_link::sessions::DEFAULT_GRACE`] unless set). One value for the whole
     /// fleet, sent to each Mac when it connects.
     pub session_grace: Duration,
+    /// The share of processor or memory use above which a Mac of the fleet hands out no free
+    /// device ([`tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT`] unless set; `None` is
+    /// no limit). One value for the fleet, sent to each Mac that keeps sessions.
+    pub load_limit: Option<u32>,
+    /// How many devices agents may keep started on one Mac; `None` lets each Mac work it out from
+    /// its memory. A Mac's own `--agent-devices` wins over it.
+    pub agent_devices: Option<u32>,
 }
 
 /// Where the hub finds the browser page when no folder is given (see [`command::Settings`]):
@@ -219,7 +226,11 @@ impl Hub {
             history,
             OriginPolicy::new(public),
             page,
-            config.session_grace,
+            fleet::FleetRules {
+                session_grace: config.session_grace,
+                load_limit: config.load_limit,
+                agent_devices: config.agent_devices,
+            },
         )?);
         let accept = tokio::spawn(accept_loop(shared.clone(), listener, limit));
         let status = status_listener.map(|listener| {
@@ -367,6 +378,8 @@ mod tests {
             public_origin: public.map(str::to_owned),
             web_root: None,
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
+            load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            agent_devices: None,
         }
     }
 

@@ -57,6 +57,13 @@ pub struct Request {
     pub device_sessions: bool,
     /// `--session-grace`, in seconds: how long a device waits for its person after they leave.
     pub session_grace: Option<u64>,
+    /// `--load-limit`, checked: a percentage, or `off`. A joined Mac uses the hub's instead.
+    pub load_limit: Option<String>,
+    /// `--agent-devices`: how many devices agents may keep started; `None` is `auto`.
+    pub agent_devices: Option<u32>,
+    /// `--device-sound` (`Some(true)`) or `--no-device-sound` (`Some(false)`): whether a browser
+    /// that asks hears the device it shows. `None` leaves it to the daemon, which has it off.
+    pub device_sound: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,6 +164,17 @@ pub fn plan(
     }
     if let Some(seconds) = request.session_grace {
         arguments.extend(["--session-grace".into(), format!("{seconds}s")]);
+    }
+    if let Some(limit) = &request.load_limit {
+        arguments.extend(["--load-limit".into(), limit.clone()]);
+    }
+    if let Some(count) = request.agent_devices {
+        arguments.extend(["--agent-devices".into(), count.to_string()]);
+    }
+    match request.device_sound {
+        Some(true) => arguments.push("--device-sound".into()),
+        Some(false) => arguments.push("--no-device-sound".into()),
+        None => {}
     }
     if let Some(hub) = &request.hub {
         // The daemon turns its browser endpoints on for the hub by itself.
@@ -720,7 +738,10 @@ mod tests {
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
+                device_sound: None,
                 session_grace: None,
+                load_limit: None,
+                agent_devices: None,
             },
             true,
             &fake_machine(socket.clone(), false),
@@ -770,6 +791,8 @@ mod tests {
             &Request {
                 device_sessions: true,
                 session_grace: Some(90),
+                load_limit: Some("off".into()),
+                agent_devices: Some(2),
                 ..Request::default()
             },
             false,
@@ -784,6 +807,31 @@ mod tests {
             "{:?}",
             kept.arguments
         );
+        assert!(
+            kept.arguments
+                .windows(4)
+                .any(|w| w == ["--load-limit", "off", "--agent-devices", "2"]),
+            "{:?}",
+            kept.arguments
+        );
+
+        // Device sound goes to the daemon only when asked for, either way.
+        let sound = |device_sound| {
+            plan(
+                &Request {
+                    device_sound,
+                    ..Request::default()
+                },
+                false,
+                &fake_machine(socket.clone(), false),
+                Some(daemon.clone()),
+            )
+            .unwrap()
+            .arguments
+        };
+        assert!(sound(Some(true)).contains(&"--device-sound".to_string()));
+        assert!(sound(Some(false)).contains(&"--no-device-sound".to_string()));
+        assert!(!sound(None).iter().any(|a| a.contains("device-sound")));
 
         // Under a hub, the daemon turns the endpoints on and opens no code of its own.
         let joined = plan(

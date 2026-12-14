@@ -10,6 +10,8 @@
 //! | public origin | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: loopback names only       |
 //! | page folder   | `--web-root`      | `TETHER_HUB_WEB_ROOT`      | `web/` beside the `bin/` folder |
 //! | session grace | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`                            |
+//! | load limit    | `--load-limit`    | `TETHER_HUB_LOAD_LIMIT`    | `80` (percent), `off` for none  |
+//! | agents' cap   | `--agent-devices` | `TETHER_HUB_AGENT_DEVICES` | `auto`: each Mac from its memory |
 
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -28,6 +30,8 @@ pub const LISTEN_VARIABLE: &str = "TETHER_HUB_LISTEN";
 pub const PUBLIC_ORIGIN_VARIABLE: &str = "TETHER_HUB_PUBLIC_ORIGIN";
 pub const WEB_ROOT_VARIABLE: &str = "TETHER_HUB_WEB_ROOT";
 pub const SESSION_GRACE_VARIABLE: &str = "TETHER_HUB_SESSION_GRACE";
+pub const LOAD_LIMIT_VARIABLE: &str = "TETHER_HUB_LOAD_LIMIT";
+pub const AGENT_DEVICES_VARIABLE: &str = "TETHER_HUB_AGENT_DEVICES";
 
 /// How long `health` waits for the hub's answer.
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -41,6 +45,7 @@ pub fn usage(program: &str) -> String {
 Usage:
   {program} serve [--listen <address>] [--public-origin https://fleet.example.com]
              [--web-root <folder>] [--session-grace <duration>]
+             [--load-limit <percent|off>] [--agent-devices <count|auto>]
   {program} health                  Exit 0 if the hub on --listen answers, 1 if not
   {program} status [--json]         The Macs: connected or not, load, last seen, devices
   {program} host add <name>         Add a Mac and print its token (shown once)
@@ -67,6 +72,12 @@ Each setting can come from the environment instead; a flag wins over its variabl
   --session-grace   TETHER_HUB_SESSION_GRACE  how long a device stays held for a member who
                                               went away, such as 90s or 10m; default 5m, from
                                               10s to 24h, the same on every Mac of the fleet
+  --load-limit      TETHER_HUB_LOAD_LIMIT     above this share of processor or memory use a
+                                              Mac hands out no free device; default 80, from
+                                              1 to 99, or off
+  --agent-devices   TETHER_HUB_AGENT_DEVICES  how many devices agents may keep started on one
+                                              Mac, an Android emulator counting as two; default
+                                              auto, half the Mac's memory in GB (1 to 8)
 
 To let other computers reach the hub, put a proxy that serves HTTPS in front of it and give the
 address people open as the public origin. `make standalone-web` builds the browser page into
@@ -121,6 +132,10 @@ pub struct Settings {
     pub web_root: Option<PathBuf>,
     /// How long a device session waits for its holder, as given (`90s`, `5m`).
     pub session_grace: Option<String>,
+    /// The load limit, as given (`80`, `off`).
+    pub load_limit: Option<String>,
+    /// The agents' cap per Mac, as given (`4`, `auto`).
+    pub agent_devices: Option<String>,
 }
 
 impl Settings {
@@ -147,6 +162,10 @@ impl Settings {
         self.session_grace = self
             .session_grace
             .or_else(|| variable(SESSION_GRACE_VARIABLE));
+        self.load_limit = self.load_limit.or_else(|| variable(LOAD_LIMIT_VARIABLE));
+        self.agent_devices = self
+            .agent_devices
+            .or_else(|| variable(AGENT_DEVICES_VARIABLE));
         self
     }
 
@@ -189,6 +208,16 @@ impl Settings {
             session_grace: match &self.session_grace {
                 Some(text) => tether_hub_link::sessions::parse_grace(text, "--session-grace")?,
                 None => tether_hub_link::sessions::DEFAULT_GRACE,
+            },
+            load_limit: match &self.load_limit {
+                Some(text) => tether_hub_link::admission::parse_load_limit(text, "--load-limit")?,
+                None => Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
+            },
+            agent_devices: match &self.agent_devices {
+                Some(text) => {
+                    tether_hub_link::admission::parse_agent_devices(text, "--agent-devices")?
+                }
+                None => None,
             },
         })
     }
@@ -474,6 +503,8 @@ mod tests {
                 "TETHER_HUB_PUBLIC_ORIGIN" => Some("https://fleet.example.com"),
                 "TETHER_HUB_WEB_ROOT" => Some("/opt/tether-hub/web"),
                 "TETHER_HUB_SESSION_GRACE" => Some("10m"),
+                "TETHER_HUB_LOAD_LIMIT" => Some("off"),
+                "TETHER_HUB_AGENT_DEVICES" => Some("3"),
                 "HOME" => Some("/Users/someone"),
                 _ => None,
             }
@@ -488,6 +519,8 @@ mod tests {
                 public_origin: Some("https://fleet.example.com".into()),
                 web_root: Some("/opt/tether-hub/web".into()),
                 session_grace: Some("10m".into()),
+                load_limit: Some("off".into()),
+                agent_devices: Some("3".into()),
             }
         );
         let flags = Settings {
@@ -496,10 +529,40 @@ mod tests {
             public_origin: Some("https://other.example.com".into()),
             web_root: Some("/Users/someone/web".into()),
             session_grace: Some("90s".into()),
+            load_limit: Some("60%".into()),
+            agent_devices: Some("auto".into()),
         };
         assert_eq!(flags.clone().with_environment(environment), flags);
         let config = flags.hub_config(None).unwrap();
         assert_eq!(config.session_grace, Duration::from_secs(90));
+        assert_eq!(config.load_limit, Some(60));
+        assert_eq!(config.agent_devices, None);
+        let unset = Settings {
+            state_dir: Some("/Users/someone/hub".into()),
+            ..Settings::default()
+        }
+        .hub_config(None)
+        .unwrap();
+        assert_eq!(unset.load_limit, Some(80));
+        assert_eq!(unset.agent_devices, None);
+        for (wrong, option) in [
+            (
+                Settings {
+                    load_limit: Some("100".into()),
+                    ..flags.clone()
+                },
+                "--load-limit",
+            ),
+            (
+                Settings {
+                    agent_devices: Some("0".into()),
+                    ..flags.clone()
+                },
+                "--agent-devices",
+            ),
+        ] {
+            assert!(wrong.hub_config(None).unwrap_err().contains(option));
+        }
         let wrong = Settings {
             session_grace: Some("2s".into()),
             ..flags

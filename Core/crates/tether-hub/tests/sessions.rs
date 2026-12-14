@@ -11,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
 use support::*;
 use tether_hub::admin;
+use tether_hub_link::connector::FleetAdmission;
 use tether_hub_link::protocol::{
     CONTROL_PATH, HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, PROTOCOL_VERSION, SESSION_HELD,
     SESSION_WAITING,
@@ -28,6 +29,8 @@ struct SessionMac {
     pairings: Mutex<Vec<Option<MemberRef>>>,
     graces: Mutex<Vec<Duration>>,
     member_lists: Mutex<Vec<Vec<String>>>,
+    admissions: Mutex<Vec<FleetAdmission>>,
+    ends: Mutex<Vec<(String, String)>>,
 }
 
 #[async_trait::async_trait]
@@ -45,6 +48,32 @@ impl HostActions for SessionMac {
     async fn members(&self, members: Vec<String>) {
         self.member_lists.lock().unwrap().push(members);
     }
+    async fn admission(&self, settings: FleetAdmission) {
+        self.admissions.lock().unwrap().push(settings);
+    }
+    /// Ends the session only when `member` holds `device`, as a Mac does.
+    async fn end_session(&self, member: &str, device: &str) -> Result<(), String> {
+        self.ends
+            .lock()
+            .unwrap()
+            .push((member.to_owned(), device.to_owned()));
+        let mut devices = self.devices.lock().unwrap();
+        let held = devices.iter_mut().find(|candidate| {
+            candidate.id == device
+                && candidate
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.member.as_ref())
+                    .is_some_and(|holder| holder.id == member)
+        });
+        match held {
+            Some(device) => {
+                device.session = None;
+                Ok(())
+            }
+            None => Err("That session is not yours to end.".into()),
+        }
+    }
 }
 
 fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSummary {
@@ -56,6 +85,9 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
         os_version: None,
         state: "booted".into(),
         session,
+        start: None,
+        model: None,
+        unavailable_reason: None,
     }
 }
 
@@ -264,8 +296,12 @@ async fn shows_no_sessions_for_a_mac_from_before_them() {
         .unwrap();
     let welcome = next_text(&mut control).await;
     assert_eq!(welcome["type"], "welcome");
-    assert_eq!(welcome["features"], serde_json::json!(["load", "sessions"]));
+    assert_eq!(
+        welcome["features"],
+        serde_json::json!(["load", "sessions", "admission"])
+    );
     assert_eq!(welcome["session_grace_seconds"], 90);
+    assert_eq!(welcome["load_limit_percent"], 80);
 
     // Whatever it says about sessions is not shown.
     let devices = serde_json::json!({"type": "devices", "devices": [
@@ -310,4 +346,243 @@ async fn shows_no_sessions_for_a_mac_from_before_them() {
         .unwrap();
     let pairing = pairing.await.unwrap();
     assert_eq!(pairing.status, StatusCode::OK, "{}", pairing.text());
+}
+
+fn end_request(fleet: &Fleet, cookie: &str, device: &str) -> impl Future<Output = Answer> + use<> {
+    let view = Fleet::view(fleet.address);
+    let origin = fleet.origin();
+    let cookie = cookie.to_owned();
+    let body = serde_json::json!({ "device": device }).to_string();
+    async move {
+        view.send(
+            "POST",
+            "/api/hosts/studio-mac/end-session",
+            &[("cookie", &cookie), ("origin", &origin)],
+            body,
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
+    let fleet = Fleet::start_with_grace("end-session", Duration::from_secs(90)).await;
+    let (_, other_secret) = admin::add_invite(&fleet.state, "Other team").unwrap();
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mac = Arc::new(SessionMac::default());
+    let connector = fleet
+        .connect_actions(&token, &page, mac.clone(), true)
+        .await;
+    // The fleet's limit reaches a Mac that applies it, with the grace.
+    eventually("the limits arrive", async || {
+        !mac.admissions.lock().unwrap().is_empty()
+    })
+    .await;
+    assert_eq!(
+        *mac.admissions.lock().unwrap(),
+        [FleetAdmission {
+            load_limit_percent: Some(80),
+            agent_devices: None
+        }]
+    );
+
+    let cookie = fleet.join().await;
+    let other_cookie = join_with(&fleet, &other_secret).await;
+    let my_id = fleet.get("/api/fleet", &cookie).await.json()["member_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let waiting = |id: &str| {
+        Some(session(
+            HOLDER_MEMBER,
+            Some(MemberRef {
+                id: id.to_owned(),
+                name: "Test team".into(),
+            }),
+            Some(1_800_000_300),
+        ))
+    };
+    *mac.devices.lock().unwrap() = vec![device(1, "Test iPhone", waiting(&my_id))];
+    connector.devices_changed();
+    eventually("the session is listed", async || {
+        fleet.get("/api/fleet", &cookie).await.json()["hosts"][0]["devices"][0]["session"]
+            .is_object()
+    })
+    .await;
+    let host = fleet.get("/api/fleet", &cookie).await.json()["hosts"][0].clone();
+    assert_eq!(host["ends_sessions"], true);
+    assert_eq!(host["admission"], true);
+    assert_eq!(host["load_limit"], 80);
+
+    // Another member cannot end it: the hub asks on their behalf, and the Mac says no.
+    let refused = end_request(
+        &fleet,
+        &other_cookie,
+        "00000000-0000-0000-0000-00000000A001",
+    )
+    .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text());
+    assert!(refused.text().contains("not yours"), "{}", refused.text());
+    assert!(mac.devices.lock().unwrap()[0].session.is_some());
+
+    // Without a cookie, or from another origin, nothing reaches the Mac.
+    let anonymous = end_request(&fleet, "", "00000000-0000-0000-0000-00000000A001").await;
+    assert_eq!(
+        anonymous.status,
+        StatusCode::UNAUTHORIZED,
+        "{}",
+        anonymous.text()
+    );
+    let foreign = fleet
+        .send(
+            "POST",
+            "/api/hosts/studio-mac/end-session",
+            &[("cookie", &cookie), ("origin", "https://example.com")],
+            r#"{"device":"00000000-0000-0000-0000-00000000A001"}"#,
+        )
+        .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+    assert_eq!(mac.ends.lock().unwrap().len(), 1);
+
+    // The member who holds it ends it.
+    let ended = end_request(&fleet, &cookie, "00000000-0000-0000-0000-00000000A001").await;
+    assert_eq!(ended.status, StatusCode::OK, "{}", ended.text());
+    assert_eq!(
+        mac.ends.lock().unwrap().last().unwrap(),
+        &(
+            my_id.clone(),
+            "00000000-0000-0000-0000-00000000A001".to_owned()
+        )
+    );
+    assert!(mac.devices.lock().unwrap()[0].session.is_none());
+    connector.stop().await;
+}
+
+#[tokio::test]
+async fn shows_which_mac_is_over_the_limit_and_asks_an_old_one_for_nothing_new() {
+    let fleet = Fleet::start_with_grace("over-limit", Duration::from_secs(90)).await;
+    let new_token = fleet.add_mac("Studio Mac");
+    let old_token = fleet.add_mac("Old Mac");
+    let cookie = fleet.join().await;
+    let load = |cpu: f64, memory: f64, starting: bool| {
+        serde_json::json!({"type": "load", "cpu_percent": cpu, "memory_percent": memory,
+            "memory_total_bytes": 17_179_869_184u64, "starting_device": starting})
+        .to_string()
+    };
+    let waiting_device = serde_json::json!({"type": "devices", "devices": [
+        {"id": "00000000-0000-0000-0000-00000000A001", "name": "Test iPhone", "kind": "simulator",
+         "platform": "iOS", "state": "booting",
+         "start": {"reason": "another_starting", "until": 1_800_000_060}}
+    ]})
+    .to_string();
+
+    // A Mac that applies the limit, and one from before it that keeps sessions.
+    let mut new_mac = dial(&fleet, &new_token).await;
+    let hello = serde_json::json!({"type": "hello", "protocol": PROTOCOL_VERSION,
+        "tether_version": "0.4.0", "features": ["sessions", "admission", "end_session"]});
+    new_mac
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_text(&mut new_mac).await["type"], "welcome");
+    let mut old_mac = dial(&fleet, &old_token).await;
+    let hello = serde_json::json!({"type": "hello", "protocol": PROTOCOL_VERSION,
+        "tether_version": "0.3.1", "features": ["sessions"]});
+    old_mac
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_text(&mut old_mac).await["type"], "welcome");
+    for control in [&mut new_mac, &mut old_mac] {
+        for message in [load(95.0, 50.0, false), waiting_device.clone()] {
+            control.send(Message::Text(message.into())).await.unwrap();
+        }
+    }
+    let hosts = async || fleet.get("/api/fleet", &cookie).await.json()["hosts"].clone();
+    eventually("both Macs report", async || {
+        let hosts = hosts().await;
+        hosts[0]["load"].is_object()
+            && hosts[1]["load"].is_object()
+            && hosts[0]["devices"][0].is_object()
+            && hosts[1]["devices"][0].is_object()
+    })
+    .await;
+    let listed = hosts().await;
+    let (new, old) = (&listed[0], &listed[1]);
+    assert_eq!(new["name"], "Studio Mac");
+    assert_eq!(
+        new["overload"],
+        serde_json::json!({"cpu": true, "memory": false})
+    );
+    assert_eq!(new["devices"][0]["start"]["reason"], "another_starting");
+    // The old Mac does not apply the limit, so it is not shown over it, and what it says about
+    // starts is not passed on.
+    assert_eq!(old["admission"], false);
+    assert!(old["overload"].is_null(), "{old}");
+    assert!(old["load_limit"].is_null(), "{old}");
+    assert!(old["devices"][0].get("start").is_none(), "{old}");
+    assert_eq!(old["ends_sessions"], false);
+
+    // The processor does not count while a device starts; memory does.
+    new_mac
+        .send(Message::Text(load(95.0, 50.0, true).into()))
+        .await
+        .unwrap();
+    eventually("the start is seen", async || {
+        hosts().await[0]["overload"].is_null()
+    })
+    .await;
+    new_mac
+        .send(Message::Text(load(95.0, 90.0, true).into()))
+        .await
+        .unwrap();
+    eventually("memory over the limit is seen", async || {
+        hosts().await[0]["overload"] == serde_json::json!({"cpu": false, "memory": true})
+    })
+    .await;
+
+    // Ending a session on the old Mac is refused by the hub, which never asks it.
+    let view = Fleet::view(fleet.address);
+    let origin = fleet.origin();
+    let old_end = view
+        .send(
+            "POST",
+            "/api/hosts/old-mac/end-session",
+            &[("cookie", &cookie), ("origin", &origin)],
+            r#"{"device":"00000000-0000-0000-0000-00000000A001"}"#,
+        )
+        .await;
+    assert_eq!(old_end.status, StatusCode::CONFLICT);
+    assert!(
+        old_end.text().contains("older Tether"),
+        "{}",
+        old_end.text()
+    );
+
+    // The new Mac is asked, and its refusal reaches the member.
+    let new_end = tokio::spawn(end_request(
+        &fleet,
+        &cookie,
+        "00000000-0000-0000-0000-00000000A001",
+    ));
+    // (The member list came first, after the welcome.)
+    let asked = loop {
+        let message = next_text(&mut new_mac).await;
+        if message["type"] != "members" {
+            break message;
+        }
+    };
+    assert_eq!(asked["type"], "end_session");
+    assert_eq!(asked["device"], "00000000-0000-0000-0000-00000000A001");
+    let answer = serde_json::json!({"type": "session_end_answer", "request": asked["request"],
+        "ended": false, "reason": "That session is not yours to end."});
+    new_mac
+        .send(Message::Text(answer.to_string().into()))
+        .await
+        .unwrap();
+    let new_end = new_end.await.unwrap();
+    assert_eq!(new_end.status, StatusCode::CONFLICT);
+    assert!(new_end.text().contains("not yours"), "{}", new_end.text());
+    drop(old_mac);
 }

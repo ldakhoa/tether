@@ -12,11 +12,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use tether_hub_link::connector::FleetAdmission;
+use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch};
 use tether_hub_link::protocol::{
-    HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, SESSION_HELD, SESSION_WAITING,
+    HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, LOAD_INTERVAL, SESSION_HELD, SESSION_WAITING,
+    StartSummary,
 };
 use tether_hub_link::{
     Connector, ConnectorConfig, DeviceSummary, HostActions, LinkStatus, MemberRef, SessionSummary,
+    SystemLoad,
 };
 
 use crate::{on_runtime, runtime};
@@ -58,6 +62,68 @@ pub struct FfiHubDevice {
     pub state: String,
     /// Who holds the device, on a Mac that keeps sessions; none when it is free.
     pub session: Option<FfiHubSession>,
+    /// While the device waits for its turn to start: why, and until when at the latest.
+    pub start: Option<FfiHubStartWait>,
+    /// The model, "iPhone 17 Pro", for people to find the device by.
+    pub model: Option<String>,
+    /// Why the device cannot be used now, while it is unavailable, in the Mac's words.
+    pub unavailable_reason: Option<String>,
+}
+
+/// A device waiting for its turn to start on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiHubStartWait {
+    /// `another_starting` (another device is starting on this Mac) or `low_memory` (the Mac is
+    /// critically short of memory).
+    pub reason: String,
+    /// When it starts anyway, in seconds since 1970.
+    pub until: i64,
+}
+
+/// One reading of this Mac's load, as the link reports it to the hub.
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
+pub struct FfiLoadReading {
+    /// Processor use of the whole machine, all cores together being 100.
+    pub cpu_percent: f64,
+    /// Memory in use, as a percentage of `memory_total_bytes`.
+    pub memory_percent: f64,
+    pub memory_total_bytes: u64,
+    /// How old the reading is, in milliseconds.
+    pub age_ms: u64,
+}
+
+/// This Mac's processor and memory use, read every five seconds by a task of its own and shared
+/// by the hub link, which reports the readings, and the device sessions, which decide with them
+/// whether to hand out a free device: both then go by the same numbers. Reading stops when the
+/// object is dropped.
+#[derive(uniffi::Object)]
+pub struct FfiLoadWatch {
+    watch: Arc<LoadWatch>,
+}
+
+#[uniffi::export]
+impl FfiLoadWatch {
+    /// Starts reading this machine's load.
+    #[uniffi::constructor]
+    pub fn start() -> Arc<Self> {
+        let _entered = runtime().enter();
+        Arc::new(Self {
+            watch: LoadWatch::start(SystemLoad::shared(), LOAD_INTERVAL),
+        })
+    }
+
+    /// The latest reading, when there is a recent one (from the last 15 seconds). None before the
+    /// first reading, and on a machine whose load cannot be read.
+    pub fn latest(&self) -> Option<FfiLoadReading> {
+        self.watch
+            .latest(LOAD_FRESH_FOR)
+            .map(|reading| FfiLoadReading {
+                cpu_percent: reading.report.cpu_percent,
+                memory_percent: reading.report.memory_percent,
+                memory_total_bytes: reading.report.memory_total_bytes,
+                age_ms: u64::try_from(reading.at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            })
+    }
 }
 
 /// A member of the fleet, as the hub names them. The Mac trusts the hub about who its members
@@ -192,6 +258,15 @@ pub trait FfiHubLinkHost: Send + Sync {
     /// Called in order, one at a time, when [`FfiHubLinkConfig::sessions`] is on.
     async fn members(&self, ids: Vec<String>);
 
+    /// The fleet's load limit in percent (none: no limit) and the agents' cap per Mac (none: the
+    /// Mac works it out). Called after each welcome from a hub that sets them, when
+    /// [`FfiHubLinkConfig::sessions`] is on.
+    async fn admission(&self, load_limit_percent: Option<u32>, agent_devices: Option<u32>);
+
+    /// A member asked, through the hub, to end their session on a device. End it only when that
+    /// member holds it; return the sentence the member is refused with otherwise.
+    async fn end_session(&self, member_id: String, device_id: String) -> Option<String>;
+
     /// The link's state changed. Called on a Rust thread, in order; must return quickly.
     fn status_changed(&self, status: FfiHubLinkStatus);
 }
@@ -229,6 +304,12 @@ impl HostActions for Actions {
                     os_version: device.os_version,
                     state: device.state,
                     session: device.session.map(SessionSummary::from),
+                    start: device.start.map(|start| StartSummary {
+                        reason: start.reason,
+                        until: start.until,
+                    }),
+                    model: device.model,
+                    unavailable_reason: device.unavailable_reason,
                 }
                 .truncated()
             })
@@ -242,6 +323,23 @@ impl HostActions for Actions {
     async fn members(&self, members: Vec<String>) {
         self.0.members(members).await;
     }
+
+    async fn admission(&self, settings: FleetAdmission) {
+        self.0
+            .admission(settings.load_limit_percent, settings.agent_devices)
+            .await;
+    }
+
+    async fn end_session(&self, member: &str, device: &str) -> Result<(), String> {
+        match self
+            .0
+            .end_session(member.to_owned(), device.to_owned())
+            .await
+        {
+            Some(sentence) => Err(sentence),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A running link to a hub. Dropping it stops the link, as [`FfiHubLink::stop`] does without
@@ -254,11 +352,13 @@ pub struct FfiHubLink {
 #[uniffi::export]
 impl FfiHubLink {
     /// Checks the configuration and starts the link. `host` hears every status change, starting
-    /// with `Connecting`, until `Stopped`.
+    /// with `Connecting`, until `Stopped`. With `load`, the link reports that watch's readings,
+    /// the ones the Mac's device sessions decide with; without one it reads the load itself.
     #[uniffi::constructor]
     pub fn start(
         config: FfiHubLinkConfig,
         host: Arc<dyn FfiHubLinkHost>,
+        load: Option<Arc<FfiLoadWatch>>,
     ) -> Result<Arc<Self>, FfiHubLinkError> {
         let page = SocketAddr::from((Ipv4Addr::LOCALHOST, config.page_port));
         let mut connector_config = ConnectorConfig::new(config.hub, config.token, page);
@@ -267,6 +367,7 @@ impl FfiHubLink {
         // Swift reports device changes as they happen (`devices_changed`).
         connector_config.device_poll_interval = None;
         connector_config.sessions = config.sessions;
+        connector_config.load_watch = load.map(|load| load.watch.clone());
         let _entered = runtime().enter();
         let connector = Connector::start(connector_config, Arc::new(Actions(host.clone())))
             .map_err(|error| FfiHubLinkError::Refused {
@@ -338,6 +439,7 @@ mod tests {
         statuses: mpsc::UnboundedSender<FfiHubLinkStatus>,
         refuses: bool,
         members: std::sync::Mutex<Vec<Option<FfiFleetMember>>>,
+        admissions: std::sync::Mutex<Vec<(Option<u32>, Option<u32>)>>,
     }
 
     impl Recorder {
@@ -346,6 +448,7 @@ mod tests {
                 statuses,
                 refuses,
                 members: std::sync::Mutex::new(Vec::new()),
+                admissions: std::sync::Mutex::new(Vec::new()),
             }
         }
     }
@@ -385,12 +488,29 @@ mod tests {
                     since: 1_800_000_000,
                     waiting_until: Some(1_800_000_300),
                 }),
+                start: Some(FfiHubStartWait {
+                    reason: "another_starting".into(),
+                    until: 1_800_000_060,
+                }),
+                model: Some("iPhone 17 Pro".into()),
+                unavailable_reason: None,
             }]
         }
 
         async fn session_grace(&self, _: u64) {}
 
         async fn members(&self, _: Vec<String>) {}
+
+        async fn admission(&self, load_limit: Option<u32>, agent_devices: Option<u32>) {
+            self.admissions
+                .lock()
+                .unwrap()
+                .push((load_limit, agent_devices));
+        }
+
+        async fn end_session(&self, member_id: String, _: String) -> Option<String> {
+            (member_id != "m_1").then(|| "That session is not yours to end.".to_owned())
+        }
 
         fn status_changed(&self, status: FfiHubLinkStatus) {
             let _ = self.statuses.send(status);
@@ -433,13 +553,13 @@ mod tests {
     fn refuses_an_address_the_link_cannot_use() {
         let (statuses, _) = mpsc::unbounded_channel();
         let host = Arc::new(Recorder::new(statuses, false));
-        let error = FfiHubLink::start(config("http://fleet.example.com"), host.clone())
+        let error = FfiHubLink::start(config("http://fleet.example.com"), host.clone(), None)
             .err()
             .expect("plain HTTP off this Mac is refused");
         assert!(error.to_string().contains("https"), "{error}");
         let mut empty = config("https://fleet.example.com");
         empty.token = " ".into();
-        assert!(FfiHubLink::start(empty, host).is_err());
+        assert!(FfiHubLink::start(empty, host, None).is_err());
     }
 
     #[test]
@@ -452,6 +572,7 @@ mod tests {
         let link = FfiHubLink::start(
             config(&format!("http://127.0.0.1:{port}")),
             Arc::new(Recorder::new(statuses, false)),
+            Some(FfiLoadWatch::start()),
         )
         .unwrap();
         runtime().block_on(async {
@@ -520,6 +641,34 @@ mod tests {
             assert_eq!(
                 devices[0].name.chars().count(),
                 tether_hub_link::protocol::MAX_FIELD_CHARS
+            );
+            // A device waiting to start says why and until when.
+            assert_eq!(
+                devices[0].start,
+                Some(StartSummary {
+                    reason: "another_starting".into(),
+                    until: 1_800_000_060
+                })
+            );
+            // The fleet's limits and a member's end pass through.
+            actions
+                .admission(FleetAdmission {
+                    load_limit_percent: None,
+                    agent_devices: Some(2),
+                })
+                .await;
+            assert_eq!(*recorder.admissions.lock().unwrap(), [(None, Some(2))]);
+            assert_eq!(
+                actions
+                    .end_session("m_1", "00000000-0000-0000-0000-00000000A001")
+                    .await,
+                Ok(())
+            );
+            assert_eq!(
+                actions
+                    .end_session("m_2", "00000000-0000-0000-0000-00000000A001")
+                    .await,
+                Err("That session is not yours to end.".to_owned())
             );
         });
     }

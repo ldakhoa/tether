@@ -51,6 +51,11 @@ public enum HubLinkEvent: Sendable, Equatable {
 /// so that the sessions of a removed invite end. A hub from before sessions is told nothing about
 /// them, and each pairing through it is a person of its own.
 ///
+/// On such a Mac the hub also sets the load limit and the agents' cap for the fleet, is told when
+/// a device waits for its turn to start, and may end a member's session for them (the fleet
+/// page's End). Give the link the `MacLoad` the sessions read, so the hub is told the same
+/// readings this Mac decides by.
+///
 /// Joining is consent: any member of the hub can ask for a pairing code, and gets one without
 /// anyone at the Mac approving (`events()` reports who asked). What a paired browser may then do
 /// is the server's business, as for any other browser. One code is open at a time: a member who
@@ -63,6 +68,7 @@ public final class HubLink: Sendable {
     private let server: RemoteControlServer
     private let token: String
     private let desk: PairingDesk
+    private let load: MacLoad?
     private let statuses = Broadcaster<HubLinkStatus>(delivery: .everyValue, replaysLatest: true, initial: .waitingForPage)
     private let eventBroadcaster = Broadcaster<HubLinkEvent>(delivery: .everyValue, replaysLatest: false)
     private let state = Mutex(State())
@@ -94,11 +100,14 @@ public final class HubLink: Sendable {
     ///   - server: the remote control server whose browser endpoints the hub's circuits reach.
     ///   - hub: the hub's address, `https://…`, or `http://` with a loopback address.
     ///   - token: this Mac's host token, as `tether-hub host add` printed it. Never logged.
+    ///   - load: the readings of this Mac's load the link reports; nil makes the link take its
+    ///     own.
     /// - Throws: `HubLinkError` when the address cannot be used.
-    public init(server: RemoteControlServer, hub: String, token: String) throws {
+    public init(server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil) throws {
         self.hub = try Self.origin(of: hub)
         self.server = server
         self.token = token
+        self.load = load
         desk = PairingDesk(server: server)
     }
 
@@ -144,6 +153,12 @@ public final class HubLink: Sendable {
         if let sessions {
             tasks.append(Task { [weak self] in
                 for await _ in await sessions.updates() {
+                    guard let self else { return }
+                    self.state.withLock { $0.link }?.devicesChanged()
+                }
+            })
+            tasks.append(Task { [weak self] in
+                for await _ in await sessions.startWaitUpdates() {
                     guard let self else { return }
                     self.state.withLock { $0.link }?.devicesChanged()
                 }
@@ -209,7 +224,8 @@ public final class HubLink: Sendable {
                 config: FfiHubLinkConfig(
                     hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil
                 ),
-                host: host
+                host: host,
+                load: load?.watch
             )
             let kept = state.withLock { state -> Bool in
                 guard state.generation == generation, !state.stopped else { return false }
@@ -316,14 +332,15 @@ private final class LinkHost: FfiHubLinkHost {
 
     func devices() async -> [FfiHubDevice] {
         let held = await sessions?.states() ?? []
+        let waits = await sessions?.startWaits() ?? [:]
         let byDevice = Dictionary(held.map { ($0.deviceID, $0) }, uniquingKeysWith: { first, _ in first })
         return await desk.devices().map { device in
-            FfiHubDevice(
-                id: device.id.rawValue, name: device.name, kind: device.kind.rawValue,
-                platform: device.platform.rawValue,
-                osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
-                state: device.state.rawValue,
-                session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) }
+            hubDevice(
+                device,
+                session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) },
+                start: waits[device.id.rawValue].map {
+                    FfiHubStartWait(reason: $0.reason.rawValue, until: Int64($0.until.timeIntervalSince1970.rounded(.up)))
+                }
             )
         }
     }
@@ -334,6 +351,17 @@ private final class LinkHost: FfiHubLinkHost {
 
     func members(ids: [String]) async {
         await sessions?.endSessions(ofMembersNotIn: Set(ids))
+    }
+
+    func admission(loadLimitPercent: UInt32?, agentDevices: UInt32?) async {
+        guard let sessions else { return }
+        await sessions.setLoadLimit(loadLimitPercent.map(Int.init))
+        await sessions.setFleetAgentDevices(agentDevices.map(Int.init))
+    }
+
+    func endSession(memberId: String, deviceId: String) async -> String? {
+        guard let sessions else { return "This Mac does not keep one person per device." }
+        return await sessions.endSession(ofMember: memberId, deviceId)
     }
 
     private static func summary(_ report: HubSessionReport) -> FfiHubSession {
@@ -347,5 +375,37 @@ private final class LinkHost: FfiHubLinkHost {
 
     func statusChanged(status: FfiHubLinkStatus) {
         owner?.linkStatusChanged(status, generation: generation)
+    }
+}
+
+/// What the hub is told about `device`: what the fleet page shows and finds it by. Its model, and
+/// why it is unavailable only while it is, are left out when the Mac knows none.
+func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHubStartWait?) -> FfiHubDevice {
+    let reason = device.unavailabilityReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return FfiHubDevice(
+        id: device.id.rawValue, name: device.name, kind: device.kind.rawValue,
+        platform: device.platform.rawValue,
+        osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
+        state: device.state.rawValue,
+        session: session,
+        start: start,
+        model: device.modelName.isEmpty ? nil : device.modelName,
+        unavailableReason: device.state == .unavailable && !reason.isEmpty ? reason : nil
+    )
+}
+
+/// Readings of this Mac's processor and memory use, taken every few seconds while the object
+/// lives: what device sessions decide by when the Mac is too busy, and what a fleet hub link
+/// reports.
+public final class MacLoad: Sendable {
+    fileprivate let watch: FfiLoadWatch
+
+    public init() {
+        watch = FfiLoadWatch.start()
+    }
+
+    /// The latest reading, if one was taken in the last 15 seconds.
+    public func latest() -> SessionLoad? {
+        watch.latest().map { SessionLoad(cpuPercent: $0.cpuPercent, memoryPercent: $0.memoryPercent) }
     }
 }

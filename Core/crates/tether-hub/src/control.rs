@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::protocol::{
-    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_LOAD,
-    FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES,
-    PROTOCOL_VERSION, truncate,
+    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_ADMISSION,
+    FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
+    HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-use crate::fleet::{CircuitSocket, Shared};
+use crate::fleet::{CircuitSocket, HostFeatures, Shared};
 use crate::log;
 use crate::store::HostRecord;
 
@@ -42,7 +42,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         }
     })
     .await;
-    let (tether_version, sessions) = match hello {
+    let (tether_version, features) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
             tether_version,
@@ -60,9 +60,14 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
             let mut version = tether_version;
             truncate(&mut version);
             // A Mac from before sessions lists nothing: the hub shows no session states for it.
+            let lists = |name: &str| features.iter().any(|feature| feature == name);
             (
                 version,
-                features.iter().any(|feature| feature == FEATURE_SESSIONS),
+                HostFeatures {
+                    sessions: lists(FEATURE_SESSIONS),
+                    admission: lists(FEATURE_ADMISSION),
+                    end_session: lists(FEATURE_END_SESSION),
+                },
             )
         }
         _ => {
@@ -80,7 +85,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         &record,
         sender,
         tether_version,
-        sessions,
+        features,
         cancel.clone(),
         close.clone(),
     );
@@ -89,8 +94,15 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         protocol: PROTOCOL_VERSION,
         host_id: record.id.clone(),
         host_name: record.name.clone(),
-        features: vec![FEATURE_LOAD.to_owned(), FEATURE_SESSIONS.to_owned()],
+        features: vec![
+            FEATURE_LOAD.to_owned(),
+            FEATURE_SESSIONS.to_owned(),
+            FEATURE_ADMISSION.to_owned(),
+        ],
         session_grace_seconds: Some(shared.session_grace.as_secs()),
+        // Always sent, so that a Mac tells "no limit" (0) from a hub that does not say (absent).
+        load_limit_percent: Some(shared.load_limit.unwrap_or(0)),
+        agent_devices: shared.agent_devices,
     };
     let (mut sink, mut stream) = socket.split();
     let mut ended = "closed the link";
@@ -98,7 +110,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         members: shared.member_ids(),
     };
     let welcomed = sink.send(text(&welcome)).await.is_ok()
-        && (!sessions || sink.send(text(&members)).await.is_ok());
+        && (!features.sessions || sink.send(text(&members)).await.is_ok());
     if !welcomed {
         ended = "went away";
     } else {
@@ -186,6 +198,21 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
             shared.answer_pairing(id, connection, request, Err(reason));
         }
         HostMessage::Load(report) => shared.set_load(id, connection, report),
+        HostMessage::SessionEndAnswer {
+            request,
+            ended,
+            reason,
+        } => {
+            let result = if ended {
+                Ok(())
+            } else {
+                let mut reason =
+                    reason.unwrap_or_else(|| "The Mac did not end the session.".to_owned());
+                truncate(&mut reason);
+                Err(reason)
+            };
+            shared.answer_end(id, connection, request, result);
+        }
         // A repeated hello, or a newer Mac's message this hub does not know: neither needs an
         // answer, and the link stays up.
         HostMessage::Hello { .. } | HostMessage::Unknown => {}

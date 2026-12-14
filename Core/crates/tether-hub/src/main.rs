@@ -37,6 +37,8 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
             "--public-origin" => settings.public_origin = Some(value("--public-origin")?),
             "--web-root" => settings.web_root = Some(PathBuf::from(value("--web-root")?)),
             "--session-grace" => settings.session_grace = Some(value("--session-grace")?),
+            "--load-limit" => settings.load_limit = Some(value("--load-limit")?),
+            "--agent-devices" => settings.agent_devices = Some(value("--agent-devices")?),
             "--json" => json = true,
             "-h" | "--help" => return Ok(Invocation::Help),
             "help" if words.is_empty() => return Ok(Invocation::Help),

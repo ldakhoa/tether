@@ -758,6 +758,16 @@ fn serve(p: &Parsed) -> Built {
         .map(|text| tether_hub_link::sessions::parse_grace(text, "--session-grace"))
         .transpose()?
         .map(|grace| grace.as_secs());
+    let load_limit = p
+        .value("load-limit")
+        .map(|text| tether_hub_link::admission::parse_load_limit(text, "--load-limit"))
+        .transpose()?
+        .map(|limit| limit.map_or_else(|| "off".to_owned(), |percent| percent.to_string()));
+    let agent_devices = p
+        .value("agent-devices")
+        .map(|text| tether_hub_link::admission::parse_agent_devices(text, "--agent-devices"))
+        .transpose()?
+        .flatten();
     let android_only = p.has("android-only");
     if android_only && p.value("device-set").is_some() {
         return Err(
@@ -800,6 +810,9 @@ fn serve(p: &Parsed) -> Built {
         real_devices,
         device_sessions: p.has("device-sessions"),
         session_grace,
+        load_limit,
+        agent_devices,
+        device_sound: device_sound(p)?,
     }))
     .without_launch())
 }
@@ -809,6 +822,16 @@ fn serve(p: &Parsed) -> Built {
 fn real_devices(p: &Parsed) -> Result<Option<bool>, String> {
     match (p.has("real-devices"), p.has("no-real-devices")) {
         (true, true) => Err("--real-devices and --no-real-devices cannot be used together".into()),
+        (true, false) => Ok(Some(true)),
+        (false, true) => Ok(Some(false)),
+        (false, false) => Ok(None),
+    }
+}
+
+/// `--device-sound` or `--no-device-sound`, if either was given; the daemon has it off otherwise.
+fn device_sound(p: &Parsed) -> Result<Option<bool>, String> {
+    match (p.has("device-sound"), p.has("no-device-sound")) {
+        (true, true) => Err("--device-sound and --no-device-sound cannot be used together".into()),
         (true, false) => Ok(Some(true)),
         (false, true) => Ok(Some(false)),
         (false, false) => Ok(None),
@@ -846,20 +869,22 @@ fn hub(p: &Parsed) -> Built {
         })
         .transpose()?;
     let real_devices = real_devices(p)?;
-    let mac = join.then(|| crate::serve::Request {
-        web: true,
-        web_port: port,
-        allow: p.value("allow").map(str::to_owned),
-        device_set: p.value("device-set").map(absolute),
-        state_dir: p.value("mac-state-dir").map(absolute),
-        android_only: p.has("android-only"),
-        boot_avds: p.values("boot-avd").to_vec(),
-        demo: p.has("demo"),
-        detached: p.has("detached"),
-        browser_network_capture: p.has("browser-network-capture"),
-        allow_display_sleep: p.has("allow-display-sleep"),
-        real_devices,
-        ..Default::default()
+    let mac = join.then(|| {
+        Box::new(crate::serve::Request {
+            web: true,
+            web_port: port,
+            allow: p.value("allow").map(str::to_owned),
+            device_set: p.value("device-set").map(absolute),
+            state_dir: p.value("mac-state-dir").map(absolute),
+            android_only: p.has("android-only"),
+            boot_avds: p.values("boot-avd").to_vec(),
+            demo: p.has("demo"),
+            detached: p.has("detached"),
+            browser_network_capture: p.has("browser-network-capture"),
+            allow_display_sleep: p.has("allow-display-sleep"),
+            real_devices,
+            ..Default::default()
+        })
     });
     let path = |name: &str| p.value(name).map(absolute).map(std::path::PathBuf::from);
     Ok(Plan::of(Action::Hub(crate::hub::Request {
@@ -870,6 +895,8 @@ fn hub(p: &Parsed) -> Built {
             public_origin: p.value("public-origin").map(str::to_owned),
             web_root: path("web-root"),
             session_grace: p.value("session-grace").map(str::to_owned),
+            load_limit: p.value("load-limit").map(str::to_owned),
+            agent_devices: p.value("agent-devices").map(str::to_owned),
         },
         mac,
         name: p.value("name").map(str::to_owned),
@@ -3095,7 +3122,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "serve",
         group: Group::Control,
         summary: "Run Tether's standalone CLI and browser web daemon without Tether.app.",
-        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
+        usage: "[--port <port>] [--no-web | --web-root <path> | --web-api-only] [--network] [--tailscale] [--browser-network-capture] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--hub <address> [--hub-token-file <path>] [--allow-display-sleep]] [--no-real-devices | --real-devices] [--device-sessions] [--session-grace <duration>] [--load-limit <percent|off>] [--agent-devices <count|auto>] [--device-sound | --no-device-sound] [--http-port <port>] [--android-only | --device-set <path>] [--boot-avd <name>]… [--allow all|<tool,tool…>] [--state-dir <path>] [--demo] [--detached] [--json] [--socket <path>]",
         options: &[
             Opt::value(
                 "port",
@@ -3171,6 +3198,24 @@ pub static COMMANDS: &[Cmd] = &[
                 "session-grace",
                 "duration",
                 "How long a device waits for its person after they leave, such as 90s or 5m (default 5m, 10s to 24h). A Mac joined to a hub uses the hub's setting once it has one.",
+            ),
+            Opt::flag(
+                "device-sound",
+                "Let a browser hear the device it shows (off by default). A simulator is then captured with macOS's System Audio Recording permission and is silent on this Mac while captured; under --device-sessions only the person who holds a device hears it.",
+            ),
+            Opt::flag(
+                "no-device-sound",
+                "Send no device sound: nothing is captured and macOS asks for nothing.",
+            ),
+            Opt::value(
+                "load-limit",
+                "percent|off",
+                "With device sessions: above this share of processor or memory use, hand out no free device (default 80, 1 to 99, or off). A Mac joined to a hub uses the hub's setting.",
+            ),
+            Opt::value(
+                "agent-devices",
+                "count|auto",
+                "With device sessions: how many devices agents may keep started on this Mac, an Android emulator counting as two (default auto: half the Mac's memory in GB, 1 to 8). Wins over the hub's setting.",
             ),
             Opt::value(
                 "device-set",
@@ -3301,6 +3346,16 @@ pub static COMMANDS: &[Cmd] = &[
                 "session-grace",
                 "duration",
                 "How long a device stays held for a member who went away before anyone else can use it, such as 90s or 10m (default 5m, from 10s to 24h); one value for every Mac of the fleet. Or TETHER_HUB_SESSION_GRACE.",
+            ),
+            Opt::value(
+                "load-limit",
+                "percent|off",
+                "Above this share of processor or memory use a Mac of the fleet hands out no free device (default 80, 1 to 99, or off); one value for the fleet. Or TETHER_HUB_LOAD_LIMIT.",
+            ),
+            Opt::value(
+                "agent-devices",
+                "count|auto",
+                "How many devices agents may keep started on one Mac, an Android emulator counting as two (default auto: each Mac takes half its memory in GB, 1 to 8). Or TETHER_HUB_AGENT_DEVICES.",
             ),
             Opt::value(
                 "state-dir",
@@ -4817,10 +4872,10 @@ mod tests {
         assert_eq!(request.command, Command::Serve);
         assert_eq!(
             request.mac,
-            Some(crate::serve::Request {
+            Some(Box::new(crate::serve::Request {
                 web: true,
                 ..Default::default()
-            })
+            }))
         );
         assert_eq!(request.name.as_deref(), Some("Test Mac"));
         assert_eq!(
@@ -4831,6 +4886,8 @@ mod tests {
                 public_origin: Some("https://fleet.example.com".into()),
                 web_root: Some("/Users/someone/web".into()),
                 session_grace: None,
+                load_limit: None,
+                agent_devices: None,
             }
         );
 
@@ -4881,7 +4938,7 @@ mod tests {
         };
         assert_eq!(
             request.mac,
-            Some(crate::serve::Request {
+            Some(Box::new(crate::serve::Request {
                 web: true,
                 web_port: Some(0),
                 allow: Some("all".into()),
@@ -4893,7 +4950,7 @@ mod tests {
                 browser_network_capture: true,
                 allow_display_sleep: true,
                 ..Default::default()
-            })
+            }))
         );
         assert_eq!(
             request.settings.state_dir,
@@ -5391,6 +5448,9 @@ mod tests {
                 real_devices: None,
                 device_sessions: false,
                 session_grace: None,
+                load_limit: None,
+                agent_devices: None,
+                device_sound: None,
             })
         );
         assert_eq!(
@@ -5435,6 +5495,9 @@ mod tests {
                 real_devices: None,
                 device_sessions: false,
                 session_grace: None,
+                load_limit: None,
+                agent_devices: None,
+                device_sound: None,
             })
         );
         assert!(
@@ -5490,11 +5553,40 @@ mod tests {
             (true, Some(90))
         );
         assert_eq!(sessions(&["--session-grace", "2m"]), (false, Some(120)));
+        let sound = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => request.device_sound,
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(sound(&[]), None);
+        assert_eq!(sound(&["--device-sound"]), Some(true));
+        assert_eq!(sound(&["--no-device-sound"]), Some(false));
+        assert!(
+            built("serve", &["--device-sound", "--no-device-sound"])
+                .unwrap_err()
+                .contains("cannot be used together")
+        );
         assert!(
             built("serve", &["--session-grace", "5s"])
                 .unwrap_err()
                 .contains("from 10s to 24h")
         );
+        // The load limit and the agents' cap, checked here and passed on as the daemon reads them.
+        let admission = |args: &[&str]| match built("serve", args).unwrap().action {
+            Action::Serve(request) => (request.load_limit, request.agent_devices),
+            _ => panic!("serve plans a Serve action"),
+        };
+        assert_eq!(admission(&[]), (None, None));
+        assert_eq!(
+            admission(&["--load-limit", "60%", "--agent-devices", "3"]),
+            (Some("60".into()), Some(3))
+        );
+        assert_eq!(
+            admission(&["--load-limit", "off", "--agent-devices", "auto"]),
+            (Some("off".into()), None)
+        );
+        for wrong in [["--load-limit", "100"], ["--agent-devices", "0"]] {
+            assert!(built("serve", &wrong).unwrap_err().contains(wrong[0]));
+        }
         let Action::Hub(offered) = built("hub", &["serve", "--join", "--real-devices"])
             .unwrap()
             .action

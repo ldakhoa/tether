@@ -28,7 +28,7 @@ tokio-util.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["signal"] }
+tokio = { workspace = true, features = ["signal", "test-util"] }
 
 [lints]
 workspace = true
