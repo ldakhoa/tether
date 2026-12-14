@@ -8,8 +8,7 @@ use tether_fleet_client::session::exit;
 use crate::doctor::{Check, Status};
 use crate::probe;
 
-const HELP: &str = "Usage: tether-fleet setup ios
-       tether-fleet migrate net-filter [--ignore-running-devices]
+const HELP: &str = "Usage: tether-fleet migrate net-filter [--ignore-running-devices]
 
 These commands use Tether Network in Applications on this Mac, never the hub.
 Setup and upgrades require confirmation at the Mac and can disrupt connections.
@@ -17,7 +16,7 @@ Setup and upgrades require confirmation at the Mac and can disrupt connections.
 
 fn arguments(words: &[&str]) -> Result<&'static [&'static str], String> {
     match words {
-        ["setup", "ios"] | ["migrate", "net-filter"] => Ok(&["--install"]),
+        ["migrate", "net-filter"] => Ok(&["--install"]),
         ["migrate", "net-filter", "--ignore-running-devices"] => {
             Ok(&["--install", "--ignore-running-devices"])
         }
@@ -34,7 +33,14 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         println!("{HELP}");
         return Ok(exit::OK);
     }
-    let flags = arguments(&words)?;
+    install(arguments(&words)?)
+}
+
+pub fn setup() -> Result<i32, String> {
+    install(&["--install"])
+}
+
+fn install(flags: &[&str]) -> Result<i32, String> {
     if !local_terminal() {
         return Err("network setup requires a local terminal on the simulator Mac".into());
     }
@@ -54,11 +60,13 @@ pub fn run(args: &[String]) -> Result<i32, String> {
 }
 
 pub fn local_terminal() -> bool {
-    std::io::stdin().is_terminal()
-        && std::io::stdout().is_terminal()
-        && !["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
-            .iter()
-            .any(|key| std::env::var_os(key).is_some())
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !remote_shell()
+}
+
+pub fn remote_shell() -> bool {
+    ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
 }
 
 fn manager() -> Result<Command, &'static str> {
@@ -150,7 +158,6 @@ mod tests {
 
     #[test]
     fn only_the_explicit_upgrade_can_skip_the_device_check() {
-        assert_eq!(arguments(&["setup", "ios"]).unwrap(), ["--install"]);
         assert_eq!(
             arguments(&["migrate", "net-filter"]).unwrap(),
             ["--install"]

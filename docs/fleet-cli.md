@@ -53,11 +53,20 @@ Node.js 22.18+ is only needed to build the web client from source, so this is ad
 are `null`. Each check has `id`, `status` (`ok`, `warning`, `fail`) and `message`. Both forms
 exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 
-## Simulator network on the host Mac
+## Prepare a simulator Mac
+
+`tether-fleet setup ios` offers to open the App Store for Xcode, select Xcode in Applications
+(an administrator change), open Xcode for license review and first launch, and download an
+iOS runtime if missing. It rechecks the tools after each change and never boots a simulator.
+For audio, grant permission when using sound in a session, not to the setup command.
+
+Use a local terminal. Redirecting either stdin or stdout lists missing steps without installing
+anything. SSH is refused. The last line says `SETUP COMPLETE` or `SETUP INCOMPLETE`. A missing
+network filter counts as incomplete for setup, even though normal sessions do not need it.
 
 Three local commands use the optional [Tether Network app](simulator-network.md), not the hub.
 Run `tether-fleet doctor net-filter` to check approval, availability and versions, `tether-fleet setup ios`
-to enable the filter or `tether-fleet migrate net-filter` after updating the app. These commands
+to include the filter in setup or `tether-fleet migrate net-filter` to install or update only the filter. These commands
 do not accept `--hub`. Only `doctor` accepts `--json`. Installation and upgrades require confirmation at that Mac;
 they can briefly interrupt connections. They are not required on a CI runner.
 

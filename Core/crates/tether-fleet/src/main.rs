@@ -5,6 +5,7 @@ mod ios;
 mod network;
 mod probe;
 mod profile;
+mod setup;
 
 use std::path::Path;
 
@@ -33,7 +34,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
 
 On the simulator Mac only, without --hub or --json:
-  setup ios                Ask to enable the installed Tether Network app
+  setup ios                Guide local Xcode, runtime and network setup
   migrate net-filter       Upgrade the network filter from that app
 
 Hub: --hub overrides TETHER_HUB_URL and the saved origin. HTTPS only except loopback.
@@ -122,7 +123,8 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
     let mut options = COMMON.iter().collect::<Vec<_>>();
     match name {
         "doctor" => return doctor::run(args),
-        "setup" | "migrate" => return network::run(args),
+        "setup" => return setup::run(args),
+        "migrate" => return network::run(args),
         "-V" | "--version" => {
             println!("tether-fleet {}", env!("CARGO_PKG_VERSION"));
             return Ok(exit::OK);

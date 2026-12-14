@@ -22,7 +22,8 @@ bytes, write traffic logs or send flow information to the hub.
 1. Schedule downtime. Stop simulators, emulators and Tether servers on the Mac, including any
    `tether hub serve` process. Installing or replacing a filter can briefly disrupt other Mac
    connections, including remote shells. Work at the Mac, not through SSH or CI.
-2. Put **Tether Network.app** in **Applications**. In a local terminal run `tether-fleet setup ios`.
+2. Put **Tether Network.app** in **Applications**. In a local terminal run `tether-fleet migrate net-filter`
+   (or `tether-fleet setup ios` to also check Xcode and the simulator runtime).
    Confirm the prompt. macOS may ask an administrator to approve the extension in **System Settings
    → General → Login Items & Extensions → Network Extensions** and to allow filtering network content.
    The manager waits up to two minutes for extension approval. If that expires, finish approval
