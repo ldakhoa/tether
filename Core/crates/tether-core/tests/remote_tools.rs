@@ -996,6 +996,7 @@ fn the_host_offers_listed_tools_supported_by_its_backends() {
             "hide_keyboard",
             "toggle_keyboard",
             "copy_selection",
+            "type_text",
             "press_button",
             "system_action",
             "rotate_crown",
