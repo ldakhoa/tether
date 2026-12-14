@@ -571,7 +571,7 @@ final class SessionCore: Sendable {
             deviceSound.send(DeviceSoundStatus(enabled: enabled, devices: devices))
         case .soundPacket(let packet):
             soundPackets.send(packet)
-        case .microphoneAvailable, .microphoneState:
+        case .microphoneAvailable, .microphoneState, .sessionLinks:
             break
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)

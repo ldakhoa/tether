@@ -98,6 +98,13 @@ public actor DeviceSessions {
         /// The devices the client opened by a stream or a message, until it shows another set or
         /// stops the stream. All an older client has.
         var touched: Set<String> = []
+        var resumed: (device: String, session: UUID)?
+
+        func accepts(_ deviceID: String, hold: Hold?, now: Date) -> Bool {
+            guard let resumed, resumed.device == deviceID else { return true }
+            guard let hold, hold.sessionID == resumed.session, hold.holder.key == person.key else { return false }
+            return hold.waitingUntil.map { $0 > now } ?? true
+        }
 
         func shows(_ deviceID: String) -> Bool { shown.contains(deviceID) || touched.contains(deviceID) }
     }
@@ -167,6 +174,7 @@ public actor DeviceSessions {
 
     func currentAccess(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
         guard let entry = connections[connection], entry.shows(deviceID),
+              entry.accepts(deviceID, hold: holds[deviceID], now: clock.now),
               let hold = holds[deviceID], case .person(let owner) = hold.holder, owner.key == entry.person.key
         else { return nil }
         return hold.accessGrant
@@ -258,12 +266,26 @@ public actor DeviceSessions {
         settle()
     }
 
+    func resume(_ connection: UUID, _ deviceID: String, sessionID: String) -> SessionRefusal? {
+        guard var entry = connections[connection], entry.person.memberID != nil,
+              entry.resumed == nil, entry.shown.isEmpty, entry.touched.isEmpty,
+              acceptsDevice(deviceID), let expected = UUID(uuidString: sessionID) else { return .notHeld }
+        entry.resumed = (deviceID, expected)
+        connections[connection] = entry
+        guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
+        holds[deviceID]?.waitingUntil = nil
+        entry.shown.insert(deviceID)
+        connections[connection] = entry
+        settle()
+        return nil
+    }
+
     /// The devices a client shows now, replacing what it said before (protocol version 10). A
     /// free device it newly shows becomes the person's; one they hold that no connection of
     /// theirs shows any more starts to wait.
     public func show(_ connection: UUID, devices shown: Set<String>) {
         guard var entry = connections[connection] else { return }
-        let shown = shown.filter { acceptsDevice($0) }
+        let shown = shown.filter { acceptsDevice($0) && entry.accepts($0, hold: holds[$0], now: clock.now) }
         let added = shown.subtracting(entry.shown)
         entry.shown = shown
         entry.touched = []
@@ -282,6 +304,7 @@ public actor DeviceSessions {
     public func open(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> SessionRefusal? {
         guard acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return nil }
+        guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: .person(entry.person), on: deviceID) { return refusal }
@@ -307,7 +330,8 @@ public actor DeviceSessions {
 
     /// The person ends their session: the device is free at once.
     public func endSession(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
-        guard let entry = connections[connection], let hold = holds[deviceID], hold.holder.key == entry.person.key else {
+        guard let entry = connections[connection], let hold = holds[deviceID], hold.holder.key == entry.person.key,
+              entry.accepts(deviceID, hold: hold, now: clock.now) else {
             return .notHeld
         }
         let showing = connections.values.filter { $0.person.key == entry.person.key && $0.shows(deviceID) }
@@ -326,6 +350,7 @@ public actor DeviceSessions {
     public func takeOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
         guard acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return .notHeld }
+        guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         let me = SessionHolder.person(entry.person)
         let now = clock.now
         switch holds[deviceID] {
@@ -518,7 +543,9 @@ public actor DeviceSessions {
         let now = clock.now
         for (deviceID, var hold) in holds {
             guard case .person(let person) = hold.holder else { continue }
-            let shown = connections.values.contains { $0.person.key == person.key && $0.shows(deviceID) }
+            let shown = connections.values.contains {
+                $0.person.key == person.key && $0.shows(deviceID) && $0.accepts(deviceID, hold: hold, now: now)
+            }
             if shown, hold.waitingUntil != nil {
                 hold.waitingUntil = nil
             } else if !shown, hold.waitingUntil == nil {

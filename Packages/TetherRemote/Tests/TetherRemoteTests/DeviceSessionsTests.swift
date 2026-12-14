@@ -17,6 +17,62 @@ final class Shared<Value: Sendable>: Sendable {
 /// The rules of `DeviceSessions`, on a clock moved by hand.
 @Suite("Device sessions")
 struct DeviceSessionsTests {
+    @Test func resumeBindsToExactFleetHoldAcrossBrowsers() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let original = await fixture.connect(Self.ana)
+        await sessions.show(original, devices: [Self.phone])
+        let held = try #require(await sessions.state(of: Self.phone))
+        let expected = held.sessionID.uuidString
+        let second = await fixture.connect(Self.ana)
+        #expect(await sessions.resume(second, Self.phone, sessionID: expected) == nil)
+        await sessions.disconnect(original)
+        #expect(await sessions.state(of: Self.phone) == held)
+        await sessions.disconnect(second)
+        #expect(await sessions.state(of: Self.phone)?.isWaiting == true)
+        let browser = await fixture.connect(Self.ana)
+        #expect(await sessions.resume(browser, Self.phone, sessionID: expected) == nil)
+        #expect(await sessions.state(of: Self.phone) == held)
+        #expect(await sessions.open(browser, Self.phone, for: .control) == nil)
+        #expect(await sessions.endSession(ofMember: "member-a", Self.phone) == nil)
+        await sessions.show(browser, devices: [Self.phone])
+        #expect(await sessions.open(browser, Self.phone, for: .view) != nil)
+        #expect(await sessions.takeOver(browser, Self.phone) != nil)
+        #expect(await sessions.state(of: Self.phone) == nil)
+        let fresh = await fixture.connect(Self.ana)
+        await sessions.show(fresh, devices: [Self.phone])
+        #expect(await sessions.open(browser, Self.phone, for: .control) != nil)
+        #expect(await sessions.endSession(browser, Self.phone) != nil)
+        await sessions.disconnect(fresh)
+        #expect(await sessions.state(of: Self.phone)?.isWaiting == true)
+    }
+
+    @Test func resumeRejectsWrongPersonDeviceIdentityAndExpiredHold() async throws {
+        let fixture = Fixture(grace: 10)
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let original = await fixture.connect(Self.ana)
+        await sessions.show(original, devices: [Self.phone])
+        await sessions.disconnect(original)
+        let held = try #require(await sessions.state(of: Self.phone))
+        let expected = held.sessionID.uuidString
+        for (person, device, identity) in [(Self.ben, Self.phone, expected), (Self.atMac, Self.phone, expected),
+                                           (Self.ana, Self.tablet, expected), (Self.ana, Self.phone, "bad"),
+                                           (Self.ana, Self.phone, UUID().uuidString)] {
+            let connection = await fixture.connect(person)
+            #expect(await sessions.resume(connection, device, sessionID: identity) != nil)
+            #expect(await sessions.state(of: Self.phone) == held)
+            #expect(await sessions.state(of: Self.tablet) == nil)
+        }
+        fixture.clock.advance(by: 10)
+        let late = await fixture.connect(Self.ana)
+        #expect(await sessions.resume(late, Self.phone, sessionID: expected) != nil)
+        await sessions.tick()
+        await sessions.show(late, devices: [Self.phone])
+        #expect(await sessions.state(of: Self.phone) == nil)
+    }
+
     @Test func fleetAgentsCannotShareReleaseOrReclaimAnotherHold() async {
         let fixture = Fixture()
         await fixture.devices()

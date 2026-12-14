@@ -284,7 +284,7 @@ actor HostClientSession {
             if let microphone, !devices.contains(microphone.deviceID) { stopMicrophone() }
             for (device, replay) in replays where !devices.contains(device) { toolCalls[replay.call]?.cancel() }
             await handleSessionMessage(message)
-        case .endSession, .takeOver:
+        case .endSession, .takeOver, .resumeSession:
             await handleSessionMessage(message)
         case .listen(let deviceID):
             await listen(to: deviceID)

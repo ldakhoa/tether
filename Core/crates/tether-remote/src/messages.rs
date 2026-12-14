@@ -726,6 +726,11 @@ pub enum ClientMessage {
         #[serde(with = "serde_bytes")]
         data: Vec<u8>,
     },
+    ResumeSession {
+        request_id: u32,
+        device_id: String,
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -806,6 +811,9 @@ pub enum HostMessage {
         active: bool,
         reason: String,
     },
+    SessionLinks {
+        links: std::collections::HashMap<String, String>,
+    },
 }
 
 impl ClientMessage {
@@ -817,6 +825,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::ResumeSession { .. } => 13,
             ClientMessage::Microphone { .. } | ClientMessage::MicrophonePacket { .. } => 12,
             ClientMessage::Listen { .. } => 11,
             ClientMessage::ShowDevices { .. }
@@ -838,6 +847,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::SessionLinks { .. } => 13,
             HostMessage::MicrophoneAvailable { .. } | HostMessage::MicrophoneState { .. } => 12,
             HostMessage::DeviceSound { .. } | HostMessage::SoundPacket(_) => 11,
             HostMessage::DeviceSessions { .. } | HostMessage::SessionEnded(_) => 10,

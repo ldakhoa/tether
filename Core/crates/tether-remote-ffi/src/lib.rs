@@ -569,6 +569,11 @@ pub enum ClientMessage {
         microphone_id: u32,
         data: Vec<u8>,
     },
+    ResumeSession {
+        request_id: u32,
+        device_id: String,
+        session_id: String,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -638,6 +643,9 @@ pub enum HostMessage {
         microphone_id: u32,
         active: bool,
         reason: String,
+    },
+    SessionLinks {
+        links: std::collections::HashMap<String, String>,
     },
 }
 

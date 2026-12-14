@@ -20,6 +20,10 @@ extension HostClientSession {
                 guard version >= 10 else { return }
                 let now = clock.now
                 link.send(.deviceSessions(sessions: states.map { RemoteDeviceSession($0, for: person, now: now) }))
+                if version >= 13, person.memberID != nil {
+                    let own = states.filter { $0.holder.key == person.key && !$0.isWaiting }
+                    link.send(.sessionLinks(links: Dictionary(uniqueKeysWithValues: own.map { ($0.deviceID, $0.sessionID.uuidString) })))
+                }
             },
             lost: { [weak self] deviceID, reason in
                 await self?.endStreams(of: deviceID, reason: reason)
@@ -70,7 +74,7 @@ extension HostClientSession {
     func handleSessionMessage(_ message: ClientMessage) async {
         guard let sessions = server.deviceSessions else {
             switch message {
-            case .endSession(let requestID, _), .takeOver(let requestID, _):
+            case .endSession(let requestID, _), .takeOver(let requestID, _), .resumeSession(let requestID, _, _):
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(
                     code: .unsupported, message: "This Mac does not keep one person per device."
                 ))))
@@ -82,6 +86,8 @@ extension HostClientSession {
         switch message {
         case .showDevices(let deviceIDs):
             await sessions.show(id, devices: Set(deviceIDs))
+        case .resumeSession(let requestID, let deviceID, let sessionID):
+            await reply(requestID, deviceID, await sessions.resume(id, deviceID, sessionID: sessionID), sessions)
         case .endSession(let requestID, let deviceID):
             await reply(requestID, deviceID, await sessions.endSession(id, deviceID), sessions)
         case .takeOver(let requestID, let deviceID):

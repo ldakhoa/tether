@@ -390,6 +390,11 @@ pub enum ClientMessage {
         microphone_id: u32,
         data: ByteBuf,
     },
+    ResumeSession {
+        request_id: u32,
+        device_id: String,
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -545,6 +550,15 @@ impl From<ClientMessage> for remote::ClientMessage {
             },
             ClientMessage::CancelAppUpload { device_id } => R::CancelAppUpload { device_id },
             ClientMessage::ShowDevices { device_ids } => R::ShowDevices { device_ids },
+            ClientMessage::ResumeSession {
+                request_id,
+                device_id,
+                session_id,
+            } => R::ResumeSession {
+                request_id,
+                device_id,
+                session_id,
+            },
             ClientMessage::EndSession {
                 request_id,
                 device_id,
@@ -743,6 +757,15 @@ impl From<remote::ClientMessage> for ClientMessage {
             },
             R::CancelAppUpload { device_id } => ClientMessage::CancelAppUpload { device_id },
             R::ShowDevices { device_ids } => ClientMessage::ShowDevices { device_ids },
+            R::ResumeSession {
+                request_id,
+                device_id,
+                session_id,
+            } => ClientMessage::ResumeSession {
+                request_id,
+                device_id,
+                session_id,
+            },
             R::EndSession {
                 request_id,
                 device_id,
@@ -1368,6 +1391,9 @@ pub enum Event {
     DeviceSessions {
         sessions: Vec<DeviceSession>,
     },
+    SessionLinks {
+        links: Vec<(String, String)>,
+    },
     /// A session of this person's ended without them (version 10): shown once.
     SessionEnded {
         device_id: String,
@@ -1530,6 +1556,9 @@ impl From<remote::HostMessage> for Event {
                 setup: agents.setup.into_iter().map(Into::into).collect(),
             },
             R::InputRefused { device_id, message } => Event::InputRefused { device_id, message },
+            R::SessionLinks { links } => Event::SessionLinks {
+                links: links.into_iter().collect(),
+            },
             R::DeviceSessions { sessions } => Event::DeviceSessions {
                 sessions: sessions.into_iter().map(Into::into).collect(),
             },
@@ -1800,6 +1829,11 @@ mod tests {
             },
             remote::ClientMessage::ShowDevices {
                 device_ids: vec!["A".into(), "B".into()],
+            },
+            remote::ClientMessage::ResumeSession {
+                request_id: 17,
+                device_id: "A".into(),
+                session_id: "hold".into(),
             },
             remote::ClientMessage::EndSession {
                 request_id: 9,
