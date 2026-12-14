@@ -9,6 +9,32 @@ members, including Viewers, and API tokens with view access can read it. Do not 
 accounts, notifications, credentials, private input or flows using secrets. The hub does not
 edit the recording or remove audio. The dashboard plays it muted.
 
+## Record a device over MCP
+
+To keep video on the computer running your MCP server rather than attach it to a team
+report, use a [device control token and an opted-in Mac](fleet.md#control-a-virtual-device-from-an-agent).
+Run `tether-fleet mcp --hub https://fleet.example.com --allow-devices --allow-recordings`
+or `tether mcp fleet https://fleet.example.com --allow-devices --allow-recordings`.
+Recording is off by default. The hub relays the bytes but doesn't save a report or a clip.
+The file and path may be accessible to the agent. Use only synthetic data, with permission
+to record everything on screen, including notifications.
+
+1. `connect_device` to a free virtual device, then `boot_device` if necessary.
+2. Call `start_recording` with just its `sessionId`. Wait for `recording: true` before
+   acting. No frame yet? Wait for the screen to appear before trying again.
+3. Use device tools or `run_flow`. Do not mix video with `capture: true` flow capture.
+4. Call `stop_recording` with the same `sessionId` before shutting down or disconnecting.
+   Wait for `path`, `bytes` and `limited`. The Mac may stop early near 100 MiB (`limited: true`).
+   The silent MP4 is in the MCP server's temporary directory, not on the device host.
+   Copy it somewhere safe if needed and delete it when done. Exiting the MCP server doesn't
+   remove completed files, but the operating system can clean up temporary storage.
+5. Call `disconnect_device`. Disconnecting before stopping discards the recording. A failed
+   transfer can close the device connection; check the hold before continuing.
+
+The server accepts no output path. It reserves room in its recording allowance for a full
+100 MiB clip before starting, with limits of 500 MiB and 100 saved files per server process.
+These limits don't check available disk space. Video does not grant screenshot or live sharing tools.
+
 ## Record a fleet flow
 
 Use a device control token in `TETHER_HUB_API_TOKEN` and a separate build-write token in
