@@ -303,6 +303,14 @@ NS_SWIFT_SENDABLE
               sampleSize:(CGSize)sampleSize
               completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<TSBAXNode *> *extras, BOOL truncated, NSError *_Nullable error))completion;
 
++ (void)hitTestDevice:(TSBDevice *)device
+            displayID:(unsigned int)displayID
+       interfacePoint:(CGPoint)point
+          nativePoint:(CGPoint (NS_SWIFT_SENDABLE ^)(CGPoint))nativePoint
+              timeout:(NSTimeInterval)timeout
+           completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable hit, NSError *_Nullable error))completion
+    NS_SWIFT_NAME(hitTest(_:displayID:interfacePoint:nativePoint:timeout:completion:));
+
 /// Where an element found by hit-testing at `point` is on screen, when its reported `frame` may
 /// be in another space: elements another process draws inside the app (a system sheet, a Home
 /// Screen widget) report frames in their own window's space. `elementAt` says whether a hit test

@@ -31,6 +31,7 @@ public final class SimulatorSession: DeviceSession {
     private let strokePacer = Mutex(StrokePacer())
     /// Whether a tree read has succeeded in this session (see `firstReadRetried`).
     private let hasReadTree = Mutex(false)
+    private let treeSpace = Mutex<AccessibilitySpace?>(nil)
     /// The settings support from the last read of the settings (see `SimulatorSettingsSupportCache`).
     private let settingsSupportCache = Mutex(SimulatorSettingsSupportCache())
     private let logChildren = LogChildren()
@@ -692,6 +693,24 @@ public final class SimulatorSession: DeviceSession {
         }
     }
 
+    private func checkKeyboardReset() throws {
+        try checkOpen()
+        guard device.kind == .simulator, device.state == .booted, device.platform == .iOS || device.platform == .iPadOS,
+              UUID(uuidString: device.id.rawValue) != nil else {
+            throw DeviceError.unsupported("resetting the simulator keyboard language")
+        }
+    }
+
+    public func hasRecentKeyboard() async throws -> Bool {
+        try checkKeyboardReset()
+        return try await guest.hasRecentKeyboard()
+    }
+
+    public func resetRecentKeyboard() async throws {
+        try checkKeyboardReset()
+        try await guest.resetRecentKeyboard()
+    }
+
     public func toggleKeyboard() async throws {
         guard let hid, device.platform == .iOS || device.platform == .iPadOS, capabilities.contains(.keyboard) else {
             throw DeviceError.unsupported("showing and hiding the keyboard")
@@ -831,6 +850,42 @@ public final class SimulatorSession: DeviceSession {
         return tree.root
     }
 
+    private struct AccessibilitySpace: Equatable {
+        let displayID: UInt32
+        let size: CGSize
+        let orientation: DeviceOrientation
+        let interface: DeviceOrientation
+    }
+
+    public func accessibilityHit(at point: CGPoint) async throws -> UIElement? {
+        try checkOpen()
+        guard let display = simulatorDisplay else { throw DeviceError.unsupported("accessibility hit testing") }
+        guard let space = treeSpace.withLock({ $0 }), space.displayID == display.accessibilityDisplayID,
+              space.size == display.info.pointSize, space.orientation == orientation,
+              CGRect(origin: .zero, size: space.size).contains(point) else {
+            throw DeviceError.operationFailed("The display changed. Read the UI tree again.")
+        }
+        let bridgeDevice = self.bridgeDevice
+        let location = space.interface.uprightPoint(for: point, in: space.size)
+        let result: UIElement? = try await awaitBridge(timeout: .seconds(3), operation: "checking the touch point") { resume in
+            TSBAccessibility.hitTest(
+                bridgeDevice, displayID: space.displayID, interfacePoint: location,
+                nativePoint: { space.interface.nativePoint(for: $0, in: space.size) }, timeout: 2
+            ) { hit, error in
+                if let error {
+                    resume(.failure(DeviceError.from(error, operation: "checking the touch point")))
+                } else {
+                    resume(.success(hit.map(AccessibilityConversion.element(from:))))
+                }
+            }
+        }
+        try checkOpen()
+        guard simulatorDisplay === display, orientation == space.orientation, treeSpace.withLock({ $0 }) == space else {
+            throw DeviceError.operationFailed("The display changed. Read the UI tree again.")
+        }
+        return result.map { SimulatorOrientation.nativeTree($0, orientation: space.interface, nativeSize: space.size) }
+    }
+
     /// Reads the tree, once more when the session's first read times out. The first question to a
     /// simulator's accessibility service after it boots, or from a process that just started,
     /// can take longer than a read's deadline: the frontmost app (or SpringBoard) loads its
@@ -899,6 +954,8 @@ public final class SimulatorSession: DeviceSession {
                 interface = SimulatorOrientation.reaches(snapshot.root, beyond: info.pointSize) ? turn : .portrait
             }
             snapshot.root = SimulatorOrientation.nativeTree(snapshot.root, orientation: interface, nativeSize: info.pointSize)
+            let space = AccessibilitySpace(displayID: displayID, size: info.pointSize, orientation: orientation, interface: interface)
+            treeSpace.withLock { $0 = space }
             // The contract promises a root that covers the whole display.
             snapshot.root.frame = CGRect(origin: .zero, size: info.pointSize)
         }
@@ -1013,6 +1070,19 @@ public final class SimulatorSession: DeviceSession {
         if try await rawInstalledApps()[bundleID] != nil {
             throw DeviceError.operationFailed("simctl reported \(bundleID) removed, but \(device.name) still lists it.")
         }
+    }
+
+    public func clearAppData(bundleID: String) async throws {
+        let app = SimulatorMapping.appInfo(bundleID: bundleID, properties: try await installedApp(bundleID))
+        guard let root = bridgeDevice.info().dataPath else { throw DeviceError.operationFailed("Simulator data unavailable.") }
+        let container = try await dataContainer(of: bundleID)
+        let target = try SimulatorAppData(app: app, device: device, dataPath: root, container: container)
+        try await terminateApp(bundleID: bundleID)
+        guard try await dataContainer(of: bundleID) == container else { throw DeviceError.operationFailed("The app container changed.") }
+        try Task.checkCancellation()
+        try checkOpen()
+        try await runBlocking(on: .global(qos: .utility)) { try target.clear() }
+        _ = try await installedApp(bundleID)
     }
 
     /// The icon from the app's bundle on the Mac; nil when it ships none as a loose PNG.

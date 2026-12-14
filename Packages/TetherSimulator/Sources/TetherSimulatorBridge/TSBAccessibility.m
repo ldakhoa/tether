@@ -360,10 +360,10 @@ static const NSUInteger TSBAXPlacementAttempts = 3;
 /// read, with the number of failed attempts for a context not placed yet. When the element
 /// stays where it was reported in such a context, `unplacedSpace` names the context, so the
 /// element can be moved once a neighbour has placed it.
-static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsigned int displayID, NSPoint point, NSMutableDictionary<NSString *, id> *offsets, NSString *_Nullable *_Nullable unplacedSpace) {
+static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsigned int displayID, NSPoint point, NSMutableDictionary<NSString *, id> *offsets, NSString *_Nullable *_Nullable unplacedSpace, CGPoint (^_Nullable nativePoint)(CGPoint)) {
     if (unplacedSpace) *unplacedSpace = nil;
     unsigned contextID = 0;
-    TSBAXNode *node = TSBAXHit(translator, token, displayID, point, &contextID);
+    TSBAXNode *node = TSBAXHit(translator, token, displayID, nativePoint ? nativePoint(point) : point, &contextID);
     if (!node || node.frame.size.width <= 0 || node.frame.size.height <= 0) return node;
     NSString *space = [NSString stringWithFormat:@"%d/%u", node.pid, contextID];
     id offset = offsets[space];
@@ -379,7 +379,7 @@ static TSBAXNode *_Nullable TSBAXHitPlaced(id translator, NSString *token, unsig
         BOOL placed = [TSBAccessibility placeFrame:node.frame
                                              hitAt:point
                                          elementAt:^BOOL(CGPoint at) {
-                                             TSBAXNode *other = TSBAXHit(translator, token, displayID, at, NULL);
+                                             TSBAXNode *other = TSBAXHit(translator, token, displayID, nativePoint ? nativePoint(at) : at, NULL);
                                              return other && [TSBAXKey(other.role, other.label, other.frame) isEqualToString:key];
                                          }
                                             offset:&found];
@@ -424,7 +424,7 @@ static TSBAXSample TSBAXSamplePoint(TSBAXSampler *sampler, NSPoint point) {
     }
     sampler->probes += 1;
     NSString *unplacedSpace = nil;
-    TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context.displayID, point, sampler->offsets, &unplacedSpace);
+    TSBAXNode *node = TSBAXHitPlaced(sampler->translator, sampler->token, sampler->context.displayID, point, sampler->offsets, &unplacedSpace, nil);
     if (!node) return TSBAXSampleSilent;
     CGFloat area = node.frame.size.width * node.frame.size.height;
     if (area <= 0) return TSBAXSampleNothingNew;
@@ -462,7 +462,7 @@ static void TSBAXLeaves(TSBAXNode *node, NSMutableArray<TSBAXNode *> *leaves) {
 /// What another process draws over the app at `point`, or nil: Notification Center and other
 /// SpringBoard overlays leave the app frontmost as far as accessibility goes.
 static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsigned int displayID, NSPoint point, int rootPID, NSSet<NSString *> *keys, NSMutableDictionary<NSString *, id> *offsets) {
-    TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL);
+    TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL, nil);
     if (!hit || hit.pid == rootPID || hit.pid == 0) return nil;
     if ([keys containsObject:TSBAXKey(hit.role, hit.label, hit.frame)]) return nil;
     return NSPointInRect(point, NSInsetRect(hit.frame, -2, -2)) ? hit : nil;
@@ -566,6 +566,39 @@ static NSArray<TSBAXNode *> *TSBAXSampleUncovered(id translator, NSString *token
 }
 
 @implementation TSBAccessibility
+
++ (void)hitTestDevice:(TSBDevice *)device displayID:(unsigned int)displayID interfacePoint:(CGPoint)point nativePoint:(CGPoint (^)(CGPoint))nativePoint timeout:(NSTimeInterval)timeout completion:(void (^)(TSBAXNode *, NSError *))completion {
+    uint64_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC));
+    dispatch_async(TSBAXReadQueue(), ^{
+        TSBAXDispatcher *dispatcher = nil;
+        NSError *error = nil;
+        id translator = TSBAXTranslator(&dispatcher, &error);
+        if (!translator) {
+            completion(nil, error);
+            return;
+        }
+        NSString *token = [NSUUID UUID].UUIDString;
+        TSBAXReadContext *context = [[TSBAXReadContext alloc] init];
+        context.simDevice = device.simDevice;
+        context.displayID = displayID;
+        context.deadline = deadline;
+        TSBAXNode *hit = nil;
+        [dispatcher setContext:context forToken:token];
+        @try {
+            if (dispatch_time(DISPATCH_TIME_NOW, 0) < deadline) {
+                hit = TSBAXHitPlaced(translator, token, displayID, point, [NSMutableDictionary dictionary], NULL, nativePoint);
+            }
+        } @catch (NSException *exception) {
+            error = TSBErrorFromException(exception, @"Checking a touch point");
+        } @finally {
+            [dispatcher setContext:nil forToken:token];
+        }
+        if (context.timedOut || dispatch_time(DISPATCH_TIME_NOW, 0) >= deadline) {
+            error = TSBMakeError(TSBErrorTimedOut, @"the simulator's accessibility service", nil);
+        }
+        completion(error ? nil : hit, error);
+    });
+}
 
 /// Resolves the frontmost application's translation object on the read queue.
 static id _Nullable TSBAXFrontmost(id translator, TSBAXDispatcher *dispatcher, TSBDevice *device, NSString *token, TSBAXReadContext *context, NSError **error) {
