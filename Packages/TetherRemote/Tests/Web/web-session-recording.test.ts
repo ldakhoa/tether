@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import test, { type TestContext } from 'node:test';
+import { DEFAULT_FRAME_COLORS } from '../../Web/src/lib/framedScreenshot.ts';
+import { paintRecording, recordingSize, recordSession, saveRecording, startSessionRecording } from '../../Web/src/lib/sessionRecording.ts';
+import { shortcutFor } from '../../Web/src/lib/shortcuts.ts';
+
+const source = {
+  image: { width: 800, height: 400 } as HTMLCanvasElement,
+  frame: null,
+  bounds: { x: 20, y: 10, width: 400, height: 200 },
+};
+
+test('Command-Shift-Y records; an extra modifier or no Command does not', () => {
+  const keys = { code: 'KeyY', key: 'Y', metaKey: true, shiftKey: true, ctrlKey: false, altKey: false };
+  assert.equal(shortcutFor(keys, true), 'record');
+  assert.equal(shortcutFor(keys, false), null);
+  for (const change of [{ metaKey: false }, { shiftKey: false }, { ctrlKey: true }, { altKey: true }]) {
+    assert.equal(shortcutFor({ ...keys, ...change }, true), null);
+  }
+});
+
+function drawing() {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const canvas = { width: 800, height: 400 };
+  const context = new Proxy({ canvas }, {
+    get(target, key) {
+      if (key === 'canvas') return target.canvas;
+      return (...args) => calls.push([String(key), ...args]);
+    },
+  }) as unknown as CanvasRenderingContext2D;
+  return { context, calls, canvas };
+}
+
+test('rotation and folding fit the first canvas; white touch marks follow the screen, not the page', () => {
+  assert.deepEqual(recordingSize(source.image), { width: 800, height: 400 });
+  assert.deepEqual(recordingSize({ width: 1440, height: 2880 }), { width: 960, height: 1920 });
+  assert.deepEqual(recordingSize({ width: 2048, height: 2732 }, true), { width: 2048, height: 2732 });
+  assert.deepEqual(recordingSize({ width: 2723, height: 1307 }, true), { width: 2724, height: 1308 });
+  assert.throws(() => recordingSize({ width: 4098, height: 800 }, true), /too large/);
+  assert.throws(() => recordingSize({ width: 4096, height: 4096 }, true), /too large/);
+  const { context, calls, canvas } = drawing();
+  const image = { width: 400, height: 800 } as HTMLCanvasElement;
+  const touches = [{ id: 1, x: 120, y: 110 }, { id: 2, x: 120, y: 110, hover: true }, { id: 3, x: 0, y: 0 }];
+  paintRecording(context, { ...source, image }, touches, DEFAULT_FRAME_COLORS);
+  assert.deepEqual(calls.find(([name]) => name === 'translate'), ['translate', 300, 0]);
+  assert.deepEqual(calls.find(([name]) => name === 'scale'), ['scale', 0.5, 0.5]);
+  assert.deepEqual(calls.filter(([name]) => name === 'arc').map((call) => call.slice(1, 3)), [[100, 400]]);
+  paintRecording(context, { ...source, image: { width: 800, height: 800 } as HTMLCanvasElement }, [], DEFAULT_FRAME_COLORS);
+  assert.deepEqual(calls.filter(([name]) => name === 'translate').at(-1), ['translate', 200, 0]);
+  assert.deepEqual(canvas, { width: 800, height: 400 });
+});
+
+function browser(context: TestContext, mp4 = true) {
+  context.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const { context: brush, canvas, calls } = drawing();
+  const track = { kind: 'video', stop: context.mock.fn() };
+  const stream = { getTracks: () => [track] };
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    createElement(tag: string) {
+      assert.equal(tag, 'canvas');
+      return Object.assign(canvas, { getContext: () => brush, captureStream: () => stream });
+    },
+  });
+  const attempts: string[] = [];
+  const rates: number[] = [];
+  let recorder;
+  class Recorder {
+    static isTypeSupported = (type: string) => mp4 || type.startsWith('video/webm');
+    state = 'inactive';
+    constructor(received, { mimeType, videoBitsPerSecond }) {
+      assert.equal(received, stream);
+      attempts.push(mimeType);
+      rates.push(videoBitsPerSecond);
+      recorder = this;
+    }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; }
+  }
+  Object.assign(globalThis, {
+    document, MediaRecorder: Recorder, getComputedStyle: () => ({ getPropertyValue: () => '' }),
+  });
+  context.after(() => {
+    for (const key of ['document', 'MediaRecorder', 'getComputedStyle']) Reflect.deleteProperty(globalThis, key);
+  });
+  const input = { recordingTouches: null };
+  const finished = context.mock.fn();
+  const failed = context.mock.fn();
+  const saving = context.mock.fn();
+  const started = context.mock.fn();
+  const cancelled = context.mock.fn();
+  const start = () => recordSession({ name: 'Test Phone', frame: () => source, input, finished, failed, saving });
+  const prepare = (prepareRecording: (signal: AbortSignal) => Promise<boolean>, frame = () => source) =>
+    startSessionRecording({
+      name: 'Test Phone', mirror: { prepareRecording }, frame, input, finished, failed, saving, started, cancelled,
+    });
+  function flush() {
+    recorder.ondataavailable({ data: new Blob(['movie']) });
+    recorder.onstop();
+  }
+  return { start, prepare, started, cancelled, canvas, rates, flush, input, calls, track, finished, failed, saving, attempts, document, error: () => recorder.onerror() };
+}
+
+test('recording waits for the new picture, keeps its pixels and releases resolution before saving', async (context) => {
+  const capture = browser(context);
+  const ready = Promise.withResolvers<boolean>();
+  let signal!: AbortSignal;
+  const frame = context.mock.fn(() => ({ ...source, image: { width: 1206, height: 2622 } as HTMLCanvasElement }));
+  const session = capture.prepare(async (request) => { signal = request; return ready.promise; }, frame);
+  assert.equal(capture.started.mock.callCount(), 0);
+  assert.equal(frame.mock.callCount(), 0);
+  assert.equal(capture.input.recordingTouches, null);
+  ready.resolve(true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(capture.started.mock.callCount(), 1);
+  assert.equal(capture.canvas.width, 1206);
+  assert.equal(capture.canvas.height, 2622);
+  assert.equal(capture.rates[0], 1206 * 2622 * 3);
+  assert.match(capture.attempts[0], /avc1\.42E033/);
+  assert.equal(signal.aborted, false);
+  session.stop();
+  assert.equal(signal.aborted, true);
+  assert.equal(capture.finished.mock.callCount(), 0);
+  capture.flush();
+  assert.equal(capture.finished.mock.callCount(), 1);
+  assert.equal(capture.failed.mock.callCount(), 0);
+});
+
+for (const action of ['stop', 'discard', 'hide', 'timeout'] as const) {
+  test(`${action} during setup prevents a late picture from starting a movie`, async (context) => {
+    const capture = browser(context);
+    const ready = Promise.withResolvers<boolean>();
+    let signal!: AbortSignal;
+    const session = capture.prepare(request => { signal = request; return ready.promise; });
+    if (action === 'hide') {
+      capture.document.hidden = true;
+      capture.document.dispatchEvent(new Event('visibilitychange'));
+    } else if (action === 'timeout') context.mock.timers.tick(10_000);
+    else session[action]();
+    assert.equal(signal.aborted, true);
+    ready.resolve(true);
+    await ready.promise;
+    context.mock.timers.tick(20_000);
+    assert.equal(capture.cancelled.mock.callCount(), action === 'stop' || action === 'hide' ? 1 : 0);
+    assert.equal(capture.failed.mock.callCount(), action === 'timeout' ? 1 : 0);
+    assert.equal(capture.started.mock.callCount(), 0);
+    assert.deepEqual(capture.attempts, []);
+    assert.equal(capture.input.recordingTouches, null);
+  });
+}
+
+test('denied streams, unsupported encoders and loss of session access return the full-size stream', async (context) => {
+  const capture = browser(context);
+  const signals: AbortSignal[] = [];
+  const prepare = async (signal: AbortSignal) => { signals.push(signal); return true; };
+  capture.prepare(async signal => { signals.push(signal); throw new Error('Stream denied'); });
+  await Promise.resolve();
+  assert.equal(capture.failed.mock.calls[0].arguments[0], 'Stream denied');
+  const formats = context.mock.method(MediaRecorder, 'isTypeSupported', () => false);
+  capture.prepare(prepare);
+  await Promise.resolve();
+  assert.match(capture.failed.mock.calls[1].arguments[0], /browser can’t record/);
+  formats.mock.restore();
+  let allowed = true;
+  capture.prepare(prepare, () => {
+    if (!allowed) throw new Error('Session ended');
+    return source;
+  });
+  await Promise.resolve();
+  allowed = false;
+  context.mock.timers.tick(40);
+  capture.flush();
+  assert.equal(capture.failed.mock.calls[2].arguments[0], 'Session ended');
+  assert.equal(capture.started.mock.callCount(), 1);
+  assert.equal(capture.finished.mock.callCount(), 0);
+  assert.equal(capture.input.recordingTouches, null);
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, true, true]);
+});
+
+test('a hidden tab finalizes a silent H.264 movie once and releases the stream and touch observer', async (context) => {
+  const capture = browser(context);
+  const session = capture.start();
+  assert.match(capture.attempts[0], /^video\/mp4;codecs=avc1/);
+  capture.input.recordingTouches.set([{ x: 110, y: 102, id: 3 }]);
+  context.mock.timers.tick(40);
+  assert.ok(capture.calls.some(([name]) => name === 'arc'));
+  capture.document.hidden = true;
+  capture.document.dispatchEvent(new Event('visibilitychange'));
+  session.stop();
+  assert.equal(capture.saving.mock.callCount(), 1);
+  assert.equal(capture.input.recordingTouches, null);
+  assert.equal(capture.track.stop.mock.callCount(), 1);
+  capture.flush();
+  const [file] = capture.finished.mock.calls[0].arguments;
+  assert.match(file.name, /\.mp4$/);
+  assert.equal(file.type, 'video/mp4');
+  assert.equal(await file.text(), 'movie');
+  const drawn = capture.calls.length;
+  context.mock.timers.tick(100);
+  assert.equal(capture.calls.length, drawn);
+  assert.equal(capture.failed.mock.callCount(), 0);
+});
+
+test('leaving a session discards even a pending stop; recorder errors do not save or leak tracks', (context) => {
+  const capture = browser(context);
+  const session = capture.start();
+  session.stop();
+  session.discard();
+  capture.flush();
+  assert.equal(capture.finished.mock.callCount(), 0);
+  capture.start();
+  capture.error();
+  capture.flush();
+  assert.equal(capture.input.recordingTouches, null);
+  assert.equal(capture.failed.mock.callCount(), 1);
+  assert.equal(capture.finished.mock.callCount(), 0);
+});
+
+test('WebM is the fallback; an unsupported encoder releases the canvas stream', (context) => {
+  const capture = browser(context, false);
+  capture.start().stop();
+  capture.flush();
+  const [file] = capture.finished.mock.calls[0].arguments;
+  assert.match(file.name, /\.webm$/);
+  assert.equal(file.type, 'video/webm');
+  context.mock.method(MediaRecorder, 'isTypeSupported', () => false);
+  const previous = capture.track.stop.mock.callCount();
+  assert.throws(capture.start, /browser can’t record/);
+  assert.equal(capture.track.stop.mock.callCount(), previous + 1);
+  assert.equal(capture.input.recordingTouches, null);
+});
+
+test('only a build recording is shared; a refused upload still downloads, and a blocked download still uploads', async (context) => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const click = context.mock.fn();
+  const link = { click, remove() {} };
+  Object.assign(globalThis, { document: { createElement: () => link, body: { append() {} } } });
+  context.after(() => Reflect.deleteProperty(globalThis, 'document'));
+  context.mock.method(URL, 'createObjectURL', () => 'blob:movie');
+  const signal = new AbortController().signal;
+  const file = new File(['movie'], 'Test Phone.webm', { type: 'video/webm' });
+  const request = context.mock.method(globalThis, 'fetch', async (path, options) => {
+    assert.equal(path, '/api/v1/recordings/upload?buildId=42');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.credentials, 'same-origin');
+    assert.equal(options.redirect, 'error');
+    assert.deepEqual([...options.body.keys()], ['file']);
+    assert.equal(await options.body.get('file').text(), 'movie');
+    return Response.json({ error: 'Recording too large.' }, { status: 413 });
+  });
+  assert.equal((await saveRecording(file, null, signal)).error, false);
+  assert.equal(request.mock.callCount(), 0);
+  const denied = await saveRecording(file, 42, signal);
+  assert.equal(denied.error, true);
+  assert.equal(denied.uploaded, false);
+  assert.match(denied.text, /Downloading.*Recording too large/);
+  assert.equal(click.mock.callCount(), 2);
+  click.mock.mockImplementation(() => { throw new Error('Disabled'); });
+  request.mock.mockImplementation(async () => Response.json({ id: 7 }, { status: 201 }));
+  const saved = await saveRecording(file, 42, signal);
+  assert.equal(saved.error, true);
+  assert.equal(saved.uploaded, true);
+  assert.match(saved.text, /Couldn’t start the download.*Saved to the build/);
+  assert.equal(request.mock.callCount(), 2);
+});
