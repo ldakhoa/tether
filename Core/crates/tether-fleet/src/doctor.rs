@@ -6,10 +6,11 @@ use serde_json::{Value, json};
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 
-use crate::{android, network, probe};
+use crate::{android, ios, network, probe};
 
-const HELP: &str = "Usage: tether-fleet doctor android|ios|net-filter [--json]
+const HELP: &str = "Usage: tether-fleet doctor [ios|android|net-filter] [--json]
 Check local host tools and the default hub port. No hub connection or device boot.
+Default: Android, plus iOS on macOS. Use net-filter to require only the iOS network filter.
 Warnings do not change the exit status. Failed checks exit 1.";
 
 #[derive(Debug, PartialEq)]
@@ -152,13 +153,13 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             other => words.push(other),
         }
     }
-    match words.as_slice() {
+    let (check_ios, check_android) = match words.as_slice() {
         ["doctor", "--help" | "-h"]
         | ["doctor", "android" | "ios" | "net-filter", "--help" | "-h"] => {
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        ["doctor", "ios" | "net-filter"] => {
+        ["doctor", "net-filter"] => {
             return Ok(report(
                 [
                     ("common", None),
@@ -168,14 +169,19 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 as_json,
             ));
         }
-        ["doctor", "android"] => (),
+        ["doctor", "ios"] => (true, false),
+        ["doctor", "android"] => (false, true),
+        ["doctor"] => (cfg!(target_os = "macos"), true),
         _ => return Err(HELP.into()),
-    }
+    };
     Ok(report(
         [
             ("common", Some(vec![node_check(), port_check(48640)])),
-            ("ios", None),
-            ("android", Some(android::Sdk::locate().checks())),
+            ("ios", check_ios.then(ios::checks)),
+            (
+                "android",
+                check_android.then(|| android::Sdk::locate().checks()),
+            ),
         ],
         as_json,
     ))

@@ -30,7 +30,16 @@ This builds `build/tether-fleet-x86_64-apple-darwin.tar.gz` with a separate stag
 leaving `build/fleet/bin/tether-fleet` native. To host devices instead, see the
 [standalone Intel host](standalone.md#intel-macs).
 
-## Check Android tools locally
+## Check a host locally
+
+`tether-fleet doctor` checks Android on all supported systems and iOS on macOS. Specify a
+platform on a single-platform host: an iOS-only Mac without the Android SDK fails the combined
+check. This is not a prerequisite for remote clients.
+
+`tether-fleet doctor ios` checks the system Xcode selection, first launch, `simctl` and the
+availability of iOS runtimes. No configured simulator, no runtime for lean or slim boots,
+and a missing or inactive network filter are **warnings**. Use `doctor net-filter` instead
+to require the filter for offline tests. On Linux the iOS section only warns that a Mac is needed.
 
 `tether-fleet doctor android` checks the local JDK, Android SDK command-line tools, adb,
 emulator, aapt, system image and virtual device configuration. It does not run SDK tools,

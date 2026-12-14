@@ -1,6 +1,7 @@
 mod android;
 mod doctor;
 mod inputs;
+mod ios;
 mod network;
 mod probe;
 mod profile;
@@ -28,7 +29,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
   flow import <paths>…     Convert local files offline with --from maestro
   mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
-  doctor android [--json]  Check local Android tools without starting devices
+  doctor [ios|android]     Check local host tools without starting devices (--json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
 
 On the simulator Mac only, without --hub or --json:
