@@ -40,6 +40,11 @@ Unrecognized devices appear under **Other**. An admin can choose **Edit Device D
 on a device to override its form factor for the team, or select **Automatic** to reset it.
 These labels don't change the device, command names or build compatibility.
 
+Admins can expand **Runtimes and images** on a connected Mac to check which installed
+runtimes and Android system images can create devices. The Mac checks once a minute.
+If a platform offers device models but no compatible runtime, the list says where to
+install one. Older Macs and Macs that cannot report a catalog omit this section.
+
 ### Joining a fleet
 
 1. Ask the hub administrator to run `tether hub host add "Studio Mac"` and give you this Mac’s

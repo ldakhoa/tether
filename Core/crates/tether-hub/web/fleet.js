@@ -744,6 +744,17 @@ function renderWaiting(fleet, canOpen, now) {
   }
 }
 
+function runtimeInventory(host) {
+  if (!host.connected || lastFleet?.role !== 'admin' || !host.runtimes) return null;
+  const names = values => Array.isArray(values)
+    ? [...new Set(values.filter(value => typeof value === 'string' && value.trim()))] : [];
+  const available = names(host.runtimes.available);
+  const missing = names(host.runtimes.missing).map(platform => platform === 'Android'
+    ? 'Android: install a compatible system image in Android Studio.'
+    : `${platform}: install a compatible runtime in Xcode.`);
+  return { available, missing, label: `Runtimes and images · ${available.length}` };
+}
+
 /** What a Mac's card says, worked out apart from drawing it. */
 function cardModel(host, now) {
   const load = host.load && !host.load.stale ? host.load : null;
@@ -767,6 +778,7 @@ function cardModel(host, now) {
   }
   return {
     state: parts.join(' · '),
+    inventory: runtimeInventory(host),
     level,
     levelText: LEVELS[level] || LEVELS.unknown,
     note,
@@ -801,6 +813,11 @@ function card(host, canOpen, now) {
   metrics.append(mark, metric('Processor', model.cpu), metric('Memory', model.memory), metric('Free devices', model.free));
   section.append(metrics);
   section.append(element('p', model.over ? 'note over' : 'note', model.note));
+  if (model.inventory) {
+    const { available, missing } = model.inventory;
+    section.append(element('p', 'note', available.length ? available.join(' · ') : 'No compatible runtimes or images.'));
+    for (const message of missing) section.append(element('p', 'note', message));
+  }
   return section;
 }
 

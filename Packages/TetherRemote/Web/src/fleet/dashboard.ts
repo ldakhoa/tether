@@ -40,6 +40,7 @@ export interface ActiveSession extends Omit<SessionRow, 'resume'> {
 }
 
 export interface MacRow {
+  inventory?: { label: string; available: string[]; missing: string[] } | null;
   id: string;
   name: string;
   connected: boolean;

@@ -100,6 +100,18 @@ export function MacCard({ mac, children }: { mac: Omit<MacRow, 'open'>; children
         ))}
       </dl>
       {mac.note && <p className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
+      {mac.inventory && <details className="group mt-3 border-t border-separator pt-2 text-xs">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 font-medium text-secondary hover:text-foreground">
+          <ChevronRight size={14} className="group-open:rotate-90" aria-hidden />
+          {mac.inventory.label}
+        </summary>
+        <div className="space-y-1.5 pt-1 pl-5 wrap-anywhere">
+          {mac.inventory.available.length ? <ul className="space-y-1.5">
+            {mac.inventory.available.map(name => <li key={name}>{name}</li>)}
+          </ul> : <p>No compatible runtimes or images.</p>}
+          {mac.inventory.missing.map(message => <p className="text-secondary" key={message}>{message}</p>)}
+        </div>
+      </details>}
     </div>
   );
 }

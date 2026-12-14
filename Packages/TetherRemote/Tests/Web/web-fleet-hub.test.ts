@@ -644,6 +644,26 @@ function mark(card: FakeNode): FakeNode {
   return found(card)!;
 }
 
+test('runtime inventory distinguishes an empty catalog from offline, legacy and non-admin views', async () => {
+  const page = fleetPage();
+  await settle();
+  const runtimes = { available: ['iOS 27', 'iOS 27', ' ', null, 'Android 16 · Google APIs'], missing: ['watchOS'] };
+  const hosts = [mac('studio', { runtimes }), mac('old', {}), mac('gone', { connected: false, runtimes }),
+    mac('empty', { runtimes: { available: [], missing: ['Android'] } })];
+  page.render(mixedFleet({ hosts, role: 'admin', accounts: true }));
+  assert.ok(texts(page.hosts()[0]).includes('iOS 27 · Android 16 · Google APIs'));
+  assert.ok(texts(page.hosts()[3]).includes('No compatible runtimes or images.'));
+  const view = dashboard(page);
+  const [studio, old, gone, empty] = view.workspace().hosts;
+  assert.equal(studio.inventory?.label, 'Runtimes and images · 2');
+  assert.match(studio.inventory!.missing[0], /watchOS.*Xcode/);
+  assert.equal(old.inventory, null);
+  assert.equal(gone.inventory, null);
+  assert.match(empty.inventory!.missing[0], /Android Studio/);
+  page.render(mixedFleet({ hosts, role: 'viewer', accounts: true }));
+  assert.ok(view.workspace().hosts.every(host => host.inventory === null));
+});
+
 test('a Mac’s card shows its load as numbers and one mark, in four states', async () => {
   const page = fleetPage();
   await new Promise((resolve) => setTimeout(resolve, 0));
