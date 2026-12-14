@@ -1,6 +1,6 @@
 import Foundation
 import TetherCore
-internal import TetherCoreFFI
+package import TetherCoreFFI
 public import TetherLookin
 public import TetherPrompts
 public import TetherWebInspector
@@ -121,7 +121,8 @@ public final class TetherAgentServer: AgentServer {
     }
 
     public let socketURL: URL
-    let core: FfiAgentServer
+    package let core: FfiAgentServer
+    package let registry: DeviceRegistry
     private let observer: ObserverAdapter
 
     /// - Parameters:
@@ -163,6 +164,7 @@ public final class TetherAgentServer: AgentServer {
             buildHistoryStore: options.buildHistoryStore?.filePath
         )
         self.socketURL = socketURL
+        self.registry = registry
         self.observer = observer
         self.core = FfiAgentServer(
             config: config,

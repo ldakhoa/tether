@@ -14,6 +14,40 @@ use tokio_util::sync::CancellationToken;
 use crate::server::FfiAgentServer;
 use crate::{on_runtime, runtime};
 
+#[uniffi::export(with_foreign)]
+pub trait FfiReplayAccess: Send + Sync {
+    fn permitted(&self) -> bool;
+}
+
+#[uniffi::export]
+impl FfiAgentServer {
+    pub fn replay_step(
+        &self,
+        client_id: String,
+        client_name: String,
+        device_id: String,
+        arguments_json: String,
+        access: Arc<dyn FfiReplayAccess>,
+    ) -> Arc<FfiAskedCall> {
+        let host = self.tool_host();
+        let client = AgentClient {
+            id: client_id,
+            name: client_name,
+            version: None,
+        };
+        FfiAskedCall::start(move |token| {
+            tether_core::flow::browser::replay(
+                host,
+                client,
+                device_id,
+                arguments_json,
+                token,
+                move || access.permitted(),
+            )
+        })
+    }
+}
+
 /// A tool a remote client may call.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRemoteTool {

@@ -12,6 +12,8 @@ use crate::store::{Fleet, HostRecord, InviteRecord, StateDir, slug};
 
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
+    #[error("This fleet uses accounts. Invite people from Settings on the fleet page.")]
+    Accounts,
     #[error("Give a name with at least one letter or digit.")]
     Name,
     #[error("“{0}” is taken: remove it first, or pick another name.")]
@@ -51,7 +53,9 @@ pub fn remove_host(state: &StateDir, name: &str) -> Result<HostRecord, AdminErro
                 name: name.to_owned(),
             }
         })?;
-        Ok(fleet.hosts.remove(index))
+        let removed = fleet.hosts.remove(index);
+        fleet.team.forget_host(&removed.token_hash);
+        Ok(removed)
     })
 }
 
@@ -66,6 +70,9 @@ pub fn add_invite(state: &StateDir, name: &str) -> Result<(InviteRecord, String)
         created_at: now(),
     };
     state.update(|fleet| {
+        if fleet.has_accounts() {
+            return Err(AdminError::Accounts);
+        }
         if fleet.invites.iter().any(|invite| invite.id == id) {
             return Err(AdminError::Taken(id.clone()));
         }

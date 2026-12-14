@@ -110,6 +110,90 @@ fn only_hub_headers(answer: &Answer, extra: &[&str]) {
 }
 
 #[tokio::test]
+async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
+    let fleet = Fleet::start_with_page("dashboard", |config| {
+        let folder = config.web_root.as_ref().unwrap().join("dashboard");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("ui.js"), "script").unwrap();
+        std::fs::write(folder.join("ui.js.br"), "compressed").unwrap();
+        std::fs::write(folder.join("ui.css"), "style").unwrap();
+        std::fs::write(folder.join("THIRD-PARTY-LICENSES.txt"), "credits").unwrap();
+        std::fs::write(folder.join("other.js"), "other").unwrap();
+    })
+    .await;
+    for path in [
+        "/", "/join", "/account", "/setup", "/accept", "/reset", "/watch",
+    ] {
+        let answer = fleet.send("GET", path, &[], Bytes::new()).await;
+        only_hub_headers(&answer, &[]);
+        let policy = answer.header("content-security-policy").unwrap();
+        assert!(!policy.contains("wasm-unsafe-eval"));
+        assert!(answer.text().contains("/dashboard/ui.js"), "{path}");
+        assert!(answer.text().contains("/dashboard/ui.css"), "{path}");
+        if path == "/watch" {
+            assert!(policy.contains(&format!("connect-src 'self' ws://{}", fleet.host())));
+            assert!(!answer.text().contains("/fleet.js"));
+        }
+    }
+    for (path, kind, text) in [
+        ("ui.js", "text/javascript", "script"),
+        ("ui.css", "text/css", "style"),
+        ("THIRD-PARTY-LICENSES.txt", "text/plain", "credits"),
+    ] {
+        let path = format!("/dashboard/{path}");
+        let answer = fleet.send("GET", &path, &[], Bytes::new()).await;
+        only_hub_headers(&answer, &[]);
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.text(), text);
+        assert!(answer.header("content-type").unwrap().starts_with(kind));
+        assert_eq!(answer.header("cache-control").unwrap(), "no-cache");
+        let etag = answer.header("etag").unwrap();
+        let cached = fleet
+            .send("GET", &path, &[("if-none-match", &etag)], Bytes::new())
+            .await;
+        assert_eq!(cached.status, StatusCode::NOT_MODIFIED);
+        assert!(cached.body.is_empty());
+    }
+    let compressed = fleet
+        .send(
+            "GET",
+            "/dashboard/ui.js",
+            &[("accept-encoding", "br")],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(compressed.text(), "compressed");
+    assert_eq!(compressed.header("content-encoding").unwrap(), "br");
+    assert_eq!(compressed.header("vary").unwrap(), "Accept-Encoding");
+    for path in ["/dashboard/other.js", "/dashboard/ui.js.br", "/dashboard/"] {
+        let answer = fleet.send("GET", path, &[], Bytes::new()).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
+    let partial = Fleet::start_with_page("partial-dashboard", |config| {
+        let folder = config.web_root.as_ref().unwrap().join("dashboard");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("ui.js"), "script").unwrap();
+    })
+    .await;
+    for fleet in [partial, Fleet::start_without_page("no-dashboard").await] {
+        for (path, script) in [
+            ("/", "/fleet.js"),
+            ("/account", "/account.js"),
+            ("/watch", "/watch.js"),
+        ] {
+            let answer = fleet.send("GET", path, &[], Bytes::new()).await;
+            assert_eq!(answer.status, StatusCode::OK);
+            assert!(answer.text().contains(script));
+            assert!(!answer.text().contains("/dashboard/"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn serves_its_own_page_whatever_the_mac_sends() {
     let fleet = Fleet::start("own-page").await;
     let page = PageServer::start("host-a").await;
@@ -294,6 +378,7 @@ async fn passes_on_only_its_own_copy_of_a_macs_settings() {
     assert_eq!(settings["versions"]["max"], 7);
     // The page learns it is the hub's copy, whatever the Mac says.
     assert_eq!(settings["fleetHub"], true);
+    assert_eq!(settings["fleetVideoLink"], "local");
     assert_eq!(answer.body, settings.to_string().as_bytes());
     assert_eq!(answer.header("content-type").unwrap(), "application/json");
     assert_eq!(answer.header("x-content-type-options").unwrap(), "nosniff");
@@ -500,6 +585,7 @@ async fn says_so_when_started_without_the_page() {
         listen: "127.0.0.1:0".parse().unwrap(),
         state_dir: scratch("empty-page-state"),
         public_origin: None,
+        trusted_proxies: Default::default(),
         web_root: Some(empty.clone()),
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
@@ -1122,6 +1208,7 @@ fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary
         kind: kind.into(),
         platform: "iOS".into(),
         os_version: Some("26.0".into()),
+        service_tier: None,
         state: state.into(),
         session: None,
         start: None,
@@ -1371,6 +1458,7 @@ async fn answers_status_over_its_socket_and_the_folder_when_stopped() {
         listen: "127.0.0.1:0".parse().unwrap(),
         state_dir: fleet.state_dir.clone(),
         public_origin: None,
+        trusted_proxies: Default::default(),
         web_root: None,
         session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
         load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),

@@ -16,21 +16,34 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_util::sync::CancellationToken;
 
+use crate::agent::DeviceAgent;
 use crate::byte_stream::WsByteStream;
 use crate::dial::{AddressError, DialError, Dialer, HubAddress, HubStream};
 use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
 use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
     CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
-    FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT,
-    HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES,
-    MemberRef, PROTOCOL_VERSION,
+    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_SESSIONS, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES,
+    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
 /// any task, several times at once.
 #[async_trait::async_trait]
 pub trait HostActions: Send + Sync + 'static {
+    fn allows_agents(&self) -> bool {
+        false
+    }
+
+    fn agent(
+        &self,
+        _device: String,
+        _size: crate::watch::FrameSize,
+    ) -> Option<Arc<dyn DeviceAgent>> {
+        None
+    }
+
     /// Opens a pairing for one browser and returns its code (the six digits the page takes in
     /// `#pair=`), or a sentence saying why not. `requester` names the member and their browser,
     /// as the hub reports them, for the Mac to show or log. `member` says who the member is, for
@@ -356,18 +369,23 @@ impl Link {
                 };
             }
         };
+        let agents = self.cancel.child_token();
+        let _end_agents = agents.clone().drop_guard();
+        let mut capabilities = Vec::new();
+        if self.sessions {
+            capabilities.extend(
+                [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION].map(str::to_owned),
+            );
+            if self.actions.allows_agents() {
+                capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
+            }
+        }
         let hello = HostMessage::Hello {
             protocol: PROTOCOL_VERSION,
             tether_version: self.tether_version.clone(),
             // A Mac that keeps sessions also keeps its devices within what it can take, and ends
             // a member's session when the hub asks for them.
-            features: if self.sessions {
-                [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION]
-                    .map(str::to_owned)
-                    .to_vec()
-            } else {
-                Vec::new()
-            },
+            features: capabilities,
         };
         if let Err(error) = send(&mut socket, &hello).await {
             return dropped(format!("The hub closed the link: {error}"), false);
@@ -482,7 +500,15 @@ impl Link {
                     };
                     match message {
                         Message::Text(text) => match serde_json::from_str::<HubMessage>(&text) {
-                            Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, circuits),
+                            Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, None, circuits),
+                            Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
+                                if self.sessions && self.actions.allows_agents()
+                                    && !device.is_empty() && device.len() <= 256 && device.trim() == device
+                                    && !device.chars().any(char::is_control)
+                                    && let Some(agent) = self.actions.agent(device, crate::watch::FrameSize::negotiated(watch_edge)) {
+                                    self.open_circuit(circuit, Some((agent, agents.clone(), library_transfers)), circuits);
+                                }
+                            }
                             Ok(HubMessage::StartPairing { request, requester, member }) => {
                                 let actions = self.actions.clone();
                                 let outgoing = outgoing.clone();
@@ -541,7 +567,12 @@ impl Link {
     }
 
     /// Dials circuit `id` and splices it with a new connection to the page server.
-    fn open_circuit(&self, id: String, circuits: &mut JoinSet<()>) {
+    fn open_circuit(
+        &self,
+        id: String,
+        agent: Option<(Arc<dyn DeviceAgent>, CancellationToken, bool)>,
+        circuits: &mut JoinSet<()>,
+    ) {
         let valid = !id.is_empty()
             && id.len() <= 128
             && id
@@ -559,6 +590,18 @@ impl Link {
         let cancel = self.cancel.clone();
         circuits.spawn(async move {
             let _permit = permit;
+            if let Some((agent, ended, library_transfers)) = agent {
+                tokio::select! {
+                    () = ended.cancelled() => {}
+                    () = async {
+                        let path = format!("{CIRCUIT_PATH_PREFIX}{id}");
+                        if let Ok(socket) = dialer.open(&path, &token).await {
+                            crate::agent::serve(WsByteStream::new(socket), agent, library_transfers).await;
+                        }
+                    } => {}
+                }
+                return;
+            }
             tokio::select! {
                 () = cancel.cancelled() => {}
                 () = splice(dialer, token, page, id) => {}
@@ -1002,6 +1045,7 @@ mod tests {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: None,
+                service_tier: None,
                 state: "booting".into(),
                 session: None,
                 start: None,
@@ -1188,6 +1232,7 @@ mod tests {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: None,
+                service_tier: None,
                 state: "booted".into(),
                 session: Some(crate::protocol::SessionSummary {
                     state: crate::protocol::SESSION_HELD.into(),

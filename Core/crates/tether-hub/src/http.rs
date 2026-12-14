@@ -23,6 +23,7 @@
 //! socket in the state folder (see [`crate::status`]).
 
 use std::convert::Infallible;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,9 +44,16 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
 use crate::fleet::{CircuitError, Member, SESSION_LIFETIME, Shared};
-use crate::{ConnectionPermit, control, page};
+use crate::{ConnectionPermit, accounts, control, page};
 
-pub type Body = UnsyncBoxBody<Bytes, hyper::Error>;
+mod devices;
+mod library;
+mod proxy;
+mod watch;
+
+pub(crate) use watch::Watches;
+
+pub type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
 /// How long a Mac has to answer a request with its head, and to send all of `config.json`.
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -53,7 +61,7 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_API_BODY: usize = 4 * 1024;
 
 /// The policy of the hub's own pages and answers.
-const HUB_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const HUB_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 pub fn full(data: impl Into<Bytes>) -> Body {
     Full::new(data.into())
@@ -188,7 +196,8 @@ fn session_set_cookie(shared: &Shared, value: &str, max_age: u64) -> HeaderValue
 /// Answers one request.
 pub async fn handle(
     shared: Arc<Shared>,
-    request: Request<Incoming>,
+    mut request: Request<Incoming>,
+    peer: IpAddr,
 ) -> Result<Response<Body>, Infallible> {
     let path = request.uri().path().to_owned();
     if path == "/healthz" {
@@ -202,16 +211,47 @@ pub async fn handle(
         return Ok(host_endpoint(shared, request, Some(circuit)));
     }
 
-    let host_allowed = header_text(request.headers(), &header::HOST)
-        .is_some_and(|host| shared.policy.host_allowed(host));
-    if !host_allowed {
+    let peer = proxy::Peer::new(peer, &shared.trusted_proxies);
+    if !peer.validate_host(&shared.policy, request.headers_mut()) {
         return Ok(error(
             &shared,
             StatusCode::MISDIRECTED_REQUEST,
             "This hub does not answer to that host name.",
         ));
     }
-    // Every request that changes something must come from the hub's own pages.
+    if request.method() == Method::POST
+        && path.starts_with("/api/v1/sessions/")
+        && path.ends_with("/reach")
+    {
+        return Ok(devices::handle(shared, request).await);
+    }
+    if request.method() == Method::GET {
+        if path == "/api/v1/devices"
+            || path.starts_with("/api/v1/devices/")
+            || path.starts_with("/api/v1/sessions/")
+        {
+            return Ok(devices::handle(shared, request).await);
+        }
+        if let Some(id) = path.strip_prefix("/api/watch/") {
+            return Ok(watch::view(shared, request, id));
+        }
+        if path == "/api/v1/watch" {
+            return Ok(watch::publish(shared, request, None, "0"));
+        }
+        if let Some(route) = path.strip_prefix("/api/v1/runs/")
+            && let Some((run, slot)) = route.split_once("/watch/")
+        {
+            return Ok(watch::publish(shared, request, Some(run), slot));
+        }
+    }
+    if let Some(route) = path.strip_prefix("/api/v1/")
+        && matches!(
+            route.split('/').next(),
+            Some("apps" | "builds" | "comments" | "recordings" | "runs" | "webhooks" | "settings")
+        )
+    {
+        return Ok(library::handle(shared, request, route).await);
+    }
     if request.method() == Method::POST && !same_origin(&shared, request.headers()) {
         return Ok(error(
             &shared,
@@ -222,8 +262,40 @@ pub async fn handle(
 
     let method = request.method().clone();
     let response = match (method.clone(), path.as_str()) {
-        (Method::GET | Method::HEAD, "/" | "/join") => secure(&shared, page::html()),
+        (
+            Method::GET | Method::HEAD,
+            "/" | "/join" | "/setup" | "/account" | "/accept" | "/reset",
+        ) => {
+            let account = !matches!(path.as_str(), "/" | "/join");
+            secure(&shared, page::html(account, shared.page.as_ref()))
+        }
+        (
+            Method::GET | Method::HEAD,
+            "/dashboard/ui.js" | "/dashboard/ui.css" | "/dashboard/THIRD-PARTY-LICENSES.txt",
+        ) => match shared.page.as_ref().and_then(|page| page.file(&path[1..])) {
+            Some(file) => secure(&shared, static_file(request.headers(), file)),
+            None => error(&shared, StatusCode::NOT_FOUND, "Nothing here."),
+        },
+        (Method::GET | Method::HEAD, "/account.js") => secure(&shared, page::account_script()),
         (Method::GET | Method::HEAD, "/fleet.js") => secure(&shared, page::script()),
+        (Method::GET | Method::HEAD, "/library.js") => secure(&shared, page::library_script()),
+        (Method::GET | Method::HEAD, "/runs.js") => secure(&shared, page::runs_script()),
+        (Method::GET | Method::HEAD, "/watch.js") => secure(&shared, page::watch_script()),
+        (Method::GET | Method::HEAD, "/watch") => {
+            let mut response = page::watch(shared.page.as_ref());
+            if let Some(host) = header_text(request.headers(), &header::HOST)
+                && let Some(socket) = shared.policy.socket_source(host)
+                && let Ok(policy) = HeaderValue::from_str(&HUB_POLICY.replace(
+                    "connect-src 'self'",
+                    &format!("connect-src 'self' {socket}"),
+                ))
+            {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_SECURITY_POLICY, policy);
+            }
+            secure(&shared, response)
+        }
         (Method::GET | Method::HEAD, "/fleet.css") => secure(&shared, page::style()),
         (Method::GET | Method::HEAD, "/favicon.ico") => {
             let mut response = Response::new(full(Bytes::new()));
@@ -232,6 +304,9 @@ pub async fn handle(
         }
         (Method::POST, "/api/join") => join(&shared, request).await,
         (Method::POST, "/api/leave") => leave(&shared, request.headers()),
+        (Method::GET, "/api/account") => account(&shared, &request, &peer),
+        (Method::POST, "/api/account") => change_account(&shared, request, &peer).await,
+        (Method::GET, "/api/v1/fleet") => fleet_api(&shared, request.headers()),
         (Method::GET, "/api/fleet") => fleet(&shared, request.headers()),
         (Method::GET, "/api/resources") => resources(shared.clone(), &request).await,
         (Method::POST, path) if path.starts_with("/api/hosts/") => {
@@ -267,7 +342,7 @@ pub async fn handle(
                 }
                 Some((id, below)) => {
                     let (id, below) = (id.to_owned(), below.to_owned());
-                    mac_address(&shared, request, &id, &below).await
+                    mac_address(&shared, request, &id, &below, &peer).await
                 }
             }
         }
@@ -354,7 +429,11 @@ fn host_endpoint(
 }
 
 async fn read_json(request: Request<Incoming>) -> Option<serde_json::Value> {
-    let body = Limited::new(request.into_body(), MAX_API_BODY).collect();
+    read_json_limit(request, MAX_API_BODY).await
+}
+
+async fn read_json_limit(request: Request<Incoming>, limit: usize) -> Option<serde_json::Value> {
+    let body = Limited::new(request.into_body(), limit).collect();
     let body = tokio::time::timeout(Duration::from_secs(10), body)
         .await
         .ok()?
@@ -398,6 +477,13 @@ fn leave(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
 }
 
 fn not_member(shared: &Shared) -> Response<Body> {
+    if shared.fleet().has_accounts() {
+        return error(
+            shared,
+            StatusCode::UNAUTHORIZED,
+            "Sign in to see this fleet.",
+        );
+    }
     error(
         shared,
         StatusCode::UNAUTHORIZED,
@@ -405,18 +491,143 @@ fn not_member(shared: &Shared) -> Response<Body> {
     )
 }
 
+fn local_setup(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> bool {
+    shared.policy.public().is_none()
+        && peer.direct_loopback()
+        && !request.headers().keys().any(|key| {
+            matches!(key.as_str(), "forwarded" | "x-real-ip" | "via")
+                || key.as_str().starts_with("x-forwarded-")
+        })
+}
+
+fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> Response<Body> {
+    let member = member(shared, request.headers());
+    let fleet = shared.fleet();
+    let settings = member.and_then(|member| fleet.team.settings(&member.key).ok());
+    json_response(shared, StatusCode::OK, settings.unwrap_or_else(|| json!({
+        "initialized": fleet.has_accounts(), "setup": !fleet.has_accounts() && local_setup(shared, request, peer),
+    })))
+}
+
+fn account_error(shared: &Shared, failure: accounts::Error) -> Response<Body> {
+    use accounts::Error;
+    let status = match failure {
+        Error::Invalid(_) => StatusCode::BAD_REQUEST,
+        Error::Forbidden | Error::Expired => StatusCode::FORBIDDEN,
+        Error::Credentials | Error::SignedOut => StatusCode::UNAUTHORIZED,
+        Error::Initialized => StatusCode::CONFLICT,
+        Error::Busy(_) => StatusCode::TOO_MANY_REQUESTS,
+        Error::Store(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    let mut response = error(shared, status, &failure.to_string());
+    if let Error::Busy(seconds) = failure {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, seconds.into());
+    }
+    response
+}
+
+async fn change_account(
+    shared: &Arc<Shared>,
+    request: Request<Incoming>,
+    peer: &proxy::Peer<'_>,
+) -> Response<Body> {
+    let local = local_setup(shared, &request, peer);
+    let client = peer.client_ip(request.headers());
+    let previous = session_cookie(shared, request.headers());
+    let Some(action) = read_json(request)
+        .await
+        .and_then(|body| serde_json::from_value(body).ok())
+    else {
+        return error(
+            shared,
+            StatusCode::BAD_REQUEST,
+            "Check the fields and try again.",
+        );
+    };
+    let Ok(permit) = shared.sign_ins.slots.clone().try_acquire_owned() else {
+        return account_error(shared, accounts::Error::Busy(1));
+    };
+    let actor = previous.as_deref().and_then(|cookie| shared.member(cookie));
+    let worker = shared.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        accounts::apply(
+            &worker,
+            action,
+            actor.as_ref().map(|member| member.key.as_str()),
+            local,
+            client,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(accounts::Reply::SignedIn(key))) => {
+            if let Some(cookie) = previous {
+                shared.leave(&cookie);
+            }
+            let cookie = shared.open_session(key, accounts::LIFETIME);
+            let mut response = json_response(shared, StatusCode::OK, json!({}));
+            response.headers_mut().insert(
+                header::SET_COOKIE,
+                session_set_cookie(shared, &cookie, accounts::LIFETIME.as_secs()),
+            );
+            response
+        }
+        Ok(Ok(accounts::Reply::Changed(mut value))) => {
+            if let (Some(origin), Some(link)) = (shared.policy.public(), value["link"].as_str()) {
+                value["link"] = json!(format!("{}{link}", origin.serialized()));
+            }
+            json_response(shared, StatusCode::OK, value)
+        }
+        Ok(Err(failure)) => account_error(shared, failure),
+        Err(_) => error(
+            shared,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The hub could not make this change.",
+        ),
+    }
+}
+
+fn fleet_api(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
+    shared.refresh();
+    let fleet = shared.fleet();
+    if bearer(headers)
+        .and_then(|token| fleet.team.api_key(token, false))
+        .is_none()
+    {
+        return error(
+            shared,
+            StatusCode::UNAUTHORIZED,
+            "A fleet API token with view access is required.",
+        );
+    }
+    json_response(
+        shared,
+        StatusCode::OK,
+        json!({"hosts":shared.listing(), "now":crate::fleet::now()}),
+    )
+}
+
 fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
     let Some(member) = member(shared, headers) else {
         return not_member(shared);
     };
+    let fleet = shared.fleet();
+    let mut hosts = shared.listing();
+    let role = fleet.team.dashboard(&member.key, &mut hosts);
     json_response(
         shared,
         StatusCode::OK,
         json!({
             "member": member.name,
+            "workspace": fleet.team.workspace(),
+            "accounts": fleet.has_accounts(),
+            "role": role,
             // The id Macs know this member by, so the page tells the member's own devices.
             "member_id": member.id,
-            "hosts": shared.listing(),
+            "hosts": hosts,
             // Without the browser page the fleet page says so instead of offering to open Macs.
             "page": shared.page.is_some(),
             // The hub's clock, for how long ago a Mac was last seen.
@@ -638,6 +849,7 @@ async fn mac_address(
     request: Request<Incoming>,
     id: &str,
     below: &str,
+    peer: &proxy::Peer<'_>,
 ) -> Response<Body> {
     let Some(member) = member(shared, request.headers()) else {
         return secure(shared, page::not_member());
@@ -665,7 +877,8 @@ async fn mac_address(
         return socket(shared, request, id, &member).await;
     }
     if below == "config.json" {
-        return config(shared, id, &member).await;
+        let video_link = peer.video_link(request.headers(), shared.policy.secure_cookies());
+        return config(shared, id, &member, video_link).await;
     }
     if let Some(reference) = below.strip_prefix("downloads/") {
         return download(shared, &method, id, reference, &member).await;
@@ -684,6 +897,17 @@ fn page_file(shared: &Shared, headers: &HeaderMap, below: &str) -> Response<Body
     let Some(file) = page.file(below) else {
         return error(shared, StatusCode::NOT_FOUND, "Nothing here.");
     };
+    let mut response = static_file(headers, file);
+    let host = header_text(headers, &header::HOST).unwrap_or_default();
+    if let Ok(policy) = HeaderValue::from_str(&page_policy(shared.policy.socket_source(host))) {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    secure(shared, response)
+}
+
+fn static_file(headers: &HeaderMap, file: &crate::webpage::PageFile) -> Response<Body> {
     let accepted: Vec<&str> = headers
         .get_all(header::ACCEPT_ENCODING)
         .iter()
@@ -713,7 +937,6 @@ fn page_file(shared: &Shared, headers: &HeaderMap, below: &str) -> Response<Body
         }
         response
     };
-    let host = header_text(headers, &header::HOST).unwrap_or_default();
     let answer = response.headers_mut();
     if let Ok(etag) = HeaderValue::from_str(&variant.etag) {
         answer.insert(header::ETAG, etag);
@@ -729,10 +952,7 @@ fn page_file(shared: &Shared, headers: &HeaderMap, below: &str) -> Response<Body
     if file.varies() {
         answer.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
-    if let Ok(policy) = HeaderValue::from_str(&page_policy(shared.policy.socket_source(host))) {
-        answer.insert(header::CONTENT_SECURITY_POLICY, policy);
-    }
-    secure(shared, response)
+    response
 }
 
 /// Sends one request to Mac `id`'s page server over a new circuit and waits for the head of the
@@ -918,7 +1138,7 @@ async fn socket(
 
 /// `GET /h/<id>/config.json`: the Mac's settings for the page, which the hub reads as a JSON
 /// object and writes out again itself, with `"fleetHub": true` added.
-async fn config(shared: &Shared, id: &str, member: &Member) -> Response<Body> {
+async fn config(shared: &Shared, id: &str, member: &Member, video_link: &str) -> Response<Body> {
     let Ok(request) = to_mac("/config.json")
         .header(header::ACCEPT, "application/json")
         .body(Empty::new())
@@ -963,6 +1183,14 @@ async fn config(shared: &Shared, id: &str, member: &Member) -> Response<Body> {
             // Tells the page that it is the hub's copy, so that when it and Tether on the Mac
             // share no protocol version it can say which of the two to update.
             settings.insert("fleetHub".into(), serde_json::Value::Bool(true));
+            settings.insert("fleetVideoLink".into(), json!(video_link));
+            settings.remove("fleetMember");
+            if shared.fleet().has_accounts() {
+                settings.insert(
+                    "fleetMember".into(),
+                    serde_json::Value::String(member.id.clone()),
+                );
+            }
             json_response(shared, StatusCode::OK, serde_json::Value::Object(settings))
         }
         Ok(_) => refused("This Mac's settings are not a JSON object."),
@@ -1036,7 +1264,7 @@ async fn download(
         );
     }
     let (parts, body) = response.into_parts();
-    let mut reply = Response::new(body.boxed_unsync());
+    let mut reply = Response::new(body.map_err(std::io::Error::other).boxed_unsync());
     *reply.status_mut() = parts.status;
     let headers = reply.headers_mut();
     for name in &DOWNLOAD_HEADERS {

@@ -245,6 +245,15 @@ impl Dialer {
         path: &str,
         token: &str,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
+        self.open_with_config(path, token, websocket_config()).await
+    }
+
+    pub async fn open_with_config(
+        &self,
+        path: &str,
+        token: &str,
+        config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
         let failed = |error: io::Error| {
             DialError::Failed(format!(
                 "Could not reach the hub at {}: {error}",
@@ -301,9 +310,7 @@ impl Dialer {
             )
             .body(())
             .map_err(|error| DialError::Failed(error.to_string()))?;
-        match tokio_tungstenite::client_async_with_config(request, stream, Some(websocket_config()))
-            .await
-        {
+        match tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await {
             Ok((socket, _)) => Ok(socket),
             Err(WsError::Http(response)) => {
                 let status = response.status();

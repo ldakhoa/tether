@@ -198,12 +198,34 @@ final class SessionAdapter: FfiSessionHost {
         await observe(.key, action: "Type text", at: start, end: Date())
     }
 
+    func replaceText(text: String) async throws {
+        try await prepareScreen()
+        let start = Date()
+        try await bridging { try await session.replaceText(text) }
+        await observe(.key, action: "Replace text", at: start, end: Date())
+    }
+
+    func imeAction() async throws {
+        try await prepareScreen()
+        let start = Date()
+        try await bridging { try await session.performIMEAction() }
+        await observe(.key, action: "Keyboard action", at: start, end: Date())
+    }
+
     func systemBack() async throws {
         try await bridging { try await session.systemBack() }
     }
 
     func hideKeyboard() async throws -> Bool {
         try await bridging { try await session.hideKeyboard() == .hidden }
+    }
+
+    func hasRecentKeyboard() async throws -> Bool {
+        try await bridging { try await session.hasRecentKeyboard() }
+    }
+
+    func resetRecentKeyboard() async throws {
+        try await bridging { try await session.resetRecentKeyboard() }
     }
 
     func toggleKeyboard() async throws {
@@ -256,6 +278,13 @@ final class SessionAdapter: FfiSessionHost {
         try await bridging { FfiUiNode.flatten(try await session.uiTree()) }
     }
 
+    func accessibilityHit(at: FfiPoint) async throws -> FfiUiNode? {
+        try await bridging {
+            guard let hit = try await session.accessibilityHit(at: CGPoint(at)) else { return nil }
+            return FfiUiNode.flatten(hit).first
+        }
+    }
+
     // MARK: Apps
 
     func installedApps() async throws -> [FfiApp] {
@@ -274,7 +303,8 @@ final class SessionAdapter: FfiSessionHost {
         // Opening an app on a locked device unlocks it first.
         try await prepareScreen()
         let launch = AppLaunchOptions(
-            arguments: options.arguments, environment: options.environment, terminateRunning: options.terminateRunning
+            arguments: options.arguments, androidExtras: options.androidExtras,
+            environment: options.environment, terminateRunning: options.terminateRunning
         )
         return try await bridging { try await session.launchApp(bundleID: bundleId, options: launch) }
     }
@@ -289,6 +319,10 @@ final class SessionAdapter: FfiSessionHost {
 
     func uninstallApp(bundleId: String) async throws {
         try await bridging { try await session.uninstallApp(bundleID: bundleId) }
+    }
+
+    func clearAppData(bundleId: String) async throws {
+        try await bridging { try await session.clearAppData(bundleID: bundleId) }
     }
 
     func openUrl(url: String) async throws {

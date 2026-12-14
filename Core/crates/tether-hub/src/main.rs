@@ -10,7 +10,7 @@ const PROGRAM: &str = "tether-hub";
 
 enum Invocation {
     Help,
-    Run(Command, Settings),
+    Run(Command, Box<Settings>),
 }
 
 fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> {
@@ -35,6 +35,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
             "--state-dir" => settings.state_dir = Some(PathBuf::from(value("--state-dir")?)),
             "--listen" => settings.listen = Some(value("--listen")?),
             "--public-origin" => settings.public_origin = Some(value("--public-origin")?),
+            "--trusted-proxies" => settings.trusted_proxies = Some(value("--trusted-proxies")?),
             "--web-root" => settings.web_root = Some(PathBuf::from(value("--web-root")?)),
             "--session-grace" => settings.session_grace = Some(value("--session-grace")?),
             "--load-limit" => settings.load_limit = Some(value("--load-limit")?),
@@ -55,7 +56,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Invocation, String> 
         Some(command) => command,
         None => return Err(format!("Unknown command.\n\n{}", command::usage(PROGRAM))),
     };
-    Ok(Invocation::Run(command, settings))
+    Ok(Invocation::Run(command, Box::new(settings)))
 }
 
 #[tokio::main]
@@ -78,5 +79,21 @@ async fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_reads_the_proxy_list() {
+        let arguments = ["serve", "--trusted-proxies=192.0.2.4,::1"];
+        let Invocation::Run(Command::Serve, settings) =
+            parse(arguments.into_iter().map(str::to_owned)).unwrap()
+        else {
+            panic!("expected serve");
+        };
+        assert_eq!(settings.trusted_proxies.as_deref(), Some("192.0.2.4,::1"));
     }
 }

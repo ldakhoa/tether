@@ -131,7 +131,7 @@ async fn serve_and_join(
             eprintln!("tether: {note}");
         }
         let fleet = admin::fleet(&state).map_err(failed)?;
-        let invite = if fleet.invites.is_empty() {
+        let invite = if !fleet.has_accounts() && fleet.invites.is_empty() {
             Some(admin::add_invite(&state, FIRST_INVITE).map_err(failed)?)
         } else {
             None
@@ -168,6 +168,8 @@ async fn serve_and_join(
         }
 
         let mut child = tokio::process::Command::new(&planned.program)
+            .env_remove("TETHER_HUB_ADMIN_PASSWORD")
+            .env_remove("TETHER_HUB_ADMIN_EMAIL")
             .args(&planned.arguments)
             .env(SOCKET_ENVIRONMENT_KEY, &machine.socket)
             .env_remove(HUB_TOKEN_VARIABLE)

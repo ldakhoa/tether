@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import TetherAgent
 import TetherCore
 internal import TetherCoreFFI
 import TetherRemoteHost
@@ -66,6 +67,7 @@ public final class HubLink: Sendable {
     public let hub: String
 
     private let server: RemoteControlServer
+    private let agents: TetherAgentServer?
     private let token: String
     private let desk: PairingDesk
     private let load: MacLoad?
@@ -77,6 +79,7 @@ public final class HubLink: Sendable {
         var status: HubLinkStatus = .waitingForPage
         var started = false
         var stopped = false
+        var allowsAgents = false
         var link: FfiHubLink?
         /// The page port `link` connects circuits to.
         var linkPort: UInt16?
@@ -103,9 +106,10 @@ public final class HubLink: Sendable {
     ///   - load: the readings of this Mac's load the link reports; nil makes the link take its
     ///     own.
     /// - Throws: `HubLinkError` when the address cannot be used.
-    public init(server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil) throws {
+    public init(server: RemoteControlServer, hub: String, token: String, load: MacLoad? = nil, agents: TetherAgentServer? = nil) throws {
         self.hub = try Self.origin(of: hub)
         self.server = server
+        self.agents = agents
         self.token = token
         self.load = load
         desk = PairingDesk(server: server)
@@ -204,28 +208,39 @@ public final class HubLink: Sendable {
         }
     }
 
-    private func join(port: UInt16) {
-        let replaced = state.withLock { state -> (FfiHubLink?, Int)? in
+    public func setAllowsAgents(_ allowed: Bool) {
+        guard agents != nil, server.deviceSessions != nil else { return }
+        join(allowingAgents: allowed)
+    }
+
+    fileprivate func permitsAgent(generation: Int) -> Bool {
+        state.withLock { $0.allowsAgents && $0.generation == generation && !$0.stopped }
+    }
+
+    private func join(port requestedPort: UInt16? = nil, allowingAgents: Bool? = nil) {
+        let replaced = state.withLock { state -> (FfiHubLink?, Int, UInt16, Bool)? in
             guard !state.stopped else { return nil }
-            // Already joined through this port: nothing to do.
-            if state.link != nil, state.linkPort == port { return nil }
+            if let allowingAgents {
+                guard allowingAgents != state.allowsAgents else { return nil }
+                state.allowsAgents = allowingAgents
+            } else if state.link != nil, state.linkPort == requestedPort { return nil }
+            guard let port = requestedPort ?? state.linkPort else { return nil }
             state.generation += 1
-            defer {
-                state.link = nil
-                state.linkPort = nil
-            }
-            return (state.link, state.generation)
+            state.linkPort = port
+            defer { state.link = nil }
+            return (state.link, state.generation, port, state.allowsAgents)
         }
-        guard let (previous, generation) = replaced else { return }
+        guard let (previous, generation, port, allowsAgents) = replaced else { return }
         if let previous { Task { await previous.stop() } }
-        let host = LinkHost(owner: self, generation: generation, desk: desk, sessions: server.deviceSessions)
+        let host = LinkHost(owner: self, generation: generation, desk: desk, sessions: server.deviceSessions, registry: agents?.registry)
         do {
             let link = try FfiHubLink.start(
                 config: FfiHubLinkConfig(
                     hub: hub, token: token, pagePort: port, sessions: server.deviceSessions != nil
                 ),
                 host: host,
-                load: load?.watch
+                load: load?.watch,
+                agents: allowsAgents ? agents?.core : nil
             )
             let kept = state.withLock { state -> Bool in
                 guard state.generation == generation, !state.stopped else { return false }
@@ -307,12 +322,18 @@ private final class LinkHost: FfiHubLinkHost {
     private let generation: Int
     private let desk: PairingDesk
     private let sessions: DeviceSessions?
+    private let videos: FlowVideos?
 
-    init(owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?) {
+    init(owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?, registry: DeviceRegistry?) {
         self.owner = owner
         self.generation = generation
         self.desk = desk
         self.sessions = sessions
+        if let registry, let sessions {
+            videos = FlowVideos(registry: registry, sessions: sessions)
+        } else {
+            videos = nil
+        }
     }
 
     func startPairing(requester: String, member: FfiFleetMember?) async throws -> String {
@@ -347,6 +368,60 @@ private final class LinkHost: FfiHubLinkHost {
 
     func sessionGrace(seconds: UInt64) async {
         await sessions?.setGrace(TimeInterval(seconds))
+    }
+
+    func agentAccess(device: String, owner: String, request: FfiAgentRequest) async -> FfiAgentAccess {
+        guard let sessions, !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
+            return .refused(message: "Device sessions are unavailable.")
+        }
+        if request == .renew {
+            if let refusal = await sessions.renewAgent(device, owner: owner) { return .refused(message: refusal) }
+            return .granted
+        }
+        guard await desk.devices().contains(where: {
+            $0.id.rawValue == device && ($0.kind == .simulator || $0.kind == .emulator)
+        }), !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
+            return .refused(message: "No such virtual device.")
+        }
+        let answer: FleetAgentAccess
+        let starting = request == .beginFlowStart || request == .beginFlowRestart
+        if starting {
+            answer = await sessions.beginFlowStart(device, owner: owner, restart: request == .beginFlowRestart)
+        } else {
+            answer = await sessions.claimAgent(device, owner: owner)
+        }
+        if Task.isCancelled || self.owner?.permitsAgent(generation: generation) != true {
+            if starting, answer == .granted { await sessions.endStart(device, owner: owner) }
+            await releaseAgent(device: device, owner: owner)
+            return .refused(message: "Fleet agent access ended.")
+        }
+        switch answer {
+        case .granted: return .granted
+        case .refused(let message): return .refused(message: message)
+        case .load: return .load
+        case .anotherStarting: return .anotherStarting
+        case .lowMemory: return .lowMemory
+        case .capacity: return .capacity
+        }
+    }
+
+    func endAgentStart(device: String, owner: String) async {
+        await sessions?.endStart(device, owner: owner)
+    }
+
+    func releaseAgent(device: String, owner: String) async {
+        await videos?.discard(owner: owner)
+        await sessions?.agentDone(device, agent: .agent(name: owner))
+    }
+
+    func flowVideo(device: String, owner: String, request: FfiFlowVideoRequest) async -> FfiFlowVideoResult {
+        guard let videos, self.owner?.permitsAgent(generation: generation) == true else { return .unavailable }
+        let result = await videos.handle(device: device, owner: owner, request: request)
+        guard !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
+            await videos.discard(owner: owner)
+            return .unavailable
+        }
+        return result
     }
 
     func members(ids: [String]) async {
@@ -386,6 +461,7 @@ func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHu
         id: device.id.rawValue, name: device.name, kind: device.kind.rawValue,
         platform: device.platform.rawValue,
         osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
+        serviceTier: device.isSlim && device.state == .booted ? device.serviceTier?.name.rawValue ?? "reduced" : nil,
         state: device.state.rawValue,
         session: session,
         start: start,

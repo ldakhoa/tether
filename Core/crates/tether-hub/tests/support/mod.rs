@@ -369,6 +369,7 @@ impl StandIn {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: Some("26.0".into()),
+                service_tier: None,
                 state: "booted".into(),
                 session: None,
                 start: None,
@@ -458,55 +459,51 @@ pub fn write_page(folder: &std::path::Path) {
 impl Fleet {
     /// A hub on a free loopback port with one invite, "Test team", serving a small page.
     pub async fn start(name: &str) -> Self {
+        Self::start_with_page(name, |_| {}).await
+    }
+
+    pub async fn start_with_page(name: &str, configure: impl FnOnce(&mut HubConfig)) -> Self {
         let web_root = scratch(&format!("{name}-page"));
         write_page(&web_root);
-        Self::start_with(name, Some(web_root), None).await
+        Self::start_with(name, Some(web_root), None, configure).await
     }
 
     /// A hub started without the browser page.
     pub async fn start_without_page(name: &str) -> Self {
-        Self::start_with(name, None, None).await
+        Self::start_with(name, None, None, |_| {}).await
     }
 
     /// A hub, without the page, that serves at most `limit` connections at once.
     pub async fn start_with_connection_limit(name: &str, limit: usize) -> Self {
-        Self::start_with(name, None, Some(limit)).await
+        Self::start_with(name, None, Some(limit), |_| {}).await
     }
 
     /// A hub without the page whose Macs keep device sessions for `grace`.
     pub async fn start_with_grace(name: &str, grace: Duration) -> Self {
-        Self::start_configured(name, None, None, grace).await
+        Self::start_with(name, None, None, |config| config.session_grace = grace).await
     }
 
-    async fn start_with(name: &str, web_root: Option<PathBuf>, limit: Option<usize>) -> Self {
-        Self::start_configured(
-            name,
-            web_root,
-            limit,
-            tether_hub_link::sessions::DEFAULT_GRACE,
-        )
-        .await
-    }
-
-    async fn start_configured(
+    async fn start_with(
         name: &str,
         web_root: Option<PathBuf>,
         limit: Option<usize>,
-        grace: Duration,
+        configure: impl FnOnce(&mut HubConfig),
     ) -> Self {
         tether_hub::set_quiet(std::env::var_os("TETHER_HUB_TEST_LOG").is_none());
         let state_dir = scratch(name);
         let state = StateDir::open(&state_dir).unwrap();
         let (_, invite) = admin::add_invite(&state, "Test team").unwrap();
-        let config = HubConfig {
+        let mut config = HubConfig {
             listen: "127.0.0.1:0".parse().unwrap(),
             state_dir: state_dir.clone(),
             public_origin: None,
+            trusted_proxies: Default::default(),
             web_root: web_root.clone(),
-            session_grace: grace,
+            session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),
             agent_devices: None,
         };
+        configure(&mut config);
         let hub = match limit {
             Some(limit) => Hub::start_with_connection_limit(config, limit).await,
             None => Hub::start(config).await,
@@ -665,6 +662,7 @@ impl Fleet {
             listen: self.address,
             state_dir: self.state_dir.clone(),
             public_origin: None,
+            trusted_proxies: Default::default(),
             web_root: self.web_root.clone(),
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),

@@ -83,6 +83,7 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
         kind: "simulator".into(),
         platform: "iOS".into(),
         os_version: None,
+        service_tier: None,
         state: "booted".into(),
         session,
         start: None,

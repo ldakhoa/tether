@@ -529,6 +529,7 @@ mod tests {
         assert!(names.contains("install_app") && names.contains("open_url"));
         for erasing in [
             "uninstall_app",
+            "clear_app_data",
             "reset_keychain",
             "delete_simulator",
             "wipe_emulator_data",

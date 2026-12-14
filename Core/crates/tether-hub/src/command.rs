@@ -13,7 +13,7 @@
 //! | load limit    | `--load-limit`    | `TETHER_HUB_LOAD_LIMIT`    | `80` (percent), `off` for none  |
 //! | agents' cap   | `--agent-devices` | `TETHER_HUB_AGENT_DEVICES` | `auto`: each Mac from its memory |
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,6 +28,7 @@ use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
 pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
 pub const LISTEN_VARIABLE: &str = "TETHER_HUB_LISTEN";
 pub const PUBLIC_ORIGIN_VARIABLE: &str = "TETHER_HUB_PUBLIC_ORIGIN";
+pub const TRUSTED_PROXIES_VARIABLE: &str = "TETHER_HUB_TRUSTED_PROXIES";
 pub const WEB_ROOT_VARIABLE: &str = "TETHER_HUB_WEB_ROOT";
 pub const SESSION_GRACE_VARIABLE: &str = "TETHER_HUB_SESSION_GRACE";
 pub const LOAD_LIMIT_VARIABLE: &str = "TETHER_HUB_LOAD_LIMIT";
@@ -44,10 +45,11 @@ pub fn usage(program: &str) -> String {
 
 Usage:
   {program} serve [--listen <address>] [--public-origin https://fleet.example.com]
-             [--web-root <folder>] [--session-grace <duration>]
+             [--trusted-proxies <ips>] [--web-root <folder>] [--session-grace <duration>]
              [--load-limit <percent|off>] [--agent-devices <count|auto>]
   {program} health                  Exit 0 if the hub on --listen answers, 1 if not
   {program} status [--json]         The Macs: connected or not, load, last seen, devices
+  {program} admin init              Set up the first administrator on this machine
   {program} host add <name>         Add a Mac and print its token (shown once)
   {program} host list
   {program} host remove <name>      Remove a Mac; a connected one is disconnected
@@ -67,6 +69,9 @@ Each setting can come from the environment instead; a flag wins over its variabl
                                               means 127.0.0.1 and that port
   --public-origin   TETHER_HUB_PUBLIC_ORIGIN  the https:// address people open, required to
                                               listen anywhere but loopback
+  --trusted-proxies TETHER_HUB_TRUSTED_PROXIES
+                                              comma-separated proxy IPs trusted to set
+                                              X-Forwarded-For and X-Forwarded-Host; default none
   --web-root        TETHER_HUB_WEB_ROOT       Tether's browser page; default web/ beside the
                                               bin/ folder {program} is in
   --session-grace   TETHER_HUB_SESSION_GRACE  how long a device stays held for a member who
@@ -89,6 +94,7 @@ build/standalone/web; without it the hub lists the Macs but cannot open them.
 /// What to do: the words after the program's name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    AdminInit,
     Serve,
     Health,
     /// `status`, as a table or (`json`) as JSON.
@@ -109,6 +115,7 @@ impl Command {
         let words: Vec<&str> = words.iter().map(AsRef::as_ref).collect();
         let joined = |name: &[&str]| (!name.is_empty()).then(|| name.join(" "));
         Some(match words.as_slice() {
+            ["admin", "init"] => Self::AdminInit,
             ["serve"] => Self::Serve,
             ["health"] => Self::Health,
             ["status"] => Self::Status { json: false },
@@ -129,6 +136,7 @@ pub struct Settings {
     pub state_dir: Option<PathBuf>,
     pub listen: Option<String>,
     pub public_origin: Option<String>,
+    pub trusted_proxies: Option<String>,
     pub web_root: Option<PathBuf>,
     /// How long a device session waits for its holder, as given (`90s`, `5m`).
     pub session_grace: Option<String>,
@@ -156,6 +164,9 @@ impl Settings {
         self.public_origin = self
             .public_origin
             .or_else(|| variable(PUBLIC_ORIGIN_VARIABLE));
+        self.trusted_proxies = self
+            .trusted_proxies
+            .or_else(|| variable(TRUSTED_PROXIES_VARIABLE));
         self.web_root = self
             .web_root
             .or_else(|| variable(WEB_ROOT_VARIABLE).map(PathBuf::from));
@@ -201,6 +212,18 @@ impl Settings {
             listen: self.listen_address()?,
             state_dir,
             public_origin: self.public_origin.clone(),
+            trusted_proxies: self
+                .trusted_proxies
+                .iter()
+                .flat_map(|list| list.split(','))
+                .map(|entry| {
+                    entry.trim().parse::<IpAddr>().map_err(|_| {
+                        format!(
+                            "Give --trusted-proxies or {TRUSTED_PROXIES_VARIABLE} as a comma-separated list of exact IP addresses, without ports or network prefixes."
+                        )
+                    })
+                })
+                .collect::<Result<_, _>>()?,
             web_root: self
                 .web_root
                 .clone()
@@ -271,7 +294,68 @@ pub fn opened_origin(state: &StateDir) -> String {
 /// Starts a hub with these settings.
 pub async fn start(settings: &Settings, executable: Option<&Path>) -> Result<Hub, String> {
     let config = settings.hub_config(executable)?;
+    let email = std::env::var_os("TETHER_HUB_ADMIN_EMAIL");
+    let password = std::env::var_os("TETHER_HUB_ADMIN_PASSWORD");
+    if email.is_some() || password.is_some() {
+        let state = settings.open_state()?;
+        if !state
+            .load()
+            .map_err(|error| error.to_string())?
+            .has_accounts()
+        {
+            let (Some(email), Some(password)) = (
+                email.as_deref().and_then(|value| value.to_str()),
+                password.as_deref().and_then(|value| value.to_str()),
+            ) else {
+                return Err(
+                    "Set both TETHER_HUB_ADMIN_EMAIL and TETHER_HUB_ADMIN_PASSWORD, or neither."
+                        .into(),
+                );
+            };
+            crate::accounts::initialize(&state, "Administrator", email, password)
+                .map_err(|error| error.to_string())?;
+        }
+    }
     Hub::start(config).await.map_err(|error| error.to_string())
+}
+
+fn initialize_admin(state: &StateDir) -> Result<(), String> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    let input = io::stdin();
+    if !input.is_terminal() || !io::stderr().is_terminal() {
+        return Err("Run admin init in an interactive terminal on the hub machine.".into());
+    }
+    if state
+        .load()
+        .map_err(|error| error.to_string())?
+        .has_accounts()
+    {
+        return Err(crate::accounts::Error::Initialized.to_string());
+    }
+    eprintln!("Creating an administrator disables existing join links and signs out their users.");
+    eprint!("Administrator email: ");
+    let mut email = String::new();
+    input
+        .read_line(&mut email)
+        .map_err(|error| error.to_string())?;
+    let settings = tcgetattr(&input).map_err(|error| error.to_string())?;
+    let mut hidden = settings.clone();
+    hidden.local_modes.remove(LocalModes::ECHO);
+    let mut password = String::new();
+    tcsetattr(&input, OptionalActions::Flush, &hidden).map_err(|error| error.to_string())?;
+    eprint!("Password (at least 8 characters): ");
+    let read = input.read_line(&mut password);
+    tcsetattr(&input, OptionalActions::Flush, &settings).map_err(|error| error.to_string())?;
+    eprintln!();
+    read.map_err(|error| error.to_string())?;
+    crate::accounts::initialize(
+        state,
+        "Administrator",
+        &email,
+        password.trim_end_matches(['\r', '\n']),
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 /// Control-C and SIGTERM, taken from their default action (ending the process) as soon as this
@@ -308,6 +392,11 @@ pub async fn run(
     out: &mut impl Write,
 ) -> Result<(), String> {
     match command {
+        Command::AdminInit => {
+            initialize_admin(&settings.open_state()?)?;
+            writeln!(out, "Administrator created. Sign in on the fleet page.")
+                .map_err(|error| error.to_string())
+        }
         Command::Serve => {
             let mut stop = StopSignals::new().map_err(|error| error.to_string())?;
             let hub = start(settings, std::env::current_exe().ok().as_deref()).await?;
@@ -354,7 +443,7 @@ fn admin_command(
     out: &mut impl Write,
 ) -> Result<(), Failure> {
     match command {
-        Command::Serve | Command::Health | Command::Status { .. } => {
+        Command::AdminInit | Command::Serve | Command::Health | Command::Status { .. } => {
             unreachable!("run handles serve, health and status")
         }
         Command::HostAdd(name) => {
@@ -501,6 +590,7 @@ mod tests {
                 "TETHER_HUB_STATE_DIR" => Some("/var/lib/tether-hub"),
                 "TETHER_HUB_LISTEN" => Some("0.0.0.0:48640"),
                 "TETHER_HUB_PUBLIC_ORIGIN" => Some("https://fleet.example.com"),
+                "TETHER_HUB_TRUSTED_PROXIES" => Some("192.0.2.1"),
                 "TETHER_HUB_WEB_ROOT" => Some("/opt/tether-hub/web"),
                 "TETHER_HUB_SESSION_GRACE" => Some("10m"),
                 "TETHER_HUB_LOAD_LIMIT" => Some("off"),
@@ -517,6 +607,7 @@ mod tests {
                 state_dir: Some("/var/lib/tether-hub".into()),
                 listen: Some("0.0.0.0:48640".into()),
                 public_origin: Some("https://fleet.example.com".into()),
+                trusted_proxies: Some("192.0.2.1".into()),
                 web_root: Some("/opt/tether-hub/web".into()),
                 session_grace: Some("10m".into()),
                 load_limit: Some("off".into()),
@@ -527,6 +618,7 @@ mod tests {
             state_dir: Some("/Users/someone/hub".into()),
             listen: Some("48641".into()),
             public_origin: Some("https://other.example.com".into()),
+            trusted_proxies: Some("127.0.0.1, 2001:db8::1".into()),
             web_root: Some("/Users/someone/web".into()),
             session_grace: Some("90s".into()),
             load_limit: Some("60%".into()),
@@ -534,6 +626,17 @@ mod tests {
         };
         assert_eq!(flags.clone().with_environment(environment), flags);
         let config = flags.hub_config(None).unwrap();
+        assert_eq!(config.trusted_proxies.len(), 2);
+        assert!(
+            config
+                .trusted_proxies
+                .contains(&"127.0.0.1".parse().unwrap())
+        );
+        assert!(
+            config
+                .trusted_proxies
+                .contains(&"2001:db8::1".parse().unwrap())
+        );
         assert_eq!(config.session_grace, Duration::from_secs(90));
         assert_eq!(config.load_limit, Some(60));
         assert_eq!(config.agent_devices, None);
@@ -545,6 +648,27 @@ mod tests {
         .unwrap();
         assert_eq!(unset.load_limit, Some(80));
         assert_eq!(unset.agent_devices, None);
+        assert!(unset.trusted_proxies.is_empty());
+        for invalid in [
+            "*",
+            "localhost",
+            "127.0.0.1:48640",
+            "192.0.2.0/24",
+            "[::1]",
+            "127.0.0.1,",
+            "127.0.0.1,invalid",
+        ] {
+            let wrong = Settings {
+                trusted_proxies: Some(invalid.to_owned()),
+                ..flags.clone()
+            };
+            assert!(
+                wrong
+                    .hub_config(None)
+                    .unwrap_err()
+                    .contains("--trusted-proxies")
+            );
+        }
         for (wrong, option) in [
             (
                 Settings {

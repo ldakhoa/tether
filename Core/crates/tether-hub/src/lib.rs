@@ -12,8 +12,9 @@
 //! connect (host tokens), and it delivers the page, so it is trusted with those; it never needs
 //! a device's picture or input in the clear, and it keeps none of it. `docs/fleet.md` says more.
 
+use std::collections::HashSet;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,17 +26,22 @@ use tokio::net::TcpListener;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
+mod accounts;
 pub mod admin;
+mod archive;
 pub mod command;
 mod control;
 mod fleet;
 pub mod history;
 mod http;
+mod library;
 pub mod origin;
 mod page;
+mod runs;
 pub mod secrets;
 pub mod status;
 pub mod store;
+mod webhooks;
 pub mod webpage;
 
 pub use fleet::SESSION_LIFETIME;
@@ -82,6 +88,7 @@ pub struct HubConfig {
     /// The address people open, such as `https://fleet.example.com`, when the hub is reached
     /// through a proxy that serves HTTPS. Without one, the hub answers only on loopback names.
     pub public_origin: Option<String>,
+    pub trusted_proxies: HashSet<IpAddr>,
     /// The folder of the built browser page, served under `/h/<id>/`. Without one, the hub lists
     /// the Macs but cannot open them: it never falls back to a Mac's own page.
     pub web_root: Option<PathBuf>,
@@ -153,6 +160,7 @@ pub struct Hub {
     local: SocketAddr,
     accept: JoinHandle<()>,
     maintenance: JoinHandle<()>,
+    webhooks: Option<JoinHandle<()>>,
     status: Option<JoinHandle<()>>,
     socket: SocketFile,
 }
@@ -221,10 +229,12 @@ impl Hub {
                 state.path().join(history::DATABASE_FILE).display()
             ))
         })?;
+        let connector = webhooks::configure(&history)?;
         let shared = Arc::new(fleet::Shared::new(
             state,
             history,
             OriginPolicy::new(public),
+            config.trusted_proxies,
             page,
             fleet::FleetRules {
                 session_grace: config.session_grace,
@@ -233,6 +243,7 @@ impl Hub {
             },
         )?);
         let accept = tokio::spawn(accept_loop(shared.clone(), listener, limit));
+        let webhooks = connector.map(|tls| tokio::spawn(webhooks::run(shared.clone(), tls)));
         let status = status_listener.map(|listener| {
             tokio::spawn(status::serve(
                 shared.clone(),
@@ -288,6 +299,7 @@ impl Hub {
             local,
             accept,
             maintenance,
+            webhooks,
             status,
             socket,
         })
@@ -308,6 +320,9 @@ impl Hub {
         self.shared.shutdown.cancel();
         let _ = self.accept.await;
         let _ = self.maintenance.await;
+        if let Some(webhooks) = self.webhooks {
+            let _ = webhooks.await;
+        }
         if let Some(status) = self.status {
             let _ = status.await;
         }
@@ -325,7 +340,7 @@ impl Hub {
 async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener, limit: usize) {
     let connections = Arc::new(Semaphore::new(limit));
     loop {
-        let (stream, _) = tokio::select! {
+        let (stream, peer) = tokio::select! {
             () = shared.shutdown.cancelled() => return,
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
@@ -348,7 +363,7 @@ async fn accept_loop(shared: Arc<fleet::Shared>, listener: TcpListener, limit: u
                 let permit = permit.clone();
                 move |mut request: hyper::Request<hyper::body::Incoming>| {
                     request.extensions_mut().insert(permit.clone());
-                    http::handle(shared.clone(), request)
+                    http::handle(shared.clone(), request, peer.ip())
                 }
             });
             let connection = hyper::server::conn::http1::Builder::new()
@@ -376,6 +391,7 @@ mod tests {
             listen: listen.parse().unwrap(),
             state_dir: PathBuf::from("/nonexistent"),
             public_origin: public.map(str::to_owned),
+            trusted_proxies: HashSet::new(),
             web_root: None,
             session_grace: tether_hub_link::sessions::DEFAULT_GRACE,
             load_limit: Some(tether_hub_link::protocol::DEFAULT_LOAD_LIMIT_PERCENT),

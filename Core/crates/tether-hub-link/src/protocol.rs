@@ -60,6 +60,7 @@ pub const FEATURE_LOAD: &str = "load";
 /// keeps its sessions to itself; a hub whose Mac does not list it shows no session states for
 /// that Mac.
 pub const FEATURE_SESSIONS: &str = "sessions";
+pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
 
 /// The feature that says a side keeps a Mac's devices within what the Mac can take: a load limit
 /// on new sessions, one start at a time, and a cap on the devices agents keep running. A Mac
@@ -204,6 +205,14 @@ pub enum HubMessage {
     },
     /// Dial a circuit with this id and connect it to the page server.
     OpenCircuit { circuit: String },
+    OpenAgentCircuit {
+        circuit: String,
+        device: String,
+        #[serde(default)]
+        library_transfers: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch_edge: Option<u32>,
+    },
     /// A member's browser asks to pair: open a pairing and answer with its code.
     /// `requester` names the member and their browser, for the Mac to show or log. `member` says
     /// who the member is, for the Mac to keep with the pairing: every browser of one member is
@@ -292,6 +301,8 @@ pub struct DeviceSummary {
     pub platform: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
     pub state: String,
     /// Who holds the device, from a Mac that keeps one person per device, sent only to a hub
     /// that lists [`FEATURE_SESSIONS`]. None is a free device, or a Mac that does not say.
@@ -328,6 +339,11 @@ pub const START_LOW_MEMORY: &str = "low_memory";
 impl DeviceSummary {
     /// The summary with every field cut to [`MAX_FIELD_CHARS`] characters.
     pub fn truncated(mut self) -> Self {
+        self.service_tier = self.service_tier.filter(|tier| {
+            self.kind == "simulator"
+                && self.state == "booted"
+                && matches!(tier.as_str(), "lean" | "slim" | "reduced")
+        });
         for field in [
             &mut self.id,
             &mut self.name,
@@ -381,6 +397,18 @@ pub fn websocket_config() -> WebSocketConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_agent_circuits_do_not_advertise_larger_frames() {
+        let message = r#"{"type":"open_agent_circuit","circuit":"test","device":"phone"}"#;
+        assert!(matches!(
+            serde_json::from_str::<HubMessage>(message).unwrap(),
+            HubMessage::OpenAgentCircuit {
+                watch_edge: None,
+                ..
+            }
+        ));
+    }
 
     #[test]
     fn messages_have_a_stable_json_shape() {
@@ -498,6 +526,7 @@ mod tests {
             kind: "simulator".into(),
             platform: "iOS".into(),
             os_version: None,
+            service_tier: None,
             state: "booted".into(),
             session: Some(SessionSummary {
                 state: SESSION_WAITING.into(),
@@ -566,6 +595,7 @@ mod tests {
             kind: "simulator".into(),
             platform: "iOS".into(),
             os_version: Some("26.0".into()),
+            service_tier: None,
             state: "shutdown".into(),
             session: None,
             start: Some(StartSummary {
@@ -607,6 +637,7 @@ mod tests {
             kind: "physical".into(),
             platform: "iOS".into(),
             os_version: None,
+            service_tier: None,
             state: "unavailable".into(),
             session: None,
             start: None,

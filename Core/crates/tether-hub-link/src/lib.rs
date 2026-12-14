@@ -12,12 +12,14 @@
 //! remote protocol end to end, so the hub forwards ciphertext for the stream and input.
 
 pub mod admission;
+pub mod agent;
 pub mod byte_stream;
 pub mod connector;
 pub mod dial;
 pub mod load;
 pub mod protocol;
 pub mod sessions;
+pub mod watch;
 
 pub use byte_stream::WsByteStream;
 pub use connector::{

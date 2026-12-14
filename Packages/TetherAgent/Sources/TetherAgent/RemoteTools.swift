@@ -1,6 +1,14 @@
 import Foundation
 internal import TetherCoreFFI
 
+private final class ReplayAccess: FfiReplayAccess {
+    let check: @Sendable () -> Bool
+
+    init(_ check: @escaping @Sendable () -> Bool) { self.check = check }
+
+    func permitted() -> Bool { check() }
+}
+
 /// The tools a paired remote client (the browser page) may call, as the core lists them: a
 /// short list that reads the screen, apps, logs and diagnostic reports, starts and quits apps,
 /// and changes the device's reversible settings, and, with a second setting, captures network
@@ -90,6 +98,17 @@ extension TetherAgentServer {
     /// Every tool name the core knows, whether or not a remote client may call it. For tests
     /// that check a list of names against the real catalog.
     public static var allToolNames: [String] { ffiToolNames() }
+
+    public func replayStep(
+        clientID: String, clientName: String, deviceID: String, argumentsJSON: String,
+        permitted: @escaping @Sendable () -> Bool
+    ) async throws(AgentRemoteToolError) -> String {
+        guard !Task.isCancelled, permitted() else { throw .cancelled }
+        let output = try await answer(to: core.replayStep(
+            clientId: clientID, clientName: clientName, deviceId: deviceID, argumentsJson: argumentsJSON,
+            access: ReplayAccess(permitted)))
+        return output.text
+    }
 
     /// The tools that do not work without Tether.app, each with why.
     public static var toolsNeedingApp: [AgentToolNeedingApp] {

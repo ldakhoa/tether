@@ -25,6 +25,8 @@ use tether_hub_link::{
 
 use crate::{on_runtime, runtime};
 
+mod agent;
+
 /// How to reach the hub and the page server the hub's circuits go to. It is not `Debug`: the
 /// token must never reach a log.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
@@ -59,6 +61,7 @@ pub struct FfiHubDevice {
     pub kind: String,
     pub platform: String,
     pub os_version: Option<String>,
+    pub service_tier: Option<String>,
     pub state: String,
     /// Who holds the device, on a Mac that keeps sessions; none when it is free.
     pub session: Option<FfiHubSession>,
@@ -231,6 +234,39 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiHubLinkError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiAgentRequest {
+    Claim,
+    Renew,
+    BeginFlowStart,
+    BeginFlowRestart,
+}
+
+#[derive(uniffi::Enum)]
+pub enum FfiFlowVideoRequest {
+    Start,
+    Stop,
+    Read { offset: u64, limit: u64 },
+}
+
+#[derive(uniffi::Enum)]
+pub enum FfiFlowVideoResult {
+    Unavailable,
+    Started,
+    Finished { bytes: u64, limited: bool },
+    Chunk { data: Vec<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiAgentAccess {
+    Granted,
+    Refused { message: String },
+    Load,
+    AnotherStarting,
+    LowMemory,
+    Capacity,
+}
+
 /// What this Mac does for the hub, implemented in Swift. The async methods may be called several
 /// at once, from any thread.
 #[uniffi::export(with_foreign)]
@@ -248,6 +284,24 @@ pub trait FfiHubLinkHost: Send + Sync {
 
     /// The devices now.
     async fn devices(&self) -> Vec<FfiHubDevice>;
+
+    async fn agent_access(
+        &self,
+        device: String,
+        owner: String,
+        request: FfiAgentRequest,
+    ) -> FfiAgentAccess;
+
+    async fn end_agent_start(&self, device: String, owner: String);
+
+    async fn release_agent(&self, device: String, owner: String);
+
+    async fn flow_video(
+        &self,
+        device: String,
+        owner: String,
+        request: FfiFlowVideoRequest,
+    ) -> FfiFlowVideoResult;
 
     /// The hub keeps this grace period, in seconds, for device sessions on every Mac of the
     /// fleet. Called after each welcome from a hub that shows sessions, when
@@ -271,10 +325,25 @@ pub trait FfiHubLinkHost: Send + Sync {
     fn status_changed(&self, status: FfiHubLinkStatus);
 }
 
-struct Actions(Arc<dyn FfiHubLinkHost>);
+struct Actions(
+    Arc<dyn FfiHubLinkHost>,
+    Option<Arc<tether_core::tools::ToolHost>>,
+);
 
 #[async_trait]
 impl HostActions for Actions {
+    fn allows_agents(&self) -> bool {
+        self.1.as_ref().is_some_and(|tools| tools.holds.is_some())
+    }
+
+    fn agent(
+        &self,
+        device: String,
+        size: tether_hub_link::watch::FrameSize,
+    ) -> Option<Arc<dyn tether_hub_link::agent::DeviceAgent>> {
+        agent::open(self.0.clone(), self.1.clone()?, device, size)
+    }
+
     async fn start_pairing(
         &self,
         requester: &str,
@@ -302,6 +371,7 @@ impl HostActions for Actions {
                     kind: device.kind,
                     platform: device.platform,
                     os_version: device.os_version,
+                    service_tier: device.service_tier,
                     state: device.state,
                     session: device.session.map(SessionSummary::from),
                     start: device.start.map(|start| StartSummary {
@@ -359,6 +429,7 @@ impl FfiHubLink {
         config: FfiHubLinkConfig,
         host: Arc<dyn FfiHubLinkHost>,
         load: Option<Arc<FfiLoadWatch>>,
+        agents: Option<Arc<crate::server::FfiAgentServer>>,
     ) -> Result<Arc<Self>, FfiHubLinkError> {
         let page = SocketAddr::from((Ipv4Addr::LOCALHOST, config.page_port));
         let mut connector_config = ConnectorConfig::new(config.hub, config.token, page);
@@ -369,10 +440,12 @@ impl FfiHubLink {
         connector_config.sessions = config.sessions;
         connector_config.load_watch = load.map(|load| load.watch.clone());
         let _entered = runtime().enter();
-        let connector = Connector::start(connector_config, Arc::new(Actions(host.clone())))
-            .map_err(|error| FfiHubLinkError::Refused {
+        let actions = Actions(host.clone(), agents.map(|server| server.tool_host()));
+        let connector = Connector::start(connector_config, Arc::new(actions)).map_err(|error| {
+            FfiHubLinkError::Refused {
                 message: error.to_string(),
-            })?;
+            }
+        })?;
         let mut updates = connector.subscribe();
         // Reports every change until the link stops; ends with the connector's task.
         runtime().spawn(async move {
@@ -455,6 +528,25 @@ mod tests {
 
     #[async_trait]
     impl FfiHubLinkHost for Recorder {
+        async fn agent_access(&self, _: String, _: String, _: FfiAgentRequest) -> FfiAgentAccess {
+            FfiAgentAccess::Refused {
+                message: "Not enabled.".into(),
+            }
+        }
+
+        async fn end_agent_start(&self, _: String, _: String) {}
+
+        async fn release_agent(&self, _: String, _: String) {}
+
+        async fn flow_video(
+            &self,
+            _: String,
+            _: String,
+            _: FfiFlowVideoRequest,
+        ) -> FfiFlowVideoResult {
+            FfiFlowVideoResult::Unavailable
+        }
+
         async fn start_pairing(
             &self,
             requester: String,
@@ -477,6 +569,7 @@ mod tests {
                 kind: "simulator".into(),
                 platform: "iOS".into(),
                 os_version: Some("26.3".into()),
+                service_tier: None,
                 state: "booted".into(),
                 session: Some(FfiHubSession {
                     holder: FfiHubHolder::Member {
@@ -553,13 +646,13 @@ mod tests {
     fn refuses_an_address_the_link_cannot_use() {
         let (statuses, _) = mpsc::unbounded_channel();
         let host = Arc::new(Recorder::new(statuses, false));
-        let error = FfiHubLink::start(config("http://fleet.example.com"), host.clone(), None)
+        let error = FfiHubLink::start(config("http://fleet.example.com"), host.clone(), None, None)
             .err()
             .expect("plain HTTP off this Mac is refused");
         assert!(error.to_string().contains("https"), "{error}");
         let mut empty = config("https://fleet.example.com");
         empty.token = " ".into();
-        assert!(FfiHubLink::start(empty, host, None).is_err());
+        assert!(FfiHubLink::start(empty, host, None, None).is_err());
     }
 
     #[test]
@@ -573,6 +666,7 @@ mod tests {
             config(&format!("http://127.0.0.1:{port}")),
             Arc::new(Recorder::new(statuses, false)),
             Some(FfiLoadWatch::start()),
+            None,
         )
         .unwrap();
         runtime().block_on(async {
@@ -601,8 +695,8 @@ mod tests {
     fn passes_pairing_and_devices_through() {
         let (statuses, _) = mpsc::unbounded_channel();
         let recorder = Arc::new(Recorder::new(statuses.clone(), false));
-        let actions = Actions(recorder.clone());
-        let refusing = Actions(Arc::new(Recorder::new(statuses, true)));
+        let actions = Actions(recorder.clone(), None);
+        let refusing = Actions(Arc::new(Recorder::new(statuses, true)), None);
         runtime().block_on(async {
             assert_eq!(
                 actions

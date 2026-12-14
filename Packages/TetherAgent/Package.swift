@@ -19,6 +19,7 @@ let package = Package(
         .package(path: "../TetherWebInspector"),
         // TetherHubLink joins its remote control server to a fleet hub.
         .package(path: "../TetherRemote"),
+        .package(path: "../TetherRecording"),
         // Only the opt-in live tests use it: a real simulator's session.
         .package(path: "../TetherSimulator"),
         // Only the opt-in live tests use it too: a real Android emulator's session.
@@ -54,9 +55,11 @@ let package = Package(
         .target(
             name: "TetherHubLink",
             dependencies: [
+                "TetherAgent",
                 "TetherCoreFFI",
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherRemoteHost", package: "TetherRemote"),
+                .product(name: "TetherRecording", package: "TetherRecording"),
             ]
         ),
         // Scripted approvals, handoff and recording, for tests and the demo.

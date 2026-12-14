@@ -22,6 +22,8 @@ const LOCK_FILE: &str = "hub.lock";
 /// The Macs and invites of a fleet.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fleet {
+    #[serde(default, skip_serializing_if = "crate::accounts::Team::is_empty")]
+    pub(crate) team: crate::accounts::Team,
     #[serde(default)]
     pub hosts: Vec<HostRecord>,
     #[serde(default)]
@@ -29,6 +31,21 @@ pub struct Fleet {
     /// The origin the hub last served under, for links the commands print.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
+}
+
+impl Fleet {
+    pub fn has_accounts(&self) -> bool {
+        !self.team.is_empty()
+    }
+
+    pub(crate) fn identities(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.team.identities().chain(
+            self.invites
+                .iter()
+                .filter(|_| !self.has_accounts())
+                .map(|invite| (invite.secret_hash.as_str(), invite.name.as_str())),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

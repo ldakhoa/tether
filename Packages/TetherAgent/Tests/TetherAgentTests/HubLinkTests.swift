@@ -262,6 +262,14 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(hubDevice(device(.booted, model: "", reason: "Old reason"), session: nil, start: nil).unavailableReason == nil)
         #expect(hubDevice(device(.unavailable, model: "", reason: " "), session: nil, start: nil).unavailableReason == nil)
         #expect(hubDevice(device(.booted, model: "", reason: nil), session: nil, start: nil).model == nil)
+        var running = device(.booted, model: "", reason: nil)
+        #expect(hubDevice(running, session: nil, start: nil).serviceTier == nil)
+        running.isSlim = true
+        #expect(hubDevice(running, session: nil, start: nil).serviceTier == "reduced")
+        running.serviceTier = SimulatorServiceTier(.slim, keep: [.contacts])
+        #expect(hubDevice(running, session: nil, start: nil).serviceTier == "slim")
+        running.state = .shutdown
+        #expect(hubDevice(running, session: nil, start: nil).serviceTier == nil)
     }
 
     @Test func reportsTheServersDevicesInItsOrder() async throws {

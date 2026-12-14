@@ -76,6 +76,7 @@ fn device(text: &str) -> Result<DeviceSummary, String> {
         .into(),
         platform: platform.into(),
         os_version: None,
+        service_tier: None,
         state: "booted".into(),
         session: None,
         start: None,

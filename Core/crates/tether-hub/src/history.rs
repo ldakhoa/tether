@@ -1,6 +1,6 @@
 //! The hub's database, `hub.sqlite3` in the state folder: what the hub records as it runs, kept
-//! across restarts. For now that is each Mac's load, one sample a minute for 30 days, and when
-//! each Mac was last seen. `hub.json` stays the list of Macs and invites, because the `host` and
+//! across restarts. This includes the build library, each Mac's load and when it was last
+//! seen. `hub.json` stays the list of Macs and invites, because the `host` and
 //! `invite` commands edit it while a hub runs and the hub reads it again when it changes.
 //!
 //! A Mac reports its load every few seconds. The hub adds the reports of the current minute up
@@ -60,6 +60,13 @@ const MIGRATIONS: &[&str] = &[
         -- Seconds since 1970.
         last_seen INTEGER NOT NULL
     ) WITHOUT ROWID;",
+    include_str!("library.sql"),
+    include_str!("runs.sql"),
+    include_str!("webhooks.sql"),
+    include_str!("run-screenshots.sql"),
+    "ALTER TABLE flow_runs ADD COLUMN service_tier TEXT;",
+    include_str!("run-videos.sql"),
+    "ALTER TABLE builds ADD COLUMN process_name TEXT;",
 ];
 
 /// One report, as the hub records it.
@@ -191,6 +198,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl History {
+    pub(crate) fn database(&self) -> MutexGuard<'_, Connection> {
+        lock(&self.connection)
+    }
+
     /// Opens (or creates) the database in `folder`, brings its schema up to date and removes
     /// samples older than [`KEEP`].
     pub fn open(folder: &Path, now: i64) -> rusqlite::Result<Self> {
@@ -394,6 +405,7 @@ impl History {
             "DELETE FROM load_samples WHERE minute < ?1",
             params![oldest],
         )?;
+        crate::library::prune(self, now)?;
         *lock(&self.last_prune) = now;
         Ok(())
     }
@@ -500,7 +512,7 @@ fn read_last_seen(connection: &Connection) -> rusqlite::Result<HashMap<String, i
 
 /// Brings the schema to the latest version. A database from a newer hub is refused rather than
 /// changed.
-fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
+pub(crate) fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let latest = MIGRATIONS.len() as i64;
     if version > latest {
@@ -523,6 +535,46 @@ fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_migration_preserves_old_builds_without_guessing_an_executable() {
+        let mut database = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..7] {
+            database.execute_batch(migration).unwrap();
+        }
+        database.pragma_update(None, "user_version", 7).unwrap();
+        database
+            .execute_batch(
+                "INSERT INTO apps(name, created_at) VALUES('Renamed', 10);
+            INSERT INTO builds(app_id, platform, bundle_id, uploader, uploaded_at, file, bytes)
+            VALUES(1, 'ios', 'org.example.old', 'Tester', 11, 'old.ipa', 120);",
+            )
+            .unwrap();
+        migrate(&mut database).unwrap();
+        migrate(&mut database).unwrap();
+        let build = crate::library::build(&database, 1).unwrap();
+        assert_eq!(build["bundle_id"], "org.example.old");
+        assert_eq!(build.get("process_name"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn tier_migration_preserves_runs_from_before_service_profiles() {
+        let mut database = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..5] {
+            database.execute_batch(migration).unwrap();
+        }
+        database.pragma_update(None, "user_version", 5).unwrap();
+        database.execute("INSERT INTO flow_runs(id,owner,author,client,reset_requested,created_at,updated_at) VALUES('old','member','Tester','local',1,11,12)", []).unwrap();
+        migrate(&mut database).unwrap();
+        migrate(&mut database).unwrap();
+        let runs = crate::runs::list(&database, &serde_json::json!({})).unwrap();
+        assert_eq!(runs["items"][0]["id"], "old");
+        assert_eq!(runs["items"][0]["resetRequested"], true);
+        assert_eq!(
+            runs["items"][0].get("serviceTier"),
+            Some(&serde_json::Value::Null)
+        );
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
