@@ -321,6 +321,131 @@ struct DeviceSessionsAdmissionTests {
 
     // MARK: The agents' cap
 
+    @Test func fleetLoadIsTemporaryButAnotherHolderIsNot() async {
+        let fixture = Fixture()
+        let sessions = fixture.sessions
+        await fixture.devices()
+        fixture.reading(cpu: 80.1, memory: 80)
+        #expect(await sessions.claimAgent(Self.phone, owner: "first") == .load)
+        fixture.reading(cpu: 10, memory: 81)
+        #expect(await sessions.claimAgent(Self.phone, owner: "first") == .load)
+        #expect(await sessions.states().isEmpty)
+        fixture.reading(cpu: 80, memory: 80)
+        #expect(await sessions.claimAgent(Self.phone, owner: "first") == .granted)
+        fixture.reading(cpu: 99, memory: 99)
+        #expect(await sessions.renewAgent(Self.phone, owner: "first") == nil)
+        guard case .refused = await sessions.claimAgent(Self.phone, owner: "other") else {
+            Issue.record("Contention with another owner should not trigger a load retry")
+            return
+        }
+        #expect(await sessions.agentDone(Self.phone, agent: .agent(name: "other")) == false)
+        #expect(await sessions.state(of: Self.phone)?.holder == .agent(name: "first"))
+    }
+
+    @Test func fleetRestartNeedsTheRunningSimulatorAndDoesNotTakeOwnershipOfItsBoot() async {
+        let fixture = Fixture(agentDevices: 1)
+        let sessions = fixture.sessions
+        await fixture.devices(running: [Self.phone, Self.pixel])
+        for device in [Self.phone, Self.tablet, Self.pixel] {
+            #expect(await sessions.claimAgent(device, owner: "worker") == .granted)
+        }
+        for device in [Self.tablet, Self.pixel] {
+            guard case .refused = await sessions.beginFlowStart(device, owner: "worker", restart: true) else {
+                Issue.record("A stopped simulator or emulator cannot be restarted for a service tier.")
+                return
+            }
+        }
+        guard case .refused = await sessions.beginFlowStart(Self.phone, owner: "other", restart: true) else {
+            Issue.record("Another agent cannot restart this device.")
+            return
+        }
+        fixture.reading(cpu: 91, memory: 10)
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "worker", restart: true) == .load)
+        fixture.reading(cpu: 10, memory: 10)
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "worker", restart: true) == .granted)
+        #expect(await sessions.beginFlowStart(Self.tablet, owner: "worker") == .anotherStarting)
+        await fixture.devices(running: [])
+        await fixture.devices(running: [Self.phone])
+        await sessions.endStart(Self.phone, owner: "worker")
+        #expect(await sessions.agentDone(Self.phone, agent: .agent(name: "worker")))
+        #expect(fixture.shutDowns.withLock { $0 }.isEmpty)
+        #expect(await sessions.beginFlowStart(Self.tablet, owner: "worker") == .granted)
+        await sessions.endStart(Self.tablet, owner: "worker")
+    }
+
+    @Test func fleetStartReservesOneTurnAndRechecksLoadAndOwner() async {
+        let fixture = Fixture()
+        let sessions = fixture.sessions
+        await fixture.devices(running: [])
+        #expect(await sessions.claimAgent(Self.phone, owner: "first") == .granted)
+        #expect(await sessions.claimAgent(Self.tablet, owner: "second") == .granted)
+        fixture.reading(cpu: 81, memory: 10)
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "first") == .load)
+        await sessions.setLoadLimit(nil)
+        fixture.reading(cpu: 99, memory: 95)
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "first") == .lowMemory)
+        fixture.reading(cpu: 99, memory: 94.99)
+        async let first = sessions.beginFlowStart(Self.phone, owner: "first")
+        async let second = sessions.beginFlowStart(Self.tablet, owner: "second")
+        let answers = await [first, second]
+        #expect(answers.filter { $0 == .granted }.count == 1)
+        #expect(answers.filter { $0 == .anotherStarting }.count == 1)
+        #expect(await sessions.startWaits().isEmpty)
+        if answers.first == .granted {
+            await sessions.endStart(Self.phone, owner: "first")
+        } else {
+            await sessions.endStart(Self.tablet, owner: "second")
+        }
+        #expect(await sessions.agentDone(Self.phone, agent: .agent(name: "first")))
+        #expect(await sessions.claimAgent(Self.phone, owner: "replacement") == .granted)
+        guard case .refused = await sessions.beginFlowStart(Self.phone, owner: "first") else {
+            Issue.record("A former owner cannot reserve a start")
+            return
+        }
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "replacement") == .granted)
+        await sessions.endStart(Self.phone, owner: "first")
+        await sessions.endStart(Self.phone)
+        #expect(await sessions.beginFlowStart(Self.tablet, owner: "second") == .anotherStarting)
+        await sessions.endStart(Self.phone, owner: "replacement")
+        #expect(await sessions.beginFlowStart(Self.tablet, owner: "second") == .granted)
+        await sessions.endStart(Self.tablet, owner: "second")
+    }
+
+    @Test func fleetStartYieldsToAPersonEvenAfterTheActiveBootEnds() async throws {
+        let fixture = Fixture()
+        let sessions = fixture.sessions
+        await fixture.devices(running: [], starting: [Self.watch])
+        let person = fixture.start(Self.tablet, by: .person)
+        try await fixture.untilSleeping(1)
+        #expect(await sessions.claimAgent(Self.phone, owner: "worker") == .granted)
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "worker") == .anotherStarting)
+        await fixture.devices(running: [Self.watch])
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "worker") == .anotherStarting)
+        #expect(await sessions.agentDone(Self.phone, agent: .agent(name: "worker")))
+        fixture.clock.advance(by: 2)
+        #expect(await person.value == .go(note: nil))
+        await sessions.endStart(Self.tablet)
+        #expect(await sessions.claimAgent(Self.phone, owner: "new") == .granted)
+        #expect(await sessions.beginFlowStart(Self.phone, owner: "new") == .granted)
+        await sessions.endStart(Self.phone, owner: "new")
+    }
+
+    @Test func fleetStartCountsAndroidTwiceWithoutFreeingAnActiveOwner() async {
+        let fixture = Fixture(agentDevices: 2)
+        let sessions = fixture.sessions
+        var running: Set<String> = []
+        await fixture.devices(running: running)
+        #expect(await agentStarts(fixture, Self.phone, running: &running) == .go(note: nil))
+        #expect(await sessions.claimAgent(Self.pixel, owner: "worker") == .granted)
+        #expect(await sessions.beginFlowStart(Self.pixel, owner: "worker") == .capacity)
+        #expect(await sessions.state(of: Self.phone)?.holder == .anAgent)
+        #expect(await sessions.startWaits().isEmpty)
+        #expect(fixture.shutDowns.withLock { $0.isEmpty })
+        #expect(await sessions.agentDone(Self.phone))
+        #expect(await sessions.beginFlowStart(Self.pixel, owner: "worker") == .granted)
+        await sessions.endStart(Self.pixel, owner: "worker")
+    }
+
     @Test func theCapIsHalfTheMemoryInGigabytesFromOneToEight() {
         #expect(SessionAdmission.automaticAgentCap(memoryBytes: 16 << 30) == 8)
         #expect(SessionAdmission.automaticAgentCap(memoryBytes: 8 << 30) == 4)

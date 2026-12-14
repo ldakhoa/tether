@@ -17,6 +17,28 @@ final class Shared<Value: Sendable>: Sendable {
 /// The rules of `DeviceSessions`, on a clock moved by hand.
 @Suite("Device sessions")
 struct DeviceSessionsTests {
+    @Test func fleetAgentsCannotShareReleaseOrReclaimAnotherHold() async {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let first = SessionHolder.agent(name: "first")
+        let second = SessionHolder.agent(name: "second")
+        #expect(await sessions.agentRefusal(Self.phone, agent: first) == nil)
+        #expect(await sessions.renewAgent(Self.phone, owner: "first") == nil)
+        #expect(await sessions.agentRefusal(Self.phone, agent: second) != nil)
+        #expect(await sessions.agentRefusal(Self.phone) != nil)
+        #expect(await !sessions.agentDone(Self.phone))
+        #expect(await !sessions.agentDone(Self.phone, agent: second))
+        let person = await fixture.connect(Self.ana)
+        #expect(await sessions.takeOver(person, Self.phone) == nil)
+        #expect(await sessions.renewAgent(Self.phone, owner: "first") != nil)
+        #expect(await !sessions.agentDone(Self.phone, agent: first))
+        #expect(await sessions.endSession(ofMember: "member-a", Self.phone) == nil)
+        #expect(await sessions.renewAgent(Self.phone, owner: "first") != nil)
+        #expect(await sessions.agentRefusal(Self.phone, agent: second) == nil)
+        #expect(await sessions.agentDone(Self.phone, agent: second))
+    }
+
     static let ana = SessionPerson.member(id: "member-a", name: "Ana")
     static let ben = SessionPerson.member(id: "member-b", name: "Ben")
     static let atMac = SessionPerson.pairing(clientID: "00000000-0000-0000-0000-00000000A001", name: "Test Browser")
@@ -68,6 +90,21 @@ struct DeviceSessionsTests {
             clock.advance(by: seconds)
             await sessions.tick()
         }
+    }
+
+    @Test func aReturningTabNeedsANewGrantEvenBeforeTheSessionExpires() async throws {
+        let fixture = Fixture()
+        let first = await fixture.connect(Self.ana)
+        let second = await fixture.connect(Self.ana)
+        await fixture.sessions.show(first, devices: [Self.phone])
+        let original = try #require(await fixture.sessions.currentAccess(first, Self.phone))
+        #expect(await fixture.sessions.currentAccess(second, Self.phone) == nil)
+        await fixture.sessions.show(first, devices: [])
+        #expect(!original.isValid)
+        #expect(await fixture.sessions.currentAccess(first, Self.phone) == nil)
+        await fixture.sessions.show(first, devices: [Self.phone])
+        let current = try #require(await fixture.sessions.currentAccess(first, Self.phone))
+        #expect(!original.isValid && current.isValid)
     }
 
     @Test func showingAFreeDeviceMakesItThePersons() async throws {

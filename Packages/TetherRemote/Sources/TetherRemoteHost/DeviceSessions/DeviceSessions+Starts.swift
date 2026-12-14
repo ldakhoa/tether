@@ -31,6 +31,7 @@ public enum StartAnswer: Sendable, Hashable {
 
 struct ActiveStart {
     let since: Date
+    let owner: String?
 }
 
 struct WaitingStart {
@@ -61,6 +62,26 @@ extension DeviceSessions {
     /// How often a waiting start looks again (memory may free up without anything saying so).
     static let startRecheck: TimeInterval = 2
 
+    public func beginFlowStart(_ deviceID: String, owner: String, restart: Bool = false) -> FleetAgentAccess {
+        guard !Task.isCancelled, holds[deviceID]?.holder == .agent(name: owner),
+              let device = devices[deviceID], !device.isReal else {
+            return .refused("The agent needs control of this virtual device.")
+        }
+        lapseStarts()
+        switch startBlocker(otherStarting: isStartingDevice || !waitingStarts.isEmpty) {
+        case .anotherStarting: return .anotherStarting
+        case .lowMemory: return .lowMemory
+        case nil: break
+        }
+        guard device.isRunning == restart, !device.isStarting, !restart || !device.isEmulator else {
+            return .refused("The device state changed before the start.")
+        }
+        guard overload() == nil else { return .load }
+        guard makeRoomForAgents(starting: deviceID) == nil else { return .capacity }
+        activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
+        return .granted
+    }
+
     /// Waits for the Mac's turn to start `deviceID`. Every `.go` must be followed by
     /// `endStart(_:)` once the device has started or failed to.
     public func beginStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
@@ -70,6 +91,12 @@ extension DeviceSessions {
     }
 
     private func turnToStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
+        let owner: String?
+        if requester == .agent, case .agent(let name) = holds[deviceID]?.holder {
+            owner = name
+        } else {
+            owner = nil
+        }
         if requester == .agent, let refusal = makeRoomForAgents(starting: deviceID) {
             return .refused(refusal)
         }
@@ -101,7 +128,7 @@ extension DeviceSessions {
             }
         }
         waitingStarts[id] = nil
-        activeStarts[deviceID] = ActiveStart(since: clock.now)
+        activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
         publishWaits()
         let waited = clock.now.timeIntervalSince(since)
         guard let waitedFor, waited >= 1, requester == .agent else { return .go(note: nil) }
@@ -119,7 +146,8 @@ extension DeviceSessions {
     }
 
     /// The start of `deviceID` is over, done or failed: the next one may go.
-    public func endStart(_ deviceID: String) {
+    public func endStart(_ deviceID: String, owner: String? = nil) {
+        guard activeStarts[deviceID]?.owner == owner else { return }
         guard activeStarts.removeValue(forKey: deviceID) != nil else { return }
         publishWaits()
     }
@@ -151,6 +179,10 @@ extension DeviceSessions {
         let otherStarting = !activeStarts.isEmpty
             || devices.values.contains { $0.isStarting && $0.id != me.deviceID }
             || waitingStarts.contains { $0.key != id && me.isBehind($0.value) }
+        return startBlocker(otherStarting: otherStarting)
+    }
+
+    private func startBlocker(otherStarting: Bool) -> StartWaitReason? {
         if otherStarting { return .anotherStarting }
         if let load = admission.readings(), load.memoryPercent >= SessionAdmission.criticalMemoryPercent {
             return .lowMemory

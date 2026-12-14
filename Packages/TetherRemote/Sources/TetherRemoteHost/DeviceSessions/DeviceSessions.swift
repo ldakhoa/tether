@@ -1,4 +1,43 @@
 import Foundation
+import Synchronization
+
+public enum SessionDeviceScope: Sendable {
+    case full
+    case screenAndInput
+    case unavailable
+}
+
+final class SessionAccessGrant: Sendable {
+    private typealias Handler = @Sendable () -> Void
+    private let handlers = Mutex<[UUID: Handler]?>([:])
+
+    var isValid: Bool { handlers.withLock { $0 != nil } }
+
+    func revoke() {
+        let callbacks = handlers.withLock { handlers in
+            defer { handlers = nil }
+            return handlers ?? [:]
+        }
+        for callback in callbacks.values { callback() }
+    }
+
+    func whenRevoked(_ id: UUID, perform: @escaping @Sendable () -> Void) {
+        let registered = handlers.withLock { handlers in
+            guard handlers != nil else { return false }
+            handlers?[id] = perform
+            return true
+        }
+        if !registered { perform() }
+    }
+
+    func removeHandler(_ id: UUID) { handlers.withLock { $0?[id] = nil } }
+
+    func whileValid(_ send: () -> Void) {
+        handlers.withLock { handlers in
+            if handlers != nil { send() }
+        }
+    }
+}
 
 /// One person per device: who holds each device the Mac serves, and for how long.
 ///
@@ -31,6 +70,7 @@ public actor DeviceSessions {
 
     struct Hold {
         var holder: SessionHolder
+        var accessGrant = SessionAccessGrant()
         var since: Date
         /// Set while no connection of the person shows the device: when the session ends.
         var waitingUntil: Date?
@@ -64,6 +104,7 @@ public actor DeviceSessions {
     /// The time sessions run on.
     public nonisolated let clock: any SessionClock
     let shutDown: @Sendable (String) async -> Void
+    nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
     var holds: [String: Hold] = [:]
@@ -95,11 +136,13 @@ public actor DeviceSessions {
         grace: TimeInterval = defaultGrace,
         clock: any SessionClock = SystemSessionClock(),
         admission: SessionAdmission = SessionAdmission(),
+        deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full },
         shutDown: @escaping @Sendable (String) async -> Void
     ) {
         self.grace = max(0, grace)
         self.clock = clock
         self.admission = admission
+        self.deviceScope = deviceScope
         self.shutDown = shutDown
     }
 
@@ -112,6 +155,19 @@ public actor DeviceSessions {
 
     public func state(of deviceID: String) -> DeviceSessionState? {
         holds[deviceID]?.state(for: deviceID)
+    }
+
+    func openSound(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
+        guard deviceScope(deviceID) == .full, connections[connection] != nil,
+              open(connection, deviceID, for: .view) == nil else { return nil }
+        return currentAccess(connection, deviceID)
+    }
+
+    func currentAccess(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
+        guard let entry = connections[connection], entry.shows(deviceID),
+              let hold = holds[deviceID], case .person(let owner) = hold.holder, owner.key == entry.person.key
+        else { return nil }
+        return hold.accessGrant
     }
 
     /// The sessions now and after every change.
@@ -136,15 +192,30 @@ public actor DeviceSessions {
         grace = max(0, seconds)
     }
 
+    private func acceptsDevice(_ deviceID: String) -> Bool { deviceScope(deviceID) != .unavailable }
+
     /// The devices the Mac serves, after every change: whether each runs, and its name for notices.
     public func update(devices list: [SessionDevice]) {
-        for device in list {
+        for device in list where acceptsDevice(device.id) {
             if var hold = holds[device.id], hold.offWhenTaken, device.isRunning, devices[device.id]?.isRunning == false {
                 hold.startedDevice = true
                 holds[device.id] = hold
             }
             devices[device.id] = device
         }
+    }
+
+    public func withdrawDevice(_ deviceID: String) async {
+        guard !acceptsDevice(deviceID) else { return }
+        let showing = connections.values.filter { $0.shows(deviceID) }
+        for id in connections.keys {
+            connections[id]?.shown.remove(deviceID)
+            connections[id]?.touched.remove(deviceID)
+        }
+        devices[deviceID] = nil
+        end(deviceID, reason: nil)
+        settle()
+        await tellLost(deviceID, to: showing, reason: "The Mac stopped sharing this device.")
     }
 
     /// Follows the devices the Mac serves (see `update(devices:)`) until the stream ends.
@@ -184,6 +255,7 @@ public actor DeviceSessions {
     /// theirs shows any more starts to wait.
     public func show(_ connection: UUID, devices shown: Set<String>) {
         guard var entry = connections[connection] else { return }
+        let shown = shown.filter { acceptsDevice($0) }
         let added = shown.subtracting(entry.shown)
         entry.shown = shown
         entry.touched = []
@@ -200,6 +272,7 @@ public actor DeviceSessions {
     /// Asks whether the connection may use a device: `view` for a stream or a screenshot,
     /// `control` for anything else. A free device becomes the person's.
     public func open(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> SessionRefusal? {
+        guard acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return nil }
         switch holds[deviceID] {
         case nil:
@@ -243,6 +316,7 @@ public actor DeviceSessions {
     /// Takes a device over: from a person whose session waits, or from an agent. A person who is
     /// connected and shows the device keeps it.
     public func takeOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
+        guard acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return .notHeld }
         let me = SessionHolder.person(entry.person)
         let now = clock.now
@@ -257,6 +331,8 @@ public actor DeviceSessions {
                 guard hold.waitingUntil != nil else { return .holderPresent(hold.state(for: deviceID)) }
                 tell(previous, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: .takenOver(by: me), at: now))
             }
+            hold.accessGrant.revoke()
+            hold.accessGrant = SessionAccessGrant()
             hold.holder = me
             hold.since = now
             hold.waitingUntil = nil
@@ -276,6 +352,7 @@ public actor DeviceSessions {
     /// An agent's tool call on a device: starts or extends the agent's session, or is refused when
     /// a person holds the device.
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
+        guard acceptsDevice(deviceID) else { return .notHeld }
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
@@ -389,6 +466,7 @@ public actor DeviceSessions {
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
     func end(_ deviceID: String, reason: SessionNotice.Reason?) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
+        hold.accessGrant.revoke()
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
         }
@@ -426,6 +504,8 @@ public actor DeviceSessions {
             if shown, hold.waitingUntil != nil {
                 hold.waitingUntil = nil
             } else if !shown, hold.waitingUntil == nil {
+                hold.accessGrant.revoke()
+                hold.accessGrant = SessionAccessGrant()
                 hold.waitingUntil = now.addingTimeInterval(grace)
             } else {
                 continue
