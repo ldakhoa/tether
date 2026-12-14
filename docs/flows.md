@@ -464,6 +464,9 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
 - **Verify…** runs the edited version, including the optional launch and your checks. The Mac
   uses the same step parser, target matching, touch checks and expected changes as the CLI.
   It checks every step before running the first one. The wait for an element is 10 seconds.
+  A [scroll to an element](#scrolling-to-an-element) in browser replay must specify up or down,
+  a control ID and a search timeout of at most 10 seconds. If the control is already reachable,
+  the step succeeds without sending a drag.
   Browser replay limits each request to 64 KiB, a gesture to 30 seconds and a step to 55 seconds
   (175 seconds for clearing app data, including the approval wait).
   For longer gestures, save the file and use the CLI.

@@ -82,7 +82,19 @@ fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
         }
         Action::Swipe(swipe) => parsed.viewport.is_some() && swipe.duration_ms <= 30_000,
         Action::Assert(condition) => condition.timeout(max_wait) <= max_wait,
-        Action::Scroll { .. } => false,
+        Action::Scroll { until, .. } => {
+            let target = &value["until"];
+            parsed.viewport.is_none()
+                && parsed.expect.is_none()
+                && value.as_object().is_some_and(|fields| fields.len() == 2)
+                && matches!(value["direction"].as_str(), Some("up" | "down"))
+                && target.as_object().is_some_and(|fields| fields.len() == 2)
+                && target["id"].is_string()
+                && target["within"].is_number()
+                && until
+                    .as_ref()
+                    .is_some_and(|selector| selector.timeout(Duration::MAX) <= max_wait)
+        }
     };
     if !allowed
         || (parsed.secret().is_some() && mode != Mode::Check) != input.is_some()
@@ -158,6 +170,7 @@ impl Driver for Browser {
                 | Tool::Tap
                 | Tool::LongPress
                 | Tool::Swipe
+                | Tool::Scroll
                 | Tool::Pinch
                 | Tool::LaunchApp
                 | Tool::ClearAppData

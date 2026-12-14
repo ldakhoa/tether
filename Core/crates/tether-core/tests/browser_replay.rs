@@ -70,6 +70,7 @@ async fn preflight_accepts_capture_actions_without_reading_or_acting() {
         json!({"long_press":{"target":{"id":"go"},"duration_ms":500},"expect":{"gone":[{"id":"go"}]}}),
         json!({"pinch":{"target":[0.4,0.5],"scale":1.5},"viewport":[402,874]}),
         json!({"swipe":{"from":[0,0],"to":[1,1],"duration_ms":30000},"viewport":[402,874]}),
+        json!({"scroll":{"direction":"up","until":{"id":"go","within":10}}}),
     ] {
         let result = send(&harness, DEVICE, json!({"mode":"check","step":step})).await;
         assert_eq!(
@@ -109,6 +110,14 @@ async fn malformed_and_non_capture_steps_never_reach_a_tool_or_approval() {
         json!({"clear_state":"com.example.Notes","device":"other"}),
         json!({"batch":[]}),
         json!({"scroll":"down"}),
+        json!({"scroll":{"direction":"left","until":{"id":"go","within":10}}}),
+        json!({"scroll":{"direction":"down","until":{"id":"go"}}}),
+        json!({"scroll":{"direction":"down","until":{"id":"go","within":null}}}),
+        json!({"scroll":{"direction":"down","until":{"id":"go","within":11}}}),
+        json!({"scroll":{"direction":"down","until":{"label":"go","within":10}}}),
+        json!({"scroll":{"direction":"down","until":{"id":"go","index":0,"within":10}}}),
+        json!({"scroll":{"direction":"down","until":{"id":"go","within":10},"distance":0.8}}),
+        json!({"scroll":{"direction":"down","until":{"id":"go","within":10}},"viewport":[402,874]}),
         json!({"tap":[0.4,0.5]}),
         json!({"tap":{"id":"${TARGET}"}}),
         json!({"tap":{"device":"other"}}),
@@ -178,6 +187,27 @@ async fn match_and_verify_use_reach_receipts_and_do_not_return_ui_content() {
         assert!(!result.to_string().contains("Private label"));
     }
     assert_eq!(harness.phone().touches().len(), 4);
+}
+
+#[tokio::test]
+async fn captured_scroll_checks_the_current_screen_and_stops_as_soon_as_the_id_appears() {
+    for mode in ["match", "verify"] {
+        let harness = setup();
+        let args = json!({"mode":mode,"step":{"scroll":{"direction":"down","until":{"id":"go","within":10}}}});
+        let visible = report(&harness, args.clone()).await;
+        assert_eq!(visible["status"], "passed", "{visible}");
+        assert!(harness.phone().touches().is_empty());
+        assert!(visible["evidence"].get("reach").is_none());
+        harness.phone().show_ui_trees_first(vec![
+            UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))
+                .children(vec![button().identifier("different")]),
+        ]);
+        let scrolled = report(&harness, args).await;
+        assert_eq!(scrolled["status"], "passed", "{scrolled}");
+        assert_eq!(scrolled["evidence"]["reach"], "delivered");
+        assert!(!scrolled.to_string().contains("Private label"));
+        assert!(!harness.phone().touches().is_empty());
+    }
 }
 
 #[tokio::test]
