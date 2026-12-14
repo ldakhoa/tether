@@ -3001,6 +3001,7 @@ function RemoteApp() {
           offeredTools={offeredTools}
           open={!gridActive && toolsOpen}
           reviewBuildId={reviewEnded ? null : sharedBuild}
+          logHold={!fleet ? 'direct' : controlReady && !(reviewEnded && sharedBuild !== null) ? holder?.sinceMs ?? null : null}
           reviewProcess={!reviewEnded && sharedBuild !== null ? buildProcess(build) : null}
           waitingForBuild={buildId !== null && !build && !buildDetails.error}
           uploadRevision={browserRecording.uploadRevision}

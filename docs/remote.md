@@ -445,6 +445,18 @@ Allow Debugging Tools in the Browser controls access to the panel.
   originals, and save. In **Logs**, **Process** starts on the build's main process when known.
   Choose **All Processes** for the device log, or **Other Process…** to enter an exact process
   name. Turn off **Follow** to stop refreshing while you read.
+
+  While you hold a Fleet device, **Follow** checks the build's main process every three
+  seconds while the page is visible, even with Reports closed. Other processes and direct
+  connections only refresh in the Logs panel. Each change of process ID (PID) in the visible
+  build logs gets a heading. This can show a relaunch from the home screen, but a short run
+  between checks can be missed. A heading isn't proof that the previous process exited.
+
+  With structured logs, the page keeps recent lines from PIDs no longer in the Mac's reply
+  in memory, within the selected window and up to 500 lines. Changing the process, level,
+  time window or hold, installing an app, disconnecting or losing access resets that history.
+  The Mac can still return earlier lines within the requested window.
+
   For the Fleet build process, **Show framework lines** reveals matching debug and info lines
   from known Apple subsystems and Android tags. Notices, warnings and errors stay visible at
   the selected level. Filtering happens in the browser so you can reveal lines while paused

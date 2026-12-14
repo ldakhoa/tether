@@ -43,7 +43,7 @@ import { DeviceInfo } from './DeviceInfo.tsx';
 import { DeviceSettings } from './DeviceSettings.tsx';
 import { DiagnosticReports } from './DiagnosticReports.tsx';
 import { LogProcess } from './LogProcess.tsx';
-import { LogReader } from '../lib/logReader.ts';
+import { LogReader, logWatchMode } from '../lib/logReader.ts';
 import { isFrameworkLog } from '../lib/logProcess.ts';
 import { FleetReview } from './FleetReview.tsx';
 import { Icon } from './Icon.tsx';
@@ -156,6 +156,7 @@ interface ToolsPanelProps {
   offeredTools: RemoteTool[];
   open: boolean;
   reviewBuildId: number | null;
+  logHold: number | 'direct' | null;
   reviewProcess: string | null;
   waitingForBuild: boolean;
   uploadRevision: number;
@@ -201,6 +202,7 @@ export function ToolsPanel({
   offeredTools,
   open,
   reviewBuildId,
+  logHold,
   reviewProcess,
   waitingForBuild,
   uploadRevision,
@@ -286,7 +288,7 @@ export function ToolsPanel({
   /** The app whose data is shown in place of the apps list. */
   const [appData, setAppData] = useState<{ view: 'defaults' | 'files'; app: InstalledApp } | null>(null);
 
-  const logScope = JSON.stringify([device?.id, reviewBuildId, reviewProcess]);
+  const logScope = JSON.stringify([device?.id, reviewBuildId, reviewProcess, logHold]);
   const [selection, setSelection] = useState({ scope: logScope, process: reviewProcess });
   if (selection.scope !== logScope) setSelection({ scope: logScope, process: reviewProcess });
   const logProcess = selection.scope === logScope ? selection.process : reviewProcess;
@@ -341,11 +343,14 @@ export function ToolsPanel({
     }
   }, [callTool, device]);
 
-  const canReadLogs = logsActive && Boolean(deviceId) && !waitingForBuild;
   const buildLogs = reviewBuildId !== null && reviewProcess !== null && logProcess === reviewProcess;
+  const logMode = logWatchMode({ hold: logHold, buildProcess: buildLogs, visible: logsActive, follow: logsFollow,
+    available: Boolean(deviceId) && hasLogs && !waitingForBuild && !booting && !shuttingDown });
+  const canReadLogs = logMode !== 'off';
+  const installRevision = buildLogs ? appInstall.revision : 0;
   const [showFrameworks, setShowFrameworks] = useState(false);
-  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, buildLogs),
-    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, buildLogs]);
+  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, buildLogs ? 'session' : false),
+    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, buildLogs, installRevision]);
   const { lines: logs, status: logsStatus, busy: logsBusy } = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
   useEffect(() => {
     if (canReadLogs) return reader.watch(document, logsFollow);
@@ -415,7 +420,7 @@ export function ToolsPanel({
     if (list && wasAtBottomRef.current) {
       list.scrollTop = list.scrollHeight;
     }
-  }, [filteredLogs]);
+  }, [filteredLogs, logsActive]);
 
   function handleLogsScroll() {
     const list = logsListRef.current;
@@ -739,7 +744,7 @@ export function ToolsPanel({
           )}
 
           <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={!logsActive}>
-            {canReadLogs && <LogProcess key={logScope} build={reviewProcess} selected={logProcess} lines={logs}
+            {logsActive && canReadLogs && <LogProcess key={logScope} build={reviewProcess} selected={logProcess} lines={logs}
               onSelect={(process) => setSelection({ scope: logScope, process })} />}
             <div className="inspector-bar flex flex-none items-center gap-1.5">
               <MacFilterField
@@ -808,11 +813,12 @@ export function ToolsPanel({
               >
                 {filteredLogs.length === 0 && !logsBusy && (
                   <li className="px-2.5 py-6 text-center font-sans text-[11.5px] text-secondary">
-                    {waitingForBuild ? 'Reading the build…' : frameworkCount ? 'Only framework lines match.'
+                    {waitingForBuild ? 'Reading the build…' : logHold === null ? 'Hold this device to read logs.'
+                      : frameworkCount ? 'Only framework lines match.'
                       : logsFilter ? 'No matching log lines.' : 'No recent log lines.'}
                   </li>
                 )}
-                {filteredLogs.map((line, index) => (
+                {logsActive && filteredLogs.map((line, index) => (
                   line.note ? (
                     <li
                       key={`note-${index}`}
@@ -828,6 +834,9 @@ export function ToolsPanel({
                       data-level={line.level}
                       title={line.time}
                     >
+                      {buildLogs && line.pid !== undefined && line.pid !== filteredLogs[index - 1]?.pid && (
+                        <div className="py-1 font-sans text-secondary font-medium tabular-nums">{line.process} · PID {line.pid}</div>
+                      )}
                       <span className="text-tertiary tabular-nums">{shortTime(line.time)}</span>
                       {' '}
                       <span className="text-secondary font-medium">
