@@ -192,6 +192,28 @@ export interface RunDetails extends RunSummary {
 
 export type RunResults = { run: RunDetails } | { items: RunSummary[]; newer: string | null; older: string | null };
 
+const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
+
+export function runLink(id: string, flow: number, step?: number) {
+  if (!runID.test(id) || !Number.isSafeInteger(flow) || flow < 0 || flow >= 500
+    || (step !== undefined && (!Number.isSafeInteger(step) || step < 0 || step >= 10000))) return null;
+  return `/?run=${id}&case=${flow + 1}${step === undefined ? '' : `&step=${step + 1}`}#runs`;
+}
+
+export function linkedRunTarget(run: Pick<RunDetails, 'id' | 'flows'>, search: string) {
+  const params = new URLSearchParams(search);
+  if (!runID.test(run.id) || params.get('run') !== run.id || params.getAll('run').length !== 1
+    || params.getAll('case').length !== 1 || params.getAll('step').length > 1) return null;
+  const number = params.get('case')!;
+  const step = params.get('step');
+  if (!/^[1-9]\d{0,2}$/.test(number) || Number(number) > 500
+    || (step !== null && (!/^[1-9]\d{0,4}$/.test(step) || Number(step) > 10000))) return null;
+  const flow = run.flows.find(item => item.idx === Number(number) - 1);
+  if (!flow) return null;
+  const target = `flow-${flow.idx}`;
+  return step && flow.steps?.[Number(step) - 1] ? `${target}-step-${Number(step) - 1}` : target;
+}
+
 export function requestedServices(tier: RunSummary['serviceTier'], expanded: boolean) {
   if (!tier) return null;
   const keep = expanded && tier.keep.length ? ` · Keep: ${tier.keep.join(', ')}` : '';
@@ -203,17 +225,21 @@ export function failureCause({ status, failureKind }: Outcome) {
   return failureKind === 'environment' || failureKind === 'product' ? failureKind : null;
 }
 
+export function firstFailedStep(flow: RunFlow) {
+  const index = flow.steps?.findIndex(step => step.status === 'failed' || failureCause(step) !== null);
+  return index === -1 ? undefined : index;
+}
+
 export function reviewFailures(flows: RunFlow[]) {
   return flows.flatMap(flow => {
     const cause = failureCause(flow);
     if (flow.status !== 'failed' && !cause) return [];
-    const steps = flow.steps ?? [];
-    const index = steps.findIndex(step => step.status === 'failed' || failureCause(step) !== null);
-    const step = steps[index];
+    const index = firstFailedStep(flow);
+    const step = index === undefined ? undefined : flow.steps?.[index];
     return [{
       flow: flow.idx,
       cause: cause ?? (step && failureCause(step)) ?? 'unknown',
-      target: index < 0 ? `flow-${flow.idx}` : `flow-${flow.idx}-step-${index}`,
+      target: index === undefined ? `flow-${flow.idx}` : `flow-${flow.idx}-step-${index}`,
       label: [flow.name, step?.name].filter(Boolean).join(' · '),
     }];
   });

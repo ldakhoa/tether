@@ -2,8 +2,9 @@ import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
-import { memo, useState } from 'react';
-import { elapsed, failureCause, outcomeLabel, requestedServices, reviewFailures } from './dashboard.ts';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { CopyLink } from './CopyLink.tsx';
+import { elapsed, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
 import type { RunDetails, RunFlow, RunResults, RunSummary } from './dashboard.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
@@ -92,7 +93,7 @@ function jumpToFailure(target: string) {
   row.scrollIntoView({ block: 'center' });
 }
 
-function Timeline({ flow, next }: { flow: RunFlow; next?: string }) {
+function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: string | null; previous?: string; next?: string }) {
   const { steps = [], device, preview } = flow;
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const subtitle = [flow.file, device?.deviceName || device?.deviceId, device?.platform,
@@ -134,13 +135,25 @@ function Timeline({ flow, next }: { flow: RunFlow; next?: string }) {
           </div>
         </li>)}</ol>
       </details>}
-      {next && <Button variant="outline" size="sm" className="mt-3" onClick={() => jumpToFailure(next)}>Next failure</Button>}
+      {(failure || previous || next) && <div className="mt-3 flex flex-wrap items-center gap-2">
+        {failure && <CopyLink kind="failure" name={`${flow.idx + 1}. ${flow.name}`} url={new URL(failure, location.origin).href} />}
+        {previous && <Button variant="outline" size="sm" onClick={() => jumpToFailure(previous)}>Previous failure</Button>}
+        {next && <Button variant="outline" size="sm" onClick={() => jumpToFailure(next)}>Next failure</Button>}
+      </div>}
     </article>
   );
 }
 
 function Details({ run }: { run: RunDetails }) {
   const [failuresOnly, setFailuresOnly] = useState(false);
+  const opened = useRef(false);
+  useLayoutEffect(() => {
+    if (opened.current) return;
+    const target = linkedRunTarget(run, location.search);
+    if (!target) return;
+    opened.current = true;
+    if (document.activeElement === document.body && !document.querySelector('dialog[open], [role="menu"]')) jumpToFailure(target);
+  }, [run]);
   const failures = reviewFailures(run.flows);
   const positions = new Map(failures.map((failure, index) => [failure.flow, index]));
   const flows = failuresOnly && failures.length ? run.flows.filter(flow => positions.has(flow.idx)) : run.flows;
@@ -183,7 +196,10 @@ function Details({ run }: { run: RunDetails }) {
     </div>
     {flows.map(flow => {
       const position = positions.get(flow.idx);
-      return <Timeline key={flow.idx} flow={flow} next={position === undefined ? undefined : failures[position + 1]?.target} />;
+      return <Timeline key={flow.idx} flow={flow}
+        failure={position === undefined ? undefined : runLink(run.id, flow.idx, firstFailedStep(flow))}
+        previous={position === undefined ? undefined : failures[position - 1]?.target}
+        next={position === undefined ? undefined : failures[position + 1]?.target} />;
     })}
   </div>;
 }

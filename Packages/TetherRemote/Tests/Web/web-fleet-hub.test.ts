@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { commands, destinations, elapsed, outcomeLabel, requestedServices, reviewFailures, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { commands, destinations, elapsed, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
@@ -985,6 +985,33 @@ test('service labels distinguish requests from the profile of a running simulato
     const detail = view.workspace().groups[0].entries[0].detail;
     assert.equal(detail.includes('services until restart'), !!label);
     if (label) assert.ok(detail.includes(`${label} services until restart`));
+  }
+});
+
+test('failure links use public ordinals and resolve against the right run, even with missing uploads', () => {
+  const id = '00000000-0000-0000-0000-00000000a001';
+  const flow = { idx: 3, name: 'Private flow', status: 'failed', steps: [
+    { name: 'Private step', status: 'passed', durationMs: 4 },
+    { name: 'Private step', status: 'failed', durationMs: 1 },
+  ] };
+  const run = { id, flows: [flow] };
+  const href = runLink(id, flow.idx, firstFailedStep(flow));
+  assert.equal(href, `/?run=${id}&case=4&step=2#runs`);
+  const search = new URL(href!, 'https://example.com').search;
+  assert.equal(linkedRunTarget(run, search), 'flow-3-step-1');
+  assert.equal(linkedRunTarget({ id, flows: [{ ...flow, steps: [] }] }, search), 'flow-3');
+  assert.equal(linkedRunTarget(run, `?run=${id}&case=4`), 'flow-3');
+  assert.equal(runLink(id, 499), `/?run=${id}&case=500#runs`);
+  assert.equal(runLink(id, 0, 9999), `/?run=${id}&case=1&step=10000#runs`);
+  for (const invalid of ['case=0', 'case=4&step=0', 'case=4&step=10001', 'case=4&step=1&step=2',
+    'case=4&case=4', 'case=1', 'case=04', 'case=4&step=-1', 'case=4&step=2.0', 'case=4&run=other', 'case=4&step=2%23other']) {
+    assert.equal(linkedRunTarget(run, `?run=${id}&${invalid}`), null, invalid);
+  }
+  assert.equal(linkedRunTarget(run, '?run=other&case=4'), null);
+  assert.equal(runLink(`${id}&key=secret`, 0), null);
+  for (const invalid of [-1, 0.5, Infinity, NaN, 10000]) {
+    assert.equal(runLink(id, invalid), null);
+    assert.equal(runLink(id, 1, invalid), null);
   }
 });
 
