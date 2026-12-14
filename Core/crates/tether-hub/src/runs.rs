@@ -1,0 +1,504 @@
+use http::StatusCode;
+use rusqlite::{Connection, Row, params};
+use serde_json::{Value, json};
+use tether_hub_link::agent::services::ServiceTier;
+
+use crate::library::{Actor, Error, Result, build, denied, id, invalid, missing};
+
+pub mod video;
+
+pub fn prune(database: &Connection, now: i64) -> rusqlite::Result<()> {
+    database.execute("UPDATE flow_runs SET status='aborted',finished_at=?1,finished_by='hub',failure_kind='environment',message='The runner stopped reporting.' WHERE status='running' AND updated_at<=?2", [now,now-86400])?;
+    database.execute(
+        "DELETE FROM flow_runs WHERE build_id IS NULL AND finished_at<=?1",
+        [now - 7 * 86400],
+    )?;
+    video::prune(database, now)?;
+    Ok(())
+}
+
+fn text(fields: &Value, key: &str, max: usize) -> Option<String> {
+    fields[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            value
+                .chars()
+                .filter(|character| *character != '\0')
+                .take(max)
+                .collect()
+        })
+}
+
+fn required(fields: &Value, key: &str, max: usize) -> Result<String> {
+    text(fields, key, max)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| invalid(format!("Missing {key}.")))
+}
+
+fn duration(fields: &Value) -> Result<i64> {
+    fields["durationMs"]
+        .as_i64()
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| invalid("Use a nonnegative duration in milliseconds."))
+}
+
+fn json_column(row: &Row, name: &str) -> rusqlite::Result<Value> {
+    let Some(value) = row.get::<_, Option<String>>(name)? else {
+        return Ok(Value::Null);
+    };
+    serde_json::from_str(&value).map_err(|_| rusqlite::Error::InvalidQuery)
+}
+
+fn ci_info(fields: &Value) -> Result<Option<String>> {
+    let ci = &fields["ci"];
+    if ci.is_null() {
+        return Ok(None);
+    }
+    if !ci.is_object() {
+        return Err(invalid("Expected a CI metadata object."));
+    }
+    let link = text(ci, "jobUrl", 2048);
+    if let Some(url) = &link {
+        let uri = url
+            .parse::<http::Uri>()
+            .map_err(|_| invalid("Invalid CI URL."))?;
+        if !matches!(uri.scheme_str(), Some("https" | "http"))
+            || uri.host().is_none()
+            || uri
+                .authority()
+                .is_some_and(|authority| authority.as_str().contains('@'))
+            || url.contains('\\')
+        {
+            return Err(invalid(
+                "Use an HTTP or HTTPS job address without credentials.",
+            ));
+        }
+    }
+    Ok(Some(json!({"provider":text(ci,"provider",50),"branch":text(ci,"branch",500),"commit":text(ci,"commit",100),"jobUrl":link}).to_string()))
+}
+
+fn writer(actor: &Actor) -> String {
+    match &actor.token_id {
+        Some(token) => format!("token:{}:{token}", actor.id),
+        None => actor.id.clone(),
+    }
+}
+
+pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) -> Result<Value> {
+    let client = required(fields, "client", 201)?;
+    if client.chars().count() > 200 {
+        return Err(invalid("Choose a shorter client name."));
+    }
+    let flows = fields["flows"]
+        .as_array()
+        .filter(|items| (1..=500).contains(&items.len()))
+        .ok_or_else(|| invalid("Include 1 to 500 flows."))?;
+    let build_id = fields
+        .get("buildId")
+        .filter(|value| !value.is_null())
+        .map(id)
+        .transpose()?;
+    if let Some(build_id) = build_id {
+        build(database, build_id)?;
+    }
+    let run = uuid::Uuid::new_v4().to_string();
+    let tier = fields
+        .get("serviceTier")
+        .filter(|value| !value.is_null())
+        .map(ServiceTier::parse)
+        .transpose()
+        .map_err(|_| invalid("Invalid service tier or feature list."))?
+        .map(|profile| json!(profile).to_string());
+    database.execute("INSERT INTO flow_runs(id,build_id,owner,author,client,ci,reset_requested,created_at,updated_at,service_tier) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)",
+        params![run,build_id,writer(actor),actor.name,client,ci_info(fields)?,fields["resetRequested"]==true,now,tier])?;
+    let mut insert =
+        database.prepare("INSERT INTO flow_cases(run_id,idx,name,file) VALUES(?1,?2,?3,?4)")?;
+    for (index, flow) in flows.iter().enumerate() {
+        insert.execute(params![
+            run,
+            index as i64,
+            required(flow, "name", 500)?,
+            text(flow, "file", 500)
+        ])?;
+    }
+    Ok(json!({"id":run}))
+}
+
+fn device(fields: &Value) -> Value {
+    json!({"sessionId":text(fields,"sessionId",200),"deviceId":text(fields,"deviceId",200),"deviceName":text(fields,"deviceName",200),"platform":text(fields,"platform",50)})
+}
+
+fn outcome(fields: &Value) -> Result<&str> {
+    match fields["status"].as_str() {
+        Some(status @ ("passed" | "failed" | "skipped")) => Ok(status),
+        _ => Err(invalid("Expected a passed, failed or skipped result.")),
+    }
+}
+
+fn steps(fields: &Value) -> Result<Vec<Value>> {
+    let rows = fields["steps"]
+        .as_array()
+        .filter(|items| items.len() <= 10_000)
+        .ok_or_else(|| invalid("Report up to 10,000 steps per flow."))?;
+    let mut results = Vec::with_capacity(rows.len());
+    for (index, step) in rows.iter().enumerate() {
+        let suggestions = step["suggestions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(3)
+            .filter_map(|item| {
+                let yaml = text(item, "yaml", 2048)?;
+                Some(json!({"yaml":yaml}))
+            })
+            .collect::<Vec<_>>();
+        results.push(json!({"index":step["index"].as_u64().unwrap_or(index as u64),"name":required(step,"name",500)?,"status":outcome(step)?,
+            "durationMs":duration(step)?,"message":text(step,"message",4000),"reach":text(step,"reach",50),"reachNote":text(step,"reachNote",500),
+            "effect":text(step,"effect",50),"suggestions":suggestions}));
+    }
+    Ok(results)
+}
+
+fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Result<usize> {
+    let status = outcome(fields)?;
+    if status == "skipped" && completed(database, run, index)? {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "This flow already has a result.".into(),
+        ));
+    }
+    let missed = fields["screenshotMissed"].as_str().filter(|value| {
+        matches!(
+            *value,
+            "too-large" | "not-image" | "storage-full" | "not-taken"
+        ) && status != "skipped"
+    });
+    let mut result = json!({"steps":steps(fields)?,"durationMs":duration(fields)?,"failureKind":text(fields,"failureKind",50),
+        "failureMessage":text(fields,"failureMessage",4000),"skipReason":text(fields,"skipReason",100),"screenshotNote":missed});
+    if status != "skipped" && fields["videoPending"] == true {
+        result["videoPending"] = json!(true);
+    }
+    let result = result.to_string();
+    let existing: i64 = database.query_row("SELECT COALESCE(sum(length(CAST(result AS BLOB))),0) FROM flow_cases WHERE run_id=?1 AND idx<>?2",params![run,index], |row|row.get(0))?;
+    if existing + result.len() as i64 > 8 * 1024 * 1024 {
+        return Err(Error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This run’s step reports exceed 8 MB.".into(),
+        ));
+    }
+    let mut reported = device(fields);
+    reported
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, value| !value.is_null());
+    Ok(database.execute("UPDATE flow_cases SET status=?3,result=?4,screenshot=NULL,screenshot_mime=NULL,device=json_patch(COALESCE(device,'{}'),?5) WHERE run_id=?1 AND idx=?2",
+        params![run,index,status,result,reported.to_string()])?)
+}
+
+fn finish(database: &Connection, run: &str, fields: &Value, now: i64) -> Result<()> {
+    let status = match fields["status"].as_str() {
+        Some(status @ ("passed" | "failed" | "aborted")) => status,
+        _ => return Err(invalid("Expected a passed, failed or aborted run.")),
+    };
+    let exit = fields["exitCode"]
+        .as_i64()
+        .ok_or_else(|| invalid("Report the runner exit code."))?;
+    if status == "passed" {
+        let incomplete: bool = database.query_row("SELECT EXISTS(SELECT 1 FROM flow_cases WHERE run_id=?1 AND status NOT IN ('passed','skipped'))",[run],|row|row.get(0))?;
+        if exit != 0 || incomplete {
+            return Err(invalid(
+                "A passing run needs all flow results and exit code zero.",
+            ));
+        }
+    }
+    let failure = text(fields, "failureKind", 50);
+    database.execute("UPDATE flow_runs SET status=?2,exit_code=?3,finished_by='client',finished_at=?4,message=?5,
+        failure_kind=CASE WHEN ?2='passed' OR (?2='aborted' AND ?3 IN (130,143)) THEN NULL ELSE COALESCE(?6,(SELECT json_extract(result,'$.failureKind') FROM flow_cases WHERE run_id=?1 AND status='failed' ORDER BY json_extract(result,'$.failureKind')='product' DESC,idx LIMIT 1)) END WHERE id=?1",
+        params![run,status,exit,now,text(fields,"errorMessage",4000),failure])?;
+    Ok(())
+}
+
+pub fn writable(database: &Connection, actor: &Actor, run: &str) -> Result<()> {
+    let (owner, running) = database.query_row(
+        "SELECT owner,status='running' FROM flow_runs WHERE id=?1",
+        [run],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+    )?;
+    if owner != actor.id && owner != writer(actor) {
+        return Err(denied());
+    }
+    if !running {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "This run has already finished.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn completed(database: &Connection, run: &str, index: i64) -> Result<bool> {
+    Ok(database.query_row(
+        "SELECT status IN ('passed','failed') FROM flow_cases WHERE run_id=?1 AND idx=?2",
+        params![run, index],
+        |row| row.get(0),
+    )?)
+}
+
+pub fn screenshot_target(
+    database: &Connection,
+    actor: &Actor,
+    run: &str,
+    index: i64,
+) -> Result<()> {
+    writable(database, actor, run)?;
+    if !completed(database, run, index)? {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Report a passed or failed flow first.".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn screenshot(
+    database: &Connection,
+    run: &str,
+    index: &str,
+) -> Result<crate::library::Download> {
+    let index = index.parse::<i64>().map_err(|_| missing())?;
+    let image = database.query_row("SELECT screenshot,screenshot_mime FROM flow_cases WHERE run_id=?1 AND idx=?2 AND screenshot IS NOT NULL",
+        params![run,index], |row| Ok(crate::library::Download { file: row.get(0)?, mime: row.get(1)?, name: None }))?;
+    if !crate::secrets::well_formed(&image.file)
+        || !matches!(image.mime.as_str(), "image/png" | "image/jpeg")
+    {
+        return Err(missing());
+    }
+    Ok(image)
+}
+
+pub fn store_screenshot(
+    database: &Connection,
+    run: &str,
+    index: i64,
+    file: &str,
+    mime: &str,
+    now: i64,
+) -> Result<()> {
+    database.execute("UPDATE flow_cases SET screenshot=?3,screenshot_mime=?4,result=json_set(result,'$.screenshotNote',NULL) WHERE run_id=?1 AND idx=?2",
+        params![run,index,file,mime])?;
+    database.execute(
+        "UPDATE flow_runs SET updated_at=?2 WHERE id=?1",
+        params![run, now],
+    )?;
+    Ok(())
+}
+
+pub fn missed_screenshot(
+    database: &Connection,
+    run: &str,
+    index: i64,
+    status: StatusCode,
+) -> Result<()> {
+    let note = match status {
+        StatusCode::PAYLOAD_TOO_LARGE => "too-large",
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => "not-image",
+        StatusCode::INSUFFICIENT_STORAGE => "storage-full",
+        _ => return Ok(()),
+    };
+    database.execute("UPDATE flow_cases SET result=json_set(result,'$.screenshotNote',?3) WHERE run_id=?1 AND idx=?2 AND screenshot IS NULL",
+        params![run,index,note])?;
+    Ok(())
+}
+
+pub fn update(
+    database: &Connection,
+    actor: &Actor,
+    run: &str,
+    path: &[&str],
+    fields: &Value,
+    now: i64,
+) -> Result<Value> {
+    writable(database, actor, run)?;
+    match path {
+        ["device"] => {
+            let mut data = device(fields);
+            data["cold"] = json!(fields["cold"].as_bool());
+            let key = data["sessionId"]
+                .as_str()
+                .or_else(|| data["deviceId"].as_str())
+                .unwrap_or("default")
+                .to_owned();
+            for name in ["done", "failed"] {
+                let steps = fields["runReset"][name]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(50)
+                    .filter_map(Value::as_str)
+                    .map(|step| step.chars().take(500).collect::<String>())
+                    .collect::<Vec<_>>();
+                data["runReset"][name] = json!(steps);
+            }
+            database.execute("INSERT INTO flow_devices(run_id,session,device) VALUES(?1,?2,?3) ON CONFLICT(run_id,session) DO UPDATE SET device=excluded.device",params![run,key,data.to_string()])?;
+            let total: i64 = database.query_row(
+                "SELECT COUNT(*) FROM flow_devices WHERE run_id=?1",
+                [run],
+                |row| row.get(0),
+            )?;
+            if total > 64 {
+                return Err(invalid("Report up to 64 devices per run."));
+            }
+        }
+        ["flows", number, rest @ ..] => {
+            let index = number.parse::<i64>().map_err(|_| missing())?;
+            let changed = match rest {
+                ["start"] => {
+                    required(fields, "sessionId", 200)?;
+                    database.execute("UPDATE flow_cases SET status='running',device=?3,started_at=COALESCE(started_at,?4) WHERE run_id=?1 AND idx=?2 AND status IN ('pending','running')",params![run,index,device(fields).to_string(),now])?
+                }
+                [] => result(database, run, index, fields)?,
+                _ => return Err(missing()),
+            };
+            if changed == 0 {
+                return Err(missing());
+            }
+        }
+        ["finish"] => finish(database, run, fields, now)?,
+        _ => return Err(missing()),
+    }
+    database.execute(
+        "UPDATE flow_runs SET updated_at=?2 WHERE id=?1",
+        params![run, now],
+    )?;
+    Ok(json!({"ok":true}))
+}
+
+const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_name,b.file_version) AS version,COALESCE(b.build_number,b.file_number) AS number,
+    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id) AS total,
+    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='passed') AS passed,
+    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='failed') AS failed,
+    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='skipped') AS skipped
+    FROM flow_runs r LEFT JOIN builds b ON b.id=r.build_id LEFT JOIN apps a ON a.id=b.app_id";
+
+fn summary(row: &Row) -> rusqlite::Result<Value> {
+    let string = |key: &str| row.get::<_, Option<String>>(key);
+    let number = |key: &str| row.get::<_, Option<i64>>(key);
+    let ci = json_column(row, "ci")?;
+    let build = if let Some(build_id) = number("build_id")? {
+        json!({"id":build_id,"appName":string("app")?,"versionName":string("version")?,"buildNumber":string("number")?,"platform":string("platform")?})
+    } else {
+        Value::Null
+    };
+    Ok(
+        json!({"id":string("id")?,"status":string("status")?,"failureKind":string("failure_kind")?,"errorMessage":string("message")?,
+        "createdAt":number("created_at")?,"finishedAt":number("finished_at")?,"createdBy":string("author")?,"finishedBy":string("finished_by")?,"client":string("client")?,
+        "exitCode":number("exit_code")?,"isCi":!ci.is_null(),"ci":ci,"build":build,"total":number("total")?,"passed":number("passed")?,
+        "failed":number("failed")?,"skipped":number("skipped")?,"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
+    )
+}
+
+pub fn list(database: &Connection, query: &Value) -> Result<Value> {
+    let limit = query["limit"]
+        .as_str()
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(50)
+        .clamp(1, 100);
+    let before = query.get("before").map(id).transpose()?;
+    let after = query.get("after").map(id).transpose()?;
+    if before.is_some() && after.is_some() {
+        return Err(invalid("Choose one page direction."));
+    }
+    let ci = match query["ci"].as_str() {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    };
+    let build_id = query.get("build").map(id).transpose()?;
+    let failure = match query.get("failureKind").and_then(Value::as_str) {
+        None | Some("") => None,
+        Some(kind @ ("product" | "environment")) => Some(kind),
+        _ => {
+            return Err(invalid(
+                "Choose product or environment as the failure cause.",
+            ));
+        }
+    };
+    let order = if after.is_some() { "ASC" } else { "DESC" };
+    let sql = format!("{SELECT} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
+        AND (?4 IS NULL OR r.build_id=?4) AND (?5 IS NULL OR r.status=?5)
+        AND (?6 IS NULL OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id AND instr(lower(name),lower(?6))>0))
+        AND (?7 IS NULL OR r.failure_kind=?7)
+        ORDER BY r.seq {order} LIMIT ?8");
+    let mut results = database
+        .prepare(&sql)?
+        .query_map(
+            params![
+                before,
+                after,
+                ci,
+                build_id,
+                text(query, "status", 50),
+                text(query, "flow", 500),
+                failure,
+                limit + 1
+            ],
+            |row| Ok((row.get::<_, i64>("seq")?, summary(row)?)),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let more = results.len() > limit as usize;
+    results.truncate(limit as usize);
+    if after.is_some() {
+        results.reverse();
+    }
+    let next = results
+        .last()
+        .filter(|_| after.is_some() || more)
+        .map(|entry| entry.0);
+    let previous = results
+        .first()
+        .filter(|_| before.is_some() || (after.is_some() && more))
+        .map(|entry| entry.0);
+    Ok(
+        json!({"items":results.into_iter().map(|entry|entry.1).collect::<Vec<_>>(),"nextCursor":next,"prevCursor":previous}),
+    )
+}
+
+pub fn detail(database: &Connection, run: &str) -> Result<Value> {
+    let mut data = database.query_row(&format!("{SELECT} WHERE r.id=?1"), [run], summary)?;
+    let running = data["status"] == "running";
+    let closed = video::implicit_end(
+        data["finishedAt"].as_i64(),
+        data["finishedBy"] == "hub",
+        crate::fleet::now(),
+    );
+    let flows = database
+        .prepare("SELECT c.*,v.file IS NULL AS evicted,v.bytes,v.reason,json_extract(v.meta,'$.notRecorded') AS not_recorded
+            FROM flow_cases c LEFT JOIN flow_videos v USING(run_id,idx) WHERE c.run_id=?1 ORDER BY c.idx")?
+        .query_map([run], |row| {
+            let mut result = json_column(row, "result")?;
+            let mut status = row.get::<_, String>("status")?;
+            if !running && matches!(status.as_str(), "pending" | "running") {
+                status = "not-run".into();
+            }
+            result["idx"] = json!(row.get::<_, i64>("idx")?);
+            result["name"] = json!(row.get::<_, String>("name")?);
+            result["file"] = json!(row.get::<_, Option<String>>("file")?);
+            result["startedAt"] = json!(row.get::<_, Option<i64>>("started_at")?);
+            result["device"] = json_column(row, "device")?;
+            result["hasScreenshot"] = json!(row.get::<_, Option<String>>("screenshot")?.is_some());
+            let pending = result.as_object_mut().and_then(|fields| fields.remove("videoPending")) == Some(Value::Bool(true));
+            result["video"] = video::summary(row, closed, pending)?;
+            result["status"] = json!(status);
+            Ok(result)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let devices = database
+        .prepare("SELECT device FROM flow_devices WHERE run_id=?1 ORDER BY session")?
+        .query_map([run], |row| json_column(row, "device"))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    data["deviceReset"] = json!({"requested":data["resetRequested"],"devices":devices});
+    data["flows"] = Value::Array(flows);
+    Ok(data)
+}
