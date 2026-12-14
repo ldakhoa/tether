@@ -5,8 +5,10 @@ or to the [standalone host](standalone.md) on a Mac without it. Install it from 
 in the app, or with Homebrew or npm as the standalone guide says.
 
 For a CI runner or developer machine that only needs a remote fleet, install
-[`tether-fleet`](fleet-cli.md) instead. It does not run a hub, start a Mac app or use a local
-MCP socket. The `tether hub`, `tether flow run --hub` and `tether mcp fleet` commands still work.
+[`tether-fleet`](fleet-cli.md) instead. It does not run a hub, start Tether or use a local
+MCP socket. Its [host checks and setup](fleet-cli.md#check-a-host-locally) work on the machine
+where you run them, not the remote hub. The `tether hub`, `tether flow run --hub` and
+`tether mcp fleet` commands still work.
 
 ## A sample of the commands
 

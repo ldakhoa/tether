@@ -32,14 +32,21 @@ leaving `build/fleet/bin/tether-fleet` native. To host devices instead, see the
 
 ## Check a host locally
 
+```sh
+tether-fleet doctor ios --json       # Xcode and iOS tools, optional filter
+tether-fleet doctor android          # SDK, image and device checks
+tether-fleet doctor net-filter       # require a working filter, skip the hub port check
+```
+
 `tether-fleet doctor` checks Android on all supported systems and iOS on macOS. Specify a
 platform on a single-platform host: an iOS-only Mac without the Android SDK fails the combined
 check. This is not a prerequisite for remote clients.
 
 `tether-fleet doctor ios` checks the system Xcode selection, first launch, `simctl` and the
-availability of iOS runtimes. No configured simulator, no runtime for lean or slim boots,
-and a missing or inactive network filter are **warnings**. Use `doctor net-filter` instead
-to require the filter for offline tests. On Linux the iOS section only warns that a Mac is needed.
+availability of iOS runtimes. No available iOS runtime is a failure. If a runtime is available
+but it is too old for lean and slim boots or has no configured simulator, the check warns.
+A missing or inactive network filter also warns. Use `doctor net-filter` instead to require
+the filter for offline tests. On Linux the iOS section only warns that a Mac is needed.
 
 `tether-fleet doctor android` checks the local JDK, Android SDK command-line tools, adb,
 emulator, aapt, system image and virtual device configuration. It does not run SDK tools,
@@ -55,9 +62,16 @@ exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 
 ## Prepare host tools
 
+Use a local terminal. Setting `CI` or redirecting either stdin or stdout lists missing steps
+without installing anything. SSH is refused. Setup reports `SETUP COMPLETE` (exit 0) or
+`SETUP INCOMPLETE` (normally exit 1). The filter installer has [additional exit codes](simulator-network.md#update-recover-or-remove).
+These local commands do not accept `--hub`. Only `doctor` accepts `--json`.
+
 `tether-fleet setup` selects iOS on macOS, and Android where the SDK already contains `adb`.
 In a local terminal it asks whether to add Android if `adb` is missing. Use an explicit
 platform to skip detection. With no target there is nothing to do and setup exits 0.
+
+### Android
 
 `tether-fleet setup android` checks `ANDROID_HOME`, `ANDROID_SDK_ROOT` and the default SDK
 location (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). It prefers an SDK
@@ -78,22 +92,20 @@ When the AVD directory is empty, setup offers to create four stopped devices: `T
 from the standard Google APIs, Play Store and default packages. It respects `ANDROID_AVD_HOME`,
 then `ANDROID_EMULATOR_HOME/avd`, `ANDROID_USER_HOME/avd` and `~/.android/avd`. Existing
 registrations and device folders, even broken ones, prevent automatic creation. After a partial
-failure, check Device Manager. Setup does not remove, replace or start a device.
+failure, check Device Manager. Setup does not remove, replace or start a device. Unlike
+`doctor`, Android setup needs a configured device and a phone image to report completion.
+
+### iOS
 
 `tether-fleet setup ios` offers to open the App Store for Xcode, select Xcode in Applications
 (an administrator change), open Xcode for license review and first launch, and download an
 iOS runtime if missing. It rechecks the tools after each change and never boots a simulator.
 For audio, grant permission when using sound in a session, not to the setup command.
 
-Use a local terminal. Setting `CI` or redirecting either stdin or stdout lists missing steps without installing
-anything. SSH is refused. The last line says `SETUP COMPLETE` or `SETUP INCOMPLETE`. A missing
-network filter counts as incomplete for setup, even though normal sessions do not need it.
-
-Three local commands use the optional [Tether Network app](simulator-network.md), not the hub.
-Run `tether-fleet doctor net-filter` to check approval, availability and versions, `tether-fleet setup ios`
-to include the filter in setup or `tether-fleet migrate net-filter` to install or update only the filter. These commands
-do not accept `--hub`. Only `doctor` accepts `--json`. Installation and upgrades require confirmation at that Mac;
-they can briefly interrupt connections. They are not required on a CI runner.
+Setup also checks [Tether Network](simulator-network.md). A missing filter counts as incomplete
+for setup, even though normal sessions do not need it. Use `tether-fleet migrate net-filter` to
+install or update only the filter from the signed app in Applications. Installation and upgrades
+require confirmation at that Mac and can briefly interrupt connections.
 
 ## Connect
 

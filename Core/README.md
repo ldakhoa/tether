@@ -12,7 +12,7 @@ Core/
   crates/tether-mcp             `tether-mcp`, the stdio helper agents launch
   crates/tether-cli             `tether`, the command-line tool (with `tether hub`, over tether-hub),
                                 and the agent skill it installs
-  crates/tether-fleet           `tether-fleet`, remote-only CLI for macOS and Linux (docs/fleet-cli.md)
+  crates/tether-fleet           `tether-fleet`, remote client and local host checks (docs/fleet-cli.md)
   crates/tether-fleet-client    HTTP transport, Fleet API, MCP, flow runner and reports shared by
                                 both commands; only `tether` supplies a local device connector
   crates/tether-remote          the protocol the iPhone and iPad app speaks to the Mac
