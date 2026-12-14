@@ -148,6 +148,7 @@ pub enum ToolCall {
     WatchFrame(super::watch::WatchFrameCall),
     DescribeUi {
         reach: Option<Vec<tether_reach::Target>>,
+        keyboard_only: bool,
         interactive_only: bool,
         refs: bool,
         include_offscreen: bool,
@@ -731,6 +732,25 @@ impl ToolCall {
             }
             Tool::WatchFrame => Self::WatchFrame(super::watch::WatchFrameCall::parse(args)?),
             Tool::DescribeUi => {
+                let keyboard_only = args.bool("keyboard_only")?.unwrap_or(false);
+                let json = args.choice("format", &["text", "json"])? == Some("json");
+                if keyboard_only
+                    && (!json
+                        || [
+                            "reach",
+                            "interactive_only",
+                            "refs",
+                            "reading_order",
+                            "include_offscreen",
+                        ]
+                        .iter()
+                        .any(|name| args.has(name)))
+                {
+                    return Err(args.invalid(
+                        "keyboard_only",
+                        "used only with format: json and no other filters",
+                    ));
+                }
                 let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
                 let refs = args.bool("refs")?.unwrap_or(false);
                 let reading_order = args.bool("reading_order")?.unwrap_or(false);
@@ -764,11 +784,12 @@ impl ToolCall {
                 }
                 Self::DescribeUi {
                     reach,
+                    keyboard_only,
                     interactive_only,
                     refs,
                     include_offscreen,
                     reading_order,
-                    json: args.choice("format", &["text", "json"])? == Some("json"),
+                    json,
                 }
             }
             Tool::Settle => Self::Settle(settle_options(false)?),

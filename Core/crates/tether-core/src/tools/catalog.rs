@@ -1303,6 +1303,12 @@ impl Tool {
             ),
             Self::DescribeUi => object(
                 with_device(props(&[
+                    (
+                        "keyboard_only",
+                        boolean(
+                            "With format: json alone, return the upright screen and software keyboard bounds, not the UI tree or typed values.",
+                        ),
+                    ),
                     ("reach", super::reach::schema()),
                     (
                         "refs",

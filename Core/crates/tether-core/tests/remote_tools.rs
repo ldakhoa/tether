@@ -40,6 +40,27 @@ async fn call(
 }
 
 #[tokio::test]
+async fn browser_keyboard_checks_return_no_ui_tree_or_keys() {
+    let host = Harness::new(vec![]);
+    let result = call(
+        &host,
+        "describe_ui",
+        r#"{"keyboard_only":true,"format":"json"}"#,
+    )
+    .await
+    .unwrap();
+    let report: Value = serde_json::from_str(&result.joined_text()).unwrap();
+    assert_eq!(report.as_object().unwrap().len(), 4);
+    assert_eq!(report.get("keyboard"), Some(&Value::Null));
+    assert!(report.get("root").is_none());
+    assert!(
+        call(&host, "describe_ui", r#"{"keyboard_only":true}"#)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn the_screen_and_the_apps_come_back_as_json() {
     let h = Harness::new(vec![]);
     let tree: Value = serde_json::from_str(

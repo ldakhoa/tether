@@ -16,6 +16,7 @@
 //! `rotate` works on the device's own session. The others run on the upright picture an agent
 //! sees, so the points they tap and swipe are the ones `describe_ui` shows.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
@@ -25,9 +26,11 @@ use super::catalog::Tool;
 use super::{ToolFailure, ToolOutput};
 use crate::device::{DeviceSession, pause};
 use crate::model::{
-    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, KeyboardDismissal, Point, UiElement,
+    DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, KeyboardDismissal, Point, Rect,
+    Size, UiElement,
 };
 use crate::orientation::DeviceOrientation;
+use crate::upright::UprightSession;
 
 /// What `rotate` was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,6 +636,82 @@ fn action_key(tree: &UiElement) -> Option<&UiElement> {
     });
     let key = candidates.next()?;
     (key.is_enabled && candidates.next().is_none()).then_some(key)
+}
+
+fn bounds(rect: Rect) -> [f64; 4] {
+    [rect.x, rect.y, rect.width, rect.height]
+}
+
+fn within(rect: Rect, area: Rect) -> bool {
+    rect.width > 0.0
+        && rect.height > 0.0
+        && rect.x >= area.x
+        && rect.y >= area.y
+        && rect.x + rect.width <= area.x + area.width
+        && rect.y + rect.height <= area.y + area.height
+}
+
+fn keyboard_report(
+    orientation: DeviceOrientation,
+    screen: Size,
+    keyboard: Option<Rect>,
+    action: Option<Rect>,
+) -> Result<ToolOutput, ToolFailure> {
+    let display = Rect::new(0.0, 0.0, screen.width, screen.height);
+    if !within(display, Rect::new(0.0, 0.0, 32768.0, 32768.0))
+        || keyboard.is_some_and(|area| !within(area, display) || area == display)
+        || action.is_some_and(|key| !keyboard.is_some_and(|area| within(key, area) && area != key))
+    {
+        return Err(ToolFailure::Failed(
+            "Cannot verify the keyboard bounds.".into(),
+        ));
+    }
+    Ok(ToolOutput::text(
+        json!({
+            "orientation": orientation_name(orientation),
+            "screen": [screen.width, screen.height],
+            "keyboard": keyboard.map(bounds),
+            "action": action.map(bounds),
+        })
+        .to_string(),
+    ))
+}
+
+pub(super) async fn keyboard_geometry(
+    native: Arc<dyn DeviceSession>,
+    device: &DeviceDescriptor,
+) -> Result<ToolOutput, ToolFailure> {
+    let orientation = native.orientation();
+    let revision = native.display_change_token();
+    let report = match (device.kind, device.platform) {
+        (DeviceKind::Simulator, DevicePlatform::Ios | DevicePlatform::IpadOs) => {
+            let session = UprightSession::wrap(native.clone()).await;
+            let tree = session.ui_tree().await?;
+            let frame = tree.frame;
+            if frame.x != 0.0 || frame.y != 0.0 {
+                return Err(ToolFailure::Failed(
+                    "Cannot verify the screen bounds.".into(),
+                ));
+            }
+            let keyboard =
+                keyboard_top(&tree).map(|top| Rect::new(0.0, top, frame.width, frame.height - top));
+            let action = action_key(&tree)
+                .filter(|key| matches!(label_or_id(key).as_str(), "done" | "search"))
+                .map(|key| key.frame);
+            keyboard_report(orientation, frame.size(), keyboard, action)?
+        }
+        _ => {
+            return Err(ToolFailure::Failed(
+                "Cannot check this device’s keyboard.".into(),
+            ));
+        }
+    };
+    if orientation != native.orientation() || revision != native.display_change_token() {
+        return Err(ToolFailure::Failed(
+            "The screen changed while checking the keyboard.".into(),
+        ));
+    }
+    Ok(report)
 }
 
 pub async fn ime_action(

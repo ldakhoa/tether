@@ -212,7 +212,17 @@ impl Executor<'_> {
         }
 
         let device = require(device)?;
-        let session = UprightSession::wrap(self.host.registry.session(&device.id).await?).await;
+        let native = self.host.registry.session(&device.id).await?;
+        if matches!(
+            call,
+            ToolCall::DescribeUi {
+                keyboard_only: true,
+                ..
+            }
+        ) {
+            return unless_cancelled(super::navigation::keyboard_geometry(native, device)).await?;
+        }
+        let session = UprightSession::wrap(native).await;
         let session = session.as_ref();
         match call {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
@@ -238,6 +248,7 @@ impl Executor<'_> {
             ToolCall::WatchFrame(call) => super::watch::run(session, call).await,
             ToolCall::DescribeUi {
                 reach,
+                keyboard_only: _,
                 interactive_only,
                 refs,
                 include_offscreen,

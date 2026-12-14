@@ -121,6 +121,10 @@ Tether may offer more tools than this file lists.
   Instead, `reach` takes 1–64 targets copied from the tree (role, label or identifier, frame in
   points). It returns ordered JSON results without touching or replacing the ref baseline. Don't
   combine it with filters, reading order or refs. An unknown result isn't permission to tap.
+  `keyboard_only: true` with `format: json` alone returns the upright screen size, orientation,
+  keyboard bounds and an optional Done or Search key rectangle, without labels or field values.
+  Rectangles use `[x, y, width, height]` in the reported screen space. A missing keyboard is
+  `null`; an unsupported device fails the call instead of returning its tree.
 - `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`).
   Returns settled, waited_ms, reason (ax-quiet, frames-quiet or timeout), and a diff from the
   last ref snapshot or diff. The added and removed lists contain elements with refs. The

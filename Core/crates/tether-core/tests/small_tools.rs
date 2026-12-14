@@ -346,6 +346,67 @@ async fn go_back_on_a_watch_names_the_devices_it_works_on() {
     );
 }
 
+#[tokio::test]
+async fn keyboard_geometry_omits_field_contents_and_only_names_an_unambiguous_submit_area() {
+    let host = Harness::new(vec![]);
+    let request = json!({"keyboard_only":true,"format":"json"});
+    for (key, enabled, duplicate, expected) in [
+        ("Search", true, false, true),
+        ("Done", true, false, true),
+        ("Done", false, false, false),
+        ("Done", true, true, false),
+        ("Next", true, false, false),
+        ("Return", true, false, false),
+    ] {
+        let mut keys = keyboard_keys(Some(key));
+        keys.last_mut().unwrap().is_enabled = enabled;
+        if duplicate {
+            keys.push(keys.last().unwrap().clone());
+        }
+        keys.push(
+            UiElement::new("SecureTextField", Rect::new(5.0, 40.0, 128.0, 50.0))
+                .label("Never share this"),
+        );
+        host.phone().set_ui_tree(screen(keys));
+        let report: Value =
+            serde_json::from_str(&host.text("describe_ui", request.clone()).await).unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "orientation":"portrait", "screen":[402.0,874.0], "keyboard":[0.0,560.0,402.0,314.0],
+                "action":expected.then_some([330.0,752.0,69.0,54.0]),
+            })
+        );
+    }
+    host.phone().set_ui_tree(screen(vec![]));
+    let report: Value = serde_json::from_str(&host.text("describe_ui", request).await).unwrap();
+    assert_eq!(
+        report,
+        json!({"orientation":"portrait","screen":[402.0,874.0],"keyboard":null,"action":null})
+    );
+    assert!(host.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn keyboard_geometry_never_falls_back_to_reading_the_whole_screen() {
+    let host = Harness::new(vec![]);
+    for mut arguments in [
+        json!({}),
+        json!({"format":"text"}),
+        json!({"format":"json","refs":true}),
+        json!({"format":"json","interactive_only":false}),
+        json!({"format":"json","reading_order":true}),
+        json!({"format":"json","include_offscreen":true}),
+        json!({"format":"json","reach":[]}),
+    ] {
+        arguments["keyboard_only"] = json!(true);
+        assert!(invalid(host.call("describe_ui", arguments).await).contains("keyboard_only"));
+    }
+    with_android_and_tv(&host);
+    let request = json!({"device":"FAKE-TV", "keyboard_only":true, "format":"json"});
+    assert!(failure(host.call("describe_ui", request).await).contains("keyboard"));
+}
+
 // MARK: hide_keyboard
 
 #[tokio::test]
