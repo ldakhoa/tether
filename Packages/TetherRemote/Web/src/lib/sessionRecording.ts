@@ -7,6 +7,7 @@ import type { Mirror } from './mirror.ts';
 import { captureName, saveBlob } from './saving.ts';
 
 const FPS = 30;
+const SAVE_AT_BYTES = 512 * 1024 * 1024;
 const PREPARATION_TIMEOUT_MS = 10_000;
 const FORMATS = [
   'video/mp4;codecs=avc1',
@@ -75,7 +76,7 @@ interface CaptureOptions {
   input: Pick<InputController, 'recordingTouches'>;
   frame: () => Frame | null;
   saving: () => void;
-  finished: (file: File) => void;
+  finished: (file: File, reachedLimit: boolean) => void;
   failed: (reason: string) => void;
 }
 
@@ -157,6 +158,8 @@ export function recordSession({ name, input, frame, saving, finished, failed }: 
   const colors = currentFrameColors();
   const touches = new TouchStore(true);
   const chunks: Blob[] = [];
+  let bytes = 0;
+  let reachedLimit = false;
   const stream = canvas.captureStream(FPS);
   let recorder: MediaRecorder;
   let timer: ReturnType<typeof setInterval>;
@@ -229,7 +232,13 @@ export function recordSession({ name, input, frame, saving, finished, failed }: 
         continue;
       }
       recorder.ondataavailable = ({ data }) => {
-        if (!closed && data.size) chunks.push(data);
+        if (closed || !data.size) return;
+        chunks.push(data);
+        bytes += data.size;
+        if (!stopping && bytes >= SAVE_AT_BYTES) {
+          reachedLimit = true;
+          stop();
+        }
       };
       recorder.onerror = () => fail('The browser could not finish recording.');
       recorder.onstop = () => {
@@ -243,7 +252,7 @@ export function recordSession({ name, input, frame, saving, finished, failed }: 
           return fail(errorMessage(error));
         }
         discard();
-        finished(file);
+        finished(file, reachedLimit);
       };
       input.recordingTouches = touches;
       document.addEventListener('visibilitychange', visibility);

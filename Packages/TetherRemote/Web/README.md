@@ -656,7 +656,9 @@ device fits it inside the original picture. Stopping or discarding restores the 
 stream. **Stop Recording** starts a download (H.264 MP4 when supported,
 otherwise WebM). When the page says recordings are shared with a build, it also saves a copy
 there. Keep the tab open while it saves. **Download** remains available even if sharing failed.
-Switching tabs or minimizing the window stops and saves the recording. Leaving the device while
+Switching tabs or minimizing the window stops and saves the recording. The browser also stops
+and saves at 512 MiB of encoded video. The encoder's final data can make the file larger.
+Leaving the device while
 recording or choosing **Discard Recording** discards it instead.
 
 Outside the fleet, when offered, the toolbar includes a **Record Screen** toggle

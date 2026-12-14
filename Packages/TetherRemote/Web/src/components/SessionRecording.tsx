@@ -73,17 +73,18 @@ export function useSessionRecording(
           setSaving(true);
           setNotice({ text: 'Saving recording… Keep this tab open.' });
         },
-        finished(file) {
+        finished(file, reachedLimit) {
           capture.current = null;
           const controller = new AbortController();
           upload.current = controller;
-          setNotice({ text: 'Saving recording… Keep this tab open.', file });
+          const reason = reachedLimit ? 'Recording stopped at 512 MiB. ' : '';
+          setNotice({ text: `${reason}Saving recording… Keep this tab open.`, file });
           void saveRecording(file, buildId, controller.signal).then((result) => {
             if (upload.current !== controller) return;
             upload.current = null;
             setSaving(false);
             if (result.uploaded) setUploadRevision(value => value + 1);
-            setNotice({ ...result, file });
+            setNotice({ ...result, text: reason + result.text, file });
           });
         },
         failed,

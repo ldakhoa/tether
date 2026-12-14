@@ -396,7 +396,9 @@ On a fleet, the browser records the device picture without sound. Use the record
 a small window. [Stream limits](#browsers-and-the-stream) still apply. The visible device frame
 adds pixels around the screen. A foldable in 3D records the rendered view instead. Wait for the
 timer before starting your test; you can cancel while the picture is being prepared. The original
-frame size stays fixed if you rotate or fold the device.
+frame size stays fixed if you rotate or fold the device. The browser automatically stops and
+saves when it receives 512 MiB of encoded video. The last frames can push the file over that
+size. Start another recording to continue.
 
 The browser saves an MP4 or WebM depending on its encoder. When you open a build for testing, the
 browser also shares the recording with the team for 72 hours. Keep the page open until saving

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { DEFAULT_FRAME_COLORS } from '../../Web/src/lib/framedScreenshot.ts';
+import { shapeForDevice } from '../../Web/src/lib/frame.ts';
 import { paintRecording, recordingSize, recordSession, saveRecording, startSessionRecording } from '../../Web/src/lib/sessionRecording.ts';
 import { shortcutFor } from '../../Web/src/lib/shortcuts.ts';
 
@@ -25,6 +26,7 @@ function drawing() {
   const context = new Proxy({ canvas }, {
     get(target, key) {
       if (key === 'canvas') return target.canvas;
+      if (key === 'createLinearGradient') return () => ({ addColorStop() {} });
       return (...args) => calls.push([String(key), ...args]);
     },
   }) as unknown as CanvasRenderingContext2D;
@@ -48,6 +50,27 @@ test('rotation and folding fit the first canvas; white touch marks follow the sc
   paintRecording(context, { ...source, image: { width: 800, height: 800 } as HTMLCanvasElement }, [], DEFAULT_FRAME_COLORS);
   assert.deepEqual(calls.filter(([name]) => name === 'translate').at(-1), ['translate', 200, 0]);
   assert.deepEqual(canvas, { width: 800, height: 400 });
+});
+
+test('native iPhone recordings place pixels and touches inside the bezel across all rotations', () => {
+  const phone = { name: 'Test iPhone', model: 'iPhone 17 Pro', platform: 'ios', kind: 'simulator' };
+  const shape = shapeForDevice(phone as never, 402, 874, false);
+  for (const turns of [0, 1, 2, 3]) {
+    const { context, calls, canvas } = drawing();
+    Object.assign(canvas, { width: 1308, height: 2724 });
+    const landscape = turns % 2 === 1;
+    const width = landscape ? 2622 : 1206;
+    const height = landscape ? 1206 : 2622;
+    const image = { width, height } as HTMLCanvasElement;
+    const bounds = { x: 20, y: 10, width: width / 6, height: height / 6 };
+    const frame = { shape, pointWidth: 402, pointHeight: 874, turns };
+    const touches = [{ id: 1, x: bounds.x + bounds.width / 4, y: bounds.y + bounds.height / 2 }];
+    paintRecording(context, { image, bounds, frame }, touches, DEFAULT_FRAME_COLORS);
+    const scale = landscape ? 1308 / 2724 : 1;
+    assert.deepEqual(calls.find(([name]) => name === 'scale'), ['scale', scale, scale]);
+    assert.deepEqual(calls.find(([name]) => name === 'drawImage'), ['drawImage', image, 51, 51, width, height]);
+    assert.deepEqual(calls.find(([name]) => name === 'arc')?.slice(1, 3), [51 + width / 4, 51 + height / 2]);
+  }
 });
 
 function browser(context: TestContext, mp4 = true) {
@@ -98,8 +121,50 @@ function browser(context: TestContext, mp4 = true) {
     recorder.ondataavailable({ data: new Blob(['movie']) });
     recorder.onstop();
   }
-  return { start, prepare, started, cancelled, canvas, rates, flush, input, calls, track, finished, failed, saving, attempts, document, error: () => recorder.onerror() };
+  function chunk(text: string, size: number) {
+    recorder.ondataavailable({ data: Object.defineProperty(new Blob([text]), 'size', { value: size }) });
+  }
+  return { start, prepare, started, cancelled, canvas, rates, flush, chunk, input, calls, track, finished, failed, saving, attempts, document, error: () => recorder.onerror() };
 }
+
+test('large recordings save once at the cumulative threshold including the encoder tail', async context => {
+  const capture = browser(context);
+  const session = capture.start();
+  capture.chunk('first', 512 * 1024 * 1024 - 1);
+  capture.chunk('ignored', 0);
+  assert.equal(capture.saving.mock.callCount(), 0);
+  capture.chunk('second', 1);
+  assert.equal(capture.saving.mock.callCount(), 1);
+  assert.equal(capture.track.stop.mock.callCount(), 1);
+  assert.equal(capture.input.recordingTouches, null);
+  session.stop();
+  capture.flush();
+  capture.flush();
+  assert.equal(capture.finished.mock.callCount(), 1);
+  const [file, limited] = capture.finished.mock.calls[0].arguments;
+  assert.equal(await file.text(), 'firstsecondmovie');
+  assert.equal(limited, true);
+});
+
+test('a manual stop stays manual if the final data crosses the limit', context => {
+  const capture = browser(context);
+  capture.start().stop();
+  capture.chunk('tail', 513 * 1024 * 1024);
+  capture.flush();
+  assert.equal(capture.finished.mock.calls[0].arguments[1], false);
+  assert.equal(capture.saving.mock.callCount(), 1);
+});
+
+test('losing access during automatic save still discards the movie', context => {
+  const capture = browser(context, false);
+  const session = capture.start();
+  capture.chunk('large', 513 * 1024 * 1024);
+  session.discard();
+  capture.flush();
+  assert.equal(capture.finished.mock.callCount(), 0);
+  assert.equal(capture.saving.mock.callCount(), 1);
+  assert.equal(capture.track.stop.mock.callCount(), 1);
+});
 
 test('recording waits for the new picture, keeps its pixels and releases resolution before saving', async (context) => {
   const capture = browser(context);
