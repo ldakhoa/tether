@@ -461,6 +461,12 @@ about ten seconds for the mirror to show that side. Neither pass turns the devic
   size, the page looks for a unique enabled control ID. The original position is used for this
   pass. Review each proposed ID, select the ones you want and choose **Apply and Edit**.
   Unmatched touches keep their position and screen-size check. No ID is substituted silently.
+  With **Suggest expected changes** enabled, Match can also suggest replacing a vertical swipe
+  with a scroll to the next tap's ID. It looks for rows moving together in the same list and a
+  newly visible destination. A failed read, private input or an ambiguous target prevents the
+  suggestion. Select **Replace swipe** to use both the scroll and the tap ID. In Review, an
+  **Auto** step can be changed back with **Restore Swipe**. Removing the tap, moving it out of
+  range or changing its ID also restores the original swipe. Verify the edited steps before export.
 - **Verify…** runs the edited version, including the optional launch and your checks. The Mac
   uses the same step parser, target matching, touch checks and expected changes as the CLI.
   It checks every step before running the first one. The wait for an element is 10 seconds.

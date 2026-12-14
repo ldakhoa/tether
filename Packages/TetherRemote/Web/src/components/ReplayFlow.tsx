@@ -93,6 +93,7 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
   const [progress, setProgress] = useState<Progress>({ index: 0, phase: 'checking' });
   const [results, setResults] = useState<Map<number, StepResult>>(new Map());
   const [accepted, setAccepted] = useState<Set<number>>(new Set());
+  const [scrolls, setScrolls] = useState<Set<number>>(new Set());
   const [keep, setKeep] = useState<Set<number>>(new Set());
   const retryTap = useRef<number | null>(null);
   const observing = useRef(false);
@@ -130,6 +131,7 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
     setReady(false);
     setResults(new Map());
     setAccepted(new Set());
+    setScrolls(new Set());
     setKeep(new Set());
     setRestored(position);
     setStatus('ready');
@@ -188,6 +190,9 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
       const position = positions[index - offset];
       if (position === undefined) continue;
       if (result.id && accepted.has(index)) capture.editPress(position, { id: result.id, matched: true });
+      if (result.listScroll && observe && scrolls.has(index) && (!result.id || accepted.has(index))) {
+        capture.setListScroll(position - 1, result.listScroll);
+      }
     }
     onEdit(positions[progress.index - offset] ?? 0);
   }
@@ -203,6 +208,10 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
     {selection.rotation && <p>Replay turns the device to {selection.rotation.replace('_', ' ')}. It won’t turn back automatically.</p>}
     {actions.some(step => typeof step === 'object' && 'type' in step && step.type.clear) && <p>Replacement steps overwrite the focused field. Enter the complete final text.</p>}
     {actions.includes('ime_action') && <p>Pressing the keyboard action can submit a form or move to another field.</p>}
+    {actions.some(step => typeof step === 'object' && 'scroll' in step) && <p>Scroll steps look for the destination for up to 10 seconds. They may send more than one drag.</p>}
+    {matching && observe && !names.length && actions.some(step => typeof step === 'object' && 'swipe' in step) && (
+      <p>Match checks for moving lists before suggesting a scroll to the next tap. It still replays the original swipe.</p>
+    )}
     {network && <p>{network.kind === 'emulator' ? 'Replay turns off airplane mode on this emulator.' : 'Replay releases this session’s offline filter.'} This happens before the first step, even if you later stop replay.</p>}
     {simulatorKeyboard && launch.trim() && <p>Before the first step, replay resets the simulator’s keyboard to its first language for new apps. Stopping won’t undo this.</p>}
     {clear && <p className="text-error">After approval on the Mac, this pass stops the app and permanently clears its data before launch. Stopping replay cannot undo this.</p>}
@@ -266,7 +275,23 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
               const next = new Set(accepted);
               if (event.target.checked) next.add(index); else next.delete(index);
               setAccepted(next);
+              if (!event.target.checked && scrolls.has(index)) {
+                const revised = new Set(scrolls);
+                revised.delete(index);
+                setScrolls(revised);
+              }
             }} /><span className="break-all">Use ID: {result.id}</span></label>}
+          {result.listScroll && observe && status === 'passed' && <label className="flex items-start gap-2 text-primary">
+            <input type="checkbox" className="mt-0.5" checked={scrolls.has(index)} onChange={event => {
+              const revised = new Set(scrolls);
+              if (event.target.checked) {
+                revised.add(index);
+                if (result.id) setAccepted(new Set(accepted).add(index));
+              } else revised.delete(index);
+              setScrolls(revised);
+            }} />
+            <span className="break-all">Replace swipe {index} with a scroll {result.listScroll.scroll.direction} to ID: {result.listScroll.scroll.until.id}. Use this ID for the tap.</span>
+          </label>}
         </li>
       ))}
     </ol>
@@ -274,7 +299,7 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
     <div className="flex flex-wrap justify-end gap-2">
       {running ? <button type="button" className="push-button" onClick={() => stop.current?.abort()}>Stop Replay</button> : <>
         {status !== 'passed' && <button type="button" className="push-button" onClick={() => restart()}>Start Again…</button>}
-        <button type="button" className="push-button" onClick={edit}>{accepted.size || keep.size ? 'Apply and Edit' : 'Back to Edit'}</button>
+        <button type="button" className="push-button" onClick={edit}>{accepted.size || keep.size || (observe && scrolls.size) ? 'Apply and Edit' : 'Back to Edit'}</button>
         {!matching && <button type="button" className="push-button primary" onClick={onExport}>{status === 'passed' ? 'Preview YAML' : 'Export Anyway…'}</button>}
       </>}
     </div>

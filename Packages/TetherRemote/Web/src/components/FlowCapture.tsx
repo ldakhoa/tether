@@ -70,7 +70,7 @@ export function FlowCaptureLayer(props: CaptureProps) {
       {props.canMatch && <p>Choose <strong>Match Next</strong> before a tap to look up the control’s accessibility identifier. Without a match, touches are omitted unless you include positions.</p>}
       {props.canMatch && <label className="flex items-start gap-2">
         <input className="mt-0.5" type="checkbox" checked={suggest} onChange={(event) => setSuggest(event.target.checked)} />
-        <span><strong className="text-primary">Suggest expected changes</strong><br />Read the screen twice after a matched press. Suggestions may include private labels. Choose checks individually or include observed changes after Verify.</span>
+        <span><strong className="text-primary">Suggest expected changes</strong><br />Read the screen twice after a matched press. Match also checks for swipes that can scroll to an ID. Suggestions may include private labels. Choose checks individually or include observed changes after Verify.</span>
       </label>}
       {props.canMatch && <label className="flex items-start gap-2">
         <input className="mt-0.5" type="checkbox" checked={pictures} onChange={event => setPictures(event.target.checked)} />
@@ -516,11 +516,12 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
               <select className="mac-input w-full h-auto!" aria-label="Captured steps" size={Math.min(7, Math.max(2, steps.length))}
                 value={index} onChange={(event) => { setIndex(Number(event.target.value)); setOperation('visible'); setSelector(''); }}>
                 {steps.map((step, position) => <option key={position} value={position} className="py-1" title={JSON.stringify(step)}>
-                  {position + 1}. {capture.tapDecision(position)?.kept === false && 'Skipped · '}{capture.fragile(position) && 'Fragile · '}{stepTitle(step)}{capture.afterTap(position)?.checks.length ? ' · Checked' : ''}
+                  {position + 1}. {capture.tapDecision(position)?.kept === false && 'Skipped · '}{capture.fragile(position) && 'Fragile · '}{typeof step === 'object' && 'scroll' in step && 'Auto · '}{stepTitle(step)}{capture.afterTap(position)?.checks.length ? ' · Checked' : ''}
                 </option>)}
               </select>
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
                 {capture.fragile(index) && <span className="rounded bg-warning/15 px-1.5 text-warning">Fragile</span>}
+                {typeof selected === 'object' && 'scroll' in selected && <span className="rounded bg-accent/15 px-1.5 text-primary">Auto</span>}
                 {typeof selected === 'object' && 'viewport' in selected && <span className="rounded bg-control px-1.5">Position · {selected.viewport?.join(' × ')}</span>}
                 {selected && <details className="min-w-0"><summary className="cursor-pointer">Step details</summary><code className="break-all">{JSON.stringify(selected)}</code></details>}
               </div>
@@ -547,6 +548,10 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
               canRead={keyboardDevice === 'android' && canMatch && !refused} />
           </>}
           {selected === 'ime_action' && <p>Uses the focused field’s action, such as Next, Search or Done. This can submit a form. Requires Android 11 or later or a visible iPhone or iPad simulator keyboard.</p>}
+          {typeof selected === 'object' && 'scroll' in selected && <div className="flex items-center gap-2 rounded-lg bg-control p-2">
+            <p className="flex-1">Search for the next tap’s control for up to 10 seconds. Changing the target or removing the tap restores the recorded swipe.</p>
+            <button type="button" className="push-button" onClick={() => capture.setListScroll(index)}>Restore Swipe</button>
+          </div>}
           {pictures && !result && isPress(selected) && 'tap' in selected && tap?.kept !== false && <p>No picture after this tap. On screens without input fields, wait for the result before the next action or Review.</p>}
           <div className="flex flex-wrap gap-2">
             {steps.length > 1 && <button type="button" className="push-button" onClick={() => setPage('range')}>Choose Range…</button>}
