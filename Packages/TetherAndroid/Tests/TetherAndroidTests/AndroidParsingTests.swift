@@ -361,6 +361,19 @@ struct KeyboardAndProcessParsingTests {
         #expect(AndroidParsing.keyboardShown(inInputMethodDump: "Input Method Manager Service state:\n") == nil)
     }
 
+    @Test func logWatchRequiresOneExactAppProcessAndAValidListing() throws {
+        let listing = "123 1000 system_server\n45 10101 org.notes:ui\n46 10101 org.notes.extra"
+        let processes = AndroidLogProcesses(listing: listing)
+        #expect(try processes.appProcessID(package: "org.notes", process: "org.notes:ui") == 45)
+        #expect(try processes.appProcessID(package: "org.notes", process: "org.notes") == nil)
+        #expect(throws: DeviceError.self) { try processes.appProcessID(package: "org.notes", process: "org.notes.extra") }
+        for invalid in ["", "123 2000 system_server", listing + "\n47 20101 org.notes:ui"] {
+            #expect(throws: DeviceError.self) {
+                try AndroidLogProcesses(listing: invalid).appProcessID(package: "org.notes", process: "org.notes:ui")
+            }
+        }
+    }
+
     @Test func runningPackagesComeFromProcessNames() {
         let output = """
             NAME

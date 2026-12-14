@@ -257,6 +257,17 @@ enum SimulatorMapping {
         return result
     }
 
+    static func appProcessID(bundleID: String, fromLaunchctlList output: String) throws -> Int32? {
+        guard output.hasPrefix("PID\tStatus\tLabel"), output.contains("\n") else {
+            throw DeviceError.operationFailed("Could not read running apps.")
+        }
+        let matches = runningApps(fromLaunchctlList: output).filter { $0.value == bundleID }
+        guard matches.count <= 1, matches.keys.allSatisfy({ $0 > 0 }) else {
+            throw DeviceError.operationFailed("Could not identify a single app process.")
+        }
+        return matches.keys.first
+    }
+
     /// The bundle identifiers of the running apps, once each, in order.
     static func runningBundleIDs(fromLaunchctlList output: String) -> [String] {
         let running = runningApps(fromLaunchctlList: output)

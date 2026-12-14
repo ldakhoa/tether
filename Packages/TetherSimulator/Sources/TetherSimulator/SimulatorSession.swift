@@ -8,7 +8,7 @@ import TetherSimulatorBridge
 ///
 /// Safe to use from several tasks at once. Touch, key and button events are handed to the
 /// device's HID client in the order the calls start, through one serial queue in the bridge.
-public final class SimulatorSession: DeviceSession {
+public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public let device: DeviceDescriptor
     public let capabilities: DeviceCapabilities
 
@@ -1021,6 +1021,12 @@ public final class SimulatorSession: DeviceSession {
         try checkOpen()
         let list = try await simctl.check(["spawn", device.id.rawValue, "launchctl", "list"], operation: "listing running apps")
         return SimulatorMapping.runningBundleIDs(fromLaunchctlList: list.standardOutput)
+    }
+
+    public func appProcessID(bundleID: String, process: String) async throws -> Int32? {
+        try checkOpen()
+        let list = try await simctl.check(["spawn", device.id.rawValue, "launchctl", "list"], operation: "checking the app process")
+        return try SimulatorMapping.appProcessID(bundleID: bundleID, fromLaunchctlList: list.standardOutput)
     }
 
     /// The app in front, or nil when the visible elements cannot identify a single app.

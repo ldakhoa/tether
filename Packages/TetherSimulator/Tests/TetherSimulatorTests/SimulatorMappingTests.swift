@@ -226,6 +226,15 @@ struct AppParsingTests {
         #expect(apps.map(\.name) == ["apple", "Mango", "Zebra"])
     }
 
+    @Test func logWatchRequiresOneExactBundleAndAValidListing() throws {
+        let list = "PID\tStatus\tLabel\n42\t0\tUIKitApplication:org.notes[123]\n-\t0\tUIKitApplication:org.other[42]"
+        #expect(try SimulatorMapping.appProcessID(bundleID: "org.notes", fromLaunchctlList: list) == 42)
+        #expect(try SimulatorMapping.appProcessID(bundleID: "org.other", fromLaunchctlList: list) == nil)
+        for invalid in ["", "unavailable", list + "\n43\t0\tUIKitApplication:org.notes[456]"] {
+            #expect(throws: DeviceError.self) { try SimulatorMapping.appProcessID(bundleID: "org.notes", fromLaunchctlList: invalid) }
+        }
+    }
+
     @Test func runningAppsFromLaunchctl() {
         let output = """
             PID\tStatus\tLabel

@@ -1,5 +1,9 @@
 import Foundation
 
+public protocol AppProcessReporting: Sendable {
+    func appProcessID(bundleID: String, process: String) async throws -> Int32?
+}
+
 /// A crash report or other diagnostic file a device produced.
 public struct DiagnosticReport: Identifiable, Hashable, Sendable, Codable {
     public enum Kind: String, Sendable, Codable, CaseIterable {

@@ -381,7 +381,7 @@ public final class FakeBackend: DeviceBackend {
 }
 
 /// Records everything it is asked to do and draws touches on its fake screen.
-public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceAudioPreview {
+public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceAudioPreview, AppProcessReporting {
     private let microphoneFactory = Mutex<(@Sendable () async throws -> any DeviceMicrophone)?>(nil)
 
     public func setMicrophone(_ factory: @escaping @Sendable () async throws -> any DeviceMicrophone) {
@@ -1025,6 +1025,10 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceA
 
     public func uiTree() async throws -> UIElement {
         state.withLock { $0.uiTree }
+    }
+
+    public func appProcessID(bundleID: String, process: String) async throws -> Int32? {
+        state.withLock { $0.apps.first { $0.bundleID == bundleID }?.processID }
     }
 
     public func installedApps() async throws -> [AppInfo] {

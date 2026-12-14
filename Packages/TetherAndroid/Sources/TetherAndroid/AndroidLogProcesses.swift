@@ -15,6 +15,15 @@ struct AndroidLogProcesses: Sendable {
         }
     }
 
+    func appProcessID(package: String, process: String) throws -> Int32? {
+        guard systemServer != nil, process == package || process.hasPrefix(package + ":") else {
+            throw DeviceError.operationFailed("Could not check the app process.")
+        }
+        let matches = names.filter { $0.value == process }
+        guard matches.count <= 1 else { throw DeviceError.operationFailed("Could not identify a single app process.") }
+        return matches.keys.first
+    }
+
     static func command(filter: LogFilter, live: Bool) -> String {
         let mode = live ? "-T 1" : "-d -t 20000"
         let events = filter.process == nil ? "" : " -b default -b events am_proc_start:I am_proc_died:I"

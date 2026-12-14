@@ -35,7 +35,7 @@ private final class DisplayView: DeviceDisplay {
 ///   `TetherAndroidAgent.dex` for hardware-accelerated H.264 streaming (decoded with VideoToolbox
 ///   straight into IOSurfaces) and sub-5 ms multi-touch/key injection, with automatic fallback to
 ///   adb `screencap` / `input`.
-public final class AndroidSession: DeviceSession {
+public final class AndroidSession: DeviceSession, AppProcessReporting {
     public let device: DeviceDescriptor
     /// Running emulator metadata when connected to an AVD; nil for physical Android devices.
     public let emulator: RunningEmulator?
@@ -1489,6 +1489,11 @@ public final class AndroidSession: DeviceSession {
         guard let package = AndroidParsing.foregroundPackage(output) else { return nil }
         let pid = try? await processID(of: package)
         return AppInfo(bundleID: package, name: AndroidParsing.friendlyAppName(forPackage: package), processID: pid)
+    }
+
+    public func appProcessID(bundleID: String, process: String) async throws -> Int32? {
+        let listing = try await adb.check("ps -A -o PID,UID,NAME", timeout: .seconds(5), operation: "checking the app process")
+        return try AndroidLogProcesses(listing: listing).appProcessID(package: bundleID, process: process)
     }
 
     func processID(of package: String) async throws -> Int32? {
