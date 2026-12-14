@@ -192,7 +192,14 @@ export interface RunDetails extends RunSummary {
   flows: RunFlow[];
 }
 
-export type RunResults = { run: RunDetails } | { items: RunSummary[]; newer: string | null; older: string | null };
+export interface RunList {
+  items: RunSummary[];
+  newer: string | null;
+  older: string | null;
+  preview?: (id: string, signal: AbortSignal) => Promise<RunDetails>;
+}
+
+export type RunResults = { run: RunDetails } | RunList;
 
 const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 

@@ -22,9 +22,12 @@ runHistory = (() => {
   let address = '';
   let closeVideo;
 
+  function validRun(run) {
+    return typeof run === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(run);
+  }
+
   function assetPath(run, flow) {
-    if (typeof run !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(run)
-        || !Number.isSafeInteger(flow.idx) || flow.idx < 0 || flow.idx >= 500) return null;
+    if (!validRun(run) || !Number.isSafeInteger(flow.idx) || flow.idx < 0 || flow.idx >= 500) return null;
     return `/api/v1/runs/${run}/flows/${flow.idx}`;
   }
 
@@ -229,7 +232,16 @@ runHistory = (() => {
       params.set(direction, cursor);
       return `/?${params}#runs`;
     };
-    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor) };
+    const owner = member;
+    async function preview(id, signal) {
+      const available = () => !signal.aborted && owner === member && location.hash === '#runs'
+        && snapshot?.preview === preview && result.items.some(item => item.id === id);
+      if (!available() || !validRun(id)) throw new Error('This run is no longer available.');
+      const details = await buildLibrary.api(`runs/${id}`, 'GET', undefined, signal);
+      if (!available() || details?.id !== id || !Array.isArray(details.flows)) throw new Error('This run is no longer available.');
+      return details;
+    }
+    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor), preview };
   }
 
   function drawList(result) {

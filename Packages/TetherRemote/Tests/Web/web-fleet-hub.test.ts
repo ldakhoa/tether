@@ -1417,6 +1417,56 @@ test('flow videos ignore supplied URLs and callbacks, load on demand and stop on
   assert.equal(requests.length, 1);
 });
 
+test('run preview stays on the current page and refuses stale, cancelled and mismatched results', async () => {
+  const id = '00000000-0000-4000-8000-00000000a001';
+  const other = '00000000-0000-4000-8000-00000000a002';
+  const query = '?flow=Search&before=123';
+  const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
+    items: [{ id, status: 'failed' }, { id: '../account', status: 'failed' }],
+  } } : { status: 401, body: {} }, query);
+  await settle();
+  loadLibrary(page);
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  const view = dashboard(page);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const results = view.workspace().runs;
+  assert.ok(results && 'items' in results && results.preview);
+  const { preview } = results;
+  const calls: AbortSignal[] = [];
+  let returned = id;
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    assert.equal(url, `/api/v1/runs/${id}`);
+    assert.equal(options.method, 'GET');
+    calls.push(options.signal!);
+    return { ok: true, json: async () => ({ id: returned, flows: [{ idx: 0, name: 'Search', hasScreenshot: true }] }) };
+  };
+  const request = new AbortController();
+  await assert.rejects(preview('../account', request.signal));
+  await assert.rejects(preview(other, request.signal));
+  assert.equal(calls.length, 0);
+  assert.equal((await preview(id, request.signal)).flows[0].name, 'Search');
+  assert.deepEqual(calls, [request.signal]);
+  assert.equal(page.location.search, query);
+  assert.equal(view.workspace().runs, results);
+  returned = other;
+  await assert.rejects(preview(id, request.signal));
+  returned = id;
+  const late = preview(id, request.signal);
+  request.abort();
+  await assert.rejects(late);
+  await assert.rejects(preview(id, request.signal));
+  assert.equal(calls.length, 3);
+  const stale = preview(id, new AbortController().signal);
+  page.location.hash = '#macs';
+  page.showView();
+  await assert.rejects(stale);
+  await assert.rejects(preview(id, new AbortController().signal));
+  assert.equal(calls.length, 4);
+});
+
 test('Runs retains list filters in paging links and discards detail on sign-out', async () => {
   const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
     items: [{ id: 'sample', status: 'failed', failureKind: 'product' }], nextCursor: 10, prevCursor: 23,

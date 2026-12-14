@@ -32,8 +32,8 @@ buildLibrary = (() => {
     get(target).className = failed ? 'detail failure' : 'detail';
   };
 
-  async function api(path, method = 'GET', data) {
-    const options = { method, cache: 'no-store' };
+  async function api(path, method = 'GET', data, signal) {
+    const options = { method, cache: 'no-store', signal };
     if (data instanceof FormData) options.body = data;
     else if (data) {
       options.headers = { 'Content-Type': 'application/json' };
