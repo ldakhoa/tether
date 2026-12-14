@@ -30,6 +30,20 @@ This builds `build/tether-fleet-x86_64-apple-darwin.tar.gz` with a separate stag
 leaving `build/fleet/bin/tether-fleet` native. To host devices instead, see the
 [standalone Intel host](standalone.md#intel-macs).
 
+## Check Android tools locally
+
+`tether-fleet doctor android` checks the local JDK, Android SDK command-line tools, adb,
+emulator, aapt, system image and virtual device configuration. It does not run SDK tools,
+start adb or boot anything. A missing image or device is a warning, not a failure. On Linux
+this checks the SDK only; the Fleet device host still runs on a Mac.
+
+The common checks try binding the default hub port `127.0.0.1:48640` (even a running hub
+will fail this check) and check Node.js in standard system and Homebrew locations on `PATH`.
+Node.js 22.18+ is only needed to build the web client from source, so this is advisory.
+`--json` prints `ok` and the `common`, `ios` and `android` check lists. Unchecked sections
+are `null`. Each check has `id`, `status` (`ok`, `warning`, `fail`) and `message`. Both forms
+exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
+
 ## Simulator network on the host Mac
 
 Three local commands use the optional [Tether Network app](simulator-network.md), not the hub.

@@ -36,6 +36,50 @@ fn standalone_help_and_version_need_no_host_or_profile_and_bad_paths_do_not_pani
 }
 
 #[test]
+fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles() {
+    let home = tempdir().unwrap();
+    let root = home.path().join("private-response");
+    let report = invoke(
+        cli(home.path())
+            .env("ANDROID_HOME", &root)
+            .args(["--json", "doctor", "android"]),
+        1,
+    );
+    let json: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(json["ok"], false);
+    assert!(json["ios"].is_null());
+    assert_eq!(json["common"][0]["status"], "warning");
+    assert_eq!(json["android"][1]["status"], "fail");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    fs::create_dir_all(root.join("platform-tools")).unwrap();
+    let adb = root.join("platform-tools/adb");
+    fs::write(&adb, "#!/bin/sh\ntouch ran-adb").unwrap();
+    fs::set_permissions(&adb, Permissions::from_mode(0o700)).unwrap();
+    let report = invoke(
+        cli(home.path())
+            .env("ANDROID_SDK_ROOT", &root)
+            .args(["doctor", "android", "--json"]),
+        1,
+    );
+    let json: Value = serde_json::from_str(&report).unwrap();
+    assert!(
+        json["android"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "adb" && item["status"] == "ok")
+    );
+    assert!(!home.path().join("ran-adb").exists());
+    for args in [
+        &["--hub", "http://localhost", "doctor", "android"][..],
+        &["doctor", "android", "--json", "--json"],
+        &["doctor", "android", "ios"],
+    ] {
+        assert!(invoke(cli(home.path()).args(args), 2).contains("Usage:"));
+    }
+}
+
+#[test]
 fn network_setup_never_runs_unattended_or_targets_the_hub() {
     let home = tempdir().unwrap();
     for args in [

@@ -1,5 +1,8 @@
+mod android;
+mod doctor;
 mod inputs;
 mod network;
+mod probe;
 mod profile;
 
 use std::path::Path;
@@ -25,6 +28,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
   flow import <paths>…     Convert local files offline with --from maestro
   mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
+  doctor android [--json]  Check local Android tools without starting devices
 
 On the simulator Mac only, without --hub or --json:
   doctor ios               Check Tether Network approval, availability and version
@@ -116,6 +120,7 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
     let name = command(args)?;
     let mut options = COMMON.iter().collect::<Vec<_>>();
     match name {
+        "doctor" if args.iter().any(|word| word == "android") => return doctor::run(args),
         "doctor" | "setup" | "migrate" => return network::run(args),
         "-V" | "--version" => {
             println!("tether-fleet {}", env!("CARGO_PKG_VERSION"));
