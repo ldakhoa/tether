@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
-import { loadConfig } from '../../Web/src/lib/transport.ts';
+import { HostUnreachable, loadConfig } from '../../Web/src/lib/transport.ts';
 
 test('served by Tether, a reload or a newer Tether is the cure', () => {
   for (const host of [{ min: 9, max: 12 }, { min: 1, max: 1 }]) {
@@ -57,6 +57,20 @@ test('the page is the hub’s copy only when config.json says so', async (t) => 
     'http://localhost:52800/config.json',
     'http://localhost:52800/config.json',
   ]);
+});
+
+test('a Mac away from its hub is named so, in the hub’s words, and a plain failure keeps its status', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'This Mac is not connected to the hub right now.' }),
+    { status: 503, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  await assert.rejects(loadConfig('https://fleet.example.com/h/studio-mac/'), (error: unknown) =>
+    error instanceof HostUnreachable && error.message === 'This Mac is not connected to the hub right now.');
+  globalThis.fetch = (async () => new Response('Bad gateway', { status: 502 })) as typeof fetch;
+  await assert.rejects(loadConfig('http://localhost:52800/'), (error: unknown) =>
+    !(error instanceof HostUnreachable) && /could not read its settings \(HTTP 502\)/.test((error as Error).message));
 });
 
 function memoryStorage() {
@@ -212,6 +226,7 @@ test('the hub’s fleet page asks a Mac for a code only when the page holds no p
     location: { pathname: '/', hash: '', assign: (address: string) => { went.push(address); } },
     navigator: { userAgent: 'Chrome/140 Mac OS X' },
     setInterval: () => 0,
+    URLSearchParams,
     fetch: async (address: string, options?: { method?: string }) => {
       asked.push(`${options?.method ?? 'GET'} ${address}`);
       // Both Macs state the same host id.
@@ -243,6 +258,8 @@ type FakeNode = {
   hidden: boolean;
   disabled: boolean;
   type: string;
+  value: string;
+  id: string;
   children: FakeNode[];
   attributes: Map<string, string>;
   listeners: Map<string, (event: unknown) => void>;
@@ -266,6 +283,8 @@ function fakeNode(tag: string): FakeNode {
     hidden: false,
     disabled: false,
     type: '',
+    value: '',
+    id: '',
     children: [],
     attributes: new Map(),
     listeners: new Map(),
@@ -302,10 +321,21 @@ function fakeNode(tag: string): FakeNode {
 }
 
 /** The fleet page's script with its own `render`, and the parts of the page it writes. */
-function fleetPage(answer: (address: string) => { status: number; body: unknown } = () => ({ status: 401, body: {} })) {
+function fleetPage(
+  answer: (address: string, body?: unknown) => { status: number; body: unknown } = () => ({ status: 401, body: {} }),
+  search = '',
+) {
   const byId = new Map<string, FakeNode>();
   const asked: string[] = [];
-  const location = { pathname: '/', hash: '', assign() {} };
+  const posted: Array<{ address: string; body: unknown }> = [];
+  const location = { pathname: '/', hash: '', search, assign() {} };
+  const history = {
+    replaceState(_state: unknown, _title: string, address: string) {
+      const [path, query = ''] = address.split('#')[0].split('?');
+      location.pathname = path;
+      location.search = query ? `?${query}` : '';
+    },
+  };
   const context = vm.createContext({
     document: {
       getElementById: (id: string) => byId.get(id) ?? byId.set(id, fakeNode(`#${id}`)).get(id),
@@ -320,10 +350,14 @@ function fleetPage(answer: (address: string) => { status: number; body: unknown 
     navigator: { userAgent: 'Chrome/140 Mac OS X' },
     setInterval: () => 0,
     Intl,
+    URLSearchParams,
+    history,
     // The first refresh: not a member yet, unless the test answers otherwise.
-    fetch: async (address: string) => {
+    fetch: async (address: string, options?: { method?: string; body?: string }) => {
       asked.push(address);
-      const { status, body } = answer(address);
+      const sent = options?.body ? JSON.parse(options.body) : undefined;
+      if (options?.method === 'POST') posted.push({ address, body: sent });
+      const { status, body } = answer(address, sent);
       return { ok: status === 200, status, json: async () => body };
     },
   });
@@ -333,12 +367,16 @@ function fleetPage(answer: (address: string) => { status: number; body: unknown 
   return {
     context,
     asked,
+    posted,
     location,
     element,
     render: context.render as (fleet: unknown) => void,
     renderResources: context.renderResources as (resources: unknown) => void,
     showView: context.showView as () => void,
     hosts: () => element('hosts').children,
+    groups: () => element('devices').children,
+    found: () => element('found').textContent,
+    waiting: () => element('waiting-list').children,
     charts: () => element('charts').children,
     ranges: () => element('ranges').children,
     message: () => element('message').textContent,
@@ -393,15 +431,20 @@ test('the fleet page shows a connected Mac with each device state, and one not c
     // A Mac from before load reports.
     'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
     'This Mac does not report its load',
-    'Test iPhone A', 'iOS · 26.0 · On', 'Open',
-    'Test iPhone B', 'iOS · 26.0 · Starting', 'Open',
-    'Test iPhone C', 'iOS · 26.0 · Off', 'Open',
-    'Test iPhone D', 'iOS · 26.0 · Shutting down', 'Open',
-    'Test iPhone E', 'iOS · 26.0 · Unavailable', 'Open',
-    // A state this page does not know yet is shown as the hub names it.
-    'Test iPhone F', 'iOS · 26.0 · creating', 'Open',
   ]);
-  assert.ok(buttons(studio).every((node) => !node.disabled && node.type === 'button'));
+  // Its devices are in the list above the Macs, under their version.
+  assert.deepEqual(page.groups().flatMap(texts), [
+    'iOS 26.0',
+    'Test iPhone A', 'iOS 26.0 · Studio Mac', 'On', 'Open',
+    'Test iPhone B', 'iOS 26.0 · Studio Mac', 'Starting', 'Open',
+    'Test iPhone C', 'iOS 26.0 · Studio Mac', 'Off', 'Open',
+    'Test iPhone D', 'iOS 26.0 · Studio Mac', 'Shutting down', 'Open',
+    'Test iPhone E', 'iOS 26.0 · Studio Mac', 'Unavailable', 'Open',
+    // A state this page does not know yet is shown as the hub names it.
+    'Test iPhone F', 'iOS 26.0 · Studio Mac', 'creating', 'Open',
+  ]);
+  assert.equal(page.found(), '6 devices');
+  assert.ok([...buttons(studio), ...page.groups().flatMap(buttons)].every((node) => !node.disabled && node.type === 'button'));
   // Not connected: no devices, as the Mac's list may be stale, and nothing to open.
   assert.deepEqual(texts(other), [
     'Test Mac', 'Not connected', 'Open Mac',
@@ -437,19 +480,19 @@ test('the fleet page says who holds each device of a Mac that keeps sessions, in
       { id: 'old-mac', name: 'Old Mac', connected: true, devices: [device('H', 'booted')] },
     ],
   });
-  const [studio, old] = page.hosts();
-  const shown = texts(studio);
-  const sessions = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((id) => shown[shown.indexOf(`Test iPhone ${id}`) + 2]);
+  const shown = page.groups().flatMap(texts);
+  const sessions = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'].map((id) => shown[shown.indexOf(`Test iPhone ${id}`) + 2]);
   assert.deepEqual(sessions, [
     'Yours for 12 min',
-    'Yours, kept for you for 4 min more',
+    'Your session is waiting for you, 4 min left',
     'In use by Test team for 1 h 5 min',
     'Waiting for Test team, under a minute left',
     'In use by someone at that Mac for 2 min',
     'An agent is driving it for under a minute',
-    'Free',
+    'Off and free: open it to start it',
+    // A Mac from before sessions says only the device's state.
+    'On',
   ]);
-  assert.deepEqual(texts(old).slice(-3), ['Test iPhone H', 'iOS · 26.0 · On', 'Open']);
 });
 
 test('the fleet page says when a Mac has no devices and when the fleet has no Macs', async () => {
@@ -462,8 +505,10 @@ test('the fleet page says when a Mac has no devices and when the fleet has no Ma
   assert.deepEqual(texts(page.hosts()[0]), [
     'Studio Mac', 'Connected', 'Open Mac',
     'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
-    'This Mac does not report its load', 'No devices.',
+    'This Mac does not report its load',
   ]);
+  assert.deepEqual(page.groups(), []);
+  assert.equal(page.found(), 'No connected Mac has a device to offer.');
   page.render({ member: 'Design team', page: true, hosts: [] });
   assert.deepEqual(page.hosts().flatMap(texts), ['No Macs have been added to this fleet yet.']);
 });
@@ -484,9 +529,8 @@ test('a hub without the browser page lists its Macs but opens none, and says who
     'Studio Mac', 'Connected', 'Open Mac',
     'Load', 'No recent report', 'Processor', '—', 'Memory', '—', 'Free devices', '—',
     'This Mac does not report its load',
-    'Test iPhone A', 'iOS · 26.0 · On', 'Open',
   ]);
-  assert.deepEqual(buttons(page.hosts()[0]).map((node) => node.disabled), [true, true]);
+  assert.deepEqual([...buttons(page.hosts()[0]), ...page.groups().flatMap(buttons)].map((node) => node.disabled), [true, true]);
 });
 
 // MARK: Load
@@ -536,7 +580,7 @@ test('a Mac’s card shows its load as numbers and one mark, in four states', as
   const [calm, busy, overloaded, quiet, gone] = page.hosts();
   assert.deepEqual(texts(calm), [
     'calm-mac', 'Connected · Tether 0.3.1', 'Open Mac',
-    'Load', 'Calm', 'Processor', '23%', 'Memory', '61% of 32 GB', 'Free devices', '2 of 4', 'No devices.',
+    'Load', 'Calm', 'Processor', '23%', 'Memory', '61% of 32 GB', 'Free devices', '2 of 4',
   ]);
   assert.deepEqual(texts(busy).slice(1, 11), [
     'Connected · Tether 0.3.1 · Starting a device', 'Open Mac',
@@ -565,10 +609,10 @@ test('a refresh puts keyboard focus back on the button that had it', async () =>
   await new Promise((resolve) => setTimeout(resolve, 0));
   const fleet = { member: 'Design team', page: true, now: NOW, hosts: [mac('studio-mac', { devices: [device('A', 'booted')] })] };
   page.render(fleet);
-  const openDevice = buttons(page.hosts()[0])[1];
+  const openDevice = page.groups().flatMap(buttons)[0];
   openDevice.focus();
   page.render(fleet);
-  const again = buttons(page.hosts()[0])[1];
+  const again = page.groups().flatMap(buttons)[0];
   assert.notEqual(again, openDevice);
   assert.equal(focus.active, again);
   assert.equal(again.getAttribute('data-key'), 'open:studio-mac:A');
@@ -727,10 +771,15 @@ test('the page shows the Macs or the Resources view by its address', async () =>
     ? { status: 200, body: resources() }
     : { status: 401, body: {} });
   await new Promise((resolve) => setTimeout(resolve, 0));
+  // Neither view shows before this browser is a member.
+  assert.equal(page.element('macs').hidden, true);
+  assert.equal(page.element('resources').hidden, true);
+  page.render({ member: 'Design team', page: true, hosts: [] });
+  assert.equal(page.element('macs').hidden, false);
   page.location.hash = '#resources';
   page.showView();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(page.element('hosts').hidden, true);
+  assert.equal(page.element('macs').hidden, true);
   assert.equal(page.element('resources').hidden, false);
   assert.equal(page.element('tab-resources').getAttribute('aria-current'), 'page');
   assert.equal(page.element('tab-macs').getAttribute('aria-current'), null);
@@ -738,6 +787,288 @@ test('the page shows the Macs or the Resources view by its address', async () =>
   assert.equal(page.charts().length, 2);
   page.location.hash = '#macs';
   page.showView();
-  assert.equal(page.element('hosts').hidden, false);
+  assert.equal(page.element('macs').hidden, false);
   assert.equal(page.element('resources').hidden, true);
+});
+
+// MARK: Finding a device
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const model = (id: string, fields: Record<string, unknown>) => ({ id, state: 'booted', ...fields });
+
+/** Two Macs with devices of several systems and versions, one with no version reported. */
+function mixedFleet(extra: Record<string, unknown> = {}) {
+  return {
+    member: 'Design team', member_id: 'm_me', page: true, now: NOW,
+    hosts: [
+      mac('Studio Mac', {
+        sessions: true,
+        devices: [
+          model('A', { name: 'Test iPhone', model: 'iPhone 17 Pro', platform: 'iOS', os_version: '26.0' }),
+          model('B', { name: 'Old iPhone', model: 'iPhone 15', platform: 'iOS', os_version: '18.6' }),
+          model('C', { name: 'Test Pixel', model: 'Pixel 9', platform: 'android', os_version: '16' }),
+        ],
+      }),
+      mac('Lab Mac', {
+        sessions: true,
+        devices: [
+          model('D', { name: 'Lab iPhone', model: 'iPhone 17', platform: 'iOS', os_version: '26.2' }),
+          model('E', { name: 'Lab iPad', model: 'iPad Air', platform: 'iOS', os_version: '26.0' }),
+          model('F', { name: 'Mystery', platform: 'iOS' }),
+        ],
+      }),
+      // Not connected: its devices are not offered.
+      { ...mac('Gone Mac', { connected: false }), devices: [model('G', { name: 'Gone iPhone', platform: 'iOS', os_version: '26.0' })] },
+    ],
+    ...extra,
+  };
+}
+
+function groupsOf(page: ReturnType<typeof fleetPage>): Array<[string, string[]]> {
+  return page.groups().map((group) => {
+    const [heading, list] = group.children;
+    return [heading.textContent, list.children.map((row) => row.children[0].children[0].textContent)];
+  });
+}
+
+test('the device list groups every Mac’s devices by system version, newest first, unknown last', async () => {
+  const page = fleetPage();
+  await settle();
+  page.render(mixedFleet());
+  assert.deepEqual(groupsOf(page), [
+    ['iOS 26.2', ['Lab iPhone']],
+    ['iOS 26.0', ['Test iPhone', 'Lab iPad']],
+    ['iOS 18.6', ['Old iPhone']],
+    ['Android 16', ['Test Pixel']],
+    ['Version not reported', ['Mystery']],
+  ]);
+  assert.equal(page.found(), '6 devices');
+  // Each group is named for assistive technology by its heading.
+  const [first] = page.groups();
+  assert.equal(first.getAttribute('aria-labelledby'), first.children[0].id);
+  // A row names the model, the system and the Mac.
+  assert.deepEqual(texts(first).slice(1, 3), ['Lab iPhone', 'iPhone 17 · iOS 26.2 · Lab Mac']);
+  // The version menu offers every version there is, after “Any version”.
+  assert.deepEqual(page.element('version').children.map((node) => [node.value, node.textContent]), [
+    ['', 'Any version'], ['iOS 26.2', 'iOS 26.2'], ['iOS 26.0', 'iOS 26.0'], ['iOS 18.6', 'iOS 18.6'],
+    ['Android 16', 'Android 16'], ['unknown', 'Version not reported'],
+  ]);
+  // Devices with no version reported are a group of their own, not “any version”.
+  const version = page.element('version');
+  version.value = 'unknown';
+  version.listeners.get('change')!({});
+  assert.deepEqual(groupsOf(page), [['Version not reported', ['Mystery']]]);
+  assert.equal(page.location.search, '?version=unknown');
+});
+
+test('words find a device by its name, model, system or Mac, and the search is kept in the address', async () => {
+  const page = fleetPage();
+  await settle();
+  page.render(mixedFleet());
+  const search = page.element('search');
+  const find = (words: string) => {
+    search.value = words;
+    search.listeners.get('input')!({});
+    return groupsOf(page).flatMap(([, names]) => names);
+  };
+  // By the Mac's name too: everything on Lab Mac.
+  assert.deepEqual(find('lab'), ['Lab iPhone', 'Lab iPad', 'Mystery']);
+  assert.equal(page.found(), '3 devices of 6');
+  assert.equal(page.location.search, '?find=lab');
+  assert.deepEqual(find('lab ipad'), ['Lab iPad']);
+  assert.deepEqual(find('pro'), ['Test iPhone'], 'by model');
+  assert.deepEqual(find('android'), ['Test Pixel'], 'by system');
+  assert.deepEqual(find('18.6'), ['Old iPhone'], 'by version');
+  assert.deepEqual(find('studio IPHONE'), ['Test iPhone', 'Old iPhone'], 'every word, in any case');
+  assert.deepEqual(find('watch'), []);
+  assert.equal(page.found(), 'No device matches. Try other words, or any version.');
+  // A refresh while words are typed keeps them, and finds again in the new list.
+  page.render(mixedFleet());
+  assert.deepEqual(groupsOf(page), []);
+  assert.deepEqual(find(''), ['Lab iPhone', 'Test iPhone', 'Lab iPad', 'Old iPhone', 'Test Pixel', 'Mystery']);
+  assert.equal(page.location.search, '');
+  assert.equal(page.found(), '6 devices');
+});
+
+test('a version narrows the list, together with words, and comes back from the address', async () => {
+  const page = fleetPage(undefined, '?find=lab&version=iOS+26.0');
+  await settle();
+  assert.equal(page.element('search').value, 'lab');
+  page.render(mixedFleet());
+  assert.deepEqual(groupsOf(page), [['iOS 26.0', ['Lab iPad']]]);
+  assert.equal(page.element('version').value, 'iOS 26.0');
+  assert.equal(page.found(), '1 device of 6');
+  const version = page.element('version');
+  version.value = '';
+  version.listeners.get('change')!({});
+  assert.deepEqual(groupsOf(page).map(([label]) => label), ['iOS 26.2', 'iOS 26.0', 'Version not reported']);
+  assert.equal(page.location.search, '?find=lab');
+  // A version no device has now stays chosen, and says nothing matches.
+  version.value = 'iOS 17.0';
+  version.listeners.get('change')!({});
+  assert.deepEqual(groupsOf(page), []);
+  assert.ok(page.element('version').children.some((node) => node.value === 'iOS 17.0'));
+  assert.equal(page.location.search, '?find=lab&version=iOS+17.0');
+});
+
+test('each device says one thing about whether it can be had, and an unavailable one is never free', async () => {
+  const page = fleetPage();
+  await settle();
+  const busy = { overload: { cpu: true, memory: false }, load_limit: 80 };
+  const short = { overload: { cpu: false, memory: true }, load_limit: 80 };
+  const status = (host: Record<string, unknown>, device: Record<string, unknown>) => {
+    page.render({
+      member: 'Design team', member_id: 'm_me', page: true, now: NOW,
+      hosts: [mac('Studio Mac', { sessions: true, ...host, devices: [{ id: 'A', name: 'Test iPhone', platform: 'iOS', os_version: '26.0', ...device }] })],
+    });
+    return texts(page.groups()[0]).slice(3, -1);
+  };
+  assert.deepEqual(status({}, { state: 'booted' }), ['On and free']);
+  assert.deepEqual(status({}, { state: 'shutdown' }), ['Off and free: open it to start it']);
+  assert.deepEqual(status({}, { state: 'unavailable', unavailable_reason: 'Unlock the device to use it.' }),
+    ['Unavailable: Unlock the device to use it.']);
+  assert.deepEqual(status({}, { state: 'unavailable' }), ['Unavailable']);
+  // On a Mac over its limit on memory alone, a person may still take a device that is on.
+  assert.deepEqual(status(short, { state: 'shutdown' }), ['Cannot be started now: this Mac is short of memory']);
+  assert.deepEqual(status(short, { state: 'booted' }), ['On and free']);
+  // Over it on the processor, no free device is handed out; whoever holds one keeps it.
+  assert.deepEqual(status(busy, { state: 'booted' }), ['Free, but cannot be taken now: this Mac is too busy']);
+  assert.deepEqual(status(busy, { state: 'booted', session: { state: 'held', holder: 'agent', since: NOW - 30 } }),
+    ['An agent is driving it for under a minute']);
+  // Colour follows the words and never says more.
+  const tone = (node: FakeNode) => byClass(node, 'status off').length;
+  status(short, { state: 'shutdown' });
+  assert.equal(tone(page.groups()[0]), 1);
+});
+
+test('a device waiting for its turn to start says why, in the Mac’s words to its holder', async () => {
+  const page = fleetPage();
+  await settle();
+  const mine = { state: 'held', holder: 'member', member: { id: 'm_me', name: 'Design team' }, since: NOW - 5 };
+  const theirs = { state: 'held', holder: 'member', member: { id: 'm_2', name: 'Test team' }, since: NOW - 5 };
+  page.render({
+    member: 'Design team', member_id: 'm_me', page: true, now: NOW,
+    hosts: [mac('Studio Mac', {
+      sessions: true,
+      devices: [
+        { ...device('A', 'booting'), session: mine, start: { reason: 'another_starting', until: NOW + 50 } },
+        { ...device('B', 'booting'), session: theirs, start: { reason: 'low_memory', until: NOW + 50 } },
+        { ...device('C', 'booting'), session: theirs, start: { reason: 'another_starting', until: NOW + 50 } },
+      ],
+    })],
+  });
+  const shown = page.groups().flatMap(texts);
+  assert.deepEqual(shown.slice(1, 6), [
+    'Test iPhone A', 'iOS 26.0 · Studio Mac', 'Yours for under a minute', 'Another device is starting on this Mac; yours is next.', 'Open',
+  ]);
+  assert.ok(shown.includes('Waits to start until this Mac has some memory free.'));
+  assert.ok(shown.includes('Waits to start: another device is starting on this Mac.'));
+});
+
+test('an overloaded Mac’s card says why in words, as well as by its mark', async () => {
+  const page = fleetPage();
+  await settle();
+  page.render({
+    member: 'Design team', page: true, now: NOW,
+    hosts: [
+      mac('busy-mac', { level: 'overloaded', load: loaded(92, 40), admission: true, load_limit: 80, overload: { cpu: true, memory: false } }),
+      mac('short-mac', { level: 'overloaded', load: loaded(20, 91), admission: true, load_limit: 80, overload: { cpu: false, memory: true } }),
+      mac('both-mac', { level: 'overloaded', load: loaded(95, 95), admission: true, load_limit: 50, overload: { cpu: true, memory: true } }),
+      mac('calm-mac', { level: 'calm', load: loaded(20, 40), admission: true, load_limit: 80, overload: null }),
+    ],
+  });
+  const notes = page.hosts().map((card) => byClass(card, 'note over')[0]?.textContent ?? null);
+  assert.deepEqual(notes, [
+    'Too busy: its processor is over 80% in use, so it takes no free device until it calms down.',
+    'Short of memory: over 80% of it is in use, so it starts no device, and only people can take one that is already on.',
+    'Too busy: its processor and memory are over 50% in use, so it takes no free device until it calms down.',
+    null,
+  ]);
+  // The card keeps its boxes whatever it says.
+  assert.equal(new Set(page.hosts().map((card) => shape(card).replace('note over', 'note'))).size, 1);
+});
+
+// MARK: Sessions waiting for the member
+
+test('a member sees their waiting sessions above the list, resumes one, and ends another through the hub', async () => {
+  let ended = false;
+  let current = mixedFleet();
+  const page = fleetPage((address, body) => {
+    if (address === '/api/fleet') return { status: 200, body: current };
+    if (address === '/api/hosts/Lab%20Mac/end-session') {
+      ended = true;
+      return (body as { device?: string })?.device === 'D'
+        ? { status: 200, body: { ended: true } }
+        : { status: 409, body: { error: 'You have no session on that device.' } };
+    }
+    if (address.endsWith('/config.json')) return { status: 200, body: { hostId: 'host-a' } };
+    if (address.endsWith('/pairing')) return { status: 200, body: { code: '123456' } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  const waits = (id: string, until: number, extra: Record<string, unknown> = {}) => ({
+    state: 'waiting', holder: 'member', member: { id, name: id === 'm_me' ? 'Design team' : 'Test team' },
+    since: NOW - 600, until, ...extra,
+  });
+  const fleet = mixedFleet();
+  fleet.hosts[0].devices[0] = { ...fleet.hosts[0].devices[0], session: waits('m_me', NOW + 600) };
+  // Someone else's waiting session is theirs alone.
+  fleet.hosts[0].devices[1] = { ...fleet.hosts[0].devices[1], session: waits('m_2', NOW + 60) };
+  fleet.hosts[1].devices[0] = { ...fleet.hosts[1].devices[0], session: waits('m_me', NOW + 120) };
+  fleet.hosts[1] = { ...fleet.hosts[1], ends_sessions: true };
+  page.render(fleet);
+  assert.equal(page.element('waiting').hidden, false);
+  // The one that ends soonest first; End only where the Mac lets the hub end a session.
+  assert.deepEqual(page.waiting().map(texts), [
+    ['Lab iPhone', 'Lab Mac · iOS 26.2, 2 min left', 'Resume', 'End'],
+    ['Test iPhone', 'Studio Mac · iOS 26.0, 10 min left', 'Resume'],
+  ]);
+  const [lab] = page.waiting();
+  const [resume, end] = buttons(lab);
+  assert.equal(end.getAttribute('aria-label'), 'End your session on Lab iPhone');
+
+  // Resume opens the device on the Mac's own page.
+  const went: string[] = [];
+  page.location.assign = (address: string) => { went.push(address); };
+  resume.listeners.get('click')!({});
+  await settle();
+  await settle();
+  assert.deepEqual(went, ['/h/Lab%20Mac/?device=D#pair=123456']);
+
+  // End asks the hub, which asks the Mac, and says it is done. The refresh right after it comes
+  // before the Mac's next report, so the hub still lists the session as waiting.
+  current = fleet;
+  end.listeners.get('click')!({});
+  assert.equal(end.disabled, true);
+  await settle();
+  await settle();
+  assert.ok(ended);
+  assert.deepEqual(page.posted.at(-1), { address: '/api/hosts/Lab%20Mac/end-session', body: { device: 'D' } });
+  assert.equal(page.message(), 'Your session on Lab iPhone has ended, and the device is free.');
+
+  // The panel leaves the ended session out all the same.
+  assert.deepEqual(page.waiting().map((row) => texts(row)[0]), ['Test iPhone']);
+  // Once the Macs report both devices free, the section goes away.
+  page.render(mixedFleet());
+  assert.equal(page.element('waiting').hidden, true);
+  assert.deepEqual(page.waiting(), []);
+});
+
+test('the Mac’s refusal to end a session is shown as the hub passes it on', async () => {
+  const fleet = mixedFleet();
+  const page = fleetPage((address) => address.endsWith('/end-session')
+    ? { status: 409, body: { error: 'Lab Mac says: You have no session on Lab iPhone.' } }
+    : { status: 200, body: fleet });
+  await settle();
+  fleet.hosts[1].devices[0] = {
+    ...fleet.hosts[1].devices[0],
+    session: { state: 'waiting', holder: 'member', member: { id: 'm_me', name: 'Design team' }, since: NOW - 60, until: NOW + 300 },
+  };
+  fleet.hosts[1] = { ...fleet.hosts[1], ends_sessions: true };
+  page.render(fleet);
+  buttons(page.waiting()[0])[1].listeners.get('click')!({});
+  await settle();
+  await settle();
+  assert.equal(page.message(), 'Lab Mac says: You have no session on Lab iPhone.');
 });

@@ -19,7 +19,22 @@
 </header>
 <main>
   <p id="message" role="status"></p>
-  <div id="hosts"></div>
+  <div id="macs" hidden>
+    <section id="waiting" aria-labelledby="waiting-title" hidden>
+      <h2 id="waiting-title">Waiting for you</h2>
+      <p class="detail">Your sessions on devices you left. Resume opens the device again; End frees it now.</p>
+      <ul id="waiting-list"></ul>
+    </section>
+    <h2 class="heading">Devices</h2>
+    <div class="finder" role="search" aria-label="Devices">
+      <label>Find <input id="search" type="search" placeholder="Name, model, system or Mac" autocomplete="off" spellcheck="false"></label>
+      <label>System <select id="version"><option value="">Any version</option></select></label>
+    </div>
+    <p id="found" class="detail" role="status"></p>
+    <div id="devices"></div>
+    <h2 class="heading">Macs</h2>
+    <div id="hosts"></div>
+  </div>
   <div id="resources" hidden>
     <div class="toolbar">
       <div id="ranges" role="group" aria-label="Time range"></div>
