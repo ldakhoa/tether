@@ -602,6 +602,10 @@ public final class RemoteControlServer: Sendable {
         await ordered(registry.devices())
     }
 
+    public func deviceCatalogs() async -> [BackendCatalog] {
+        await registry.catalogs()
+    }
+
     /// The registry's device list now, then whenever it changes; read `devices()` for the order
     /// clients are sent them in.
     public func deviceUpdates() -> AsyncStream<[DeviceDescriptor]> { registry.deviceUpdates() }

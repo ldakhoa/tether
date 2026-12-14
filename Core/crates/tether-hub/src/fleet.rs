@@ -70,6 +70,7 @@ pub struct LiveLoad {
 /// What a Mac said in its hello it does beyond the base link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostFeatures {
+    pub runtimes: bool,
     pub device_agent: bool,
     /// It keeps one person per device and says who holds each one.
     pub sessions: bool,
@@ -109,6 +110,8 @@ pub struct LiveHost {
     pub token_hash: String,
     pub sender: mpsc::Sender<HubMessage>,
     pub devices: Vec<DeviceSummary>,
+    runtimes: Option<tether_hub_link::protocol::RuntimeInventory>,
+    reports_runtimes: bool,
     pub tether_version: String,
     /// Whether the Mac keeps one person per device and says who holds each one.
     pub sessions: bool,
@@ -466,6 +469,8 @@ impl Shared {
             token_hash: record.token_hash.clone(),
             sender,
             devices: Vec::new(),
+            runtimes: None,
+            reports_runtimes: features.runtimes,
             tether_version,
             sessions: features.sessions,
             admission: features.sessions && features.admission,
@@ -500,6 +505,33 @@ impl Shared {
         {
             host.cancel.cancel();
             self.history.seen(id, now());
+        }
+    }
+
+    pub fn set_runtimes(
+        &self,
+        id: &str,
+        connection: u64,
+        inventory: Option<tether_hub_link::protocol::RuntimeInventory>,
+    ) {
+        let inventory = inventory.map(|report| report.bounded());
+        if let Some(host) = lock(&self.hosts).get_mut(id)
+            && host.connection == connection
+            && host.reports_runtimes
+        {
+            host.runtimes = inventory;
+        }
+    }
+
+    pub fn attach_runtimes(&self, listing: &mut [serde_json::Value]) {
+        let hosts = lock(&self.hosts);
+        for row in listing {
+            if row["connected"] == true
+                && let Some(host) = row["id"].as_str().and_then(|id| hosts.get(id))
+                && let Some(inventory) = &host.runtimes
+            {
+                row["runtimes"] = serde_json::json!(inventory);
+            }
         }
     }
 

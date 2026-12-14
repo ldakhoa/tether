@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use tether_hub_link::connector::FleetAdmission;
 use tether_hub_link::load::{LOAD_FRESH_FOR, LoadWatch};
 use tether_hub_link::protocol::{
-    HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, LOAD_INTERVAL, SESSION_HELD, SESSION_WAITING,
-    StartSummary,
+    HOLDER_AGENT, HOLDER_LOCAL, HOLDER_MEMBER, LOAD_INTERVAL, RuntimeInventory, SESSION_HELD,
+    SESSION_WAITING, StartSummary,
 };
 use tether_hub_link::{
     Connector, ConnectorConfig, DeviceSummary, HostActions, LinkStatus, MemberRef, SessionSummary,
@@ -51,6 +51,12 @@ pub fn hub_origin(address: String) -> Result<String, FfiHubLinkError> {
         .map_err(|error| FfiHubLinkError::Refused {
             message: error.to_string(),
         })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRuntimeInventory {
+    pub available: Vec<String>,
+    pub missing: Vec<String>,
 }
 
 /// One device as the hub lists it; see `tether_hub_link::DeviceSummary` for the values.
@@ -272,6 +278,7 @@ pub enum FfiAgentAccess {
 #[uniffi::export(with_foreign)]
 #[async_trait]
 pub trait FfiHubLinkHost: Send + Sync {
+    async fn runtimes(&self) -> Option<FfiRuntimeInventory>;
     /// Opens a pairing for one browser and returns its code. `requester` names the member and
     /// their browser as the hub reports them, such as "Test team (Chrome on Mac)". `member` is
     /// who the member is, to keep with the pairing; a hub from before sessions gives none, and
@@ -332,6 +339,10 @@ struct Actions(
 
 #[async_trait]
 impl HostActions for Actions {
+    fn reports_runtimes(&self) -> bool {
+        true
+    }
+
     fn allows_agents(&self) -> bool {
         self.1.as_ref().is_some_and(|tools| tools.holds.is_some())
     }
@@ -357,6 +368,13 @@ impl HostActions for Actions {
             .start_pairing(requester.to_owned(), member)
             .await
             .map_err(|FfiHubLinkError::Refused { message }| message)
+    }
+
+    async fn runtimes(&self) -> Option<RuntimeInventory> {
+        self.0.runtimes().await.map(|inventory| RuntimeInventory {
+            available: inventory.available,
+            missing: inventory.missing,
+        })
     }
 
     async fn devices(&self) -> Vec<DeviceSummary> {
@@ -528,6 +546,10 @@ mod tests {
 
     #[async_trait]
     impl FfiHubLinkHost for Recorder {
+        async fn runtimes(&self) -> Option<FfiRuntimeInventory> {
+            None
+        }
+
         async fn agent_access(&self, _: String, _: String, _: FfiAgentRequest) -> FfiAgentAccess {
             FfiAgentAccess::Refused {
                 message: "Not enabled.".into(),

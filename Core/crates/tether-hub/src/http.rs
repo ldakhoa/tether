@@ -618,6 +618,9 @@ fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
     let fleet = shared.fleet();
     let mut hosts = shared.listing();
     let role = fleet.team.dashboard(&member.key, &mut hosts);
+    if role == Some(crate::accounts::Role::Admin) {
+        shared.attach_runtimes(&mut hosts);
+    }
     json_response(
         shared,
         StatusCode::OK,

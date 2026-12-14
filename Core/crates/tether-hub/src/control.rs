@@ -6,8 +6,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::protocol::{
     CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_ADMISSION,
-    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_SESSIONS, HEARTBEAT_INTERVAL,
-    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
+    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_RUNTIMES, FEATURE_SESSIONS,
+    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION,
+    truncate,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
@@ -64,6 +65,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
             (
                 version,
                 HostFeatures {
+                    runtimes: lists(FEATURE_RUNTIMES),
                     sessions: lists(FEATURE_SESSIONS),
                     admission: lists(FEATURE_ADMISSION),
                     end_session: lists(FEATURE_END_SESSION),
@@ -91,15 +93,19 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         close.clone(),
     );
     log(&format!("Mac {} connected", record.id));
+    let mut supported = vec![
+        FEATURE_LOAD.to_owned(),
+        FEATURE_SESSIONS.to_owned(),
+        FEATURE_ADMISSION.to_owned(),
+    ];
+    if features.runtimes {
+        supported.push(FEATURE_RUNTIMES.to_owned());
+    }
     let welcome = HubMessage::Welcome {
         protocol: PROTOCOL_VERSION,
         host_id: record.id.clone(),
         host_name: record.name.clone(),
-        features: vec![
-            FEATURE_LOAD.to_owned(),
-            FEATURE_SESSIONS.to_owned(),
-            FEATURE_ADMISSION.to_owned(),
-        ],
+        features: supported,
         session_grace_seconds: Some(shared.session_grace.as_secs()),
         // Always sent, so that a Mac tells "no limit" (0) from a hub that does not say (absent).
         load_limit_percent: Some(shared.load_limit.unwrap_or(0)),
@@ -174,6 +180,7 @@ fn text(message: &HubMessage) -> Message {
 
 fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
     match message {
+        HostMessage::Runtimes { inventory } => shared.set_runtimes(id, connection, inventory),
         HostMessage::Devices { devices } => {
             let devices: Vec<DeviceSummary> = devices
                 .into_iter()

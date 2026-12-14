@@ -23,9 +23,10 @@ use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
 use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
     CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
-    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_SESSIONS, HEARTBEAT_INTERVAL,
-    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES,
-    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
+    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_RUNTIMES, FEATURE_SESSIONS,
+    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL,
+    MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
+    RuntimeInventory,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
@@ -60,6 +61,14 @@ pub trait HostActions: Send + Sync + 'static {
     /// checking every [`ConnectorConfig::device_poll_interval`] and whenever
     /// [`Connector::devices_changed`] is called.
     async fn devices(&self) -> Vec<DeviceSummary>;
+
+    fn reports_runtimes(&self) -> bool {
+        false
+    }
+
+    async fn runtimes(&self) -> Option<RuntimeInventory> {
+        None
+    }
 
     /// The hub that just welcomed this Mac shows device sessions and keeps one grace period for
     /// the fleet: how long a session waits for a holder who went away. Called only when
@@ -372,6 +381,10 @@ impl Link {
         let agents = self.cancel.child_token();
         let _end_agents = agents.clone().drop_guard();
         let mut capabilities = Vec::new();
+        let reports_runtimes = self.actions.reports_runtimes();
+        if reports_runtimes {
+            capabilities.push(FEATURE_RUNTIMES.to_owned());
+        }
         if self.sessions {
             capabilities.extend(
                 [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION].map(str::to_owned),
@@ -436,6 +449,14 @@ impl Link {
             session.clone(),
         ));
         let _reporter = AbortOnDrop(reporter);
+        let _runtimes = (reports_runtimes
+            && features.iter().any(|feature| feature == FEATURE_RUNTIMES))
+        .then(|| {
+            AbortOnDrop(tokio::spawn(report_runtimes(
+                self.actions.clone(),
+                outgoing.clone(),
+            )))
+        });
         // The hub's member lists, applied one at a time and in order; a list that arrives while
         // the one before is still being applied replaces any that waited.
         let (members_tx, members_rx) = watch::channel(None::<Vec<String>>);
@@ -659,6 +680,28 @@ struct Shares {
     sessions: bool,
     /// Which device waits to start: only to a hub that takes the fleet's admission.
     admission: bool,
+}
+
+async fn report_runtimes(actions: Arc<dyn HostActions>, outgoing: mpsc::Sender<HostMessage>) {
+    let mut last = None;
+    loop {
+        let inventory = timeout(ACTION_TIMEOUT, actions.runtimes())
+            .await
+            .ok()
+            .flatten()
+            .map(RuntimeInventory::bounded);
+        if inventory != last {
+            last = inventory.clone();
+            if outgoing
+                .send(HostMessage::Runtimes { inventory })
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        sleep(Duration::from_secs(60)).await;
+    }
 }
 
 /// Sends the devices after the welcome and whenever they change, and says in `starting` whether
@@ -1035,6 +1078,17 @@ mod tests {
 
     #[async_trait::async_trait]
     impl HostActions for Booting {
+        fn reports_runtimes(&self) -> bool {
+            true
+        }
+
+        async fn runtimes(&self) -> Option<RuntimeInventory> {
+            Some(RuntimeInventory {
+                available: vec!["iOS 27".into()],
+                missing: vec![],
+            })
+        }
+
         async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
             Err("no".into())
         }

@@ -71,6 +71,21 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(throws: HubLinkError.self) { try HubLink.origin(of: "fleet.example.com") }
     }
 
+    @Test func runtimeInventoryUsesCompatibleImagesWithoutReportingPaths() async throws {
+        #expect(hubRuntimes([]) == nil)
+        var catalog = FakeBackend.sampleCatalogWithAndroid
+        let server = try await makeServer(registry: DeviceRegistry(backends: [FakeBackend(catalog: catalog)]))
+        defer { server.stop() }
+        let entries = await PairingDesk(server: server).catalogs()
+        let report = try #require(hubRuntimes(entries))
+        #expect(report.available == ["iOS 27.0", "iOS 26.3", "Android 16 (API 36) · Google APIs"])
+        #expect(report.missing.isEmpty)
+        catalog.runtimes.removeAll { $0.platform == .android || $0.version == "26.3" }
+        let partial = try #require(hubRuntimes([BackendCatalog(backendID: "test", displayName: "Test", catalog: catalog)]))
+        #expect(partial.available == ["iOS 27.0"])
+        #expect(partial.missing == ["Android", "iPadOS"])
+    }
+
     @Test func followsTheBrowserEndpointsAndStopsCleanly() async throws {
         let server = try await makeServer()
         defer { server.stop() }

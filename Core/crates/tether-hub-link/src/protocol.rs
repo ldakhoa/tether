@@ -52,6 +52,7 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 /// The feature a hub lists in [`HubMessage::Welcome`] when it takes [`HostMessage::Load`].
 pub const FEATURE_LOAD: &str = "load";
+pub const FEATURE_RUNTIMES: &str = "runtimes";
 
 /// The feature that says a side keeps one person per device. A Mac lists it in
 /// [`HostMessage::Hello`] when it keeps device sessions; a hub lists it in [`HubMessage::Welcome`]
@@ -106,6 +107,26 @@ pub const CLOSE_REPLACED: u16 = 4003;
 /// Close code: the Mac broke the protocol (a malformed or unexpected message).
 pub const CLOSE_PROTOCOL_ERROR: u16 = 4004;
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeInventory {
+    pub available: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl RuntimeInventory {
+    pub fn bounded(mut self) -> Self {
+        for (names, limit) in [(&mut self.available, 128), (&mut self.missing, 8)] {
+            names.truncate(limit);
+            for name in names.iter_mut() {
+                truncate(name);
+                name.retain(|character| !character.is_control());
+            }
+            names.retain(|name| !name.trim().is_empty());
+        }
+        self
+    }
+}
+
 /// A message from the Mac to the hub on the control channel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -120,11 +141,22 @@ pub enum HostMessage {
         features: Vec<String>,
     },
     /// The Mac's devices, all of them, sent after the welcome and whenever they change.
-    Devices { devices: Vec<DeviceSummary> },
+    Devices {
+        devices: Vec<DeviceSummary>,
+    },
+    Runtimes {
+        inventory: Option<RuntimeInventory>,
+    },
     /// The pairing code for the browser of [`HubMessage::StartPairing`] number `request`.
-    PairingCode { request: u64, code: String },
+    PairingCode {
+        request: u64,
+        code: String,
+    },
     /// Why the Mac did not open a pairing for request `request`, in a sentence for the person.
-    PairingFailed { request: u64, reason: String },
+    PairingFailed {
+        request: u64,
+        reason: String,
+    },
     /// How busy the Mac is, every [`LOAD_INTERVAL`], sent only to a hub whose welcome lists
     /// [`FEATURE_LOAD`].
     Load(LoadReport),

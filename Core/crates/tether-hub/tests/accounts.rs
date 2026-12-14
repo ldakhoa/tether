@@ -461,6 +461,41 @@ async fn resetting_an_account_revokes_tokens_only_when_the_link_is_used() {
 }
 
 #[tokio::test]
+async fn runtime_inventory_is_bounded_admin_only_and_lives_with_its_connection() {
+    let fleet = Fleet::start("account-runtimes").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let page = PageServer::start("studio").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mut mac = StandIn::new("Test iPhone");
+    std::sync::Arc::get_mut(&mut mac).unwrap().runtimes =
+        Some(tether_hub_link::protocol::RuntimeInventory {
+            available: vec!["🍏".repeat(400); 150],
+            missing: vec!["\nAndroid".into(), "   ".into()],
+        });
+    let connector = fleet.connect(&token, &page, mac).await;
+    let host =
+        async |cookie: &str| fleet.get("/api/fleet", cookie).await.json()["hosts"][0].clone();
+    support::eventually("runtime report arrives", async || {
+        host(&admin).await["runtimes"].is_object()
+    })
+    .await;
+    let report = &host(&admin).await["runtimes"];
+    assert_eq!(report["available"].as_array().unwrap().len(), 128);
+    assert_eq!(report["available"][0], "🍏".repeat(200));
+    assert_eq!(report["missing"], json!(["Android"]));
+    assert!(host(&viewer).await.get("runtimes").is_none());
+    connector.stop().await;
+    support::eventually("Mac disconnected", async || {
+        host(&admin).await["connected"] == false
+    })
+    .await;
+    assert!(host(&admin).await.get("runtimes").is_none());
+    let _old = fleet.connect(&token, &page, StandIn::new("Old Mac")).await;
+    assert!(host(&admin).await.get("runtimes").is_none());
+}
+
+#[tokio::test]
 async fn favorites_are_personal_and_admin_labels_leave_automation_names_alone() {
     let fleet = Fleet::start("account-favorites").await;
     let admin = cookie(action(&fleet, "", setup()).await);

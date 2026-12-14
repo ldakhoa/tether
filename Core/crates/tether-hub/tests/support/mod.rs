@@ -353,6 +353,7 @@ async fn serve_page(mut stream: TcpStream, behaviour: Behaviour) {
 // MARK: Host actions
 
 pub struct StandIn {
+    pub runtimes: Option<tether_hub_link::protocol::RuntimeInventory>,
     pub devices: Vec<DeviceSummary>,
     pub code: String,
     pub requesters: Mutex<Vec<String>>,
@@ -363,6 +364,7 @@ pub struct StandIn {
 impl StandIn {
     pub fn new(device_name: &str) -> Arc<Self> {
         Arc::new(Self {
+            runtimes: None,
             devices: vec![DeviceSummary {
                 id: "00000000-0000-0000-0000-00000000A001".into(),
                 name: device_name.into(),
@@ -385,6 +387,14 @@ impl StandIn {
 
 #[async_trait]
 impl HostActions for StandIn {
+    fn reports_runtimes(&self) -> bool {
+        self.runtimes.is_some()
+    }
+
+    async fn runtimes(&self) -> Option<tether_hub_link::protocol::RuntimeInventory> {
+        self.runtimes.clone()
+    }
+
     async fn start_pairing(
         &self,
         requester: &str,

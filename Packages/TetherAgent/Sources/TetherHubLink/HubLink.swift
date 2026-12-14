@@ -351,6 +351,10 @@ private final class LinkHost: FfiHubLinkHost {
         }
     }
 
+    func runtimes() async -> FfiRuntimeInventory? {
+        hubRuntimes(await desk.catalogs())
+    }
+
     func devices() async -> [FfiHubDevice] {
         let held = await sessions?.states() ?? []
         let waits = await sessions?.startWaits() ?? [:]
@@ -451,6 +455,15 @@ private final class LinkHost: FfiHubLinkHost {
     func statusChanged(status: FfiHubLinkStatus) {
         owner?.linkStatusChanged(status, generation: generation)
     }
+}
+
+func hubRuntimes(_ catalogs: [BackendCatalog]) -> FfiRuntimeInventory? {
+    guard !catalogs.isEmpty else { return nil }
+    let devices = CreatableDevices(catalogs)
+    let platforms = Set(catalogs.flatMap { $0.catalog.templates.map(\.platform) })
+    let supported = Set(devices.models.map(\.platform))
+    let missing = platforms.subtracting(supported).map { $0 == .android ? "Android" : $0.rawValue }.sorted()
+    return FfiRuntimeInventory(available: devices.runtimes.map(\.name), missing: missing)
 }
 
 /// What the hub is told about `device`: what the fleet page shows and finds it by. Its model, and

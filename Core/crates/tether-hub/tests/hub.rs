@@ -1234,6 +1234,7 @@ fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary
 /// A Mac with a simulator running, one shut down, a real iPhone and an emulator starting.
 fn busy_mac() -> std::sync::Arc<StandIn> {
     std::sync::Arc::new(StandIn {
+        runtimes: None,
         devices: vec![
             device("Test iPhone", "simulator", "booted"),
             device("Test iPad", "simulator", "shutdown"),
