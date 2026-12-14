@@ -170,6 +170,12 @@ reads the setting each time and never changes it. A Mac that serves several peop
 off: with it on, what one person copies in a simulator reaches the Mac's clipboard and the other
 simulators, and `tether serve --device-sessions` says so when it starts.
 
+For text sent through the simulator pasteboard (up to 4 KiB), Tether checks whether the same
+focused field still shows its previous value twice after Paste. If so, it warns you to check the
+field before retrying. It never pastes again automatically. This check needs a readable, named,
+nonsecure field. It skips uncertain cases such as a focus change or replacing identical text.
+No warning does not guarantee that the app accepted the text.
+
 Agents and the `tether` command can copy the selection too, and read and set a device's clipboard;
 reading it asks you first ([The `tether` command](cli.md)).
 

@@ -924,6 +924,24 @@ public final class SimulatorSession: DeviceSession {
         await GuestPreparation.accessibility.prepare(guest)
     }
 
+    func pasteField() async -> PasteField? {
+        let display = simulatorDisplay?.accessibilityDisplayID ?? 0
+        return try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
+            TSBAccessibility.readTree(of: bridgeDevice, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60, sampleSize: .zero) { root, _, truncated, error in
+                guard let root, !truncated, error == nil else { return resume(.success(nil)) }
+                var scan = PasteField.Scan()
+                var nodes = [root]
+                while let node = nodes.popLast() {
+                    nodes.append(contentsOf: node.children)
+                    guard node.focused else { continue }
+                    scan.focused(display: display, pid: node.pid, identifier: node.identifier, frame: node.frame,
+                                 verified: node.verifiedFieldText, value: node.value, placeholder: node.placeholder)
+                }
+                resume(.success(scan.field))
+            }
+        }
+    }
+
     private func readTree() async throws -> AccessibilitySnapshot {
         let bridgeDevice = self.bridgeDevice
         let timeout = Self.uiTreeTimeout

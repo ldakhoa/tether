@@ -1,6 +1,28 @@
 import Foundation
 import TetherCore
 
+struct PasteField: Equatable, Sendable {
+    let display: UInt32
+    let pid: Int32
+    let identifier: String
+    let frame: CGRect
+    let value: String
+
+    struct Scan {
+        private var focusedCount = 0
+        private var candidate: PasteField?
+
+        mutating func focused(display: UInt32, pid: Int32, identifier: String?, frame: CGRect, verified: Bool, value: String?, placeholder: String?) {
+            focusedCount += 1
+            guard verified, pid > 0, let identifier, !identifier.isEmpty, !frame.isEmpty,
+                  value == nil || value != placeholder else { return }
+            candidate = PasteField(display: display, pid: pid, identifier: identifier, frame: frame, value: value ?? "")
+        }
+
+        var field: PasteField? { focusedCount == 1 ? candidate : nil }
+    }
+}
+
 struct SimulatorPasteboard: Sendable {
     typealias Runner = @Sendable (_ arguments: [String], _ input: Data?) async throws -> ProcessOutput
     /// Another way to read the same pasteboard, for when `devicectl` cannot.
@@ -31,12 +53,15 @@ struct SimulatorPasteboard: Sendable {
         }
     }
 
-    func paste(_ text: String, insert: Bool, press: @Sendable (Keystroke) async throws -> Void) async throws {
+    func paste(
+        _ text: String, insert: Bool, focusedField: @Sendable () async -> PasteField? = { nil },
+        press: @Sendable (Keystroke) async throws -> Void
+    ) async throws {
         guard text.utf8.count <= Self.maximumBytes else {
             throw DeviceError.operationFailed("Simulator pasteboard text is limited to 256 KiB of UTF-8.")
         }
         let bytes = Data(text.utf8)
-        try await exclusively {
+        let before: PasteField? = try await exclusively {
             try Task.checkCancellation()
             _ = try await command("copy", input: bytes, operation: "copy text to")
             // An emptied pasteboard has no text to read back.
@@ -46,12 +71,21 @@ struct SimulatorPasteboard: Sendable {
                     throw DeviceError.operationFailed("Simulator pasteboard verification failed because the readback bytes differ from the copied text.")
                 }
             }
-            if insert {
-                try Task.checkCancellation()
-                // USB HID keyboard usage for V.
-                try await press(Keystroke(key: HIDKey(0x19), modifiers: .command))
-            }
+            guard insert else { return nil }
+            try Task.checkCancellation()
+            let field = !bytes.isEmpty && bytes.count <= 4096 ? await focusedField() : nil
+            try Task.checkCancellation()
+            try await press(Keystroke(key: HIDKey(0x19), modifiers: .command))
+            return field
         }
+        guard let before, !before.value.contains(text) else { return }
+        for delay in [150, 350] {
+            try await Task.sleep(for: .milliseconds(delay))
+            let after = await focusedField()
+            try Task.checkCancellation()
+            guard before == after else { return }
+        }
+        throw DeviceError.operationFailed("The focused field did not change after Paste. Check the field before trying again.")
     }
 
     /// The pasteboard's text. Reading writes nothing.
@@ -257,7 +291,7 @@ extension SimulatorSession {
         if let reason = clipboardAccess.typingRefusal(of: text) { throw DeviceError.operationFailed(reason) }
         try checkOpen()
         _ = await GuestPreparation.passwordAutoFill.prepare(guest)
-        try await pasteboard.paste(text, insert: true) { try await self.press($0) }
+        try await pasteboard.paste(text, insert: true, focusedField: pasteField) { try await self.press($0) }
     }
 
     /// Copies UTF-8 text to the simulator pasteboard, verifies it, and optionally presses Command-V.
@@ -267,7 +301,7 @@ extension SimulatorSession {
         if insert, !capabilities.contains(.keyboard) {
             throw DeviceError.unsupported("keyboard input")
         }
-        try await pasteboard.paste(text, insert: insert) { try await self.press($0) }
+        try await pasteboard.paste(text, insert: insert, focusedField: pasteField) { try await self.press($0) }
     }
 
     /// The simulator pasteboard's text, read with `devicectl device pasteboard paste`.
