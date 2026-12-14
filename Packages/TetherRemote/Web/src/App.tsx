@@ -1683,12 +1683,15 @@ function RemoteApp() {
   ]);
 
   const toggleTools = useCallback(() => {
+    if (fleet && document.activeElement?.closest('#tools:not([hidden])')) {
+      document.getElementById('button-tools')?.focus({ preventScroll: true });
+    }
     setToolsOpen((prev) => {
       const next = !prev;
       try { localStorage.setItem(TOOLS_OPEN_KEY, String(next)); } catch { /* ignore */ }
       return next;
     });
-  }, []);
+  }, [fleet]);
 
   const showAgentActivity = useCallback(() => {
     setToolsOpen(true);
@@ -2509,8 +2512,9 @@ function RemoteApp() {
         return;
       }
       if (event.altKey && event.code === 'KeyI' && inspectorAvailable) {
+        if (fleet && (event.isComposing || event.defaultPrevented || document.querySelector('dialog[open], [aria-modal="true"]'))) return;
         event.preventDefault();
-        toggleTools();
+        if (!fleet || !event.repeat) toggleTools();
       } else if (!capturesKeyboard && !event.altKey && (event.code === 'Equal' || event.code === 'NumpadAdd')) {
         event.preventDefault();
         zoomTarget()?.zoomIn();
@@ -2527,7 +2531,7 @@ function RemoteApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gridActive, viewInspectorOpen, inspectorAvailable, capturesKeyboard, toggleTools, zoomTarget]);
+  }, [gridActive, viewInspectorOpen, inspectorAvailable, capturesKeyboard, toggleTools, zoomTarget, fleet]);
 
   // ⌘, opens Settings, as in the Mac app. While the keyboard is captured the keys are the device's.
   useEffect(() => {
