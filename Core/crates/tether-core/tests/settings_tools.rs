@@ -668,6 +668,35 @@ fn entry(index: u64, message: String) -> LogEntry {
 }
 
 #[tokio::test]
+async fn structured_logs_keep_tags_and_newest_whole_entries_within_the_byte_limit() {
+    let harness = Harness::new(vec![]);
+    let mut latest = entry(100, "(com.apple.UIKit) app\nmessage".into());
+    latest.category = Some("OpenGLRenderer".into());
+    let mut logs: Vec<_> = (0..100)
+        .map(|index| entry(index, "\0😎".repeat(900)))
+        .collect();
+    logs.push(latest);
+    harness.phone().set_logs(logs);
+    let args = json!({"format":"json", "limit": 101});
+    let text = harness.text("read_logs", args.clone()).await;
+    assert!(text.len() <= 64 * 1024);
+    let result: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let entries = result["entries"].as_array().unwrap();
+    assert!(entries.len() < 101);
+    assert_eq!(result["omitted"], 101 - entries.len());
+    assert_eq!(result["at_limit"], true);
+    assert!(entries[0]["message"].as_str().unwrap().ends_with('…'));
+    let last = entries.last().unwrap();
+    assert_eq!(last["message"], "(com.apple.UIKit) app\nmessage");
+    assert_eq!(last["category"], "OpenGLRenderer");
+    assert!(last["subsystem"].is_null());
+    harness.phone().set_logs(vec![]);
+    let empty: serde_json::Value =
+        serde_json::from_str(&harness.text("read_logs", args).await).unwrap();
+    assert_eq!(empty, json!({"entries":[], "omitted":0, "at_limit":false}));
+}
+
+#[tokio::test]
 async fn logs_are_capped_in_size_and_say_what_was_left_out() {
     let h = Harness::new(vec![]);
     // 200 lines of about 900 bytes: three times the 64 KB cap.

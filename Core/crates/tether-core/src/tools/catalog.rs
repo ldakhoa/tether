@@ -2058,6 +2058,13 @@ impl Tool {
             Self::ReadLogs => object(
                 with_device(props(&[
                     (
+                        "format",
+                        choice(
+                            "Output format. JSON preserves subsystem and category (Android tag) separately. Default text.",
+                            &["text", "json"],
+                        ),
+                    ),
+                    (
                         "process",
                         string("Only lines from this process name, exactly as the log shows it."),
                     ),

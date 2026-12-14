@@ -288,6 +288,7 @@ pub enum ToolCall {
         filter: LogFilter,
         last_seconds: u64,
         limit: u32,
+        json: bool,
     },
     ListSchemes {
         project: PathBuf,
@@ -1242,6 +1243,7 @@ impl ToolCall {
                     },
                     last_seconds: args.int("last_seconds", 1, 86_400)?.unwrap_or(300) as u64,
                     limit: args.int("limit", 1, 1000)?.unwrap_or(100) as u32,
+                    json: args.choice("format", &["text", "json"])? == Some("json"),
                 }
             }
             Tool::ListSchemes => Self::ListSchemes {
@@ -1875,6 +1877,7 @@ mod tests {
             filter,
             last_seconds: 300,
             limit: 100,
+            json: false,
         } = logs.call
         else {
             panic!()

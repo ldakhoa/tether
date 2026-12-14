@@ -359,6 +359,7 @@ pub const REMOTE_TOOLS: [RemoteTool; 72] = [
     RemoteTool {
         tool: Tool::ReadLogs,
         arguments: &[
+            "format",
             "process",
             "subsystem",
             "text",

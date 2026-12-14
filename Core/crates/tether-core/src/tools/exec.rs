@@ -757,10 +757,14 @@ impl Executor<'_> {
                 filter,
                 last_seconds,
                 limit,
+                json,
             } => {
                 let entries = session
                     .recent_logs(filter, Duration::from_secs(*last_seconds), *limit)
                     .await?;
+                if *json {
+                    return Ok(ToolOutput::text(capped_log_json(&entries, *limit as usize)));
+                }
                 if entries.is_empty() {
                     return Ok(ToolOutput::text(format!(
                         "No log lines match in the last {last_seconds} seconds."
@@ -1870,6 +1874,43 @@ async fn read_report(
         }
     }
     Ok(ToolOutput::text(text))
+}
+
+fn capped_log_json(entries: &[LogEntry], limit: usize) -> String {
+    fn bounded(value: &str) -> String {
+        let mut chars = value.chars();
+        let mut text: String = chars.by_ref().take(LOG_LINE_LIMIT).collect();
+        if chars.next().is_some() {
+            text.push('…');
+        }
+        text
+    }
+    let mut remaining = LOG_OUTPUT_LIMIT - 128;
+    let mut lines = Vec::new();
+    for entry in entries.iter().rev().take(limit) {
+        let line = serde_json::json!({
+            "time": DateTime::<Utc>::from(entry.date).to_rfc3339_opts(SecondsFormat::Millis, true),
+            "level": entry.level.as_str(),
+            "process": bounded(&entry.process),
+            "pid": entry.process_id,
+            "subsystem": entry.subsystem.as_deref().map(bounded),
+            "category": entry.category.as_deref().map(bounded),
+            "message": bounded(&entry.message),
+        })
+        .to_string();
+        if line.len() + 1 > remaining {
+            break;
+        }
+        remaining -= line.len() + 1;
+        lines.push(line);
+    }
+    lines.reverse();
+    format!(
+        r#"{{"entries":[{}],"omitted":{},"at_limit":{}}}"#,
+        lines.join(","),
+        entries.len() - lines.len(),
+        entries.len() >= limit
+    )
 }
 
 /// The newest `limit` entries, as lines, within `LOG_OUTPUT_LIMIT` bytes. Older lines are the
