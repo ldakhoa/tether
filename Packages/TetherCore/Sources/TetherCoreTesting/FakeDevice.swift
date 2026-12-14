@@ -505,6 +505,7 @@ public final class FakeSession: DeviceSession {
 
     public init(device: DeviceDescriptor, pixelSize: CGSize = CGSize(width: 1206, height: 2622), scale: Double = 3) {
         self.device = device
+        self.sound = FakeSoundCapture(mutesTheMac: device.kind == .simulator)
         self.fakeDisplay = FakeDisplay(pixelSize: pixelSize, scale: scale)
         let pointSize = CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
         var state = State(uiTree: Self.sampleTree(pointSize: pointSize), apps: Self.sampleApps)
@@ -679,6 +680,20 @@ public final class FakeSession: DeviceSession {
                 UIElement(role: "Button", label: "Help", frame: CGRect(x: 24, y: 340, width: 80, height: 44), isEnabled: false),
             ]
         )
+    }
+
+    // MARK: Sound
+
+    /// The device's sound: a simulator's is muted on the Mac while captured, an emulator's never
+    /// plays there. A real device gives none.
+    public let sound: FakeSoundCapture
+
+    public var soundUnavailable: String? {
+        device.kind == .physical ? "Tether does not capture the sound of a real device." : nil
+    }
+
+    public func makeSoundCapture() -> (any DeviceSoundCapture)? {
+        device.kind == .physical ? nil : sound
     }
 
     // MARK: Clipboard

@@ -193,6 +193,15 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// `ClipboardCopy`. Nil when nothing was copied.
     func copySelection(cut: Bool) async throws -> String?
 
+    // MARK: Sound
+
+    /// Why Tether cannot capture this device's sound, in a sentence for a person. Nil where
+    /// `makeSoundCapture()` gives a capture.
+    var soundUnavailable: String? { get }
+    /// A new capture of the sound the device plays, or nil (see `soundUnavailable`). Nothing is
+    /// captured until it is started.
+    func makeSoundCapture() -> (any DeviceSoundCapture)?
+
     func openURL(_ url: URL) async throws
     /// Copies the app's data container into `directory` as an `.xcappdata` package (the form
     /// Xcode opens) and returns where it is.
@@ -265,6 +274,10 @@ extension DeviceSession {
     }
 
     public var clipboardUnavailable: String? { "Tether cannot reach this device's clipboard." }
+
+    public var soundUnavailable: String? { "Tether cannot capture this device's sound." }
+
+    public func makeSoundCapture() -> (any DeviceSoundCapture)? { nil }
 
     public func clipboardText() async throws -> String {
         throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot read this device's clipboard.")
