@@ -50,6 +50,7 @@ final class DemoToolRunner: RemoteToolRunner {
             RemoteTool(name: "rotate_crown", title: "Turn the Digital Crown"),
             RemoteTool(name: "press_button", title: "Press button"),
             RemoteTool(name: "copy_selection", title: "Copy the selection"),
+            RemoteTool(name: "type_text", title: "Type text"),
             RemoteTool(name: "get_device_settings", title: "Read device settings"),
             RemoteTool(name: "set_device_setting", title: "Change a device setting"),
             RemoteTool(name: "set_location", title: "Set location"),
@@ -224,6 +225,10 @@ final class DemoToolRunner: RemoteToolRunner {
             let text = "Lakeside Cabin"
             let answer = arguments["format"] as? String == "json" ? Self.json(DemoCopy(copied: true, text: text)) : text
             return RemoteToolOutput(text: answer)
+        case "type_text":
+            let text = arguments["text"] as? String ?? ""
+            try await session.typeText(text)
+            return RemoteToolOutput(text: "Typed \(text.count) characters.")
         case "simulate_memory_warning":
             // The fake devices run no apps that could receive one, so the demo only logs it.
             append(Self.line(Date(), "notice", "SpringBoard", 61, nil, "Memory warning for \(call.clientName)"))
