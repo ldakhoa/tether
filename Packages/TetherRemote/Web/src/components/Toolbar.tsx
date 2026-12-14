@@ -20,6 +20,8 @@ import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { AgentStore } from '../lib/agents.ts';
 import { Icon } from './Icon.tsx';
+import type { SpeakerControl } from '../lib/sound.ts';
+import { SpeakerButton } from './Speaker.tsx';
 import { McpPill } from './McpPill.tsx';
 import { DecodingIndicator, KeyboardIndicator } from './SessionIndicators.tsx';
 
@@ -59,6 +61,8 @@ interface ToolbarProps {
   agents?: AgentStore | null;
   /** Opens the inspector's Agent tab. */
   onShowAgentActivity?: () => void;
+  /** The speaker for the selected device's sound; absent when there is nothing to hear. */
+  speaker?: { control: SpeakerControl | null; onClick: () => void } | null;
 }
 
 const MIRROR_STATES = {
@@ -195,6 +199,7 @@ export function Toolbar({
   onFoldAngle,
   agents = null,
   onShowAgentActivity = () => {},
+  speaker = null,
 }: ToolbarProps) {
   const isAndroid = device?.platform === 'android';
   const flipFoldable = isAndroidFlip(device);
@@ -331,6 +336,8 @@ export function Toolbar({
             </button>
           </MacTooltip>
         )}
+
+        {speaker?.control && <SpeakerButton control={speaker.control} onClick={speaker.onClick} />}
       </div>
 
       {/* Capsule 2: Rotate (click = left, Option-click = right, a context menu for either and an

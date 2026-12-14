@@ -209,8 +209,9 @@ approvals are asked in a terminal.
   that mirrors and controls the Mac's devices, one at a time or in a live grid. It creates and
   manages simulators and emulators, and has the debugging tools beside the mirror: apps, reports,
   network capture, device settings, the accessibility audit, web views, the View Inspector and
-  what agents are doing. It pairs with a code, and opens from another machine over the local
-  network, an SSH forward or a tunnel.
+  what agents are doing. It plays a simulator's or emulator's sound once the Mac turns that on. It
+  pairs with a code, and opens from another machine over the local network, an SSH forward or a
+  tunnel.
 - **A companion iPhone and iPad app** (in [`iOS/`](iOS)) mirrors and controls the Mac's devices
   over the network. Pair with a code, a QR code or a link.
 

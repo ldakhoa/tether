@@ -68,7 +68,8 @@ keys (the bar says **Device**):
   also says when nothing was copied, as with nothing selected, and when the device has not answered
   in 5 seconds.
 - **⌘V** (Ctrl+V) types your computer's clipboard text into the device's focused field, 1 MB at
-  most.
+  most. Pressed while a copy is still on its way, it waits for that copy (up to its 5 seconds) and
+  types what it brought.
 
 | Device | Copy and cut to your computer | Paste |
 | --- | --- | --- |
@@ -81,7 +82,9 @@ Where copying does not work, the keys go to the device as any other and the page
 simulator, and on an emulator that has a window of its own, copying the text its clipboard already
 holds reads as nothing copied. An emulator's clipboard passes 32 KiB of text at most to and from the
 Mac: a longer copy stays on the device, setting more is refused, and a longer paste goes in as
-several. A Cut with nothing selected leaves an emulator's clipboard empty.
+several. An emulator with a window of its own, one not started by Tether, shares its clipboard
+with the Mac's, so Tether writes nothing there: a paste types what the emulator's keys can type and
+refuses the rest, as a simulator does while the Mac syncs pasteboards.
 
 Simulator's **Edit ▸ Automatically Sync Pasteboard**, on the Mac, keeps every simulator's
 pasteboard and the Mac's clipboard the same. A simulator's pasteboard is then the Mac's clipboard,
@@ -90,10 +93,63 @@ setting off in Simulator, or with
 `defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false`, to paste it. Tether
 reads the setting each time and never changes it. A Mac that serves several people should have it
 off: with it on, what one person copies in a simulator reaches the Mac's clipboard and the other
-simulators.
+simulators, and `tether serve --device-sessions` says so when it starts.
 
 Agents and the `tether` command can copy the selection too, and read and set a device's clipboard;
 reading it asks you first ([The `tether` command](cli.md)).
+
+### Sound
+
+The page can play the sound of the device it shows: an app's sounds, web audio, system sounds. A
+host sends none until whoever runs it turns it on, with **Let Browsers Hear Devices** in the Mac
+app's Settings ▸ Remote or `tether serve --device-sound`. With it off, Tether records nothing and
+macOS asks for no permission.
+
+The speaker button under the device turns the sound on or off for that browser, which remembers
+the choice. Browsers play nothing before a click, so a page opened with the sound on waits for the
+first click or key press anywhere on it. The button says its state in words as well, in its
+tooltip and to screen readers: off, on, waiting for a click, that the device has no sound and why,
+that the host sends none, that only the person using the device hears it, and that the Mac lacks
+the permission below. One device plays at a time, the selected one, also when the page shows
+several. In a hidden tab the page plays nothing, but keeps listening, so the Mac stays silent while
+you look at another tab.
+
+| Device | Sound in the page |
+| --- | --- |
+| iOS, iPadOS or watchOS simulator | Yes, once macOS allows Tether to record system audio (below) |
+| Android emulator that Tether controls over gRPC | Yes |
+| Real iPhone or iPad, real Android device, emulator without gRPC | No |
+
+- **Emulators** give their sound over gRPC. An emulator Tether starts runs without a window and
+  without sound on the Mac, so nothing it plays is heard here; its sound reaches only the page. An
+  emulator started some other way plays on the Mac as it always did, and Tether leaves that alone.
+- **Simulators** are recorded with a Core Audio process tap on the simulator's processes, which
+  also mutes them on the Mac while it records. On a Mac without device sessions, a simulator is
+  recorded only while a browser listens to it, so someone at the Mac hears their simulator as
+  usual whenever nobody listens from afar. On a Mac that keeps
+  [one person per device](#one-person-per-device), a simulator someone holds is recorded, and so
+  silent on the Mac, for as long as they hold it, whether or not they listen: a Mac in an office
+  does not play a device out loud between listeners. A simulator nobody holds still plays on the
+  Mac.
+- **The permission.** The first recording makes macOS ask for **System Audio Recording**, with
+  the sentence "Tether sends a simulator's sound to the browser you paired while it listens, and
+  keeps the simulator silent on this Mac meanwhile." For `tether serve`, macOS asks on behalf of the
+  terminal app it was started from. Refused, or never answered, the page says so; allow Tether (or
+  the terminal) in System Settings ▸ Privacy & Security ▸ Screen & System Audio Recording, under
+  **System Audio Recording Only**, then turn the sound on again. A host that serves only Android
+  devices (`tether serve --android-only`) never asks.
+
+The sound travels in the same encrypted connection as the picture: Opus at 96 kbit/s, 48 kHz
+stereo, in packets of 20 ms that carry the host's clock as frames do. macOS encodes it and the
+browser decodes it with WebCodecs; a browser without WebCodecs, or a page opened over plain HTTP
+anywhere but `localhost`, gets no sound and the button says so. The page plays each packet about
+60 ms after it arrives, drops a packet that took much longer on its way than the others, and drops
+what waits beyond 160 ms, so the sound catches up instead of drifting behind the picture. On the
+host each browser has a queue of four packets that is sent only while the connection has little
+waiting: when it is busy, sound is dropped first and a frame never waits behind it.
+
+Recordings stay without sound, the iPhone app plays none, and agents and the `tether` command get
+nothing new; `tether serve` says when it starts whether sound is on.
 
 ### The canvas
 
@@ -143,6 +199,10 @@ person at a time. Without either, nothing here shows and every browser can use e
 - **A device an agent drives** shows its live picture with a line above it saying so; it takes no
   input from the page until you choose Take Control… and confirm, after which the agents' calls
   on it are refused until your session ends.
+- **On a device someone else has**, an agent or a person, what acts on it is switched off with
+  the reason at the top of the menu: in More Actions, in its row's context menu, and the keyboard
+  shortcuts that act (Home, rotating, Open URL, the software keyboard). What only looks, such as
+  Copy Screen, a screenshot or Reconnect, stays.
 - **Your own device** has a line above it with End Session, which frees it at once; a simulator or
   emulator your session started is then shut down, and one that was already running keeps
   running.
@@ -151,6 +211,9 @@ person at a time. Without either, nothing here shows and every browser can use e
   start the wait. Coming back within it, from any browser you joined with or from the device's
   own link (Open in New Window), resumes the session. When a session ended while you were away,
   the page says once why and when.
+- **A busy Mac** gives no free device while it is over its load limit, and says why in the
+  device's place; it starts one device at a time, so a device you start may first say "Another
+  device is starting on this Mac; yours is next." ([When a Mac is full](fleet.md#when-a-mac-is-full)).
 - **The Grid** draws only your own devices and those an agent drives, so opening it takes no
   free device; Focus opens one.
 - Hosts and pages from before protocol version 10 do none of this: an older page is refused

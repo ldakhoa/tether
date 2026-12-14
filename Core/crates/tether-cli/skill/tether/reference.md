@@ -365,7 +365,8 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   the Mac clipboard; the headless Android emulators Tether starts keep theirs to themselves. With
   insertion enabled, the device also receives Cmd+V (a simulator) or the Paste key (Android). A
   real Android device can only paste, so `insert` false is refused there. An Android emulator takes
-  32 KiB at most here; `type_text` takes longer text.
+  32 KiB at most here; `type_text` takes longer text. An emulator with a window of its own shares
+  its clipboard with the Mac's, so there the text is typed instead (`insert` false is refused).
 - `copy_selection`: `cut` (defaults to false), `format` ("text" or "json"). Presses Copy or Cut on
   the device and returns the text that put on its clipboard, never what was there before; says so
   when nothing was copied within about 3 seconds. Does not ask. "json" answers
@@ -375,7 +376,8 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   approves: a simulator's can hold what was copied on the Mac.
 - `set_clipboard`: `text`* (at most 1 MB; empty empties the clipboard). Pastes nothing. A
   simulator takes it only while Automatically Sync Pasteboard is off, and at most 256 KiB; an
-  Android emulator takes 32 KiB at most.
+  Android emulator takes 32 KiB at most, and one with a window of its own, which shares its
+  clipboard with the Mac's, refuses it.
 
 ## App preferences (simulators)
 
@@ -534,7 +536,9 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
 joined, or only the Mac with `--allow-display-sleep`), and `--device-sessions` with `--session-grace
 <duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is
-one holder, and `release_device` gives a device back). The network tools work with either host;
+one holder, and `release_device` gives a device back), `--load-limit <percent|off>` (no free device
+past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many
+devices agents may keep started; an Android emulator counts as two). The network tools work with either host;
 `--browser-network-capture` also offers them to paired browsers, which then see the credentials
 apps send.
 
@@ -545,8 +549,10 @@ one with who holds each; with no hub running it says so and prints what the stat
 `tether hub host add|list|remove <name>` and `tether hub invite add|list|remove <name>`, each with
 `--state-dir <path>`, and `tether hub serve` with `--listen`, `--public-origin`, `--web-root` and
 `--session-grace <duration>` (the fleet's grace period for a session whose person left, `5m` by
-default; or `TETHER_HUB_STATE_DIR`, `TETHER_HUB_LISTEN`, `TETHER_HUB_PUBLIC_ORIGIN`,
-`TETHER_HUB_WEB_ROOT`, `TETHER_HUB_SESSION_GRACE`). `tether hub serve --join [--name <name>]`
+default), `--load-limit <percent|off>` and `--agent-devices <count|auto>` (every Mac's load limit
+and agents' cap); or `TETHER_HUB_STATE_DIR`, `TETHER_HUB_LISTEN`, `TETHER_HUB_PUBLIC_ORIGIN`,
+`TETHER_HUB_WEB_ROOT`, `TETHER_HUB_SESSION_GRACE`, `TETHER_HUB_LOAD_LIMIT`,
+`TETHER_HUB_AGENT_DEVICES`. `tether hub serve --join [--name <name>]`
 runs the hub with this Mac joined, until Control-C, and takes `tether serve`'s options for this
 Mac, with `--mac-state-dir <path>` for its state folder. Every member can then pair a browser with
 this Mac without anyone at the Mac approving, so run it only when the person asked for that. It

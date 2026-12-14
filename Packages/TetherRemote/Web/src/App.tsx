@@ -6,7 +6,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { Connection, isLost } from './lib/connection.ts';
 import { Credentials } from './lib/credentials.ts';
 import {
-  canShake, canTouchFingerprint, describeState, isShakeShortcut, unavailabilityAdvice,
+  canShake, canTouchFingerprint, describeState, isShakeShortcut, startingText, unavailabilityAdvice,
 } from './lib/devices.ts';
 import { FoldSender } from './lib/foldSender.ts';
 import { foldableDisplayLabel } from './lib/frame.ts';
@@ -23,7 +23,7 @@ import { keepRoutes } from './lib/routes.ts';
 import { formatBytes } from './lib/network.ts';
 import { framedScreenshotPNG } from './lib/framedScreenshot.ts';
 import { captureName, downloadURL, parseRecordingReply, saveURL } from './lib/saving.ts';
-import { normalizeText, typingRefusal, untypeable } from './lib/typing.ts';
+import { normalizeText, sendTypedText, typingRefusal } from './lib/typing.ts';
 import { DeviceCopier, PASTE_TOO_LARGE, pasteTooLarge, type CopyAnswer } from './lib/clipboard.ts';
 import { Mirror } from './lib/mirror.ts';
 import { bench } from './lib/bench.ts';
@@ -81,6 +81,7 @@ import { ToolsPanel } from './components/ToolsPanel.tsx';
 import { ShutdownDialog } from './components/ShutdownDialog.tsx';
 import { PowerCycleDialog } from './components/PowerCycleDialog.tsx';
 import { useOffline } from './components/OfflineToggle.tsx';
+import { pageSound, useSpeaker } from './components/Speaker.tsx';
 import {
   CYCLE_LATE_MS, ERASE_TOOL, RESTART_TOOL, canErase, canRestart, cycleFailed, cycleLate, cycleObserved,
   cycleStage, cycleSucceeded, startCycle,
@@ -97,11 +98,11 @@ import { CONNECT_DEVICE, remembersSelection, showsConnectDevice } from './lib/se
 import { AgentStore } from './lib/agents.ts';
 import { openURL, openURLRefusal, openedMessage } from './lib/openURL.ts';
 import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
-import { keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
+import { ACTING_SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
 import { pageSessions, SessionBar, SessionLayer, useSessionClock, useSessions } from './components/Sessions.tsx';
-import { heldCover, mayShow, shownDevices } from './lib/sessions.ts';
+import { heldCover, heldReason, mayShow, shownDevices } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
   ConnectionState,
@@ -437,6 +438,9 @@ export function App() {
 
   const toolsTabs = useMemo(() => availableTabs(offeredTools), [offeredTools]);
   const toolNameSet = useMemo(() => new Set(offeredTools.map((tool) => tool.name)), [offeredTools]);
+  // For callbacks made once: the tools the host offers now.
+  const toolNamesRef = useRef(toolNameSet);
+  toolNamesRef.current = toolNameSet;
   const canRecord = toolNameSet.has('start_recording') && toolNameSet.has('stop_recording');
   const canGoBack = toolNameSet.has('go_back');
   const canOpenURL = toolNameSet.has('open_url');
@@ -821,6 +825,7 @@ export function App() {
           return refusal ? null : typed;
         },
         copy: (deviceId, cut, press) => copier.take(deviceId, cut, press),
+        pendingCopy: () => copier.pending(),
         crownFor: (deviceId) => {
           const device = devicesRef.current.find((entry) => entry.id === deviceId);
           if (!hasDigitalCrown(device, offeredToolsRef.current.map((tool) => tool.name))) return null;
@@ -909,6 +914,7 @@ export function App() {
           showToast(inputRefusedNotice(device?.name, message));
         }),
         pageSessions.attach(connection, showToast),
+        pageSound.attach(connection),
         connection.on('disconnected', () => {
           toolsSession += 1;
           input.cancelAll();
@@ -1202,6 +1208,7 @@ export function App() {
     const busy = bootingIds.has(device.id) || shuttingDownIds.has(device.id) || cycles.has(device.id);
     const entries = deviceRowMenu(device, {
       tools: toolNameSet, mirroring, mirrorStopped, canCopy, canOpenWindow: typeof window.open === 'function', busy,
+      held: heldReason(device.name, sessionsSnapshot.byDevice.get(device.id)),
     });
     const actions: DeviceAction[] = entries.map((entry) => (entry === 'separator'
       ? entry
@@ -1209,6 +1216,7 @@ export function App() {
         label: entry.label,
         disabled: entry.disabled,
         destructive: entry.destructive,
+        reason: entry.reason,
         onClick: () => runRowActionRef.current(device, entry.action),
       }));
     const onCanvas = canvas.isMember(device.id);
@@ -1223,7 +1231,7 @@ export function App() {
           onClick: () => addToCanvasRef.current(device, false),
         },
     ];
-  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas]);
+  }, [toolNameSet, mirrorView.deviceId, mirrorView.status, stoppedMirrorId, selectedId, bootingIds, shuttingDownIds, cycles, canvas, sessionsSnapshot]);
 
   const emulatorSaved = useCallback((message: string) => {
     setEditingEmulator(null);
@@ -1469,7 +1477,7 @@ export function App() {
       if (bootingIds.has(selectedDevice.id) || selectedDevice.state === 'booting'
           || selectedDevice.state === 'shuttingDown') {
         style = 'busy';
-        text = selectedDevice.state === 'shuttingDown' ? 'Shutting Down…' : 'Starting…';
+        text = selectedDevice.state === 'shuttingDown' ? 'Shutting Down…' : startingText(selectedDevice);
       } else if (selectedDevice.state === 'shutdown' && selectedDevice.canBoot) {
         style = 'start';
         button = {
@@ -1614,17 +1622,18 @@ export function App() {
     setDesignTools((prev) => (prev.measuring || prev.magnifying ? { ...prev, measuring: false, magnifying: false } : prev));
   }, []);
 
-  const sendText = useCallback((text: string) => {
+  const sendText = useCallback(async (text: string) => {
     const mirror = mirrorRef.current;
     const connection = connectionRef.current;
-    if (!mirror?.deviceId || !connection || !text) return { refusal: null, keep: false };
-    const typed = normalizeText(text);
-    const device = devicesRef.current.find((entry) => entry.id === mirror.deviceId);
-    const refusal = pasteTooLarge(typed)
-      ? PASTE_TOO_LARGE : typingRefusal(device, typed, connection.protocolVersion);
-    if (!refusal) connection.send({ type: 'text', deviceId: mirror.deviceId, text: typed });
-    // The host may still refuse what only its pasteboard can carry, so the box keeps that text.
-    return { refusal, keep: device?.kind === 'simulator' && untypeable(typed).length > 0 };
+    const deviceId = mirror?.deviceId;
+    if (!deviceId || !connection || !text) return { refusal: null, keep: false };
+    return sendTypedText(text, {
+      device: devicesRef.current.find((entry) => entry.id === deviceId),
+      protocolVersion: connection.protocolVersion,
+      tools: toolNamesRef.current,
+      callTool: (typed) => connection.request((requestId) => callToolMessage(requestId, deviceId, 'type_text', { text: typed })),
+      sendInput: (typed) => connection.send({ type: 'text', deviceId, text: typed }),
+    });
   }, []);
 
   const copyScreen = useCallback(async () => {
@@ -2028,6 +2037,10 @@ export function App() {
     else if (device) setOpenURLDevice(device);
   }, [showToast]);
 
+  // Why this person may not act on the selected device: someone else holds it.
+  const selectedHeld = selectedDevice
+    ? heldReason(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id)) : null;
+
   // The toolbar's shortcuts. They are taken before the screen's own key handling, so they act on
   // the page while the keyboard is captured, as the Mac app's menu keys do.
   const runShortcutRef = useRef<(action: ShortcutAction) => void>(() => {});
@@ -2044,6 +2057,10 @@ export function App() {
       recordingBusy,
     });
     if (!available) return;
+    if (selectedHeld && ACTING_SHORTCUTS.has(action)) {
+      showToast(selectedHeld);
+      return;
+    }
     switch (action) {
       case 'home': pressButton('home'); break;
       case 'screenshot': void takeScreenshot(); break;
@@ -2093,8 +2110,16 @@ export function App() {
     }),
   } : null;
 
+  // One device plays at a time, the selected one, also when the page shows several.
+  const speaker = useSpeaker(
+    selectedDevice,
+    gridActive ? devices.length > 1 : canvasActive && canvas.members.length > 1,
+    showToast,
+  );
+
   const toolbar = (
     <Toolbar
+      speaker={speaker}
       session={session}
       device={selectedDevice}
       // Someone else's device takes no action from this page, and its picture never starts.
@@ -2175,6 +2200,7 @@ export function App() {
 
         <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
           <Titlebar
+            held={gridActive ? null : selectedHeld}
             gridActive={gridActive}
             devicesLayout={devicesLayout}
             onChooseView={chooseView}
@@ -2237,7 +2263,8 @@ export function App() {
             onRestart={askCycle('restart')}
             onErase={askCycle('erase')}
             offline={offline.control}
-            onToggleOffline={offline.toggle}
+            // Never switched off: on a device someone else holds, choosing it says so.
+            onToggleOffline={selectedHeld ? () => showToast(selectedHeld) : offline.toggle}
             inspectorAvailable={inspectorAvailable}
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}

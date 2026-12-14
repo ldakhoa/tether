@@ -384,6 +384,30 @@ The toolbar's airplane button is **Take Offline** or **Bring Online**, for a hos
 - While a device is in airplane mode the button stays filled in the warning colour. The device list
   does not carry the state, so the sidebar does not show it.
 
+## The device's sound
+
+The speaker button under the device (`components/Speaker.tsx`, rules and words in `lib/sound.ts`,
+playback in `lib/soundPlayer.ts`) plays the selected device's sound on a host of protocol version
+11 or later that has sound on ([Sound](../../../docs/remote.md#sound)).
+
+- After each connection the page sends `listen` naming no device, which makes the host report what
+  each running device can give (`deviceSound`) and sends no sound. Only once the person has turned
+  the sound on and the browser lets the page play does it name the selected device. Nothing about
+  sound is sent to an older host.
+- The choice is kept in `localStorage` (`tether.sound`). The audio context is made or resumed only
+  in a click or key press: a page opened with the sound on says it waits for one and starts with
+  the first anywhere on the page.
+- Opus packets are decoded with WebCodecs' `AudioDecoder` and played on a Web Audio context.
+  `SoundSchedule` plays them one after another starting `TARGET_LEAD_MS` (60 ms) ahead, drops a
+  packet that took over `LATE_MS` (100 ms) longer on its way than the quickest recent one, and
+  drops packets while more than `MOST_LEAD_MS` (160 ms) waits.
+- In a hidden tab nothing is decoded or played, and the page keeps listening, so a simulator does
+  not start playing on the Mac when the tab changes.
+- The button keeps the focus while unavailable (`aria-disabled`), with the reason in its tooltip
+  and description; a click says it too. A change of state is announced in a status region.
+- A test can set `globalThis.__tetherSoundProbe` before the page loads to receive each decoded
+  packet's samples, its age and the buffer's length; nothing else reads it.
+
 ## Side buttons and the session indicators
 
 The buttons on the drawn device's sides are where the Mac window draws them

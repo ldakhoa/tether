@@ -54,6 +54,7 @@ import {
   MacMenu,
   MacMenuCheckboxItem,
   MacMenuItem,
+  MacMenuNote,
   MacMenuSeparator,
 } from '../ui/MacMenu.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
@@ -92,6 +93,11 @@ export interface ZoomControlsState {
 export type DevicesLayout = 'canvas' | 'grid';
 
 interface TitlebarProps {
+  /**
+   * Why this person may not act on the device shown (`heldReason`): someone else holds it. What
+   * acts on it is switched off with this reason; what only looks stays.
+   */
+  held?: string | null;
   gridActive: boolean;
   /** The canvas: several devices side by side. Exclusive with the Grid. */
   canvasActive: boolean;
@@ -169,6 +175,7 @@ interface TitlebarProps {
 }
 
 export function Titlebar({
+  held = null,
   gridActive,
   canvasActive,
   devicesLayout,
@@ -322,7 +329,8 @@ export function Titlebar({
             aria-label={keyboardLabel}
             aria-pressed={capturesKeyboard}
             hidden={gridActive}
-            disabled={!capabilities?.keyboard || !hasPicture}
+            disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
+            title={held ?? undefined}
             onClick={onToggleCaptureKeyboard}
           >
             <Icon name="keyboard" className="icon w-4 h-4" />
@@ -426,6 +434,7 @@ export function Titlebar({
               </button>
             )}
           >
+            {held && device && <MacMenuNote>{held}</MacMenuNote>}
             {narrow && !gridActive && (
               <>
                 <MacMenuItem
@@ -458,7 +467,8 @@ export function Titlebar({
                 <MacMenuItem
                   icon={<Keyboard className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label="Type Text…"
-                  disabled={!capabilities?.keyboard || !hasPicture}
+                  disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
+                  reason={held ?? undefined}
                   onClick={onOpenTypeText}
                 />
                 {canToggleKeyboard && (
@@ -466,7 +476,8 @@ export function Titlebar({
                     icon={<Keyboard className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Toggle Software Keyboard"
                     shortcut={SHORTCUTS.keyboard.symbols}
-                    disabled={device.state !== 'booted'}
+                    disabled={device.state !== 'booted' || Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onToggleKeyboard}
                   />
                 )}
@@ -474,7 +485,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<KeyboardOff className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Hide Keyboard"
-                    disabled={device.state !== 'booted'}
+                    disabled={device.state !== 'booted' || Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onHideKeyboard}
                   />
                 )}
@@ -488,7 +500,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<Layers3 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Inspect Views…"
-                    disabled={device.state !== 'booted'}
+                    disabled={device.state !== 'booted' || Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onInspectViews}
                   />
                 )}
@@ -502,14 +515,16 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Back"
-                    disabled={device.state !== 'booted'}
+                    disabled={device.state !== 'booted' || Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onGoBack}
                   />
                 )}
                 <MacMenuItem
                   icon={<LayoutGrid className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label={isAndroid ? 'Recents' : 'App Switcher'}
-                  disabled={!capabilities?.buttons}
+                  disabled={!capabilities?.buttons || Boolean(held)}
+                  reason={held ?? undefined}
                   onClick={() => onPressButton('appSwitcher')}
                 />
                 {systemItems.map((item) => {
@@ -519,7 +534,8 @@ export function Titlebar({
                       key={item.action}
                       icon={<SystemIcon className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label={item.label}
-                      disabled={device.state !== 'booted'}
+                      disabled={device.state !== 'booted' || Boolean(held)}
+                      reason={held ?? undefined}
                       onClick={() => onSystemAction(item.action)}
                     />
                   );
@@ -530,7 +546,8 @@ export function Titlebar({
                       ? <Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />
                       : <Lock className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label={isAndroid ? 'Power' : 'Lock'}
-                    disabled={!capabilities?.buttons}
+                    disabled={!capabilities?.buttons || Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={() => onPressButton('lock')}
                   />
                 )}
@@ -539,13 +556,15 @@ export function Titlebar({
                     <MacMenuItem
                       icon={<Volume2 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label="Volume Up"
-                      disabled={!capabilities?.buttons}
+                      disabled={!capabilities?.buttons || Boolean(held)}
+                      reason={held ?? undefined}
                       onClick={() => onPressButton('volumeUp')}
                     />
                     <MacMenuItem
                       icon={<Volume1 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label="Volume Down"
-                      disabled={!capabilities?.buttons}
+                      disabled={!capabilities?.buttons || Boolean(held)}
+                      reason={held ?? undefined}
                       onClick={() => onPressButton('volumeDown')}
                     />
                   </>
@@ -554,14 +573,16 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<VolumeX className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label={muteMenuItem(muted, muting).label}
-                    disabled={device.state !== 'booted' || muteMenuItem(muted, muting).disabled}
+                    disabled={device.state !== 'booted' || muteMenuItem(muted, muting).disabled || Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onToggleMute}
                   />
                 )}
                 <MacMenuItem
                   icon={<Mic className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label={assistantButton(device).label}
-                  disabled={!capabilities?.buttons}
+                  disabled={!capabilities?.buttons || Boolean(held)}
+                  reason={held ?? undefined}
                   onClick={() => onPressButton(assistantButton(device).button)}
                 />
                 <MacMenuSeparator />
@@ -571,7 +592,8 @@ export function Titlebar({
                       icon={<Vibrate className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label="Shake"
                       shortcut="⌃⌘Z"
-                      disabled={device.state !== 'booted'}
+                      disabled={device.state !== 'booted' || Boolean(held)}
+                      reason={held ?? undefined}
                       onClick={onShake}
                     />
                     <MacMenuSeparator />
@@ -582,7 +604,8 @@ export function Titlebar({
                     <MacMenuItem
                       icon={<Fingerprint className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label="Touch Fingerprint Sensor"
-                      disabled={device.state !== 'booted'}
+                      disabled={device.state !== 'booted' || Boolean(held)}
+                      reason={held ?? undefined}
                       onClick={onTouchFingerprint}
                     />
                     <MacMenuSeparator />
@@ -592,6 +615,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<PackagePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Add Apps…"
+                    disabled={Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onAddApps}
                   />
                 )}
@@ -599,6 +624,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<ImagePlus className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Import Media…"
+                    disabled={Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onImportMedia}
                   />
                 )}
@@ -613,6 +640,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<Play className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Start"
+                    disabled={Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={() => onBoot(device)}
                   />
                 )}
@@ -620,6 +649,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<RotateCcw className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Restart…"
+                    disabled={Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onRestart}
                   />
                 )}
@@ -627,6 +658,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<Power className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Shut Down"
+                    disabled={Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={() => onShutdown(device)}
                   />
                 )}
@@ -634,6 +667,8 @@ export function Titlebar({
                   <MacMenuItem
                     icon={<Eraser className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                     label="Erase All Content and Settings…"
+                    disabled={Boolean(held)}
+                    reason={held ?? undefined}
                     onClick={onErase}
                   />
                 )}

@@ -20,7 +20,8 @@ Core/
                                 the commands `tether hub` shares (docs/fleet.md), with each Mac's
                                 load history in SQLite; builds for Linux
   crates/tether-hub-link        the link between a Mac and a fleet hub: protocol, connector,
-                                the Mac's load sampler and the session grace period's limits
+                                the Mac's load sampler, and the limits of the session grace
+                                period, the load limit and the agents' cap
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 
@@ -74,7 +75,10 @@ sessions for a host that keeps one person per device: the client says which devi
 (`ShowDevices`), ends or takes over a session (`EndSession`, `TakeOver`), and the host says who
 holds each device (`DeviceSessions`) and why a session ended without its person (`SessionEnded`).
 A client older than 10 is refused someone else's device through the stream and tool replies and
-`InputRefused`. Each version's additions are listed in
+`InputRefused`. Version 11 adds a device's sound: a client names the one device it wants to hear
+(`Listen`), the host says what each device can give it (`DeviceSound`) and sends Opus packets of
+that device (`SoundPacket`); a host sends neither to a client that did not ask. Each version's
+additions are listed in
 [`version.rs`](crates/tether-remote/src/version.rs).
 
 The link between a Mac and a fleet hub (`tether-hub-link`) has no version number: the hub's
@@ -84,6 +88,10 @@ not know. `load` covers load reports, listed by the hub; `sessions`, listed by b
 sessions: the members a hub names with a pairing
 request (`StartPairing.member`) and lists after any change (`Members`), the fleet's grace period
 (`Welcome.session_grace_seconds`) and who holds each device (`DeviceSummary.session`).
+`admission`, listed by both, covers a Mac that says no when it is full: the fleet's load limit and
+agents' cap (`Welcome.load_limit_percent`, `Welcome.agent_devices`) and a device waiting for its
+turn to start (`DeviceSummary.start`). `end_session`, listed by the Mac, lets the hub end a
+member's session (`EndSession`, answered by `SessionEndAnswer`).
 
 ## Checks
 
