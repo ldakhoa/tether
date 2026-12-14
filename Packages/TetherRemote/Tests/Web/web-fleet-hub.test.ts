@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { destinations, elapsed, outcomeLabel, requestedServices, reviewFailures } from '../../Web/src/fleet/dashboard.ts';
+import { commands, destinations, elapsed, outcomeLabel, requestedServices, reviewFailures } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
@@ -1494,6 +1494,85 @@ function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false) {
     },
   };
 }
+
+test('command search spans device filters, matches all terms and never pairs on a stale result', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  page.render(mixedFleet());
+  view.workspace().find({ words: 'no device', version: '', group: 'mac' }, false);
+  const filtered = view.workspace();
+  assert.equal(filtered.groups.length, 0);
+  assert.deepEqual(commands(filtered, '  17  STUDIO pro ').map(item => item.label), ['Test iPhone']);
+  assert.equal(commands(filtered, 'gone').length, 0);
+  assert.equal(commands(filtered, 'builds').length, 0);
+  assert.ok(commands(filtered, '').every(item => item.group !== 'Open device'));
+  commands(filtered, 'clear filters')[0].run();
+  assert.equal(view.workspace().finding.group, 'mac');
+  assert.equal(view.workspace().finding.words, '');
+  const previous = commands(view.workspace(), 'pixel')[0];
+  page.render(mixedFleet({ page: false }));
+  assert.equal(commands(view.workspace(), 'pixel').length, 0);
+  await previous.run();
+  assert.deepEqual(page.posted, []);
+  assert.deepEqual(page.asked, ['/api/fleet']);
+});
+
+test('a device command opens the selected Mac through pairing only once even on repeated activation', async () => {
+  const page = fleetPage(address => address.endsWith('/config.json') ? { status: 200, body: { hostId: 'host-a' } }
+    : address.endsWith('/pairing') ? { status: 200, body: { code: '123456' } } : { status: 401, body: {} });
+  await settle();
+  const went: string[] = [];
+  page.location.assign = (address: string) => { went.push(address); };
+  page.location.hash = '#resources';
+  const view = dashboard(page);
+  const hosts = ['Mac A', 'Mac B'].map(name => mac(name, { devices: [model('A/#?', { name: 'Phone' })] }));
+  page.render(mixedFleet({ hosts }));
+  const options = commands(view.workspace(), 'Phone').filter(item => item.group === 'Open device');
+  assert.deepEqual(went, []);
+  const command = options.find(item => item.detail?.includes('Mac B'))!;
+  await Promise.all([command.run(), command.run()]);
+  assert.deepEqual(went, ['/h/Mac%20B/?device=A%2F%23%3F#pair=123456']);
+  assert.deepEqual(page.posted.map(call => call.address), ['/api/hosts/Mac%20B/pairing']);
+});
+
+test('device commands respect visibility, holds, availability and duplicate names', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  const devices = [model('free', { name: 'Pixel' }), model('hidden', { name: 'Pixel', hidden: true }),
+    model('busy', { name: 'Pixel', session: { holder: 'agent', state: 'held' } }),
+    model('off', { name: 'Pixel', state: 'unavailable' })];
+  const hosts = ['First', 'Second'].map(name => mac(name, { sessions: true, devices }));
+  page.render(mixedFleet({ hosts, role: 'admin', accounts: true }));
+  const available = () => commands(view.workspace(), 'pixel').filter(item => item.group === 'Open device');
+  assert.equal(available().length, 2);
+  assert.equal(new Set(available().map(item => item.key)).size, 2);
+  assert.equal(new Set(available().map(item => item.detail)).size, 2);
+  view.workspace().find({ words: '', version: '' }, true);
+  assert.equal(available().length, 4);
+  page.render(mixedFleet({ hosts, role: 'viewer', accounts: true }));
+  assert.equal(available().length, 2);
+});
+
+test('commands only act on the visible build or run list for account members', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  page.render(mixedFleet({ accounts: true }));
+  let chosen = 0;
+  const fleet: FleetView = { ...view.workspace(), view: 'builds', library: {
+    apps: [{ id: 7, name: 'Example' }], selected: null, items: null, selectApp: id => { chosen = id; },
+  } };
+  commands(fleet, 'example')[0].run();
+  assert.equal(chosen, 7);
+  assert.equal(commands({ ...fleet, accounts: false }, 'example').length, 0);
+  fleet.view = 'runs';
+  assert.equal(commands(fleet, 'example').length, 0);
+  fleet.runs = { items: [{ id: 'test-123', status: 'failed', createdAt: 1, finishedAt: 3, createdBy: 'QA',
+    isCi: true, ci: { branch: 'release' }, total: 1, passed: 0, failed: 1, skipped: 0 }], newer: null, older: null };
+  assert.equal(commands(fleet, 'release failed')[0].key, 'run:test-123');
+});
 
 test('a Viewer comment link hands one review to the shared inspector without fetching duplicate feeds', async () => {
   const page = fleetPage(address => address === '/api/v1/builds/23'

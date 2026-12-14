@@ -91,6 +91,7 @@ export interface FleetView {
   hidden: boolean;
   versions: SelectOption[];
   find: (next: FleetView['finding'], hidden: boolean) => void;
+  searchDevices?: (words: string) => { key: string; name: string; detail: string; open: () => void }[];
   groups: { key: string; label: string; entries: DeviceRow[] }[];
   waiting: SessionRow[];
   hosts: MacRow[];
@@ -256,6 +257,64 @@ export function destinations(model: Pick<FleetView, 'view' | 'total' | 'accounts
   items.push({ href: '#resources', label: 'Resources', active: model.view === 'resources' });
   if (model.accounts) items.push({ href: '/account', label: 'Settings' });
   return items;
+}
+
+export interface Command {
+  key: string;
+  group: string;
+  label: string;
+  detail?: string;
+  icon: string;
+  run: () => void;
+}
+
+export function commands(model: FleetView | SettingsView, query: string): Command[] {
+  const words = query.trim();
+  const terms = words.toLowerCase().split(/\s+/);
+  const results: Command[] = [];
+  function add(item: Command) {
+    const text = `${item.label} ${item.detail ?? ''}`.toLowerCase();
+    if (terms.every(term => text.includes(term))) results.push(item);
+  }
+  for (const page of destinations(model)) {
+    add({ key: page.href, group: 'Pages', label: page.label, icon: page.href, run: () => location.assign(page.href) });
+  }
+  if (model.view === 'settings') return results;
+  add({ key: 'refresh', group: 'Actions', label: 'Refresh fleet', icon: 'refresh', run: model.refresh });
+  const { finding } = model;
+  if (model.view === 'macs' && (finding.words || finding.version || finding.availability)) {
+    add({ key: 'clear', group: 'Actions', label: 'Clear device filters', icon: 'clear',
+      run: () => model.find({ words: '', version: '', group: finding.group }, model.hidden) });
+  }
+  if (!words) return results;
+  if (model.accounts && model.view === 'builds' && model.library && 'apps' in model.library) {
+    const library = model.library;
+    for (const app of library.apps) {
+      add({ key: `app:${app.id}`, group: 'Apps', label: app.name, icon: '/#builds', run: () => library.selectApp(app.id) });
+    }
+    for (const build of library.items ?? []) {
+      add({ key: `build:${build.id}`, group: 'Builds', label: build.title, detail: build.version, icon: '/#builds', run: build.open });
+    }
+  }
+  if (model.accounts && model.view === 'runs' && model.runs && 'items' in model.runs) {
+    for (const run of model.runs.items) {
+      add({ key: `run:${run.id}`, group: 'Runs', label: run.build?.appName || run.id,
+        detail: [run.ci?.branch, outcomeLabel(run), run.build && run.id].filter(Boolean).join(' · '),
+        icon: '/#runs', run: () => location.assign(`/?run=${encodeURIComponent(run.id)}#runs`) });
+    }
+  }
+  for (const session of model.sessions?.rows ?? []) {
+    const href = session.href;
+    if (href) add({ key: href, group: 'Sessions', label: session.name, detail: session.holder,
+      icon: '#sessions', run: () => location.assign(href) });
+  }
+  if (model.canOpen) {
+    for (const device of model.searchDevices?.(words) ?? []) {
+      results.push({ key: `device:${device.key}`, group: 'Open device', label: device.name, detail: device.detail,
+        icon: '#macs', run: device.open });
+    }
+  }
+  return results;
 }
 
 export function roleName(role?: string): string {

@@ -1,10 +1,10 @@
 import './style.css';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut, Radio,
-  MonitorSmartphone, PanelLeft, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
+  MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { LiveStore } from '../lib/liveStore.ts';
@@ -13,7 +13,7 @@ import { Input } from './components/ui/input.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
-import { destinations, roleName } from './dashboard.ts';
+import { commands, destinations, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
 import { Sessions } from './Sessions.tsx';
@@ -28,6 +28,7 @@ declare function connectSettingsDashboard(draw: Draw, features: { invitations: b
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
+  refresh: RefreshCw, clear: SlidersHorizontal,
   '#sessions': Radio,
   '/': ArrowLeft, '#macs': MonitorSmartphone, '/#builds': Boxes, '/#runs': ListChecks, '#resources': Activity, '/account': Settings,
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
@@ -43,12 +44,15 @@ function NavigationItem({ href, label, active, count }: Destination) {
   );
 }
 
-function JumpTo({ links, onDismiss }: { links: Destination[]; onDismiss: () => void }) {
+function JumpTo({ model, onDismiss }: { model: FleetView | SettingsView; onDismiss: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState('');
-  const [position, setPosition] = useState(0);
-  const matches = links.filter(item => item.label.toLowerCase().includes(query.trim().toLowerCase()));
-  const selected = Math.min(position, matches.length - 1);
+  const matches = useMemo(() => commands(model, query), [model, query]);
+  const [selection, select] = useState<string | null>(null);
+  const selected = selection === null && matches.length ? 0 : matches.findIndex(item => item.key === selection);
+  useLayoutEffect(() => {
+    if (selection === null) select(matches[0]?.key ?? '');
+  }, [matches, selection]);
   useLayoutEffect(() => {
     const popup = dialog.current!;
     popup.showModal();
@@ -56,41 +60,48 @@ function JumpTo({ links, onDismiss }: { links: Destination[]; onDismiss: () => v
   }, []);
   useLayoutEffect(() => {
     dialog.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
-  }, [selected]);
-  function go(href: string) {
+  }, [selected, query]);
+  function go(index: number) {
+    if (index < 0) return;
     onDismiss();
-    location.assign(href);
+    matches[index].run();
   }
-  return createPortal(<dialog ref={dialog} aria-label="Jump to" className="w-[min(440px,92vw)] border border-border p-0 text-foreground"
+  return createPortal(<dialog ref={dialog} aria-label="Jump to" className="w-[min(720px,92vw)] border border-border p-0 text-foreground"
     onCancel={onDismiss} onClick={event => { if (event.target === event.currentTarget) onDismiss(); }}>
     <div className="flex items-center gap-2 border-b border-border px-3 py-2">
       <Search size={16} className="text-muted-foreground" aria-hidden />
-      <Input aria-label="Find a page" placeholder="Jump to…" role="combobox" aria-expanded="true" aria-autocomplete="list"
+      <Input aria-label="Search commands" placeholder="Search or run a command…" role="combobox" aria-expanded="true" aria-autocomplete="list"
         aria-controls="jump-results" aria-activedescendant={selected < 0 ? undefined : `jump-${selected}`} autoComplete="off"
         className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" value={query}
-        onChange={event => { setQuery(event.target.value); setPosition(0); }} onKeyDown={event => {
+        onChange={event => { setQuery(event.target.value); select(null); }} onKeyDown={event => {
           if (event.nativeEvent.isComposing || !matches.length) return;
           if (event.key === 'Enter') {
             event.preventDefault();
-            go(matches[selected].href);
+            if (!event.repeat) go(selected);
           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
-            setPosition((selected + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+            const next = event.key === 'ArrowDown' ? selected + 1 : (selected < 0 ? 0 : selected) - 1;
+            select(matches[(next + matches.length) % matches.length].key);
           }
         }} />
       <Button size="sm" variant="outline" aria-label="Close" onClick={onDismiss}>Esc</Button>
     </div>
-    <div id="jump-results" role="listbox" aria-label="Pages" className="max-h-[55dvh] overflow-auto p-1.5">
-      {matches.map(({ label, href }, index) => {
-        const Symbol = navigationIcons[href] ?? Settings;
-        return <div key={href} role="option" id={`jump-${index}`} aria-selected={index === selected}
-          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 aria-selected:bg-accent"
-          onPointerMove={() => setPosition(index)} onClick={() => go(href)}>
-          <Symbol size={15} className="text-muted-foreground" aria-hidden />{label}
+    <div id="jump-results" role="listbox" aria-label="Commands" className="max-h-[min(400px,55dvh)] overflow-auto p-1.5">
+      {matches.map(({ key, label, icon, group, detail }, index) => {
+        const Symbol = navigationIcons[icon] ?? Settings;
+        return <div key={key} role="presentation">
+          {group !== matches[index - 1]?.group && <div aria-hidden className="px-2.5 py-1.5 text-xs font-medium text-muted-foreground">{group}</div>}
+          <div role="option" id={`jump-${index}`} aria-selected={index === selected}
+            className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 aria-selected:bg-accent"
+            onPointerMove={event => { if (event.pointerType === 'mouse' && (event.movementX || event.movementY)) select(key); }} onClick={() => go(index)}>
+            <span className="sr-only">{group}: </span><Symbol size={15} className="shrink-0 text-muted-foreground" aria-hidden />
+            <span className="min-w-0 wrap-anywhere">{label}</span>
+            {detail && <span className="ml-auto max-w-1/2 text-right text-xs wrap-anywhere text-muted-foreground">{detail}</span>}
+          </div>
         </div>;
       })}
     </div>
-    {!matches.length && <p className="px-4 pb-4 text-muted-foreground" role="status">No matching pages</p>}
+    {selected < 0 && <p className="px-4 pb-4 text-muted-foreground" role="status">{matches.length ? 'Choose a result to continue' : 'No matching commands'}</p>}
   </dialog>, document.body);
 }
 
@@ -145,7 +156,7 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
         </div>
         {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
       </div>
-      {searching && <JumpTo links={links} onDismiss={() => setSearching(false)} />}
+      {searching && <JumpTo model={model} onDismiss={() => setSearching(false)} />}
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
         {links.map(link => <NavigationItem key={link.href} {...link} />)}
       </div>

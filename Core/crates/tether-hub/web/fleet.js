@@ -854,6 +854,18 @@ function publishDashboard() {
     finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
     groupings: choices(GROUPINGS), availability: choices(AVAILABILITY),
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
+    searchDevices: words => {
+      if (fleet !== lastFleet || fleet.page === false) return [];
+      const { groups } = findDevices(fleet, { words });
+      return groups.flatMap(group => group.entries.flatMap(({ host, device }) => {
+        const status = deviceStatus(device, host, me, now);
+        if (status.tone === 'held' || status.tone === 'off') return [];
+        return [{
+          key: JSON.stringify([host.id, device.id]), name: device.name, detail: deviceDetail(host, device),
+          open: () => { if (fleet === lastFleet && !busy) return open(host, device); },
+        }];
+      }));
+    },
     find: (next, hidden) => {
       finding = next;
       showHidden.checked = !!hidden && fleet.role === 'admin';

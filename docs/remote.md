@@ -35,6 +35,12 @@ the address remembers these choices, but not **Show hidden**. **Free** means a M
 no holder or known load block for that device. Macs without session reporting don't claim
 their devices are free. The Mac still checks availability when you open a device.
 
+Press **⌘K** (**Ctrl+K** on Windows or Linux) on the dashboard to switch pages, refresh
+the fleet or clear device filters. Search by device, system or Mac across connected Macs,
+even outside the current filters. **Open device** starts the usual pairing flow; a session
+result shows its details instead. On Builds and Runs you can also search the current list.
+Use the arrow keys and Enter to choose a result, or Escape to dismiss the menu.
+
 The dashboard estimates form factor from the model and platform, not the display name.
 Unrecognized devices appear under **Other**. An admin can choose **Edit Device Details**
 on a device to override its form factor for the team, or select **Automatic** to reset it.
