@@ -1,0 +1,376 @@
+mod common;
+
+use common::Harness;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tether_core::flow::browser::replay;
+use tether_core::host::{AgentClient, ApprovalDecision};
+use tether_core::model::{Rect, UiElement};
+use tether_core::tools::{ToolFailure, ToolOutput};
+use tokio_util::sync::CancellationToken;
+
+const DEVICE: &str = "FAKE-IPHONE";
+
+fn button() -> UiElement {
+    UiElement::new("Button", Rect::new(10.0, 100.0, 100.0, 50.0))
+        .label("Private label")
+        .identifier("go")
+}
+
+fn setup() -> Harness {
+    let harness = Harness::new(vec![]);
+    harness.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![button()]),
+    );
+    harness.phone().set_hit_test(|_| Ok(Some(button())));
+    harness
+}
+
+async fn send(
+    harness: &Harness,
+    device: &str,
+    arguments: Value,
+) -> Result<ToolOutput, ToolFailure> {
+    replay(
+        harness.host.clone(),
+        AgentClient::new("Browser"),
+        device.into(),
+        arguments.to_string(),
+        CancellationToken::new(),
+        || true,
+    )
+    .await
+}
+
+async fn report(harness: &Harness, arguments: Value) -> Value {
+    let result = send(harness, DEVICE, arguments).await.unwrap();
+    serde_json::from_str(&result.joined_text()).unwrap()
+}
+
+#[tokio::test]
+async fn preflight_accepts_capture_actions_without_reading_or_acting() {
+    let harness = setup();
+    for step in [
+        json!("back"),
+        json!("settle"),
+        json!("ime_action"),
+        json!({"type":{"secret":"INPUT_1"}}),
+        json!({"type":{"secret":"INPUT_1","clear":true}}),
+        json!({"launch":"com.example.Notes"}),
+        json!({"launch":format!("a.{}", "b".repeat(253))}),
+        json!({"clear_state":"com.example.Notes"}),
+        json!({"button":"home"}),
+        json!({"rotate":"portrait"}),
+        json!({"fold":"half_open"}),
+        json!({"visible":{"id":"go"}}),
+        json!({"absent":{"label":"Old", "exact":true}}),
+        json!({"tap":[0,1],"viewport":[402,874]}),
+        json!({"long_press":{"target":{"id":"go"},"duration_ms":500},"expect":{"gone":[{"id":"go"}]}}),
+        json!({"pinch":{"target":[0.4,0.5],"scale":1.5},"viewport":[402,874]}),
+        json!({"swipe":{"from":[0,0],"to":[1,1],"duration_ms":30000},"viewport":[402,874]}),
+    ] {
+        let result = send(&harness, DEVICE, json!({"mode":"check","step":step})).await;
+        assert_eq!(
+            result
+                .unwrap_or_else(|error| panic!("{step}: {error}"))
+                .joined_text(),
+            r#"{"status":"ready"}"#
+        );
+    }
+    assert!(harness.feed.finished().is_empty());
+    assert!(harness.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn malformed_and_non_capture_steps_never_reach_a_tool_or_approval() {
+    let harness = setup();
+    for step in [
+        json!({"type":"literal"}),
+        json!({"type":{"secret":"INPUT","text":"literal"}}),
+        json!({"type":{"secret":"INPUT","submit":true}}),
+        json!({"type":{"secret":"INPUT","clear":"true"}}),
+        json!({"type":{"secret":"INPUT","clear":true,"submit":true}}),
+        json!({"ime_action":{"key":"a"}}),
+        json!({"key":"ime_action"}),
+        json!({"open_url":"https://example.org"}),
+        json!({"terminate":"app"}),
+        json!({"key":"enter"}),
+        json!({"launch":{"bundle_id":"app","environment":{"TEST":"ok"}}}),
+        json!({"launch":"/tmp/app"}),
+        json!({"button":{"button":"lock","hold_ms":500}}),
+        json!({"fold":{"angle":120}}),
+        json!({"wait_for":"ready"}),
+        json!({"erase_device":{}}),
+        json!({"clear_state":"../bad"}),
+        json!({"launch":format!("a.{}", "b".repeat(254))}),
+        json!({"clear_state":{"bundle_id":"com.example.Notes"}}),
+        json!({"clear_state":"com.example.Notes","device":"other"}),
+        json!({"batch":[]}),
+        json!({"scroll":"down"}),
+        json!({"tap":[0.4,0.5]}),
+        json!({"tap":{"id":"${TARGET}"}}),
+        json!({"tap":{"device":"other"}}),
+        json!({"swipe":{"from":[0,0],"to":[1,1]}}),
+        json!({"tap":"go","visible":"ok"}),
+        json!({"long_press":{"target":"go","duration_ms":30001}}),
+        json!({"settle":{"timeout_ms":500}}),
+    ] {
+        assert!(
+            matches!(
+                send(&harness, DEVICE, json!({"mode":"check","step":step})).await,
+                Err(ToolFailure::Invalid(_))
+            ),
+            "{step}"
+        );
+    }
+    for arguments in [
+        json!({"mode":"verify","step":"back","device":"other"}),
+        json!({"mode":"run","step":"back"}),
+        json!({"mode":"verify","step":{"type":{"secret":"INPUT"}}}),
+        json!({"mode":"check","step":{"type":{"secret":"INPUT"}},"input":"sensitive"}),
+        json!({"mode":"match","step":"back","input":"sensitive"}),
+        json!({"mode":"verify","step":{"type":{"secret":"INPUT"}},"input":"a".repeat(65536)}),
+    ] {
+        let error = send(&harness, DEVICE, arguments).await.unwrap_err();
+        assert!(
+            matches!(error, ToolFailure::Invalid(_)) && !error.to_string().contains("sensitive")
+        );
+    }
+    assert!(harness.feed.finished().is_empty());
+    assert!(harness.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
+async fn only_an_exact_booted_virtual_device_is_eligible() {
+    let harness = setup();
+    for device in [
+        "",
+        "FAKE-IPAD",
+        "FAKE-PHONE",
+        "fake-iphone",
+        "FAKE-IPHONE ",
+        "Fake iPhone",
+        "unknown",
+    ] {
+        assert!(matches!(
+            send(
+                &harness,
+                device,
+                json!({"mode":"verify","step":{"tap":"go"}})
+            )
+            .await,
+            Err(ToolFailure::Denied(_))
+        ));
+    }
+    assert!(harness.feed.finished().is_empty());
+    assert!(harness.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn match_and_verify_use_reach_receipts_and_do_not_return_ui_content() {
+    let harness = setup();
+    for mode in ["match", "verify"] {
+        let result = report(&harness, json!({"mode":mode,"step":{"tap":{"id":"go"}}})).await;
+        assert_eq!(result["status"], "passed", "{result}");
+        assert_eq!(result["evidence"]["reach"], "verified");
+        assert!(!result.to_string().contains("Private label"));
+    }
+    assert_eq!(harness.phone().touches().len(), 4);
+}
+
+#[tokio::test]
+async fn repeated_targets_and_excessive_waits_never_dispatch_a_touch() {
+    let harness = setup();
+    harness.phone().set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))
+            .children(vec![button(), button()]),
+    );
+    let result = report(&harness, json!({"mode":"match","step":{"tap":{"id":"go"}}})).await;
+    assert_eq!(result["kind"], "product");
+    for step in [
+        json!({"tap":{"id":"go","within":11}}),
+        json!({"visible":{"id":"go","within":600}}),
+        json!({"tap":"go","expect":{"visible":{"id":"done","within":11}}}),
+    ] {
+        assert!(matches!(
+            send(&harness, DEVICE, json!({"mode":"check","step":step})).await,
+            Err(ToolFailure::Invalid(_))
+        ));
+    }
+    assert!(harness.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn multiple_effects_are_verified_on_the_new_screen() {
+    let harness = setup();
+    let done = UiElement::new("StaticText", Rect::new(25.0, 120.0, 100.0, 60.0)).label("Done");
+    harness.phone().set_tree_after_tap(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![done]),
+    );
+    let result = report(&harness,json!({"mode":"verify","step":{"tap":{"id":"go"},"expect":{"appear":[{"text":"Done"}],"gone":[{"id":"go"}]}}})).await;
+    assert_eq!(result["status"], "passed", "{result}");
+    assert_eq!(result["evidence"]["effect"], "confirmed");
+    assert_eq!(harness.phone().touches().len(), 2);
+}
+
+#[tokio::test]
+async fn wrong_viewport_missing_target_and_preexisting_effect_do_not_touch() {
+    let harness = setup();
+    for (step, kind) in [
+        (json!({"tap":[0.2,0.2],"viewport":[200,100]}), "environment"),
+        (json!({"tap":{"id":"missing","within":0.001}}), "product"),
+        (
+            json!({"tap":{"id":"go"},"expect":{"appear":[{"id":"go"}]}}),
+            "product",
+        ),
+    ] {
+        let result = report(&harness, json!({"mode":"verify","step":step})).await;
+        assert_eq!(result["status"], "failed");
+        assert_eq!(result["kind"], kind);
+        assert!(result.get("suggestions").is_none());
+    }
+    assert!(harness.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_effect_never_repeats_a_delivered_tap() {
+    let harness = setup();
+    let result = report(&harness,json!({"mode":"verify","step":{"tap":{"id":"go"},"expect":{"absent":{"id":"go","within":0.001}}}})).await;
+    assert_eq!(result["status"], "failed");
+    assert_eq!(result["evidence"]["effect"], "failed");
+    assert_eq!(result["evidence"]["reach"], "verified");
+    assert_eq!(harness.phone().touches().len(), 2);
+}
+
+#[tokio::test]
+async fn rotation_reaches_the_browser_as_a_confirmation_and_a_missing_keyboard_never_submits() {
+    let harness = setup();
+    let rotation = report(
+        &harness,
+        json!({"mode":"match","step":{"rotate":"landscape_left"}}),
+    )
+    .await;
+    assert_eq!(rotation["status"], "passed");
+    let action = report(&harness, json!({"mode":"verify","step":"ime_action"})).await;
+    assert_eq!(action["status"], "failed");
+    assert_eq!(action["kind"], "environment");
+    assert!(harness.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn private_text_stays_out_of_reports_and_activity_even_on_failure() {
+    let harness = setup();
+    for input in ["fake-input-A", "fake-input-B🐈"] {
+        let result = report(
+            &harness,
+            json!({"mode":"verify","step":{"type":{"secret":"INPUT_1","clear":true}},"input":input}),
+        )
+        .await;
+        assert_eq!(
+            result["status"],
+            if input.is_ascii() { "passed" } else { "failed" }
+        );
+        assert!(!result.to_string().contains("fake-input"));
+        assert!(!format!("{:?}", harness.feed.finished()).contains("fake-input"));
+    }
+}
+
+#[tokio::test]
+async fn losing_access_during_hit_testing_blocks_dispatch() {
+    let harness = setup();
+    let allowed = Arc::new(AtomicBool::new(true));
+    let access = allowed.clone();
+    harness.phone().set_hit_test(move |_| {
+        access.store(false, Ordering::Release);
+        Ok(Some(button()))
+    });
+    let result = replay(
+        harness.host.clone(),
+        AgentClient::new("Browser"),
+        DEVICE.into(),
+        json!({"mode":"match","step":{"tap":"go"}}).to_string(),
+        CancellationToken::new(),
+        move || allowed.load(Ordering::Acquire),
+    )
+    .await;
+    assert!(matches!(result, Err(ToolFailure::Cancelled)));
+    assert!(harness.phone().touches().is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_during_the_device_queue_cannot_leave_a_late_action() {
+    let harness = setup();
+    let lock = harness.host.locks.lock(DEVICE).await;
+    let token = CancellationToken::new();
+    let running = tokio::spawn(replay(
+        harness.host.clone(),
+        AgentClient::new("Browser"),
+        DEVICE.into(),
+        json!({"mode":"verify","step":{"button":"home"}}).to_string(),
+        token.clone(),
+        || true,
+    ));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while harness.feed.finished().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    token.cancel();
+    assert!(matches!(
+        running.await.unwrap(),
+        Err(ToolFailure::Cancelled)
+    ));
+    drop(lock);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(harness.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn clear_checks_control_again_after_approval_and_lock_wait() {
+    let harness = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    let lock = harness.host.locks.lock(DEVICE).await;
+    let allowed = Arc::new(AtomicBool::new(true));
+    let access = allowed.clone();
+    let running = tokio::spawn(replay(
+        harness.host.clone(),
+        AgentClient::new("Browser"),
+        DEVICE.into(),
+        json!({"mode":"verify","step":{"clear_state":"com.example.Notes"}}).to_string(),
+        CancellationToken::new(),
+        move || access.load(Ordering::Acquire),
+    ));
+    common::eventually(|| !harness.approvals.asked_titles().is_empty()).await;
+    allowed.store(false, Ordering::Release);
+    drop(lock);
+    assert!(matches!(
+        running.await.unwrap(),
+        Err(ToolFailure::Cancelled)
+    ));
+    assert!(harness.phone().events().is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_clear_withdraws_the_prompt_without_a_late_delete() {
+    let harness = Harness::new(vec![None]);
+    let cancel = CancellationToken::new();
+    let running = tokio::spawn(replay(
+        harness.host.clone(),
+        AgentClient::new("Browser"),
+        DEVICE.into(),
+        json!({"mode":"match","step":{"clear_state":"com.example.Notes"}}).to_string(),
+        cancel.clone(),
+        || true,
+    ));
+    common::eventually(|| !harness.approvals.asked_titles().is_empty()).await;
+    cancel.cancel();
+    assert!(matches!(
+        running.await.unwrap(),
+        Err(ToolFailure::Cancelled)
+    ));
+    common::eventually(|| harness.approvals.withdrawn.load(Ordering::Acquire) == 1).await;
+    assert!(harness.phone().events().is_empty());
+}
