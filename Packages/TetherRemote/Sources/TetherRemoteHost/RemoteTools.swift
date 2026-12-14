@@ -81,6 +81,14 @@ public protocol RemoteToolRunner: Sendable {
 }
 
 extension RemoteToolRunner {
+    func allowsReplaySettings() async -> Bool {
+        let required: Set<String> = ["get_device_settings", "set_device_setting"]
+        guard required.isSubset(of: await tools().map(\.name)),
+              required.isDisjoint(with: await askingTools()),
+              required.isDisjoint(with: await hostTools()) else { return false }
+        return true
+    }
+
     /// No tool acts on the Mac unless a runner says so.
     public func hostTools() async -> Set<String> { [] }
     /// No call asks the person unless a runner says so.
@@ -95,6 +103,10 @@ public protocol RemoteAppInstaller: Sendable {
     /// app was not installed. Cancelling the task withdraws the question; an install that has
     /// started finishes.
     func installUploadedApp(clientID: String, clientName: String, deviceID: String, file: URL) async throws
+}
+
+public protocol RemoteFlowRunner: RemoteToolRunner {
+    func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String
 }
 
 /// What the host accepts in a tool call and sends back.

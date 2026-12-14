@@ -49,6 +49,26 @@ final class FakeToolRunner: RemoteToolRunner {
     }
 }
 
+private final class FakeFlowRunner: RemoteFlowRunner {
+    let started = Mutex(false)
+    let stopped = Mutex(false)
+
+    func tools() async -> [RemoteTool] { [] }
+    func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+        Issue.record("Replay used the ordinary tool path")
+        throw CancellationError()
+    }
+
+    func replay(_ call: RemoteToolCall, permitted: @escaping @Sendable () -> Bool) async throws -> String {
+        guard permitted() else { throw CancellationError() }
+        started.withLock { $0 = true }
+        if call.argumentsJSON == "{}" { return "ready" }
+        defer { stopped.withLock { $0 = true } }
+        while permitted() { try await Task.sleep(for: .milliseconds(5)) }
+        throw CancellationError()
+    }
+}
+
 private func failure(_ body: () async throws -> Void) async -> RemoteError? {
     do {
         try await body()
@@ -62,6 +82,83 @@ private func failure(_ body: () async throws -> Void) async -> RemoteError? {
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct RemoteToolTests {
+    @Test func replayRequiresAnExistingHoldAndStopsWhenItEnds() async throws {
+        let runner = FakeFlowRunner()
+        let sessions = DeviceSessions { _ in }
+        let loop = try await BrowserLoopback(toolRunner: runner, deviceSessions: sessions)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        #expect(try await session.tools().map(\.name) == ["flow_step"])
+        let device = "FAKE-IPHONE"
+        let denied = await failure { _ = try await session.callTool("flow_step", on: device) }
+        #expect(denied?.code == .failed)
+        #expect(!runner.started.withLock { $0 })
+        #expect(await sessions.state(of: device) == nil)
+        session.show([device])
+        let step = Task { try await session.callTool("flow_step", on: device, argumentsJSON: #"{"mode":"verify"}"#) }
+        try await eventually("step starts") { runner.started.withLock { $0 } }
+        try await session.endSession(on: device)
+        let ended = await failure { _ = try await step.value }
+        #expect(ended?.code == .failed)
+        #expect(runner.stopped.withLock { $0 })
+        let late = await failure { _ = try await session.callTool("flow_step", on: device) }
+        #expect(late?.code == .failed)
+        #expect(await sessions.state(of: device) == nil)
+    }
+
+    @Test func onlyTheOriginalRequestOnTheSameDeviceCanStopARunningStep() async throws {
+        let runner = FakeFlowRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let device = "FAKE-IPHONE"
+        let step = Task { try await session.callTool("flow_step", on: device, argumentsJSON: #"{"mode":"verify"}"#) }
+        try await eventually("step starts") { runner.started.withLock { $0 } }
+        _ = try await session.callTool("flow_cancel", on: device, argumentsJSON: #"{"requestId":99}"#)
+        _ = try await session.callTool("flow_cancel", on: "other", argumentsJSON: #"{"requestId":1}"#)
+        let busy = await failure { _ = try await session.callTool("flow_step", on: device) }
+        #expect(busy?.code == .busy)
+        #expect(!runner.stopped.withLock { $0 })
+        _ = try await session.callTool("flow_cancel", on: device, argumentsJSON: #"{"requestId":1}"#)
+        try await eventually("step stops") { runner.stopped.withLock { $0 } }
+        let cancelled = await failure { _ = try await step.value }
+        #expect(cancelled?.code == .failed)
+        #expect(try await session.callTool("flow_step", on: device).text == "ready")
+    }
+
+    @Test func enablingToolsAgainCannotRestoreAnEarlierPermission() async throws {
+        let runner = FakeFlowRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        defer { session.close() }
+        let step = Task { try await session.callTool("flow_step", on: "FAKE-IPHONE", argumentsJSON: #"{"mode":"match"}"#) }
+        try await eventually("step starts") { runner.started.withLock { $0 } }
+        loop.server.setAllowsBrowserTools(false)
+        loop.server.setAllowsBrowserTools(true)
+        try await eventually("step stops") { runner.stopped.withLock { $0 } }
+        let denied = await failure { _ = try await step.value }
+        #expect(denied?.code == .failed)
+        loop.server.setAllowsBrowserTools(false)
+        #expect(try await session.tools().isEmpty)
+        let disabled = await failure { _ = try await session.callTool("flow_step", on: "FAKE-IPHONE") }
+        #expect(disabled?.code == .unsupported)
+    }
+
+    @Test func disconnectionCancelsActiveReplay() async throws {
+        let runner = FakeFlowRunner()
+        let loop = try await BrowserLoopback(toolRunner: runner)
+        defer { loop.cleanUp() }
+        let session = try await loop.pairedSession()
+        let step = Task { try await session.callTool("flow_step", on: "FAKE-IPHONE", argumentsJSON: #"{"mode":"match"}"#) }
+        try await eventually("step starts") { runner.started.withLock { $0 } }
+        session.close()
+        try await eventually("step stops") { runner.stopped.withLock { $0 } }
+        _ = await step.result
+    }
+
     @Test func aBrowserCallsAListedToolAndGetsItsResult() async throws {
         let runner = FakeToolRunner()
         let loop = try await BrowserLoopback(toolRunner: runner)

@@ -18,6 +18,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../TetherCore"),
+        .package(path: "../TetherNetworkFilter"),
         .package(path: "../TetherSimulator"),
     ],
     targets: [
@@ -33,6 +34,7 @@ let package = Package(
             dependencies: [
                 "TetherRemoteKit",
                 "TetherRemoteFFI",
+                .product(name: "TetherNetworkFilter", package: "TetherNetworkFilter", condition: .when(platforms: [.macOS])),
                 .product(name: "TetherCore", package: "TetherCore", condition: .when(platforms: [.macOS])),
             ],
             // The web client the Mac serves to a browser on the same Mac (see BrowserAccess.swift).
@@ -57,6 +59,7 @@ let package = Package(
             dependencies: [
                 "TetherRemoteHost",
                 "TetherRemoteClient",
+                .product(name: "TetherNetworkFilter", package: "TetherNetworkFilter"),
                 "TetherRemoteKit",
                 .product(name: "TetherCore", package: "TetherCore"),
                 .product(name: "TetherCoreTesting", package: "TetherCore"),
