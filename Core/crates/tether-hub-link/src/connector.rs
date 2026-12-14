@@ -91,6 +91,15 @@ pub trait HostActions: Send + Sync + 'static {
     async fn end_session(&self, _member: &str, _device: &str) -> Result<(), String> {
         Err("This Mac does not end sessions for the hub.".into())
     }
+
+    async fn end_reported_session(
+        &self,
+        _member: &str,
+        _device: &str,
+        _target: crate::protocol::SessionTarget,
+    ) -> Result<(), String> {
+        Err("This Mac cannot end that session.".into())
+    }
 }
 
 /// The limits a hub sets for every Mac of its fleet, from its welcome.
@@ -551,13 +560,18 @@ impl Link {
                                     members_tx.send_replace(Some(members));
                                 }
                             }
-                            Ok(HubMessage::EndSession { request, member, device }) => {
+                            Ok(HubMessage::EndSession { request, member, device, target }) => {
                                 let actions = self.actions.clone();
                                 let outgoing = outgoing.clone();
                                 let sessions = self.sessions;
                                 tokio::spawn(async move {
                                     let result = if sessions {
-                                        timeout(ACTION_TIMEOUT, actions.end_session(&member, &device))
+                                        timeout(ACTION_TIMEOUT, async {
+                                            match target {
+                                                Some(target) => actions.end_reported_session(&member, &device, target).await,
+                                                None => actions.end_session(&member, &device).await,
+                                            }
+                                        })
                                             .await
                                             .unwrap_or_else(|_| Err("The Mac did not end the session in time.".into()))
                                     } else {
@@ -1289,6 +1303,7 @@ mod tests {
                 service_tier: None,
                 state: "booted".into(),
                 session: Some(crate::protocol::SessionSummary {
+                    id: None,
                     state: crate::protocol::SESSION_HELD.into(),
                     holder: crate::protocol::HOLDER_MEMBER.into(),
                     member: Some(MemberRef {

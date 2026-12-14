@@ -94,6 +94,7 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
 
 fn session(holder: &str, member: Option<MemberRef>, until: Option<i64>) -> SessionSummary {
     SessionSummary {
+        id: None,
         state: if until.is_some() {
             SESSION_WAITING
         } else {

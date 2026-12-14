@@ -387,6 +387,26 @@ impl StandIn {
 
 #[async_trait]
 impl HostActions for StandIn {
+    async fn end_reported_session(
+        &self,
+        member: &str,
+        device: &str,
+        target: tether_hub_link::protocol::SessionTarget,
+    ) -> Result<(), String> {
+        let hold = self
+            .devices
+            .iter()
+            .find(|entry| entry.id == device)
+            .and_then(|entry| entry.session.as_ref())
+            .ok_or("Missing session")?;
+        let owner = hold.member.as_ref().ok_or("Not a member")?;
+        if hold.id.as_ref() != Some(&target.id) || target.administrator != (member != owner.id) {
+            return Err("Wrong session or actor".to_owned());
+        }
+        self.requesters.lock().unwrap().push(member.to_owned());
+        Ok(())
+    }
+
     fn reports_runtimes(&self) -> bool {
         self.runtimes.is_some()
     }

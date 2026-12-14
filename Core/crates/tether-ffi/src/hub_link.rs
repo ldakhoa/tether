@@ -158,6 +158,7 @@ pub enum FfiHubHolder {
 /// A device's session as the hub is told it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiHubSession {
+    pub id: String,
     pub holder: FfiHubHolder,
     /// When it started, in seconds since 1970.
     pub since: i64,
@@ -180,6 +181,7 @@ impl From<FfiHubSession> for SessionSummary {
             FfiHubHolder::Agent => (HOLDER_AGENT, None),
         };
         SessionSummary {
+            id: Some(session.id),
             state: if session.waiting_until.is_some() {
                 SESSION_WAITING
             } else {
@@ -326,7 +328,13 @@ pub trait FfiHubLinkHost: Send + Sync {
 
     /// A member asked, through the hub, to end their session on a device. End it only when that
     /// member holds it; return the sentence the member is refused with otherwise.
-    async fn end_session(&self, member_id: String, device_id: String) -> Option<String>;
+    async fn end_session(
+        &self,
+        member_id: String,
+        device_id: String,
+        session_id: Option<String>,
+        administrator: bool,
+    ) -> Option<String>;
 
     /// The link's state changed. Called on a Rust thread, in order; must return quickly.
     fn status_changed(&self, status: FfiHubLinkStatus);
@@ -419,9 +427,26 @@ impl HostActions for Actions {
     }
 
     async fn end_session(&self, member: &str, device: &str) -> Result<(), String> {
+        self.0
+            .end_session(member.to_owned(), device.to_owned(), None, false)
+            .await
+            .map_or(Ok(()), Err)
+    }
+
+    async fn end_reported_session(
+        &self,
+        member: &str,
+        device: &str,
+        target: tether_hub_link::protocol::SessionTarget,
+    ) -> Result<(), String> {
         match self
             .0
-            .end_session(member.to_owned(), device.to_owned())
+            .end_session(
+                member.to_owned(),
+                device.to_owned(),
+                Some(target.id),
+                target.administrator,
+            )
             .await
         {
             Some(sentence) => Err(sentence),
@@ -594,6 +619,7 @@ mod tests {
                 service_tier: None,
                 state: "booted".into(),
                 session: Some(FfiHubSession {
+                    id: "hold-1".into(),
                     holder: FfiHubHolder::Member {
                         member: FfiFleetMember {
                             id: "m_1".into(),
@@ -623,7 +649,13 @@ mod tests {
                 .push((load_limit, agent_devices));
         }
 
-        async fn end_session(&self, member_id: String, _: String) -> Option<String> {
+        async fn end_session(
+            &self,
+            member_id: String,
+            _: String,
+            _: Option<String>,
+            _: bool,
+        ) -> Option<String> {
             (member_id != "m_1").then(|| "That session is not yours to end.".to_owned())
         }
 

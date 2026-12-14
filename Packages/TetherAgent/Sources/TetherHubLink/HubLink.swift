@@ -438,9 +438,9 @@ private final class LinkHost: FfiHubLinkHost {
         await sessions.setFleetAgentDevices(agentDevices.map(Int.init))
     }
 
-    func endSession(memberId: String, deviceId: String) async -> String? {
+    func endSession(memberId: String, deviceId: String, sessionId: String?, administrator: Bool) async -> String? {
         guard let sessions else { return "This Mac does not keep one person per device." }
-        return await sessions.endSession(ofMember: memberId, deviceId)
+        return await sessions.endSession(ofMember: memberId, deviceId, sessionID: sessionId, administrator: administrator)
     }
 
     private static func summary(_ report: HubSessionReport) -> FfiHubSession {
@@ -449,7 +449,7 @@ private final class LinkHost: FfiHubLinkHost {
         case .local: .local
         case .agent: .agent
         }
-        return FfiHubSession(holder: holder, since: report.since, waitingUntil: report.waitingUntil)
+        return FfiHubSession(id: report.sessionID, holder: holder, since: report.since, waitingUntil: report.waitingUntil)
     }
 
     func statusChanged(status: FfiHubLinkStatus) {

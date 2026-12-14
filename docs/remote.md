@@ -312,7 +312,11 @@ person at a time. Without either, nothing here shows and every browser can use e
   the holder, start time and time left to reconnect. Your interrupted sessions appear first.
   Filter by holder, Mac, device, system or connection state. Open a session name to bookmark
   its detail link. A link does not pair a browser or grant control. **Resume** opens your
-  device; **End…** disconnects your browsers from it. Admins can use **Review takeover…**
+  device; **End…** disconnects your browsers from it. On Macs reporting individual session
+  IDs, admins can also end another fleet member's connected or waiting session. The Mac
+  checks the session ID again, notifies connected browsers, and shuts down only devices
+  started by that session. This does not apply to agents or local pairings.
+  Admins can use **Review takeover…**
   to open an agent's or absent member's device and confirm there. This shortcut doesn't
   change who may take control on the Mac. An occupied device with a connected person stays theirs.
 - **A busy Mac** gives no free device while it is over its load limit, and says why in the

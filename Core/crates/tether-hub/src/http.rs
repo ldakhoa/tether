@@ -768,12 +768,14 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
 /// own session on a device of Mac `id`, which frees the device (and shuts it down if the session
 /// started it). The Mac checks that the member holds the device; the hub only passes on who asks.
 async fn end_session(shared: &Shared, request: Request<Incoming>, id: &str) -> Response<Body> {
-    let Some(member) = member(shared, request.headers()) else {
+    let cookie = session_cookie(shared, request.headers());
+    let body = read_json(request).await.unwrap_or_default();
+    let Some(member) = cookie.as_deref().and_then(|cookie| shared.member(cookie)) else {
         return not_member(shared);
     };
-    let Some(device) = read_json(request)
-        .await
-        .and_then(|body| body.get("device")?.as_str().map(str::to_owned))
+    let Some(device) = body
+        .get("device")
+        .and_then(|value| value.as_str())
         .filter(|device| !device.is_empty() && device.len() <= 200)
     else {
         return error(
@@ -782,7 +784,22 @@ async fn end_session(shared: &Shared, request: Request<Incoming>, id: &str) -> R
             "Say which device's session to end.",
         );
     };
-    match shared.request_end(id, &member.id, &device).await {
+    let session = match body.get("session") {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some(value) if !value.is_empty() && value.len() <= 200 => Some(value),
+            _ => return error(shared, StatusCode::BAD_REQUEST, "Choose a valid session."),
+        },
+    };
+    let admin = shared
+        .fleet()
+        .team
+        .actor(&member.key)
+        .is_some_and(|actor| actor.role == crate::accounts::Role::Admin);
+    match shared
+        .request_end(id, &member.id, device, session, admin)
+        .await
+    {
         Ok(()) => json_response(shared, StatusCode::OK, json!({ "ended": true })),
         Err(reason) => error(shared, StatusCode::CONFLICT, &reason),
     }

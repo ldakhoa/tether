@@ -268,7 +268,15 @@ pub enum HubMessage {
         request: u64,
         member: String,
         device: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<SessionTarget>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionTarget {
+    pub id: String,
+    pub administrator: bool,
 }
 
 /// A member of the fleet, as the hub names them to a Mac. The Mac trusts the hub about who its
@@ -295,6 +303,8 @@ impl MemberRef {
 /// lists [`FEATURE_SESSIONS`]. A device with no session is free.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// `held`, or `waiting` while the holder is away and the session waits for them until
     /// `until`. A string, so that a hub shows a state it does not know yet.
     pub state: String,
@@ -396,6 +406,9 @@ impl DeviceSummary {
             truncate(text);
         }
         if let Some(session) = self.session.as_mut() {
+            if let Some(id) = &mut session.id {
+                truncate(id);
+            }
             truncate(&mut session.state);
             truncate(&mut session.holder);
             session.member = session.member.take().map(MemberRef::truncated);
@@ -561,6 +574,7 @@ mod tests {
             service_tier: None,
             state: "booted".into(),
             session: Some(SessionSummary {
+                id: None,
                 state: SESSION_WAITING.into(),
                 holder: HOLDER_MEMBER.into(),
                 member: Some(MemberRef {
@@ -714,6 +728,7 @@ mod tests {
     #[test]
     fn ending_a_session_from_the_hub_is_optional_on_both_sides() {
         let ask = HubMessage::EndSession {
+            target: None,
             request: 7,
             member: "m_abc".into(),
             device: "A".into(),

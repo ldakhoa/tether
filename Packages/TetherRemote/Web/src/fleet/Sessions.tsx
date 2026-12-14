@@ -1,5 +1,5 @@
 import { ArrowLeft, Clock3, Radio, RefreshCw } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
@@ -10,8 +10,29 @@ const filters = [
   { value: 'waiting', label: 'Disconnected' }, { value: 'held', label: 'Connected' },
 ];
 
+function ConfirmEnd({ row, close, end }: { row: ActiveSession; close: () => void; end: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const sheet = dialog.current!;
+    sheet.showModal();
+    return () => sheet.close();
+  }, []);
+  return <dialog ref={dialog} aria-labelledby="end-title" aria-describedby="end-impact" onCancel={close}
+    className="w-[min(420px,92vw)] border border-border p-5 text-foreground wrap-anywhere">
+    <h2 id="end-title" className="font-semibold">End {row.mine ? 'your' : `${row.holder}’s`} session on {row.name}?</h2>
+    <p className="mt-1 text-xs text-secondary">{row.detail}</p>
+    <p id="end-impact" className="mt-3">This disconnects all browsers using this session. If the session started the device, it will shut down.</p>
+    <div className="mt-5 flex justify-end gap-2">
+      <Button variant="outline" onClick={close}>Cancel</Button>
+      <Button className="bg-destructive text-white hover:bg-destructive/90" onClick={end}>End session</Button>
+    </div>
+  </dialog>;
+}
+
 function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; now: number }) {
   const [pending, setPending] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const Symbol = row.waiting ? Clock3 : Radio;
   const visit = row.expires !== null && now >= row.expires ? null : row.resume ?? row.review;
   return <div role="listitem" className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 sm:px-4">
@@ -26,12 +47,14 @@ function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; no
       <div className="mt-0.5 text-secondary">{row.holder}{row.started && ` · Started ${row.started}`}</div>
     </div>
     {(row.end || visit) && <div className="flex gap-2">
-      {row.end && <Button variant="outline" size="sm" disabled={pending} aria-label={`End your session on ${row.name}`}
-        onClick={async event => {
-          if (!window.confirm(`End your session on ${row.name}? This disconnects all your browsers from this device.`)) return;
+      {row.end && <Button ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
+        aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={() => setConfirming(true)}>End…</Button>}
+      {row.end && confirming && <ConfirmEnd row={row} close={() => setConfirming(false)} end={async () => {
+          setConfirming(false);
+          if (!trigger.current) return;
           setPending(true);
-          try { await row.end?.(event.currentTarget); } finally { setPending(false); }
-        }}>End…</Button>}
+          try { await row.end?.(trigger.current); } finally { setPending(false); }
+        }} />}
       {visit && <Button size="sm" variant={row.resume ? 'default' : 'outline'} disabled={pending}
         aria-label={row.resume ? `Resume ${row.name}` : `Review takeover of ${row.name}`} onClick={async () => {
         setPending(true);

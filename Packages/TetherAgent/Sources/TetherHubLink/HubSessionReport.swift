@@ -12,12 +12,14 @@ struct HubSessionReport: Equatable, Sendable {
     }
 
     let holder: Holder
+    let sessionID: String
     /// When the session started, in whole seconds since 1970.
     let since: Int64
     /// While the holder is away, when the session ends unless they come back.
     let waitingUntil: Int64?
 
     init(_ state: DeviceSessionState) {
+        sessionID = state.sessionID.uuidString
         switch state.holder {
         case .agent: holder = .agent
         case .person(let person):

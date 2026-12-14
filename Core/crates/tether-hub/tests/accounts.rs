@@ -8,6 +8,94 @@ use tether_hub_link::LinkStatus;
 
 const PASSWORD: &str = "correct horse passing";
 
+#[tokio::test]
+async fn only_admins_can_end_another_members_exact_session() {
+    let fleet = Fleet::start("account-session-end").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let admin_id = fleet.get("/api/fleet", &admin).await.json()["member_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = PageServer::start("studio").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mut mac = StandIn::new("Phone");
+    let devices = &mut std::sync::Arc::get_mut(&mut mac).unwrap().devices;
+    for (index, holder, owner) in [
+        (0, "member", "other"),
+        (1, "local", ""),
+        (2, "agent", ""),
+        (3, "member", admin_id.as_str()),
+    ] {
+        let mut device = devices[0].clone();
+        device.id = format!("device-{index}");
+        device.session = Some(tether_hub_link::SessionSummary {
+            id: Some(format!("hold-{index}")),
+            state: "held".into(),
+            holder: holder.into(),
+            since: 1,
+            until: None,
+            member: (holder == "member").then(|| tether_hub_link::MemberRef {
+                id: owner.into(),
+                name: "Member".into(),
+            }),
+        });
+        devices.push(device);
+    }
+    let _connector = fleet
+        .connect_actions(&token, &page, mac.clone(), true)
+        .await;
+    support::eventually("session reports arrive", async || {
+        fleet.get("/api/fleet", &admin).await.json()["hosts"][0]["devices"][1]["session"]["id"]
+            == "hold-0"
+    })
+    .await;
+    let end = async |cookie: &str, device: &str, session: Value| {
+        fleet
+            .send(
+                "POST",
+                "/api/hosts/studio-mac/end-session",
+                &[("cookie", cookie), ("origin", &fleet.origin())],
+                json!({"device":device,"session":session,"administrator":true}).to_string(),
+            )
+            .await
+            .status
+    };
+    assert_eq!(
+        end(&viewer, "device-0", json!("hold-0")).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        end(&admin, "device-0", Value::Null).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        end(&admin, "device-0", json!("old")).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        end(&admin, "device-1", json!("hold-1")).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        end(&admin, "device-2", json!("hold-2")).await,
+        StatusCode::CONFLICT
+    );
+    assert!(mac.requesters.lock().unwrap().is_empty());
+    assert_eq!(
+        end(&admin, "device-0", json!("hold-0")).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        end(&admin, "device-3", json!("hold-3")).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        *mac.requesters.lock().unwrap(),
+        [admin_id.clone(), admin_id]
+    );
+}
+
 async fn action(fleet: &Fleet, cookie: &str, body: Value) -> Answer {
     fleet
         .send(

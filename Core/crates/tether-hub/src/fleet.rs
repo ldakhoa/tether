@@ -735,10 +735,17 @@ impl Shared {
 
     /// Asks Mac `id` to end the session `member` has on `device`, and waits for its answer. The
     /// Mac ends it only when the member holds the device.
-    pub async fn request_end(&self, id: &str, member: &str, device: &str) -> Result<(), String> {
+    pub async fn request_end(
+        &self,
+        id: &str,
+        member: &str,
+        device: &str,
+        session: Option<&str>,
+        admin: bool,
+    ) -> Result<(), String> {
         let request = self.next_number();
         let (reply, answer) = oneshot::channel();
-        let sender = {
+        let (sender, target) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts
                 .get_mut(id)
@@ -748,11 +755,37 @@ impl Shared {
                     "This Mac runs an older Tether that cannot end a session from here; open the device and end it there.".to_owned(),
                 );
             }
+            let reported = host
+                .devices
+                .iter()
+                .find(|entry| entry.id == device)
+                .and_then(|entry| entry.session.as_ref());
+            if reported.and_then(|hold| hold.id.as_deref()) != session {
+                return Err("The session changed. Refresh and choose it again.".into());
+            }
+            let target = if let Some(session) = session {
+                let owner = reported
+                    .filter(|hold| {
+                        hold.holder == "member" && matches!(hold.state.as_str(), "held" | "waiting")
+                    })
+                    .and_then(|hold| hold.member.as_ref())
+                    .ok_or("Only fleet member sessions can be ended here.")?;
+                if owner.id != member && !admin {
+                    return Err("Only an administrator can end another member's session.".into());
+                }
+                Some(tether_hub_link::protocol::SessionTarget {
+                    id: session.to_owned(),
+                    administrator: owner.id != member,
+                })
+            } else {
+                None
+            };
             host.ends.insert(request, reply);
-            host.sender.clone()
+            (host.sender.clone(), target)
         };
         let asked = sender
             .send(HubMessage::EndSession {
+                target,
                 request,
                 member: member.to_owned(),
                 device: device.to_owned(),

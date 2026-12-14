@@ -621,7 +621,7 @@ function reportedSessions(fleet) {
       const key = JSON.stringify([host.id, device.id]);
       const ended = endedSessions.get(key);
       const mine = isMine(session, me);
-      if (ended && (!mine || ended.since !== session.since || Date.now() - ended.at > 30000)) endedSessions.delete(key);
+      if (ended && (!session || ended.id !== session.id || (!ended.id && (!mine || ended.since !== session.since)) || Date.now() - ended.at > 30000)) endedSessions.delete(key);
       if (!session || endedSessions.has(key) || (device.hidden && !mine && fleet.role !== 'admin')) continue;
       if (session.state !== 'held' && session.state !== 'waiting') continue;
       const waiting = session.state === 'waiting';
@@ -643,7 +643,9 @@ function sessionPanel(fleet, now, reported) {
   const rows = reported.map(({ host, device, mine, waiting, until }) => {
     const session = device.session;
     const since = Number.isSafeInteger(session.since) ? session.since : null;
-    const href = since === null ? null : `#sessions/${encodeURIComponent(host.id)}/${encodeURIComponent(device.id)}/${since}`;
+    const exact = typeof session.id === 'string' && session.id.length > 0;
+    const identity = exact ? `id-${encodeURIComponent(session.id)}` : since;
+    const href = identity === null ? null : `#sessions/${encodeURIComponent(host.id)}/${encodeURIComponent(device.id)}/${identity}`;
     const limit = Number.isSafeInteger(fleet.session_grace_seconds) ? fleet.session_grace_seconds : Infinity;
     const expires = Number.isFinite(until) ? sessionReportTime + Math.min(limit, until - now) * 1000 : null;
     const state = time => {
@@ -658,12 +660,12 @@ function sessionPanel(fleet, now, reported) {
     } : null;
     const review = !mine && fleet.role === 'admin' && (session.holder === 'agent' || waiting && session.holder === 'member');
     return {
-      key: JSON.stringify([host.id, device.id, since, session.holder, session.member?.id]), href,
+      key: JSON.stringify([host.id, device.id, identity, session.holder, session.member?.id, mine]), href,
       name: device.name, detail: deviceDetail(host, device), mine, waiting, state, expires,
       holder: mine ? 'You' : holderName(session, fleet.member_id),
       started: since === null ? '' : new Date(since * 1000).toLocaleString(),
       resume: mine ? visit : null, review: review ? visit : null,
-      end: mine && host.ends_sessions === true ? async control => {
+      end: host.ends_sessions === true && (mine || (exact && fleet.role === 'admin' && session.holder === 'member' && session.member?.id)) ? async control => {
         if (lastFleet === fleet && !busy) await endSession(host, device, control);
       } : null,
     };
@@ -695,7 +697,8 @@ function renderSessions(fleet) {
     if (row.review) actions.append(button('Review takeover…', true, row.review, `review:${row.key}`));
     if (row.end) {
       const end = button('End…', true, () => {
-        if (confirm(`End your session on ${row.name}? This disconnects all your browsers from this device.`)) row.end(end);
+        const owner = row.mine ? 'your' : `${row.holder}’s`;
+        if (confirm(`End ${owner} session on ${row.name}? This disconnects all browsers using this session. A device started by this session shuts down.`)) row.end(end);
       }, `end:${row.key}`);
       actions.append(end);
     }
@@ -710,9 +713,11 @@ async function endSession(host, device, control) {
   busy = true;
   control.disabled = true;
   try {
-    const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/end-session`, { device: device.id });
-    if (response.ok) endedSessions.set(JSON.stringify([host.id, device.id]), { at: Date.now(), since: device.session.since });
-    say(response.ok ? `Your session on ${device.name} has ended, and the device is free.`
+    const { id, since } = device.session;
+    const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/end-session`, { device: device.id, ...(id ? { session: id } : {}) });
+    if (response.ok) endedSessions.set(JSON.stringify([host.id, device.id]), { at: Date.now(), since, id });
+    const owner = isMine(device.session, lastFleet?.member_id) ? 'Your' : 'The';
+    say(response.ok ? `${owner} session on ${device.name} has ended, and the device is free.`
       : await errorText(response, `${host.name} did not end the session.`));
   } catch {
     say('The hub did not answer.');

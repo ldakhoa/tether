@@ -2093,6 +2093,37 @@ test('Sessions lists connected Macs only, prioritizes interrupted holds and gate
   assert.ok(!('sessions' in view.latest()));
 });
 
+test('admin confirmation targets a single member hold even when its replacement starts in the same second', async () => {
+  const session = { id: 'hold/#1', state: 'held', holder: 'member', member: { id: 'other', name: 'Other' }, since: NOW };
+  const hosts = [mac('Studio', { sessions: true, ends_sessions: true, devices: [model('A', { name: 'Phone', session })] })];
+  const current = mixedFleet({ hosts, role: 'admin', accounts: true });
+  const page = fleetPage(address => address.endsWith('/end-session')
+    ? { status: 200, body: { ended: true } } : { status: 200, body: current });
+  await settle();
+  const view = dashboard(page);
+  page.location.hash = '#sessions';
+  page.showView();
+  page.render({ ...current, role: 'viewer' });
+  assert.equal(view.workspace().sessions.rows[0].end, null);
+  page.render(current);
+  const first = view.workspace().sessions.rows[0];
+  assert.equal(first.href, '#sessions/Studio/A/id-hold%2F%231');
+  assert.equal(first.resume, null);
+  assert.equal(first.review, null);
+  await first.end?.({} as HTMLButtonElement);
+  assert.deepEqual(page.posted, [{ address: '/api/hosts/Studio/end-session', body: { device: 'A', session: 'hold/#1' } }]);
+  assert.equal(view.workspace().sessions.rows.length, 0);
+  session.id = 'hold-2';
+  page.render(current);
+  assert.notEqual(view.workspace().sessions.rows[0].href, first.href);
+  session.holder = 'agent';
+  page.render(current);
+  assert.equal(view.workspace().sessions.rows[0].end, null);
+  session.holder = 'local';
+  page.render(current);
+  assert.equal(view.workspace().sessions.rows[0].end, null);
+});
+
 test('ending a session suppresses the old report but not a new hold on the same device', async () => {
   const current = mixedFleet();
   const page = fleetPage(address => address.endsWith('/end-session')
