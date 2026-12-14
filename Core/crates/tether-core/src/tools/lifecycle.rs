@@ -9,6 +9,7 @@ use std::sync::Arc;
 use tokio::sync::OwnedMutexGuard;
 
 use crate::ax_refs;
+use crate::device_holds::StartTurn;
 use crate::model::{DeviceDescriptor, DeviceError, DeviceKind, DevicePlatform, DeviceState};
 
 use super::session::unless_cancelled;
@@ -90,9 +91,13 @@ pub(super) async fn restart(
     host: Arc<ToolHost>,
     id: String,
     turn: Option<OwnedMutexGuard<()>>,
+    start: Option<StartTurn>,
 ) -> Result<ToolOutput, ToolFailure> {
     finish(async move {
         let _turn = turn;
+        // An agent's turn to start a device on this Mac, held until the device is running again.
+        let note = start.as_ref().and_then(|start| start.note.clone());
+        let _start = start;
         // Read again with the turn held: another call may have stopped it meanwhile.
         let device = host.registry.resolve(Some(&id)).await?;
         check_restart(&device)?;
@@ -115,10 +120,11 @@ pub(super) async fn restart(
                 error,
             )
         })?;
-        Ok(
-            ToolOutput::text(format!("Restarted {name}. It is running again."))
-                .with_summary(format!("Restart {name}")),
-        )
+        Ok(ToolOutput::text(noted(
+            format!("Restarted {name}. It is running again."),
+            note.as_deref(),
+        ))
+        .with_summary(format!("Restart {name}")))
     })
     .await
 }
@@ -129,9 +135,13 @@ pub(super) async fn erase(
     host: Arc<ToolHost>,
     id: String,
     turn: Option<OwnedMutexGuard<()>>,
+    start: Option<StartTurn>,
 ) -> Result<ToolOutput, ToolFailure> {
     finish(async move {
         let _turn = turn;
+        // An agent's turn to start a device on this Mac, held until the device is running again.
+        let note = start.as_ref().and_then(|start| start.note.clone());
+        let _start = start;
         let device = host.registry.resolve(Some(&id)).await?;
         check_erase(&device)?;
         let name = &device.name;
@@ -174,12 +184,21 @@ pub(super) async fn erase(
         } else {
             "It is shut down; boot_device starts it."
         };
-        Ok(ToolOutput::text(format!(
-            "Erased {name} ({id}): every app and all the data on it are gone. {now}"
+        Ok(ToolOutput::text(noted(
+            format!("Erased {name} ({id}): every app and all the data on it are gone. {now}"),
+            note.as_deref(),
         ))
         .with_summary(format!("Erase {name}")))
     })
     .await
+}
+
+/// `text`, followed by what the Mac said about the wait for its turn to start the device.
+pub(super) fn noted(text: String, note: Option<&str>) -> String {
+    match note {
+        Some(note) if !note.is_empty() => format!("{text} {note}"),
+        _ => text,
+    }
 }
 
 /// Runs `work` as a task of its own: a cancelled call stops waiting for it at once, and the task

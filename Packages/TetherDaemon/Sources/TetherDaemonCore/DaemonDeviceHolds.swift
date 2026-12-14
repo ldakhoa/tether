@@ -13,4 +13,15 @@ struct DaemonDeviceHolds: AgentDeviceHolds {
     func release(deviceID: String) async -> Bool {
         await sessions.agentDone(deviceID)
     }
+
+    func beginStart(deviceID: String) async -> AgentStartAnswer {
+        switch await sessions.beginStart(deviceID, by: .agent) {
+        case .go(let note): .go(note: note)
+        case .refused(let sentence): .refused(sentence)
+        }
+    }
+
+    func endStart(deviceID: String) async {
+        await sessions.endStart(deviceID)
+    }
 }

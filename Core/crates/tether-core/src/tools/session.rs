@@ -17,6 +17,7 @@ use super::watch::WatchRuns;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
+use crate::device_holds::StartTurn;
 use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
     HandoffRequest,
@@ -401,6 +402,18 @@ impl ToolSession {
             owner: self.owner,
             returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
         };
+        // An agent's start of a device waits for the Mac's turn (one device starts at a time),
+        // and the Mac may refuse it (the agents keep too many devices started). Taken before the
+        // device's own turn, so that waiting never holds up the device's other calls.
+        let start = match (&device, self.device_holds()) {
+            (Some(device), Some(holds)) if starts_device(call, device) => {
+                match unless_cancelled(StartTurn::begin(holds, &device.id)).await? {
+                    Ok(start) => Some(start),
+                    Err(sentence) => return Err(ToolFailure::Failed(sentence)),
+                }
+            }
+            _ => None,
+        };
         // A restart and an erase keep the turn in a task of their own, which finishes what it
         // started even when this call is cancelled.
         if matches!(call, ToolCall::RestartDevice | ToolCall::EraseDevice)
@@ -413,11 +426,37 @@ impl ToolSession {
             };
             let (host, id) = (self.host.clone(), device.id.clone());
             return if matches!(call, ToolCall::RestartDevice) {
-                super::lifecycle::restart(host, id, turn).await
+                super::lifecycle::restart(host, id, turn, start).await
             } else {
-                super::lifecycle::erase(host, id, turn).await
+                super::lifecycle::erase(host, id, turn, start).await
             };
         }
+        let waited = start.as_ref().and_then(|start| start.note.clone());
+        let output = self
+            .execute_on(&executor, tool, call, device, holds_turn, progress)
+            .await;
+        drop(start);
+        match (output, waited) {
+            (Ok(mut output), Some(waited)) => {
+                if let Some(Content::Text(text)) = output.content.first_mut() {
+                    *text = super::lifecycle::noted(std::mem::take(text), Some(&waited));
+                }
+                Ok(output)
+            }
+            (output, _) => output,
+        }
+    }
+
+    /// Runs `call` with the device's turn when it needs one.
+    async fn execute_on(
+        &self,
+        executor: &Executor<'_>,
+        tool: Tool,
+        call: &ToolCall,
+        device: Option<&DeviceDescriptor>,
+        holds_turn: bool,
+        progress: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<ToolOutput, ToolFailure> {
         match device {
             Some(device)
                 if !holds_turn
@@ -715,6 +754,14 @@ impl ToolSession {
         let Some(approval) = approval else {
             return Ok(());
         };
+        // A device that cannot give its clipboard (an emulator Tether reaches without gRPC) says
+        // so before anyone is asked to let an agent read it.
+        if let (ToolCall::Clipboard(super::clipboard::Call::Get), Some(device)) = (call, device)
+            && let Ok(session) = self.host.registry.session(&device.id).await
+            && let Some(reason) = session.clipboard_unavailable()
+        {
+            return Err(ToolFailure::Failed(reason));
+        }
         if locked(&self.confirmed).contains(&tool) {
             note("not asked here: confirmed in the paired browser".into());
             return Ok(());
@@ -1004,5 +1051,19 @@ fn check_install_file(name: &str, device: &DeviceDescriptor) -> Result<(), ToolF
     match wrong {
         Some(message) => Err(ToolFailure::Failed(message)),
         None => Ok(()),
+    }
+}
+
+/// Whether an agent's `call` starts `device`: booting one that is not running, or restarting or
+/// erasing one that is (both turn it on again).
+fn starts_device(call: &ToolCall, device: &DeviceDescriptor) -> bool {
+    use crate::model::DeviceState;
+    match call {
+        ToolCall::BootDevice { .. } => matches!(
+            device.state,
+            DeviceState::Shutdown | DeviceState::ShuttingDown
+        ),
+        ToolCall::RestartDevice | ToolCall::EraseDevice => device.state == DeviceState::Booted,
+        _ => false,
     }
 }

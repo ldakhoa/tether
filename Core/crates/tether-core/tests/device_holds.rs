@@ -122,6 +122,93 @@ async fn a_session_that_does_not_keep_to_the_holds_is_never_asked() {
     assert!(holds.calls.lock().unwrap().is_empty());
 }
 
+/// Waits until the fake has heard `count` start events.
+async fn starts(holds: &FakeDeviceHolds, count: usize) -> Vec<(&'static str, String)> {
+    for _ in 0..200 {
+        if holds.starts.lock().unwrap().len() >= count {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    holds.starts.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn an_agents_start_of_a_device_takes_the_macs_turn_and_says_how_long_it_waited() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let h = agent(&holds);
+    *holds.start_note.lock().unwrap() =
+        Some("It waited 12 seconds for another device on this Mac to start first.".into());
+    let text = h.text("boot_device", json!({"device": "FAKE-IPAD"})).await;
+    assert_eq!(
+        text,
+        "Booted Fake iPad. It waited 12 seconds for another device on this Mac to start first."
+    );
+    assert_eq!(
+        starts(&holds, 2).await,
+        [
+            ("begin", "FAKE-IPAD".to_owned()),
+            ("end", "FAKE-IPAD".to_owned())
+        ]
+    );
+
+    // Booting a device that is already running starts nothing, so it asks nothing.
+    holds.starts.lock().unwrap().clear();
+    h.text("boot_device", json!({"device": "FAKE-IPAD"})).await;
+    // A restart turns the device on again: it takes the turn, and holds it to the end.
+    *holds.start_note.lock().unwrap() = None;
+    let restarted = h
+        .text("restart_device", json!({"device": "FAKE-IPAD"}))
+        .await;
+    assert_eq!(restarted, "Restarted Fake iPad. It is running again.");
+    assert_eq!(
+        starts(&holds, 2).await,
+        [
+            ("begin", "FAKE-IPAD".to_owned()),
+            ("end", "FAKE-IPAD".to_owned())
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_start_the_mac_refuses_leaves_the_device_as_it_was() {
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let h = agent(&holds);
+    *holds.refuse_starts.lock().unwrap() = Some(
+        "The agents already keep 1 device started on this Mac, as many as it allows. release_device frees one.".into(),
+    );
+    let refused = h
+        .call("boot_device", json!({"device": "FAKE-IPAD"}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&refused, ToolFailure::Failed(m) if m.contains("release_device frees one")),
+        "{refused:?}"
+    );
+    let ipad = h
+        .host
+        .registry
+        .devices(true)
+        .await
+        .into_iter()
+        .find(|device| device.id == "FAKE-IPAD")
+        .unwrap();
+    assert_eq!(ipad.state, DeviceState::Shutdown);
+    // Nothing to end: the turn was never given.
+    assert_eq!(starts(&holds, 1).await, [("begin", "FAKE-IPAD".to_owned())]);
+
+    // A paired browser's start is the remote control's to queue, not the agents'.
+    let browser = Harness::with(vec![], {
+        let holds = holds.clone();
+        move |t| t.holds = Some(holds)
+    });
+    holds.starts.lock().unwrap().clear();
+    browser
+        .text("boot_device", json!({"device": "FAKE-IPAD"}))
+        .await;
+    assert!(holds.starts.lock().unwrap().is_empty());
+}
+
 // MARK: Over the socket
 
 struct Wire {

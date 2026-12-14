@@ -18,6 +18,22 @@ pub trait FfiDeviceHolds: Send + Sync {
 
     /// The agents are done with the device. Returns whether they held it.
     async fn release(&self, device_id: String) -> bool;
+
+    /// An agent is about to start the device: waits for this Mac's turn to start one. Refused
+    /// with a sentence, or allowed with a sentence about the wait (none when it did not wait).
+    async fn begin_start(&self, device_id: String) -> FfiStartAnswer;
+
+    /// The agent's start of the device is over, done or failed.
+    async fn end_start(&self, device_id: String);
+}
+
+/// The answer to an agent's start of a device.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiStartAnswer {
+    /// It may start now; `note` says how long it waited, if it did.
+    Go { note: Option<String> },
+    /// It may not, for the reason in `sentence`.
+    Refused { sentence: String },
 }
 
 pub struct DeviceHoldsAdapter(pub Arc<dyn FfiDeviceHolds>);
@@ -33,5 +49,16 @@ impl DeviceHolds for DeviceHoldsAdapter {
 
     async fn release(&self, device_id: &str) -> bool {
         self.0.release(device_id.to_owned()).await
+    }
+
+    async fn begin_start(&self, device_id: &str) -> Result<Option<String>, String> {
+        match self.0.begin_start(device_id.to_owned()).await {
+            FfiStartAnswer::Go { note } => Ok(note),
+            FfiStartAnswer::Refused { sentence } => Err(sentence),
+        }
+    }
+
+    async fn end_start(&self, device_id: &str) {
+        self.0.end_start(device_id.to_owned()).await;
     }
 }
