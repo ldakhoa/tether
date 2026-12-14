@@ -1,0 +1,428 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use http::{HeaderMap, Method, Request, Response, StatusCode, header};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tether_hub_link::watch::{Activity, EDGE, socket_config, valid_frame};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
+use tokio::time::timeout;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::{Message, protocol::Role};
+use uuid::Uuid;
+
+use super::{
+    Body, ConnectionPermit, Shared, error, library, member, same_origin, switching,
+    websocket_accept,
+};
+use crate::library::{Error, Result, denied};
+
+type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+
+#[derive(Default)]
+pub(crate) struct Watches(Mutex<HashMap<Uuid, Feed>>);
+
+struct Feed {
+    run: Option<String>,
+    source: Source,
+    slot: u8,
+    viewers: Arc<Semaphore>,
+    frame: watch::Sender<Option<Bytes>>,
+    activity: broadcast::Sender<Message>,
+}
+
+enum Source {
+    Publisher(String),
+    Device {
+        hash: String,
+        session: String,
+        writer: Option<String>,
+    },
+}
+
+struct Subscription {
+    _permit: OwnedSemaphorePermit,
+    frames: watch::Receiver<Option<Bytes>>,
+    actions: broadcast::Receiver<Message>,
+}
+
+impl Watches {
+    fn feeds(&self) -> MutexGuard<'_, HashMap<Uuid, Feed>> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn enforce(&self, team: &crate::accounts::Team) {
+        self.feeds().retain(|_, feed| match &feed.source {
+            Source::Publisher(hash) => team.api_key_hash(hash, true).is_some(),
+            Source::Device { hash, writer, .. } => {
+                team.device_key(hash).is_some()
+                    && writer
+                        .as_deref()
+                        .is_none_or(|key| team.api_key_hash(key, true).is_some())
+            }
+        });
+    }
+
+    fn register(&self, run: Option<&str>, slot: u8, source: Source) -> Result<Uuid> {
+        let mut feeds = self.feeds();
+        if feeds.len() >= 32
+            || (run.is_some()
+                && feeds
+                    .values()
+                    .any(|feed| feed.run.as_deref() == run && feed.slot == slot))
+        {
+            return Err(Error(
+                StatusCode::CONFLICT,
+                "Cannot start another watch.".into(),
+            ));
+        }
+        let id = Uuid::new_v4();
+        feeds.insert(
+            id,
+            Feed {
+                run: run.map(str::to_owned),
+                source,
+                slot,
+                viewers: Arc::new(Semaphore::new(4)),
+                frame: watch::channel(None).0,
+                activity: broadcast::channel(100).0,
+            },
+        );
+        Ok(id)
+    }
+
+    pub(super) fn link_device(
+        &self,
+        team: &crate::accounts::Team,
+        writer_hash: String,
+        run: &str,
+        fields: &Value,
+    ) -> Option<()> {
+        let (owner, _) = team.api_key_hash(&writer_hash, true)?;
+        let id = Uuid::parse_str(fields["watchId"].as_str()?).ok()?;
+        let session = fields["sessionId"].as_str()?;
+        let slot = session
+            .strip_prefix(run)?
+            .strip_prefix('-')?
+            .parse::<u8>()
+            .ok()?;
+        if slot >= 16 || session != format!("{run}-{slot}") {
+            return None;
+        }
+        let mut feeds = self.feeds();
+        if feeds
+            .values()
+            .any(|feed| feed.run.as_deref() == Some(run) && feed.slot == slot)
+        {
+            return None;
+        }
+        let feed = feeds.get_mut(&id)?;
+        let Source::Device {
+            hash,
+            session,
+            writer,
+        } = &mut feed.source
+        else {
+            return None;
+        };
+        if feed.run.is_some()
+            || fields["deviceId"].as_str()? != session
+            || team.device_key(hash)? != owner
+        {
+            return None;
+        }
+        feed.run = Some(run.to_owned());
+        feed.slot = slot;
+        *writer = Some(writer_hash);
+        Some(())
+    }
+
+    fn subscribe(&self, id: Uuid) -> std::result::Result<Subscription, &'static str> {
+        let feeds = self.feeds();
+        let feed = feeds.get(&id).ok_or("ended")?;
+        Ok(Subscription {
+            _permit: feed
+                .viewers
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| "full")?,
+            frames: feed.frame.subscribe(),
+            actions: feed.activity.subscribe(),
+        })
+    }
+
+    pub(super) fn describe(&self, run: &str, detail: &mut Value) {
+        let feeds = self.feeds();
+        let mut active: Vec<_> = feeds
+            .iter()
+            .filter(|(_, feed)| feed.run.as_deref() == Some(run))
+            .collect();
+        active.sort_by_key(|(_, feed)| feed.slot);
+        let ids: Vec<_> = active.iter().map(|(id, _)| id.to_string()).collect();
+        detail["watchSessionId"] = json!(ids.first());
+        detail["watchSessionIds"] = json!(ids);
+        detail["watchDevices"] = Value::Array(active.iter().map(|(id, feed)| {
+            json!({"id":id.to_string(), "slot":feed.slot, "sessionId":format!("{run}-{}", feed.slot)})
+        }).collect());
+    }
+
+    pub(super) fn finish(&self, run: &str) {
+        self.feeds()
+            .retain(|_, feed| feed.run.as_deref() != Some(run));
+    }
+}
+
+pub(super) struct Publication {
+    shared: Arc<Shared>,
+    id: Uuid,
+}
+
+impl Publication {
+    pub(super) fn device(shared: &Arc<Shared>, hash: &str, session: &str) -> Option<Self> {
+        let id = shared
+            .watches
+            .register(
+                None,
+                0,
+                Source::Device {
+                    hash: hash.into(),
+                    session: session.into(),
+                    writer: None,
+                },
+            )
+            .ok()?;
+        Some(Self {
+            shared: shared.clone(),
+            id,
+        })
+    }
+
+    pub(super) fn id(&self) -> String {
+        self.id.to_string()
+    }
+
+    pub(super) fn viewed(&self) -> bool {
+        self.shared
+            .watches
+            .feeds()
+            .get(&self.id)
+            .is_some_and(|feed| feed.frame.receiver_count() > 0)
+    }
+
+    pub(super) fn frame(&self, bytes: Bytes) {
+        if let Some(feed) = self.shared.watches.feeds().get(&self.id) {
+            feed.frame.send_replace(Some(bytes));
+        }
+    }
+
+    pub(super) fn activity(&self, event: Value) {
+        if let Some(feed) = self.shared.watches.feeds().get(&self.id) {
+            let _ = feed.activity.send(Message::text(event.to_string()));
+        }
+    }
+}
+
+impl Drop for Publication {
+    fn drop(&mut self) {
+        self.shared.watches.feeds().remove(&self.id);
+    }
+}
+
+async fn upgrade(request: Request<Incoming>, publishing: bool) -> Option<Socket> {
+    let stream = timeout(Duration::from_secs(5), hyper::upgrade::on(request))
+        .await
+        .ok()?
+        .ok()?;
+    let config = if publishing {
+        socket_config()
+    } else {
+        socket_config()
+            .max_message_size(Some(128))
+            .max_frame_size(Some(128))
+    };
+    Some(WebSocketStream::from_raw_socket(TokioIo::new(stream), Role::Server, Some(config)).await)
+}
+
+fn authorized(shared: &Shared, headers: &HeaderMap, run: Option<&str>) -> Result<()> {
+    if !headers.contains_key(header::AUTHORIZATION) || headers.contains_key(header::ORIGIN) {
+        return Err(denied());
+    }
+    let actor = library::authenticate(shared, &Method::POST, "runs", headers)?;
+    if let Some(run) = run {
+        crate::runs::writable(&shared.history.database(), &actor, run)?;
+    }
+    Ok(())
+}
+
+pub(super) fn publish(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    run: Option<&str>,
+    slot: &str,
+) -> Response<Body> {
+    let Some(accept) = websocket_accept(request.headers()) else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
+    };
+    let Ok(slot @ 0..=5) = slot.parse::<u8>() else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Invalid device slot.");
+    };
+    let headers = request.headers().clone();
+    let id = match authorized(&shared, &headers, run).and_then(|_| {
+        let token = super::bearer(&headers).ok_or_else(denied)?;
+        shared
+            .watches
+            .register(run, slot, Source::Publisher(crate::secrets::hash(token)))
+    }) {
+        Ok(id) => id,
+        Err(Error(status, message)) => return error(&shared, status, &message),
+    };
+    let publication = Publication { shared, id };
+    let run = run.map(str::to_owned);
+    tokio::spawn(async move {
+        let _permit = request.extensions().get::<ConnectionPermit>().cloned();
+        let Some(mut socket) = upgrade(request, true).await else {
+            return;
+        };
+        let shared = &publication.shared;
+        let ready = json!({
+            "id": id.to_string(), "maxLongEdge": EDGE,
+            "origin": shared.policy.public().map(|origin| origin.serialized()),
+        });
+        if !send(&mut socket, Message::text(ready.to_string())).await {
+            return;
+        }
+        let waiting = tokio::time::sleep(Duration::from_secs(120));
+        tokio::pin!(waiting);
+        let mut started = run.is_some();
+        loop {
+            let message = tokio::select! {
+                _ = shared.shutdown.cancelled() => return,
+                _ = &mut waiting, if !started => return,
+                message = timeout(Duration::from_secs(35), socket.next()) => message,
+            };
+            let Ok(Some(Ok(message))) = message else {
+                return;
+            };
+            if authorized(shared, &headers, run.as_deref()).is_err() {
+                return;
+            }
+            let feeds = shared.watches.feeds();
+            let Some(feed) = feeds.get(&id) else { return };
+            match message {
+                Message::Binary(bytes) if valid_frame(&bytes) => {
+                    started = true;
+                    feed.frame.send_replace(Some(bytes));
+                }
+                Message::Text(text) => {
+                    let Some(step) = Activity::parse(&text) else {
+                        return;
+                    };
+                    let _ = feed.activity.send(Message::text(json!(step).to_string()));
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => return,
+            }
+        }
+    });
+    switching(accept)
+}
+
+async fn send(socket: &mut Socket, message: Message) -> bool {
+    matches!(
+        timeout(Duration::from_secs(4), socket.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
+fn state(label: &str) -> Message {
+    Message::text(json!({"state":label}).to_string())
+}
+
+pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) -> Response<Body> {
+    let headers = request.headers().clone();
+    if !same_origin(&shared, &headers) {
+        return error(
+            &shared,
+            StatusCode::FORBIDDEN,
+            "Open the watch link on this hub.",
+        );
+    }
+    let Some(user) =
+        member(&shared, &headers).filter(|user| shared.fleet().team.actor(&user.key).is_some())
+    else {
+        return error(
+            &shared,
+            StatusCode::UNAUTHORIZED,
+            "Sign in to watch this session.",
+        );
+    };
+    let (Ok(id), Some(accept)) = (Uuid::parse_str(id), websocket_accept(&headers)) else {
+        return error(
+            &shared,
+            StatusCode::BAD_REQUEST,
+            "Invalid watch link or socket.",
+        );
+    };
+    shared.watches.enforce(&shared.fleet().team);
+    let subscription = shared.watches.subscribe(id);
+    tokio::spawn(async move {
+        let _permit = request.extensions().get::<ConnectionPermit>().cloned();
+        let Some(mut socket) = upgrade(request, false).await else {
+            return;
+        };
+        let mut viewer = match subscription {
+            Ok(viewer) => viewer,
+            Err(reason) => {
+                send(&mut socket, state(reason)).await;
+                return;
+            }
+        };
+        viewer.frames.mark_changed();
+        let mut check = tokio::time::interval(Duration::from_secs(10));
+        let mut actions_open = true;
+        let mut last_reply = tokio::time::Instant::now();
+        if !send(&mut socket, state("live")).await {
+            return;
+        }
+        loop {
+            let message = tokio::select! {
+                biased;
+                _ = shared.shutdown.cancelled() => return,
+                _ = user.cancel.cancelled() => break,
+                incoming = socket.next() => match incoming {
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                        last_reply = tokio::time::Instant::now();
+                        continue;
+                    },
+                    _ => return,
+                },
+                _ = check.tick() => {
+                    if last_reply.elapsed() >= Duration::from_secs(30) || member(&shared, &headers).is_none() { break }
+                    Message::Ping(Bytes::new())
+                },
+                action = viewer.actions.recv(), if actions_open => match action {
+                    Ok(action) => action,
+                    Err(broadcast::error::RecvError::Lagged(_)) => state("lagged"),
+                    Err(_) => {
+                        actions_open = false;
+                        continue;
+                    },
+                },
+                updated = viewer.frames.changed() => {
+                    if updated.is_err() { break }
+                    let Some(frame) = viewer.frames.borrow_and_update().clone() else { continue };
+                    Message::Binary(frame)
+                },
+            };
+            if !send(&mut socket, message).await {
+                return;
+            }
+        }
+        send(&mut socket, state("ended")).await;
+    });
+    switching(accept)
+}

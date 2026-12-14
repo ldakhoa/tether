@@ -1,0 +1,431 @@
+use std::io::{self, ErrorKind};
+use std::sync::Arc;
+use std::time::Duration;
+
+use http::{Request, Response, StatusCode, header};
+use hyper::body::Incoming;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use tether_hub_link::WsByteStream;
+use tether_hub_link::agent::build::{self, Build, Platform};
+use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::time::timeout;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::protocol::Role;
+
+use super::{
+    Body, ConnectionPermit, Shared, bearer, error, json_response, switching, websocket_accept,
+};
+use crate::{library, secrets};
+
+mod inspect;
+mod live;
+
+type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
+
+struct Target {
+    host: String,
+    device: String,
+    summary: Value,
+}
+
+fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
+    let mut hosts = shared.listing();
+    let fleet = shared.fleet();
+    fleet
+        .team
+        .dashboard(fleet.team.device_key(hash)?, &mut hosts)?;
+    let mut targets = Vec::new();
+    for host in hosts.iter().filter(|host| host["device_agent"] == true) {
+        let id = host["id"].as_str()?;
+        for entry in host["devices"].as_array()? {
+            let device = entry["id"].as_str()?;
+            if !matches!(entry["kind"].as_str(), Some("simulator" | "emulator"))
+                || device.is_empty()
+                || device.len() > 256
+                || device.trim() != device
+                || device.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let summary = json!({
+                "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
+                "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
+                "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
+                "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null(),
+                "serviceTier": entry["service_tier"],
+                "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
+            });
+            targets.push(Target {
+                host: id.to_owned(),
+                device: device.to_owned(),
+                summary,
+            });
+        }
+    }
+    Some(targets)
+}
+
+pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
+    let headers = request.headers();
+    let Some(token) = bearer(headers).filter(|token| {
+        !headers.contains_key(header::ORIGIN)
+            && !headers.contains_key(header::COOKIE)
+            && token
+                .strip_prefix("thub_api_")
+                .is_some_and(secrets::well_formed)
+    }) else {
+        return error(
+            &shared,
+            StatusCode::UNAUTHORIZED,
+            "Use a device control token.",
+        );
+    };
+    let hash = secrets::hash(token);
+    if !shared.allows_device_agent(&hash) {
+        return error(
+            &shared,
+            StatusCode::FORBIDDEN,
+            "Device control is not allowed.",
+        );
+    }
+    let Some(devices) = targets(&shared, &hash) else {
+        return error(
+            &shared,
+            StatusCode::FORBIDDEN,
+            "Device control is not allowed.",
+        );
+    };
+    let path = request.uri().path();
+    if path == "/api/v1/devices" {
+        let items: Vec<_> = devices.into_iter().map(|target| target.summary).collect();
+        return json_response(&shared, StatusCode::OK, json!({"items": items}));
+    }
+    let (session, inspection) = if let Some(session) = path.strip_prefix("/api/v1/devices/") {
+        (session, None)
+    } else if let Some((session, action)) = path
+        .strip_prefix("/api/v1/sessions/")
+        .and_then(|route| route.split_once('/'))
+    {
+        (session, Some(action))
+    } else {
+        return error(&shared, StatusCode::NOT_FOUND, "No such device operation.");
+    };
+    let Some(target) = devices
+        .into_iter()
+        .find(|target| target.summary["sessionId"] == session)
+    else {
+        return error(&shared, StatusCode::NOT_FOUND, "No such virtual device.");
+    };
+    if let Some(action) = inspection {
+        return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
+    }
+    let Some(accept) = websocket_accept(headers) else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
+    };
+    tokio::spawn(async move {
+        let _permit = request.extensions().get::<ConnectionPermit>().cloned();
+        let Ok(Ok(upgraded)) = timeout(Duration::from_secs(5), hyper::upgrade::on(request)).await
+        else {
+            return;
+        };
+        let Some(disconnected) = shared.host_cancel(&target.host) else {
+            return;
+        };
+        if !shared.allows_device_agent(&hash) {
+            return;
+        }
+        let client = WebSocketStream::from_raw_socket(
+            TokioIo::new(upgraded),
+            Role::Server,
+            Some(websocket_config().max_message_size(Some(MAX_CIRCUIT_CHUNK))),
+        )
+        .await;
+        let Ok(circuit) = shared
+            .request_circuit(&target.host, Some(&target.device))
+            .await
+        else {
+            return;
+        };
+        let _host_permit = circuit.permit;
+        let platform = if target.summary["kind"] == "simulator" {
+            Platform::Ios
+        } else {
+            Platform::Android
+        };
+        tokio::select! {
+            _ = shared.shutdown.cancelled() => {}
+            _ = disconnected.cancelled() => {}
+            _ = revoked(&shared, &hash) => {}
+            _ = relay(&shared, &hash, target.summary["sessionId"].as_str().unwrap(), platform, Circuit::new(client), Circuit::new(circuit.socket)) => {}
+        }
+    });
+    switching(accept)
+}
+
+async fn revoked(shared: &Shared, hash: &str) {
+    while shared.allows_device_agent(hash) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+async fn relay(
+    shared: &Arc<Shared>,
+    hash: &str,
+    session: &str,
+    platform: Platform,
+    mut client: Circuit,
+    mut host: Circuit,
+) -> io::Result<()> {
+    let hello: Reply = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)).await??;
+    send(&mut client, &hello, MAX_REQUEST).await?;
+    if !matches!(hello, Reply::Ready) {
+        return Ok(());
+    }
+    let mut watch = live::Watch::default();
+    loop {
+        let request = timeout(
+            agent::IDLE,
+            watch.next(shared, hash, &mut client, &mut host),
+        )
+        .await??;
+        if !shared.allows_device_agent(hash) {
+            return Ok(());
+        }
+        if let Some(reply) = watch
+            .handle(shared, hash, session, &request, &mut host)
+            .await?
+        {
+            timeout(
+                Duration::from_secs(5),
+                send(&mut client, &reply, MAX_REQUEST),
+            )
+            .await??;
+            continue;
+        }
+        let disconnect = request.disconnect();
+        if disconnect {
+            watch.end();
+        }
+        let reply = tokio::select! {
+            biased;
+            _ = client.read_u8() => return Ok(()),
+            result = ask_device(shared, hash, platform, request, &mut host) => result?,
+        };
+        timeout(Duration::from_secs(15), async {
+            match reply {
+                Answer::Local(reason) => send(&mut client, &reason, MAX_REQUEST).await,
+                Answer::Host(size) => {
+                    forward_reply(shared, hash, &mut host, &mut client, size).await
+                }
+            }
+        })
+        .await??;
+        if disconnect {
+            return Ok(());
+        }
+    }
+}
+
+enum Answer {
+    Host(u32),
+    Local(Reply),
+}
+
+async fn ask_device(
+    shared: &Arc<Shared>,
+    hash: &str,
+    platform: Platform,
+    mut request: agent::Request,
+    host: &mut Circuit,
+) -> io::Result<Answer> {
+    let resolve = request.tool == "resolve_flow_build";
+    if resolve || (request.tool == "check_flow" && !request.arguments.is_empty()) {
+        let refusal = || {
+            Answer::Local(Reply::Failed {
+                message: "The flow does not match an available build on this platform.".into(),
+            })
+        };
+        let Some(id) = request
+            .arguments
+            .remove("buildId")
+            .and_then(|value| value.as_i64())
+            .filter(|id| *id > 0)
+        else {
+            return Ok(refusal());
+        };
+        let app = request.arguments.remove("bundle_id");
+        if !request.arguments.is_empty() || app.as_ref().is_some_and(|value| !value.is_string()) {
+            return Ok(refusal());
+        }
+        let Ok(item) = library_file(shared, id, platform).await else {
+            return Ok(refusal());
+        };
+        if (resolve && app.is_some())
+            || app.is_some_and(|value| value.as_str() != item.bundle.as_deref())
+            || !shared.allows_device_agent(hash)
+        {
+            return Ok(refusal());
+        }
+        if resolve {
+            return Ok(match item.bundle {
+                Some(text) => Answer::Local(Reply::Done { text }),
+                None => refusal(),
+            });
+        }
+    }
+    if request.tool == "install_app" {
+        let result = transfer_build(shared, hash, platform, &request, host);
+        if let Some(reply) = timeout(Duration::from_secs(120), result).await?? {
+            return Ok(Answer::Local(reply));
+        }
+    } else {
+        if let Some(id) = request.build_id() {
+            let bundle = match library_file(shared, id, platform).await {
+                Ok(item) => item.bundle,
+                Err(reason) => {
+                    return Ok(Answer::Local(Reply::Failed {
+                        message: reason.into(),
+                    }));
+                }
+            };
+            request.arguments.clear();
+            request.arguments.insert("bundle_id".into(), json!(bundle));
+            if request.operation().is_none() {
+                return Ok(Answer::Local(Reply::Failed {
+                    message: "No valid bundle ID for this build.".into(),
+                }));
+            }
+        }
+        timeout(Duration::from_secs(5), send(host, &request, MAX_REQUEST)).await??;
+    }
+    let size = timeout(Duration::from_secs(195), host.read_u32()).await??;
+    Ok(Answer::Host(size))
+}
+
+async fn forward_reply(
+    shared: &Shared,
+    hash: &str,
+    host: &mut Circuit,
+    client: &mut Circuit,
+    size: u32,
+) -> io::Result<()> {
+    if !(1..=MAX_REPLY).contains(&(size as usize)) {
+        return Err(ErrorKind::InvalidData.into());
+    }
+    client.write_u32(size).await?;
+    let mut remaining = size as usize;
+    let mut buffer = vec![0; remaining.min(MAX_CIRCUIT_CHUNK)];
+    while remaining > 0 {
+        let count = remaining.min(buffer.len());
+        host.read_exact(&mut buffer[..count]).await?;
+        if !shared.allows_device_agent(hash) {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        client.write_all(&buffer[..count]).await?;
+        remaining -= count;
+    }
+    client.flush().await
+}
+
+#[derive(PartialEq)]
+struct LibraryFile {
+    name: String,
+    bytes: u64,
+    bundle: Option<String>,
+}
+
+async fn library_file(
+    shared: &Arc<Shared>,
+    id: i64,
+    platform: Platform,
+) -> Result<LibraryFile, &'static str> {
+    let shared = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let database = shared.history.database();
+        let download = library::download(&database, "builds", id, crate::fleet::now())
+            .map_err(|_| "Choose an existing build whose review is not Done.")?;
+        let info = library::build(&database, id).map_err(|_| "No such build.")?;
+        let expected = match platform {
+            Platform::Ios => "ios",
+            Platform::Android => "android",
+        };
+        if info["platform"] != expected {
+            return Err("Choose a build matching this virtual device.");
+        }
+        let size = info["bytes"]
+            .as_u64()
+            .filter(|size| (1..=build::LIMIT).contains(size))
+            .ok_or("Choose a build no larger than 500 MiB.")?;
+        Ok(LibraryFile {
+            name: download.file,
+            bytes: size,
+            bundle: info["bundle_id"].as_str().map(str::to_owned),
+        })
+    })
+    .await
+    .map_err(|_| "The build library is unavailable.")?
+}
+
+async fn transfer_build(
+    shared: &Arc<Shared>,
+    hash: &str,
+    platform: Platform,
+    request: &agent::Request,
+    host: &mut Circuit,
+) -> io::Result<Option<Reply>> {
+    let refuse = |reason: &str| {
+        Ok(Some(Reply::Failed {
+            message: reason.to_owned(),
+        }))
+    };
+    let Some(id) = request.build_id() else {
+        return refuse("Use only a positive buildId from list_builds.");
+    };
+    let Ok(_permit) = shared.uploads.try_acquire() else {
+        return refuse("The hub is busy. Try again later.");
+    };
+    let item = match library_file(shared, id, platform).await {
+        Ok(item) => item,
+        Err(reason) => return refuse(reason),
+    };
+    let bytes = item.bytes;
+    let path = library::folder(&shared.history).join(&item.name);
+    let Ok(mut file) = tokio::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .await
+    else {
+        return refuse("The build file is unavailable.");
+    };
+    let metadata = file.metadata().await?;
+    if !metadata.is_file() || metadata.len() != bytes {
+        return refuse("The build file has changed.");
+    }
+    send(host, request, MAX_REQUEST).await?;
+    match receive::<Reply>(host, MAX_REQUEST).await? {
+        Reply::ReceiveBuild => {}
+        failure @ Reply::Failed { .. } => return Ok(Some(failure)),
+        _ => return Err(ErrorKind::InvalidData.into()),
+    }
+    send(
+        host,
+        &Build {
+            id,
+            platform,
+            bytes,
+        },
+        1024,
+    )
+    .await?;
+    let digest = build::transfer(&mut file, host, bytes).await?;
+    if library_file(shared, id, platform).await != Ok(item) || !shared.allows_device_agent(hash) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    host.write_all(&digest).await?;
+    host.flush().await?;
+    Ok(None)
+}
