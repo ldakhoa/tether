@@ -10,9 +10,12 @@ dependencies besides itself. The `tether` command runs the same hub as `tether h
 commands, options and environment variables, so wherever this guide says `tether-hub`, `tether
 hub` works too. The Mac's side is `Core/crates/tether-hub-link`.
 
-A Mac joins with `tether serve --hub` (see [Adding Macs](#adding-macs)), and `tether hub serve
---join` runs a hub with the Mac it runs on already joined (see [One Mac, one
-command](#one-mac-one-command)). The Mac app cannot join a fleet yet.
+A Mac joins from **Settings ▸ Remote** or with `tether serve --hub` (see
+[Adding Macs](#adding-macs)). `tether hub serve --join` runs a hub with the Mac it runs on
+already joined (see [One Mac, one command](#one-mac-one-command)).
+
+To **use** a fleet from Linux or macOS without installing the host, see the
+[`tether-fleet` client](fleet-cli.md). It connects to an existing hub, not directly to a Mac.
 
 ## How it works
 
@@ -22,7 +25,7 @@ command](#one-mac-one-command)). The Mac app cannot join a fleet yet.
   requests for pairing codes.
 - The hub serves its own copy of Tether's browser page under `/h/<id>/` for Mac `<id>`: the built
   page it was given when it started (see [Running the hub](#running-the-hub)), never the Mac's.
-- Of the Mac, the page needs three things, and they are all the hub ever asks it for. For each, the
+- The browser page needs three things from the Mac. For each, the
   hub asks the Mac to open a circuit: a second WebSocket, which the Mac joins to its loopback page
   port.
   - `config.json`, the Mac's settings for the page (its id, name and protocol versions). The hub
@@ -34,16 +37,22 @@ command](#one-mac-one-command)). The Mac app cannot join a fleet yet.
     recording, which the hub passes on as a download.
 
   Any other address under `/h/<id>/` is answered by the hub and never reaches the Mac.
+- A Mac that permits [fleet agents](#control-a-virtual-device-from-an-agent) can also accept a
+  separate circuit for one held virtual device. It does not connect to the browser page.
 
 ## What the hub can and cannot see
 
 The hub is trusted with who gets in, and with the page:
 
-- It decides who is a member (invites and their session cookies) and which Macs may connect (host
-  tokens).
+- It decides who is a member (individual accounts or shared invitations) and which Macs may
+  connect (host tokens).
 - It serves the page members run, so whoever runs the hub decides what a browser runs.
 - It passes on the pairing codes members ask Macs for, so whoever runs the hub could pair a
   browser of their own with any Mac in the fleet.
+- Build uploads, reviews, recordings and [run reports](#flow-runs) go to the hub itself. Unlike
+  a paired remote-control session, live flow sharing and fleet agent control let the hub see the
+  screen. The hub also sees agent requests and replies. Only share test data that is safe for
+  the entire team and the operator.
 
 A Mac is trusted with less. Every Mac's address is under the hub's one origin, so nothing a Mac
 sends may run there, and nothing does:
@@ -66,10 +75,11 @@ So a Mac in the fleet, or whoever holds its host token, can show a member wrong 
 pictures on its own address, but cannot run script on the hub's origin, read, replace or remove
 the pairings the browser keeps with other Macs, or act as the member on the hub.
 
-The hub never needs a device's picture, input, files or debugging data in the clear, and it keeps
-none of it: it stores the fleet (Macs and invites, with their secrets hashed), members' sessions
-(hashed) and each Mac's [load history](#history), and nothing else. Downloads pass through
-without being stored. Its log names Macs and invites, never secrets.
+The hub forwards the paired browser connection without reading its picture or input. A download
+from a Mac passes through without being stored. **Shared material is different:** when you upload
+a build, attach a picture, share a recording or report a flow run, the hub stores it for the team.
+Keep private data off the screen before recording. Protect the state folder and its backups: they
+also contain account details, password hashes, hashed access credentials and [load history](#history).
 
 ## Running the hub
 
@@ -110,8 +120,8 @@ tether hub serve --join
   side reads that file. Later runs find the same Mac and token there.
 - It joins this Mac as `tether serve --hub` does, and says so in one sentence: **every member of
   the fleet can then pair a browser with this Mac without anyone at the Mac approving.**
-- It prints the hub's address and, while the hub has no invite, makes one and prints its join
-  link once. `tether hub invite add <name>` makes more.
+- It prints the hub's address. If there are no accounts or shared invitations yet, it also makes
+  one shared invitation and prints the join link once.
 - Other Macs join it with `tether serve --hub`, once the hub is reachable from them (behind an
   HTTPS proxy, with `--listen` and `--public-origin`): the output says how.
 - Control-C stops this Mac's link first and the hub last, so members see the Mac leave before the
@@ -144,6 +154,7 @@ Every setting has one option and one environment variable; an option wins over i
 | State folder | `--state-dir` | `TETHER_HUB_STATE_DIR` | `$XDG_STATE_HOME/tether-hub`, else `~/.local/state/tether-hub` |
 | Address to listen on | `--listen` | `TETHER_HUB_LISTEN` | `127.0.0.1:48640`; a port alone means that port on `127.0.0.1` |
 | Address people open | `--public-origin` | `TETHER_HUB_PUBLIC_ORIGIN` | none: the hub answers only to loopback names |
+| [Trusted proxy addresses](fleet-proxy.md) | `--trusted-proxies <ips>` | `TETHER_HUB_TRUSTED_PROXIES` | none; use a comma-separated list of exact IP addresses |
 | Browser page | `--web-root` | `TETHER_HUB_WEB_ROOT` | `web/` beside the `bin/` folder the program is in, when it holds the page |
 | Grace period of a session | `--session-grace` | `TETHER_HUB_SESSION_GRACE` | `5m`; seconds, or a number with `s`, `m` or `h`, from 10 seconds to 24 hours (see [One person per device](#one-person-per-device)) |
 | Load limit of every Mac | `--load-limit` | `TETHER_HUB_LOAD_LIMIT` | `80`; a percentage from 1 to 99, or `off` (see [When a Mac is full](#when-a-mac-is-full)) |
@@ -166,6 +177,9 @@ tether-hub serve --listen 127.0.0.1:48640 --public-origin https://fleet.example.
 The hub then answers only to that name and to loopback names, takes WebSockets and changes only
 from pages of that origin, and marks its cookie `Secure`. It refuses to listen on an address other
 computers can reach without an `https://` public origin.
+
+If the proxy rewrites `Host` or you want the hub to count failed sign-ins by client IP, follow
+[Trusted reverse proxies](fleet-proxy.md). Do not trust client-supplied forwarding headers.
 
 ### In a container
 
@@ -228,8 +242,14 @@ user, the only one the hub answers.
 tether-hub host add "Studio Mac"
 ```
 
-prints the Mac's token once. On that Mac, keep it in a file only you can read, then start Tether's
-standalone host joined to the hub:
+prints the Mac's token once. Give it privately to the person operating that Mac. In Tether's
+**Settings ▸ Remote**, enable **Allow Remote Control**, choose **Join Fleet…**, and enter the
+hub address and that host token. Neither LAN nor Tailscale access is required. Use **Allow Fleet
+Access** to pause or resume. See [Joining a fleet](remote.md#joining-a-fleet) for pairing changes,
+token storage and which devices are shared.
+
+Alternatively, to run a standalone host (including the [experimental Intel source
+build](standalone.md#intel-macs)), keep the token in a file only you can read and start:
 
 ```sh
 chmod 600 ~/.config/tether-hub-token
@@ -271,12 +291,30 @@ disconnects it at once and stops its token from working.
 
 ### Real devices
 
-A Mac that joins a hub leaves out the real iPhones, iPads and Android devices connected to it:
-the hub's members, and agents on that Mac, get its simulators and emulators only. Every member
-can pair with a joined Mac without anyone there approving, so a phone someone plugs into their
-own Mac to charge would otherwise be on the whole team's fleet page, to watch and to control.
+Joining a hub shares simulators and emulators by default, **not** a phone someone plugs in
+to charge. Every member can pair without asking the person at the Mac. Use a dedicated test
+device: anyone with access to its screen can see and capture notifications and other private data.
 
-A Mac set up to share its real devices, such as one in a device lab, offers them with
+To share **one device** from the Mac app:
+
+1. Join the fleet in **Settings ▸ Remote** and wait for **Connected**. Leave **Allow Fleet
+   Agents** off. Connect an iPhone, iPad or Android device by USB and unlock it. Trust the Mac
+   or authorize USB debugging when asked. Confirm that the mirror works in Tether first. For
+   iPhone or iPad input, [set up control](devices.md) before sharing.
+2. In **Settings ▸ Remote ▸ Fleet**, check the device name and the last four characters of its
+   ID, choose **Share…**, check the hub address and confirm **Share Device**. The fleet sees
+   the model and a temporary ID, not the device's personal name or serial number. Paired clients
+   on this Mac's fleet connection can mirror, take screenshots and send supported input. They
+   cannot use this permission for debugging tools, app installs, sound or fleet automation.
+3. Choose **Stop Sharing** next to that device to withdraw it without disconnecting other
+   devices. Access also ends when Tether detects a lost USB connection, a switch to Wi-Fi, a
+   device session closing or a hub disconnect, and when you pause, leave or quit. Reconnecting
+   does not restore access. Share again to issue a new temporary ID.
+
+This setting only limits the fleet connection. It does not change local access or the usual
+direct pairings that return when you turn fleet access off.
+
+A standalone Mac set up to share **all** its real devices, such as one in a device lab, offers them with
 `--real-devices` (on `tether serve --hub` or `tether hub serve --join`). The line that says the
 Mac is joining also says whether its real devices are offered. `--no-real-devices` leaves them
 out of any `tether serve`, joined or not.
@@ -286,8 +324,10 @@ out of any `tether serve`, joined or not.
 A Mac that goes to sleep leaves the fleet until someone wakes it. So while it is joined, the Mac
 does not go to sleep when it is idle, and by default neither does its display, so a screen that
 someone is watching through the hub stays on. With `--allow-display-sleep` (on `tether serve
---hub` or `tether hub serve --join`) only the Mac stays awake and its display sleeps as usual. The
-line that says the Mac is joining says which.
+--hub` or `tether hub serve --join`) only the Mac stays awake and its display sleeps as usual.
+Setting `TETHER_ALLOW_DISPLAY_SLEEP=1` before starting either command has the same effect.
+It does not change a standalone host that isn't joining a hub. The line that says the Mac is
+joining says which.
 
 `tether serve` does this with a power assertion that its daemon holds, as a video player does;
 `pmset -g assertions` lists it under `tether-daemon`, named after the hub. It holds it while the
@@ -302,18 +342,388 @@ For working on the hub without a Mac set up, `cargo run -p tether-hub-link --exa
 
 ## Adding people
 
+For a team, set up individual accounts before sharing the address. Run `tether-hub admin init`
+in a terminal on the hub machine, using the same state folder as `serve`. It asks for an email
+and password without echoing the password. When running locally without a public origin or a
+proxy, you can instead open `/setup` directly on the hub machine. For a new container, supply
+`TETHER_HUB_ADMIN_EMAIL` and `TETHER_HUB_ADMIN_PASSWORD` from a secret store for the first start,
+then remove them. They don't change an existing administrator's password.
+
+**Creating the first administrator disables shared join links and signs out their members.**
+Open `/account` to sign in. The browser opens **Builds** after sign-in; choose **Devices** to go
+straight to a device. An account session lasts seven days. Repeated failed sign-ins for an
+address from the same network peer cause a progressively longer wait. The hub answers with HTTP
+429 and a `Retry-After` value in seconds. Behind a proxy, the peer is the proxy unless you
+[configure trusted proxies](fleet-proxy.md).
+
+- **Administrators** manage the workspace and members under **Settings → Team**. Invite a person
+  with their email and role, then send them the one-time link privately. It expires in seven days.
+  A password reset link lasts two hours. Using it ends the person's sessions and revokes their tokens.
+  Removing a member also revokes their tokens. Role changes close existing connections.
+- **Developers and QA**, like administrators, can manage apps, builds and reviews. **Viewers**
+  can open devices, test builds, leave comments, share recordings and read run results. These
+  roles do not override device holds or the Mac's approvals.
+- **Settings → Profile** changes your name and password. **Settings → Tokens** creates an API
+  token with view, build write or virtual device control access. Only administrators can issue a token for a Mac. Save it when
+  it appears; it won't be shown a second time. Revoking a Mac's token disconnects that Mac.
+- On the Macs page, select a star to put a device in your Favorites. An administrator can use
+  **…** to change its display name or hide it from the list. Showing hidden devices is an
+  administrator option. Neither setting restricts access or changes a name used in automation.
+
+### Shared invitations without accounts
+
+For a temporary fleet without accounts, the following command still works. People using the
+same link share an identity and device sessions. They don't have a build library or run history.
+
 ```sh
 tether-hub invite add "Design team"
 ```
 
-prints a join link once, `https://fleet.example.com/join#<secret>`. Whoever opens it joins the
+It prints a join link once, `https://fleet.example.com/join#<secret>`. Whoever opens it joins the
 fleet in that browser for 30 days. The secret stays in the part of the address after `#`, which
 browsers do not send; the page posts it to the hub and removes it from the address bar.
 `tether-hub invite remove "Design team"` signs out everyone who joined with that link.
 
 Changes made with `host` and `invite` apply to a running hub without a restart.
 
+## Builds and reviews
+
+In **Builds**, choose **Upload Build**. For iOS, put one simulator `.app` at the root of a
+`.app.zip`, `.tar.gz` or `.tgz` archive. A device `.ipa` won't work. For Android choose an `.apk`,
+not an app bundle. The hub checks paths, links, archive sizes and metadata. It packages the
+simulator app for transfer to the Mac and preserves the original APK. These checks do not verify
+a publisher's signature or make an untrusted app safe to run.
+
+The hub finds an app by its identifier for that platform, or adds it. An app can have different
+identifiers for iOS and Android. Choose **Manage App** to move a platform to another app, separate
+it into its own app, rename an app or delete it. Comments, recordings and run results stay with
+the build. **Deleting an app immediately deletes its builds and their associated material.**
+
+Builds are grouped by version. On a wider screen, **Find an app** appears for more than six apps;
+on a narrow screen, open the app menu. Search by label or version and filter by review status. Editing
+the version or build number only changes how the build is displayed. Clear it to restore the
+file's value. A review marked **Done** must be reopened before another install. For notifications,
+see [Review webhooks](review-hooks.md).
+
+Choose **Test** to try a build:
+
+1. Choose a connected Mac with a compatible device. Each card shows processor and memory use,
+   free devices and whether the Mac can accept a session. A Mac short on memory may still have
+   a running device you can use. See [When a Mac is full](#when-a-mac-is-full).
+2. Choose a device. Search by the fleet name, original name or model, or filter by system
+   version. The list follows changes to device availability while you choose. On the hub's
+   built-in fallback page, **Test** goes straight to the list of compatible devices.
+3. On the device page, choose **Install Build**. The Mac must allow browser installs and still
+   asks for approval. Opening or reloading the link does not install anything. Once the build
+   and device match, reloading returns to the same review. Switching devices removes the build
+   from the address.
+
+Open the build in **Builds** or choose **Build Review** beside the device to see the same
+discussion. **Comments** shows the oldest first. Anyone on the team, including a Viewer, can
+post text, one PNG, JPEG or WebP image, or both. Copy a comment's link to bring a teammate to
+that comment on the build, not into your device session. Drafts stay in the page while switching
+tabs in the inspector. Leaving the review or ending the session discards the draft.
+
+**Recordings** lists the team's downloads and time left. Each is available for 72 hours. The
+device page records only the mirror, not the discussion or audio. Open **Flow Runs** on the
+build for automation results. **Schedule Deletion** keeps a build until its deadline (seven days
+by default). Choose **Keep Build** before cleanup to cancel it. Cleanup runs on startup and hourly.
+
+The hub reads `TETHER_MAX_BUILD_BYTES` (default 500 MiB), `TETHER_MAX_COMMENT_BYTES` (5 MiB per
+image), `TETHER_MAX_RECORDING_BYTES` (2 GiB) and `TETHER_BUILD_TTL_DAYS` (7). The page limits
+comment images to 5 MiB and the browser install protocol limits an app to 512 MiB. Set the
+reverse proxy's upload size and timeout accordingly. Leave room for the temporary upload and
+the processed build. Uploads are limited to four at once.
+
+### Uploading from CI
+
+With a build-write API token in the job's secret environment, use
+[`tether-fleet builds upload`](fleet-cli.md#upload-a-build) or the HTTP request below.
+
+Create a write token under **Settings → Tokens**. Protect it as a masked CI secret. The example
+passes the authorization header through standard input rather than a command-line argument.
+Keep shell tracing off. Use the HTTPS address of your own fleet, not a Mac's token or address.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
+  curl --fail-with-body --silent --show-error --header @- \
+    --form 'file=@Notes.app.zip' --form-string 'label=staging' \
+    --form-string "comment=Built from $CI_COMMIT_SHA" \
+    https://fleet.example.com/api/v1/builds
+```
+
+The JSON result includes `id` and `app_id`. Optional form fields are `app_id`, `status`,
+`version_name`, `build_number`, `label` and `comment`. API tokens can read `/api/v1/fleet`,
+`/api/v1/apps`, `/api/v1/builds` and `/api/v1/runs`. A write token can also post to `/api/v1/comments`
+with `build_id`, `body` and optionally one `attachment`. Don't mix tokens and browser cookies.
+
+## Flow runs
+
+**Runs** lists reports from [automated flows](flows.md). Filter by source, status, failure cause
+or flow name. Choose **Environment problems** with **All statuses** to include runs that stopped
+before a check could finish. The failure cause is for the whole run; individual flows may differ.
+Open a result to see the failure category, device, timings, checks and any suggested selector
+changes. A product failure means a check failed; an environment problem means the runner couldn't
+perform the test. **Failures only** hides other flows. Expand a flow to see each step. When the
+runner opts in with `--share-selectors`, **Copy Selector** copies a proposed change; the page
+never applies it or runs it for you.
+
+For a running report with [live sharing](flows.md#sharing-a-live-run), choose **Watch** beside
+the device. Each device accepts up to four signed-in browser tabs, including Viewers. A watch
+link alone is not a sign-in. The view is silent and cannot send input, claim a device or take
+over a session. Blue marks show delivered touches and swipes, not proof of their effect.
+Expand a flow under **Agent Activity** to see its steps. Each tab keeps the latest 100 steps
+received since opening. It keeps the last screen during a browser reconnect and after sharing
+ends. Close the tab to clear it. The hub does not save this live feed; the usual run report
+and any separately shared screenshots remain.
+
+Reverse proxies must allow WebSocket upgrades at `/api/v1/runs/<id>/watch/<slot>` for the
+publishing CLI, `/api/v1/watch` for [one-use replay links](flows.md#watching-one-agent-replay),
+and `/api/watch/<id>` for the viewer. Watch links use the configured HTTPS
+public origin, falling back to the CLI's hub address. The publishing routes require a write
+token, which must also be authorized for the running report if one exists. Ending the run,
+revoking the token or closing the publisher ends the feed. Starting another creates a new link.
+
+With `--share-screenshots`, a passed flow can show its final screen and a failed flow can show
+the screen at failure. Select the image to open it at full size. All signed-in teammates,
+including Viewers, and tokens with view access can see these images. They expire with the run.
+
+The runner posts its result first, then the raw PNG or JPEG (up to 5 MiB) to
+`/api/v1/runs/<run-id>/flows/<index>/screenshot`. GET on the same path returns the image.
+Only the original write token can update a token-created run. A browser-created run accepts
+updates from its creator or that person's write tokens. Finishing a run closes the report to
+updates, with a two-minute grace period for [video uploads](run-videos.md).
+Replacing a result clears its old image. A failed image replacement leaves a good image intact.
+
+Open the CI job or related build from the report when available. Running reports update every
+five seconds. An unfinished report with no update for a day is marked cancelled at cleanup.
+Reports without a build are kept for seven days after finishing. Others last until build deletion.
+
+### Play a flow video
+
+Use `--share-video` on a [fleet flow run](run-videos.md#record-a-fleet-flow) to attach silent
+recordings. Anyone with report access can see the entire screen. Recording is off by default.
+
+Choose **Play Video** on a recorded flow in **Runs**. The browser
+downloads that clip only when you open it. Select a step to jump to it, or drag the slider
+near a marker to snap to that step. Red marks indicate failed steps. Gray bars estimate missing
+footage. Adjust playback from 0.5× to 4×. If the recording includes touch coordinates, blue
+marks replay the gestures even after seeking back.
+
+Admins can check usage and change retention in **Settings → Defaults → Flow run videos**.
+The [video API and storage guide](run-videos.md) explains who can upload or view clips,
+what the hub removes first and why a recording might end early.
+
+### Read reports from an agent
+
+Configure a separate stdio MCP server with command `tether` and arguments
+`["mcp", "fleet", "https://hub.example.com"]`, substituting your hub's origin. Give this process
+a **view-only** `TETHER_HUB_API_TOKEN` through the client's secret environment, not a device
+token or a token in the command. HTTPS is required except on loopback. In this mode the server cannot
+control a device, install builds, write records or change the Mac's MCP settings.
+
+- `get_testing_guide` gives a short checklist for testing and reporting.
+- `list_builds` accepts `platform`, `appId`, `limit` and a zero-based `page`.
+- `list_runs` returns ten reports by default. Filter by `status`, `failureKind` (`product` or
+  `environment`), `buildId`, `flow` (part of a
+  name) or `ci` (true or false). Use `nextCursor` as `before`, or `prevCursor` as `after`.
+- `get_run` takes `id`, the run UUID. It returns the dashboard URL, failure details, reported
+  filenames, failed steps and counts for the other flows. It never includes video.
+
+An agent can send report contents to its model provider. Keep screenshots disabled unless the
+team accepts this for failure images too. Adding `--allow-screenshots` to the server arguments
+lets `get_run` return up to four failed-flow images, at most 4 MiB combined. `imageIndex` is
+zero-based among the attached images. Passed screens are never returned to the agent.
+
+### Run a suite from the CLI
+
+Use `tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 4` to
+install one library build and distribute files across up to four compatible virtual devices.
+Enable device control on the Mac and create a device control token as described below. Set it
+in `TETHER_HUB_API_TOKEN`. To record results in **Runs**, supply a separate build-write token in
+`TETHER_HUB_RUN_TOKEN`. Use tokens belonging to the same member to link an explicitly shared
+live view. See [Run on a fleet](flows.md#run-on-a-fleet) for selection, permissions and privacy.
+
+On iOS and iPadOS 18.5 or later, `--service-tier lean` or `--service-tier slim` reduces the
+simulator's background work. Use `--keep push,photos` for features a suite needs or choose
+`--service-tier stock` for a normal boot. Changing the selection restarts a running simulator.
+The device list marks reduced services until the next restart; **Runs** shows what was requested.
+
+### Control a virtual device from an agent
+
+Use a trusted hub and a test account. The hub relays unredacted screen contents and input. Your
+agent may send them to its model provider. Never type secrets. Turn off **Edit → Automatically
+Sync Pasteboard** in Simulator before sharing it. The Mac, the token owner and the operator of
+the MCP client each opt in separately:
+
+1. On the Mac, join the fleet and enable **Settings → Remote → Allow Fleet Agents**. This
+   requires browser debugging tools and resets when you pause fleet access or quit. For a
+   standalone host, add `--fleet-agent-access` to `tether serve --hub <origin>` or
+   `tether hub serve --join`. The flag cannot be combined with `--real-devices`.
+2. In the hub's **Settings → Tokens**, choose **View the fleet and control virtual devices**.
+   This token can read reports, but cannot write builds or run records. Neither view nor
+   build-write tokens can control devices. Viewers cannot issue device control tokens.
+3. Set `TETHER_HUB_API_TOKEN` in the MCP client's private environment and run
+   `tether mcp fleet https://hub.example.com --allow-devices`. Add `--allow-screenshots` only
+   if the model may see both live screens and failure images. This flag controls the tools
+   offered by the CLI, not what the token itself permits.
+
+Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
+pass its `sessionId` to `connect_device` and all subsequent device calls. One stdio connection
+holds one device at a time. Hidden devices are still eligible. Boot a stopped device with
+`boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
+Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a
+`label`, `identifier`, `ref` or `x` and `y` in points; add `holdMs` for a long press. Other
+actions are `swipe`, `type_text`, `press_key`, `press_button` and `shutdown_device`. When
+enabled, `screenshot` returns a PNG or, with `format: "jpeg"`, a JPEG (up to 8 MiB).
+Check each result on the device. Use `run_flow` to [replay a reviewed flow](flows.md#replaying-on-a-fleet-device)
+on the held device. Inline YAML is supported by default; reading files on the agent's machine
+requires `--allow-flow-files`. The CLI offers [build installation](#installing-from-an-agent)
+only when explicitly enabled. To allow reviewed flows to [clear one app's data](flows.md#clearing-one-app),
+add `--allow-clear-state` alongside `--allow-devices`. This restricts the CLI, not the token.
+The Mac asks for approval on every clear. There is no device-wide reset or general Mac tool access.
+For a reusable regression test, [capture an agent's actions](flows.md#capture-a-fleet-agents-steps)
+with `connect_device` and `capture: true` before launching a library build. `capture_flow` needs
+`--allow-clear-state` and returns YAML only after an approved replay succeeds.
+
+Always call `disconnect_device` when done. The Mac also releases the hold on connection loss,
+token revocation or five minutes without a request. A browser user can take control from an
+agent, but agents cannot take over a person's or another agent's device. Normal load, start
+and cleanup rules apply: a device started during the session may shut down on release. After
+a dropped connection, reconnect explicitly and inspect the screen before retrying any input.
+
+#### Read a virtual device over HTTP
+
+For a one-off check without an MCP client, use a **device control token** and a Mac that
+allows fleet agents. Report tokens, sign-in cookies and browser requests with an `Origin`
+header are not accepted. Use the token only with your own trusted hub, keep shell tracing off
+and treat both images and accessibility data as private.
+
+1. `GET /api/v1/devices` lists eligible virtual devices. Select a `sessionId` from `items`
+   with `state: "booted"` and `busy: false`. A session ID identifies a target, not a credential.
+2. `GET /api/v1/sessions/<sessionId>/screenshot` returns raw PNG bytes. Use `?format=jpeg`
+   for JPEG. The limit is 8 MiB and the deadline is ten seconds.
+3. `GET /api/v1/sessions/<sessionId>/ui-tree` returns JSON with `screen` dimensions in points
+   and a list of `elements`. A clipped row can include `visibleFrame` as well as its full
+   `frame`. References belong to that snapshot; refresh the tree on your own
+   connection before acting. The limit is 2 MiB and the deadline is fifteen seconds.
+4. `POST /api/v1/sessions/<sessionId>/reach` checks 1–64 targets without sending input.
+   Send a JSON body of at most 64 KiB. Copy each target's `role`, `frame` and `identifier`
+   or `label` from the tree. Add `centreOnly: true` to a target to skip alternate points. A
+   centre outside the visible area then returns `offscreen` even if a corner is visible.
+   The deadline is fifteen seconds plus 300 ms per target.
+
+```json
+{"targets":[{"role":"Button","identifier":"open","frame":{"x":10,"y":100,"width":100,"height":50}}]}
+```
+
+The response has one entry in `results` per target, in request order. `reachable` includes a
+`point` pair, `atCentre` and a `frame` clipped to the display and enclosing scroll areas. All
+coordinates are upright **display points**, like the tree and MCP input, not image pixels or
+fractions. `occluded` means other elements answered the sampled points; `by` can name a role.
+`offscreen` has no visible area. `missing` includes the number of name or identifier matches
+(`candidates`); refresh the tree if the frame changed or the target is ambiguous. `unknown`
+includes a reason, for example a disabled control, missing hit-test support or an older Mac.
+Treat only `reachable` as a positive result. A later action still needs a fresh check.
+
+On a held fleet MCP connection use `query_ui_tree` with the same array as `reach`, not
+`targets`. Without `reach`, `query_ui_tree` still returns the snapshot and refs.
+
+For example, set `SESSION_ID` to the chosen ID and use the same private environment as above:
+
+```sh
+printf 'Authorization: Bearer %s\n' "$TETHER_HUB_API_TOKEN" | \
+  curl --fail --silent --show-error --header @- \
+    "https://hub.example.com/api/v1/sessions/$SESSION_ID/ui-tree" | jq '.elements | length'
+```
+
+Each read briefly claims the device, then releases it. It cannot boot a device, take it from
+another holder or attach to your existing MCP connection. Use `query_ui_tree` or `screenshot`
+on that connection instead. A `409` means the device is unavailable; refresh the list. The hub
+allows four simultaneous inspection requests (`503` if full), sends `Cache-Control: no-store`
+and does not save the results. The response can still reveal anything on the screen.
+
+#### Watch a fleet agent
+
+Only on a device safe to show to the entire team, start the MCP server with:
+
+```sh
+tether mcp fleet https://hub.example.com --allow-devices --share-live
+```
+
+`connect_device` now returns a `watchUrl`. Ask the agent for it before testing. The link
+uses the hub's public HTTPS address if configured, otherwise the address given to the CLI.
+A loopback address only works on the computer running the CLI. The dashboard doesn't list
+these links. Any signed-in teammate with the link, including a Viewer, can watch. Up to four
+tabs can watch at once. The page has no sound or controls.
+
+The **screen is not redacted**, including notifications and typed text. Unlike
+`--allow-screenshots`, `--share-live` does not give the model an image tool. The hub requests
+reduced [Watch frames](flows.md#sharing-a-live-run) from the Mac only while someone is watching, up to five times per second
+between device operations. The picture can pause during a long operation or approval.
+The **Agent Activity** pane shows direct actions and expandable `run_flow` steps. It shows
+character counts, not typed text, key values, selectors or app IDs. Blue marks indicate touches
+and swipes. The hub saves no video or run report.
+
+During [flow capture](flows.md#capture-a-fleet-agents-steps), **Test** groups the agent's
+actions, including `run_flow` steps. The group collapses when verification starts. Expand
+**Verify · try N** to follow the reset and replay. A failed attempt identifies the preflight
+check, reset or replay step that stopped it. A second replay checking improved selectors is
+marked **refined**. A tab receives no earlier history. It keeps the most recent 100 steps,
+plus verification results and any shared YAML until you close or reload it.
+
+Flow names and YAML are **not shared by default**. Only for test data safe to share with all
+watchers, start either Fleet MCP command with these options:
+
+```sh
+tether-fleet mcp --hub https://hub.example.com --allow-devices --allow-clear-state \
+  --share-live --share-verified-flows
+```
+
+This exposes the name even for failed attempts. On success, **Copy YAML** and **Download**
+offer the verified version. It can include app IDs, selectors, URLs and non-secret typed
+text. Private input stays a secret reference. Review the file before running it. If the YAML
+exceeds 32 KiB as a JSON string, only the agent receives the file. Older hubs fall back to the
+plain timeline; check `sharingVerifiedFlows` in the initial `connect_device` response.
+
+Sharing ends with the hold, including on takeover, disconnect, idle timeout or token revocation.
+The tab retains its last picture and activity until closed. Connecting again creates a new link.
+If a watch cannot be opened, the CLI disconnects rather than proceeding without the requested
+link. Update the hub and Mac together. Reverse proxies must support WebSocket upgrades for
+`/api/v1/devices/<sessionId>` and `/api/watch/<id>`. This uses a device control token, not a
+write token, and grants no access to publish a separate flow or replay.
+
+#### Installing from an agent
+
+Device control tokens can request installation of a library build, subject to the Mac's usual
+`install_app` approval policy. The CLI hides this tool unless the operator opts in:
+
+```sh
+tether mcp fleet https://hub.example.com --allow-devices --allow-installs
+```
+
+1. Use `list_builds` to identify a trusted build for the selected virtual device. Check the
+   uploader and version with the person requesting the test. Use the numeric `id`, not the
+   app ID, version or build number. A review marked Done must be reopened first.
+2. After connecting and booting, call `install_app` with `{"sessionId":"<sessionId>","buildId":42}`.
+   No local file, URL or upload is accepted. The hub sends the library copy directly to the
+   Mac (up to 500 MiB, two minutes for transfer). The Mac checks its SHA-256 transfer digest
+   and the device hold, then asks for approval unless already allowed. The install including
+   approval can take up to two more minutes. A digest check does not authenticate the publisher.
+3. Call `launch_app` with the same arguments to look up the app's identifier, or provide its
+   `bundle_id` instead of `buildId`. Launching alone never installs or checks the version. Use
+   `query_ui_tree` to check the first screen. Release the device when finished.
+
+Disabling `--allow-installs` restricts this CLI, not the token itself. Use a view-only token
+for an agent that should only see reports. Review unattended Mac approval settings before
+enabling fleet agents. If a connection drops, check whether the install already took effect.
+
 ## Opening a device
+
+The dashboard uses the same theme and controls as Tether's browser page. Choose **Devices** in
+the sidebar, or in the navigation bar on a narrow screen. Use the sidebar button or ⌘B (Ctrl+B)
+to switch between icons and full labels. The browser remembers your choice. On an older web root
+without `dashboard/ui.js` and `dashboard/ui.css`, the hub uses its built-in page with tabs instead.
 
 The fleet page lists the devices of every connected Mac above the Macs themselves, grouped by
 system version (the newest version of each system first, devices whose Mac reports no version
@@ -323,7 +733,7 @@ last). To find one:
   typed, in any case: `lab ipad`, `iphone 17`, `android 16`.
 - **System** keeps one version, "Any version" by default.
 - Both are kept in the page's address (`?find=lab&version=iOS+26.0`), so a reload or a link shows
-  the same list. The line under them says how many devices are shown, and is read out when it
+  the same list. The device count says how many devices are shown, and is read out when it
   changes; the list follows the Macs every five seconds without a reload.
 
 On a Mac that keeps one person per device, each device says one of: on and free; off and free
@@ -346,15 +756,17 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
 
 - **Holders.** A person is one holder however many browsers or tabs they use: a member of the hub
   is known by their membership, and a pairing made at the Mac itself is a person of its own. Every
-  agent on the Mac, through its MCP server or the `tether` command, counts as one more holder, "an
-  agent"; nobody is told an agent's name.
+  local agent on the Mac, through its MCP server or the `tether` command, shares one holder, "an
+  agent". Each remote fleet agent has its own hold. Nobody is told an agent's name.
 - **A session starts** when a holder opens a free device: a person by showing it (its picture, or
   one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
 - **It ends** at once when the person chooses End Session, or when the agents call
   `release_device` (`tether release <device>`). When the person's last browser showing the device
   closes, the session waits for them for the grace period, five minutes by default. Coming back
-  within it, from any of their browsers, resumes it; when it runs out, the session ends. A session
-  of the agents ends after the grace period without a tool call.
+  within it, from any of their browsers, resumes it; when it runs out, the session ends. Look
+  under **Waiting for you** in **Devices** or **Builds** to resume a device or end its session.
+  To return to the build too, use the original review link. A session of the agents ends after
+  the grace period without a tool call.
 - **Someone else's device** is not shown: no picture, no screenshots and no tool calls; the page
   says who has it and since when. A device that waits for its person can be taken over after
   confirming, and the person who lost it is told who took it and when as soon as they come back.
@@ -380,6 +792,30 @@ setting is on. Turn it off in Simulator, or with
 `defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false`; Tether reads the
 setting and never changes it.
 
+### Live picture quality
+
+Beside the frame rate, **Smooth** means the browser decodes H.264 through WebCodecs. **Standard**
+uses Tether's software H.264 decoder on the viewing computer. Click **Standard** or **JPEG** to
+see why the browser switched and how to [change the codec](remote.md#browsers-and-the-stream).
+
+The browser requests a picture sized to its window, zoom and display density. The hub also
+suggests a limit on the longer side of the picture, based on the browser's connection:
+
+| Connection to the hub | Additional limit |
+| --- | --- |
+| Loopback, or a private or link-local address over HTTPS | None |
+| Private or link-local address over HTTP | 1,280 pixels |
+| Other addresses, including `100.64.0.0/10` | 1,000 pixels |
+
+Use HTTPS or localhost for the browser. The HTTP classification does not enable remote access
+over plain HTTP. Behind a proxy, [configure trusted proxies](fleet-proxy.md) for the hub to
+see the original address. Each browser gets its own stream, so watching from another network
+doesn't change the holder's picture. These suggestions are not access controls.
+
+Fleet browser streams default to at most 30 fps on Android and an adaptive H.264 target up to
+8 Mbit/s on Android, iOS and iPadOS. See [stream settings on the Mac](remote.md#browsers-and-the-stream)
+to adjust these values or set a resolution limit for every browser.
+
 ### Device sound
 
 A Mac started with `tether serve --hub … --device-sound` lets the person holding a device hear it
@@ -390,16 +826,19 @@ afar. The sound travels inside the same end-to-end encrypted connection as the p
 about 100 kbit/s per listener, and the hub forwards it as it forwards everything else, without
 reading it. The first simulator recorded makes macOS ask the Mac's user for System Audio Recording
 ([Sound](remote.md#sound)); answer it once at the Mac before leaving it to the fleet. `tether hub
-serve --join` starts its own Mac without sound.
+serve --join` starts its own Mac without sound unless given `--device-sound`.
+
+For voice tests, separately enable `--browser-microphone` on `tether serve --hub …` or
+`tether hub serve --join`. Only the holder of a supported device can send audio from a browser.
+Each session starts with the microphone off. See [Browser microphone](remote.md#browser-microphone)
+for browser permissions and the additional simulator setup.
 
 ### Members and the hub
 
-- **Who a member is.** When a member opens a device on a Mac they have not paired with, the hub
-  asks the Mac for the pairing on their behalf and names them: an id the hub derives from the
-  invite they joined with, and the invite's name. The Mac keeps both with the pairing, so every
-  browser that joined with one invite is one person on that Mac, and the page shows other people
-  the invite's name. People who share an invite are one person to the Mac; give each person an
-  invite of their own when they should not share devices.
+- **Who a member is.** When the browser needs a pairing, the hub asks the Mac for one on the
+  member's behalf. The Mac keeps an opaque member identifier and display name with the pairing.
+  An individual account has its own browser keys, separate from other accounts on the same
+  browser. Without accounts, everyone using one shared invitation is the same person to the Mac.
 - **The Mac trusts the hub** about who its members are: it cannot check that the browser behind
   a pairing is the member the hub names. That is the same trust a Mac gives a hub when it joins
   it, since the hub already decides who may reach the Mac at all.
@@ -436,6 +875,10 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   how long it waited, or, if the Mac is still busy, that nothing was started and to try again in
   about 30 seconds. A start also waits, with a sentence of its own, while the Mac's memory is at
   least 95% in use, for at most the same time.
+- **Fleet flow runs.** Instead of keeping a stopped device in the Mac's queue, the CLI releases
+  it and waits between attempts. `--admission-timeout` sets the budget per
+  device (600 seconds by default). See [Run on a fleet](flows.md#run-on-a-fleet) for the limits
+  and how parallel runs handle timeouts.
 - **The agents' cap.** Devices the agents started and still hold count against a cap: half the
   Mac's memory in gigabytes, at least 1 and at most 8, an Android emulator counting as two (the
   hub's `--agent-devices`, or the Mac's own `tether serve --agent-devices`, sets another). Devices a
@@ -500,7 +943,7 @@ A Mac whose reports stopped shows no numbers rather than its last ones, with how
 reported; a Mac that is not connected says when it was last seen. The page refreshes every five
 seconds without moving: every card keeps its shape whatever it shows.
 
-**Resources**, at the top of the page (or `#resources` at the end of its address), charts the
+**Resources** in the navigation (or `#resources` at the end of the address) charts the
 processor and memory use of every Mac that is connected or was seen in the last 30 days, over the
 last hour, 6 hours, 24 hours (the default) or 7 days, so a slow afternoon can be looked at the next
 day. The dashed lines mark 70% and 80%, and a gap means the Mac sent nothing then. Each point is
@@ -516,8 +959,9 @@ the total memory, free and all devices, and whether one was starting) in `hub.sq
 state folder, an SQLite database only its user can read, beside `hub.json`. It removes samples
 older than 30 days every hour. A month of one Mac takes about 4.4 MB, so a fleet of 20 Macs keeps
 under 100 MB. The hub writes each minute once it is over, and the minute it is in when it stops;
-a hub stopped without warning loses at most that minute. Removing the file clears the history and
-nothing else.
+a hub stopped without warning loses at most that minute. This database also indexes builds,
+comments, recordings and runs. **Do not delete it to clear load history.** Back up the whole
+state folder, including `library/`, with the hub stopped for a consistent snapshot.
 
 `GET /api/resources?range=1h|6h|24h|7d` gives members the same samples as JSON, and
 `GET /api/fleet` each Mac's latest report.

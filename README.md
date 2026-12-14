@@ -128,6 +128,21 @@ approve, so a script can stop instead of retrying. `tether tunnel` reaches the s
 another machine. [The `tether` command](docs/cli.md) has more commands, the exit statuses and how
 approvals are asked in a terminal.
 
+[Import existing tests offline](docs/flows.md#import-a-mobile-yaml-suite) or run
+[YAML flows](docs/flows.md) on test devices. [Run a build across a fleet](docs/flows.md#run-on-a-fleet)
+to split the files among simulators or emulators and wait for capacity on busy Macs. On iOS and
+iPadOS 18.5 or later, choose which background services a simulator starts for a run. Changing
+that choice restarts the simulator. With approval, a flow can
+[clear one app's data](docs/flows.md#clearing-one-app) on a simulator or emulator.
+Share reports and a read-only live view through a [self-hosted fleet](docs/fleet.md),
+or [record silent flow videos and replay them by step](docs/fleet.md#play-a-flow-video). You can also let
+[fleet agents](docs/fleet.md#control-a-virtual-device-from-an-agent) control simulators and emulators.
+For manual testing, [share individual USB devices](docs/fleet.md#real-devices) from the Mac app.
+[Capture an agent's actions](docs/flows.md#capture-a-fleet-agents-steps), follow verification
+live and optionally share the verified YAML with watchers.
+For CI on Linux or macOS, [install `tether-fleet`](docs/fleet-cli.md) to upload builds, run flows
+and serve Fleet MCP without installing the Mac host.
+
 ### Mirror and control
 
 - The device's screen in a Mac window, drawn inside its frame, live, or in a terminal with Kitty
@@ -290,13 +305,13 @@ authorized.
 
 ## Requirements
 
-- macOS 26 or later, on Apple silicon.
+- macOS 26 or later, on Apple silicon. The standalone host also has an
+  [experimental Intel source build](docs/standalone.md#intel-macs).
 - Xcode, for simulators, Apple Build & Run and real iPhone/iPad control.
 - Android SDK (`platform-tools` for real Android devices; `emulator` and a system image for Android
   emulators), only if you want Android.
 - The companion app needs iOS or iPadOS 26.
-- The browser page prefers H.264 with WebCodecs, and falls back automatically to MJPEG in a
-  browser without it.
+- The browser page prefers H.264 with WebCodecs, then software H.264, then MJPEG.
 
 ## Connecting an agent
 
@@ -335,8 +350,8 @@ Without the Mac app, point the agent at the standalone `tether-mcp` instead; see
 ## Standalone CLI and browser UI without the Mac app
 
 The `tether` command, `tether-mcp`, the daemon and the browser page run without installing or
-opening `Tether.app`. The host needs an Apple silicon Mac with macOS 26 or later, and Xcode for iOS
-simulators. Install them with Homebrew (`brew tap ldakhoa/tether`, then `brew install tether`), or
+opening `Tether.app`. The host needs macOS 26 or later, and Xcode for iOS simulators. On Apple
+silicon, install them with Homebrew (`brew tap ldakhoa/tether`, then `brew install tether`), or
 run the same package with Node.js without installing it: `npx @ldakhoa1/tether` starts the host,
 and `npx @ldakhoa1/tether <command>` runs any other `tether` command.
 
@@ -369,7 +384,7 @@ machine.
 
 ## Building from source
 
-You need Xcode, [Tuist](https://tuist.dev), and Rust from [rustup](https://rustup.rs) with
+For the Mac app on Apple silicon, you need Xcode, [Tuist](https://tuist.dev), and Rust from [rustup](https://rustup.rs) with
 the `aarch64-apple-darwin`, `aarch64-apple-ios`, `aarch64-apple-ios-sim`, and
 `wasm32-unknown-unknown` targets. The browser build also needs Node.js 22.18 or later, npm,
 and the matching `wasm-bindgen-cli`. The build script prints the exact
