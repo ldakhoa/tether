@@ -45,7 +45,7 @@ fn fixture(state: HostState, on_launch: impl Fn(&Path) + 'static) -> Fixture {
         launch_disabled: false,
         headless: false,
         host_state: Box::new(move || current.get()),
-        launch: Box::new(move |executable| {
+        launch: Box::new(move |executable, _| {
             recorded.borrow_mut().push(executable.to_path_buf());
             on_launch(&socket);
             Ok(())
@@ -100,7 +100,7 @@ fn a_launched_app_that_comes_up_with_its_server_off_fails_after_the_grace() {
     let state = f.state.clone();
     // The app writes "off" as soon as it launches.
     let context = Context {
-        launch: Box::new(move |_| {
+        launch: Box::new(move |_, _| {
             state.set(HostState::ServerOff);
             Ok(())
         }),
@@ -134,7 +134,7 @@ fn launching_can_be_disabled_or_fail() {
 
     let f = fixture(HostState::NotRunning, |_| {});
     let context = Context {
-        launch: Box::new(|_| Err("open exited with exit status: 1".into())),
+        launch: Box::new(|_, _| Err("open exited with exit status: 1".into())),
         ..f.context
     };
     assert_eq!(
@@ -355,4 +355,48 @@ fn spawn_standalone_daemon_passes_detached_and_socket() {
     }
     assert_eq!(recorded, expected);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_socket_named_elsewhere_never_starts_the_app() {
+    let own = Path::new("/Users/someone/Library/Application Support/Tether/mcp.sock");
+    let named = Path::new("/tmp/tth-example/s.sock");
+    let daemon = Path::new("/usr/local/bin/tether-daemon");
+    // The app's own socket: `open` starts the app that listens there.
+    assert_eq!(
+        launch_route(own, own, None, false, false),
+        LaunchRoute::Open
+    );
+    // Another socket: the app would listen at its own, so nothing is started...
+    assert_eq!(
+        launch_route(named, own, None, false, false),
+        LaunchRoute::Refused
+    );
+    // ...unless a standalone daemon can be told to listen there,
+    assert_eq!(
+        launch_route(named, own, Some(daemon), false, false),
+        LaunchRoute::Daemon(daemon.to_path_buf())
+    );
+    // or the caller named the `open` command itself.
+    assert_eq!(
+        launch_route(named, own, None, false, true),
+        LaunchRoute::Open
+    );
+    assert_eq!(
+        launch_route(own, own, Some(daemon), true, false),
+        LaunchRoute::Daemon(daemon.to_path_buf())
+    );
+}
+
+#[test]
+fn a_refused_start_is_said_as_it_is() {
+    let f = fixture(HostState::NotRunning, |_| {});
+    let named = f.context.socket_path.clone();
+    let context = Context {
+        launch: Box::new(|_, socket| Err(failure::elsewhere(socket))),
+        ..f.context
+    };
+    let error = connect(&context).unwrap_err();
+    assert_eq!(error, failure::elsewhere(&named));
+    assert!(error.contains("was not started"), "{error}");
 }

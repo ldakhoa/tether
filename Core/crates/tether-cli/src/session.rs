@@ -92,10 +92,11 @@ pub fn context(options: &Options) -> Context {
         context.launch_disabled = true;
     }
     context.startup = Duration::from_secs(20);
-    let launch = std::mem::replace(&mut context.launch, Box::new(|_| Ok(())));
-    context.launch = Box::new(move |executable| {
+    let launch = std::mem::replace(&mut context.launch, Box::new(|_, _| Ok(())));
+    context.launch = Box::new(move |executable, socket| {
+        launch(executable, socket)?;
         eprintln!("Tether is not running; starting it…");
-        launch(executable)
+        Ok(())
     });
     context
 }
