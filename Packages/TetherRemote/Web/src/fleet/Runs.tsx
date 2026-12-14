@@ -1,10 +1,9 @@
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
-import { ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert, X } from 'lucide-react';
-import { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { FilterShortcuts } from './Filters.tsx';
-import { listMove } from './listKeys.ts';
+import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
 import { elapsed, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
@@ -249,73 +248,20 @@ function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['pre
   })}</ol>;
 }
 
-function RunPreview({ results, index, select, close }: {
-  results: RunList; index: number; select: (id: string) => void; close: () => void;
-}) {
-  const enabled = useContext(FilterShortcuts);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const run = results.items[index];
-  const url = `/?run=${encodeURIComponent(run.id)}#runs`;
-  useLayoutEffect(() => {
-    const popup = dialog.current!;
-    popup.showModal();
-    return () => popup.close();
-  }, []);
-  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [run.id]);
-  function move(offset: number) {
-    const target = results.items[index + offset];
-    if (target) select(target.id);
-  }
-  return <dialog ref={dialog} aria-labelledby="preview-run-title" className="w-[min(580px,94vw)] border border-border p-0 text-[13px] text-foreground"
-    onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}
-    onKeyDown={event => {
-      const action = listMove(event.nativeEvent, false, enabled);
-      if (action === 'next' || action === 'previous') {
-        event.preventDefault();
-        move(action === 'next' ? 1 : -1);
-      } else if (event.target === heading.current && !event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
-        if (event.key === ' ') { event.preventDefault(); if (!event.repeat) close(); }
-        if (event.key === 'Enter') { event.preventDefault(); location.assign(url); }
-      }
-    }}>
-    <div className="flex max-h-[min(80dvh,720px)] flex-col">
-      <div className="flex items-center gap-1 border-b border-border px-3 py-2">
-        <h2 id="preview-run-title" ref={heading} tabIndex={-1} className="flex-1 font-medium outline-none" aria-live="polite">
-          Run preview <span className="ml-1 text-xs text-muted-foreground tabular-nums">{index + 1} of {results.items.length}</span>
-        </h2>
-        <Button variant="ghost" size="icon-sm" aria-label="Previous run" disabled={!index} onClick={() => move(-1)}><ChevronUp size={16} /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Next run" disabled={index === results.items.length - 1} onClick={() => move(1)}><ChevronDown size={16} /></Button>
-        <Button variant="ghost" size="icon-sm" aria-label="Close preview" onClick={close}><X size={15} /></Button>
-      </div>
-      <div key={run.id} className="overflow-y-auto overscroll-contain p-3">
-        <Summary run={run} expanded />
-        {results.preview && <PreviewFlows id={run.id} load={results.preview} />}
-      </div>
-      <footer className="flex items-center justify-between gap-2 border-t border-border px-4 py-2">
-        <span className="text-xs text-secondary">↑ ↓ Switch run</span>
-        <a className={buttonVariants({ size: 'sm' })} href={url}>Open Run <kbd>↵</kbd></a>
-      </footer>
-    </div>
-  </dialog>;
-}
-
 function Listing({ results }: { results: RunList }) {
-  const [selected, select] = useState<string | null>(null);
+  const { selected, select, close } = usePreviewSelection<string>('run');
   const index = results.items.findIndex(run => run.id === selected);
-  const restore = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    if (!restore.current) return;
-    const row = Array.from(document.querySelectorAll<HTMLElement>('[data-list-key]')).find(item => item.dataset.listKey === restore.current);
-    restore.current = null;
-    row?.focus({ preventScroll: true });
-    row?.closest('article')?.scrollIntoView({ block: 'nearest' });
-  }, [selected]);
-  if (selected && index < 0) select(null);
+  const run = results.items[index];
+  const url = run && `/?run=${encodeURIComponent(run.id)}#runs`;
+  if (selected && !run) select(null);
   return <div className="flex flex-col gap-3">
-    {results.items.map(run => <Summary key={run.id} run={run} preview={results.preview && (() => select(run.id))} />)}
-    {index >= 0 && results.preview && <RunPreview results={results} index={index} select={select}
-      close={() => { restore.current = `run:${selected}`; select(null); }} />}
+    {results.items.map(item => <Summary key={item.id} run={item} preview={results.preview && (() => select(item.id))} />)}
+    {run && results.preview && <PreviewDialog kind="run" itemKey={run.id} index={index} count={results.items.length}
+      move={offset => select(results.items[index + offset]?.id ?? run.id)} open={() => location.assign(url)} close={close}
+      action={<a className={buttonVariants({ size: 'sm' })} href={url}>Open Run <kbd>↵</kbd></a>}>
+      <Summary run={run} expanded />
+      <PreviewFlows id={run.id} load={results.preview} />
+    </PreviewDialog>}
     {!results.items.length && <div className="fleet-card flex flex-col items-center gap-2 p-7 text-center text-secondary">
       <ListChecks size={26} aria-hidden />
       <h3 className="text-sm font-medium text-foreground">No runs found</h3>
