@@ -10,13 +10,13 @@
 #   Core/build/tether-mcp                                          the stdio MCP helper
 #   Core/build/tether                                              the `tether` command-line tool
 #
-# Needs rustup's toolchain (~/.cargo/bin) with the aarch64-apple-darwin target, and Xcode.
+# Needs rustup's toolchain (~/.cargo/bin) with the Mac's native target, and Xcode.
 set -euo pipefail
 
 # shellcheck source=lib/rust-bindings.sh
 source "$(dirname "$0")/lib/rust-bindings.sh"
 
-TARGETS=(aarch64-apple-darwin)
+TARGETS=("$MAC_TARGET")
 PACKAGE="$ROOT/Packages/TetherAgent"
 CRATE="tether-ffi"
 RUST_MODULE="TetherCoreRust"

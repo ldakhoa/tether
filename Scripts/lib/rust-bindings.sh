@@ -25,6 +25,13 @@ CORE="$ROOT/Core"
 # Finished helpers and the stamps of generated bindings.
 BUILD_DIR="$CORE/build"
 
+MAC_ARCH="${TETHER_MAC_ARCH:-$(uname -m)}"
+case "$MAC_ARCH" in
+    arm64) MAC_TARGET=aarch64-apple-darwin; SIM_TARGET=aarch64-apple-ios-sim ;;
+    x86_64) MAC_TARGET=x86_64-apple-darwin; SIM_TARGET=x86_64-apple-ios ;;
+    *) echo 'Unsupported Mac architecture. Use arm64 or x86_64.' >&2; exit 64 ;;
+esac
+
 # Reads the script's first argument and prepares the environment cargo builds in.
 rust_setup() {
     PROFILE="release"
@@ -105,7 +112,7 @@ update_bindings() {
     first_library="$(rust_product "${TARGETS[0]}" "$library_name")"
 
     local slices=("$xcframework"/*/)
-    [[ -f "$stamp" && -f "$swift_file" && -f "${slices[0]}Headers/${headers}module.modulemap" ]] || up_to_date=0
+    [[ -f "$stamp" && "$(<"$stamp")" == "${TARGETS[*]}" && -f "$swift_file" && -f "${slices[0]}Headers/${headers}module.modulemap" ]] || up_to_date=0
     for target in "${TARGETS[@]}"; do
         [[ "$stamp" -nt "$(rust_product "$target" "$library_name")" ]] || up_to_date=0
     done
@@ -142,6 +149,6 @@ update_bindings() {
     done
     rm -rf "$xcframework"
     xcodebuild -create-xcframework "${arguments[@]}" -output "$xcframework" >/dev/null
-    touch "$stamp"
+    printf '%s\n' "${TARGETS[*]}" > "$stamp"
     echo "==> done"
 }
