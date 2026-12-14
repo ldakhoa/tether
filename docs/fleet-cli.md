@@ -147,12 +147,19 @@ or proxy can impose a smaller limit. The hub checks the archive before accepting
 ```sh
 tether-fleet builds upload Notes.app.zip --label staging --comment "Smoke test" --json
 tether-fleet builds list --platform ios --page 0 --limit 10 --json
+tether-fleet builds latest --app-id 7 --platform ios --label staging
 ```
 
 The response includes the build `id` and `app_id`. Pass the build ID to the test job, **not**
 the writer token. Use `--app-id`, `--version-name`, `--build-number` and `--status` to set
 optional metadata. If the connection fails during an upload, check the library before repeating
 it: the hub may have stored the file even if the response was lost.
+
+`builds latest` prints only the newest build ID for the required numeric app ID and platform,
+or its build object with `--json`. An optional `--label` matches exactly, including case,
+across up to 10,000 recent builds. Use a consistent upload label for each branch. A missing
+match is an error, not a fallback to another branch. Selection uses upload time, then build
+ID, not version numbers. A completed review still needs reopening before a test run.
 
 ## Run and inspect tests
 

@@ -205,6 +205,48 @@ fn hub(status: &str, body: &str) -> (String, thread::JoinHandle<Request>) {
 }
 
 #[test]
+fn latest_build_is_scoped_to_one_app_and_platform_and_matches_labels_exactly() {
+    let home = tempdir().unwrap();
+    let args = ["builds", "latest", "--app-id", "7", "--platform", "ios"];
+    let page = r#"{"items":[{"id":23,"app_id":7,"platform":"ios","version_label":"main-v2"},{"id":21,"app_id":7,"platform":"ios","version_label":"main"},{"id":19,"app_id":7,"platform":"ios","version_label":"main"}],"total":3}"#;
+    for (label, expected) in [("main", 0), ("Main", 2), ("unknown", 2)] {
+        let (origin, server) = hub("200 OK", page);
+        let output = invoke(
+            cli(home.path())
+                .args(args)
+                .args(["--hub", &origin, "--label", label, "--json"]),
+            expected,
+        );
+        let headers = server.join().unwrap().headers;
+        assert!(
+            headers.contains("app_id=7")
+                && headers.contains("platform=ios")
+                && headers.contains("limit=100")
+        );
+        if expected == 0 {
+            assert_eq!(serde_json::from_str::<Value>(&output).unwrap()["id"], 21);
+        }
+    }
+    let (origin, server) = hub("200 OK", page);
+    assert_eq!(
+        invoke(cli(home.path()).args(args).args(["--hub", &origin]), 0).trim(),
+        "23"
+    );
+    assert!(server.join().unwrap().headers.contains("limit=1"));
+    for invalid in [
+        page.replace("ios", "android"),
+        page.replace("\"app_id\":7", "\"app_id\":8"),
+        page.replace("23", "0"),
+    ] {
+        let (origin, server) = hub("200 OK", &invalid);
+        assert!(
+            invoke(cli(home.path()).args(args).args(["--hub", &origin]), 2).contains("outside")
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn login_persists_only_the_verified_origin_and_failed_replacement_is_atomic() {
     let home = tempdir().unwrap();
     let (origin, server) = hub("200 OK", EMPTY);

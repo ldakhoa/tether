@@ -24,6 +24,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   logout                   Forget the saved origin, without revoking any tokens
   devices list             List virtual devices (device control token)
   builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
+  builds latest            --app-id ID --platform ios|android [--label exact-label]
   builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
   runs list                [--limit 1..100] [--build ID] [--status STATUS] [--flow NAME]
   flow check <paths>…      Validate files or directories offline
@@ -67,7 +68,11 @@ const BUILDS: &[Opt] = &[
         "number",
         "Display build number for an upload.",
     ),
-    Opt::value("label", "label", "Label for an upload."),
+    Opt::value(
+        "label",
+        "label",
+        "Label for an upload or exact match for latest.",
+    ),
     Opt::value("comment", "text", "First comment on the uploaded build."),
 ];
 const RUNS: &[Opt] = &[
@@ -218,6 +223,7 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         ("login" | "mcp", [origin]) if hub.is_none() => Some(*origin),
         ("login" | "mcp", [])
         | ("devices" | "builds" | "runs", ["list"])
+        | ("builds", ["latest"])
         | ("builds", ["upload", _]) => hub,
         _ => return Err(format!("invalid arguments; try tether-fleet {name} --help")),
     };
@@ -247,6 +253,13 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
             print_json(&json!({"origin":origin}));
         } else {
             println!("Verified {origin}. Saved the origin only.");
+        }
+    } else if words == ["latest"] {
+        let build = latest(&client, &parsed)?;
+        if json {
+            print_json(&build);
+        } else {
+            println!("{}", build["id"]);
         }
     } else if let ["upload", path] = words.as_slice() {
         if ["limit", "page", "platform"]
@@ -281,6 +294,64 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         }
     }
     Ok(exit::OK)
+}
+
+fn latest(client: &HttpClient, parsed: &Parsed) -> Result<Value, String> {
+    for option in BUILDS {
+        if !matches!(option.long, "app-id" | "platform" | "label")
+            && parsed.value(option.long).is_some()
+        {
+            return Err(format!("--{} does not apply to builds latest", option.long));
+        }
+    }
+    let app = parsed
+        .value("app-id")
+        .and_then(|raw| raw.parse::<i64>().ok())
+        .filter(|id| *id > 0)
+        .ok_or("builds latest requires a positive --app-id")?;
+    let platform = parsed
+        .value("platform")
+        .filter(|value| matches!(*value, "ios" | "android"))
+        .ok_or("builds latest requires --platform ios or android")?;
+    let label = parsed.value("label");
+    if label.is_some_and(|text| {
+        text.is_empty()
+            || text.trim() != text
+            || text.chars().count() > 100
+            || text.chars().any(char::is_control)
+    }) {
+        return Err("use an exact, nonblank --label of at most 100 characters".into());
+    }
+    let limit = if label.is_some() { 100 } else { 1 };
+    for page in 0..100 {
+        let filters = Map::from_iter([
+            ("appId".into(), json!(app)),
+            ("platform".into(), json!(platform)),
+            ("limit".into(), json!(limit)),
+            ("page".into(), json!(page)),
+        ]);
+        let response = library::list(client, "builds", &filters)?;
+        let items = response["items"].as_array().ok_or("Invalid build list")?;
+        for build in items {
+            if build["app_id"] != app
+                || build["platform"] != platform
+                || !build["id"].as_i64().is_some_and(|id| id > 0)
+            {
+                return Err("The hub returned a build outside the requested selection.".into());
+            }
+            if label.is_none_or(|value| build["version_label"] == value) {
+                return Ok(build.clone());
+            }
+        }
+        if items.len() < limit
+            || response["total"]
+                .as_u64()
+                .is_some_and(|total| total <= ((page + 1) * limit) as u64)
+        {
+            return Err("No build matches this app, platform and label selection.".into());
+        }
+    }
+    Err("No match in the newest 10,000 builds. Choose a build ID explicitly.".into())
 }
 
 fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
