@@ -339,6 +339,18 @@ struct AndroidScrollLiveTests {
                 .appending(path: "TetherAndroid/Tests/TetherAndroidTests/Fixtures/TetherDebugApp.apk")
             let session = try await registry.session(for: DeviceID(device))
             if environment["FLOW_ANDROID_API", default: "35"] == "35" {
+                let client = try MCPTestClient(socket: socket)
+                defer { client.close() }
+                _ = try await client.initialize(name: "field-test")
+                func keyboard() async throws -> JSON {
+                    let report = try await client.call("describe_ui", ["device": .string(device), "keyboard_only": .bool(true), "format": "json"])
+                    try #require(!report.isError, "\(report.text)")
+                    let layout = try JSONDecoder().decode(JSON.self, from: Data(report.text.utf8))
+                    #expect(layout["root"] == nil)
+                    #expect(layout["orientation"] == "portrait")
+                    return layout
+                }
+                #expect(try await keyboard()["keyboard"] == .null)
                 let search = """
                 steps:
                   - back
@@ -348,16 +360,16 @@ struct AndroidScrollLiveTests {
                   - settle
                   - type: {text: old, clear: true}
                   - type: {text: "한글 Tether 👩‍💻", clear: true}
-                  - ime_action
                 """
                 let searchSteps = try ScrollFlow.run(search, executable: executable, device: device, socket: socket)
-                #expect(searchSteps.count == 8)
+                #expect(searchSteps.count == 7)
+                let shown = try await keyboard()
+                #expect(shown["keyboard"]?.array.count == 4)
+                let actions = try ScrollFlow.run("steps: [ime_action]", executable: executable, device: device, socket: socket)
+                #expect(actions.count == 1)
                 let query = try #require(try await session.uiTree().first { $0.role == "TextField" })
                 #expect(query.value == "한글 Tether 👩‍💻")
                 let identifier = try #require(query.identifier)
-                let client = try MCPTestClient(socket: socket)
-                defer { client.close() }
-                _ = try await client.initialize(name: "field-test")
                 for mode in ["match", "verify"] {
                     let current = try #require(try await session.uiTree().first { $0.identifier == identifier })
                     if !current.traits.contains("focused") { try await session.tap(at: current.center) }

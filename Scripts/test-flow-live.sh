@@ -105,6 +105,9 @@ else
     elif [[ $1 == display ]]; then
         TETHER_ANDROID_DISPLAY_LIVE_TESTS=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
     else
+        if [[ $version == 35 ]]; then
+            sed -i '' 's/^hw\.keyboard=yes$/hw.keyboard=no/' "$ANDROID_AVD_HOME/$name.avd/config.ini"
+        fi
         TETHER_SCROLL_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
     fi
 fi

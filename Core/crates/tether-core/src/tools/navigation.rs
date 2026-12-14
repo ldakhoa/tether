@@ -684,6 +684,10 @@ pub(super) async fn keyboard_geometry(
     let orientation = native.orientation();
     let display = native.display_info();
     let report = match (device.kind, device.platform) {
+        (DeviceKind::Emulator, DevicePlatform::Android) => {
+            let layout = native.ime_layout().await?;
+            keyboard_report(orientation, layout.screen, layout.keyboard, layout.action)?
+        }
         (DeviceKind::Simulator, DevicePlatform::Ios | DevicePlatform::IpadOs) => {
             let session = UprightSession::wrap(native.clone()).await;
             let tree = session.ui_tree().await?;
@@ -1126,6 +1130,24 @@ mod tests {
     }
 
     // MARK: The keyboard
+
+    #[test]
+    fn keyboard_bounds_must_belong_to_the_upright_display() {
+        let screen = Size::new(200.0, 400.0);
+        let area = Rect::new(0.0, 250.0, 200.0, 150.0);
+        let key = Rect::new(160.0, 345.0, 40.0, 42.0);
+        let report = |size, keyboard, action| {
+            keyboard_report(DeviceOrientation::Portrait, size, keyboard, action)
+        };
+        assert!(report(screen, Some(area), Some(key)).is_ok());
+        assert!(report(screen, None, Some(key)).is_err());
+        assert!(report(screen, Some(area), Some(area)).is_err());
+        assert!(report(screen, Some(key), Some(area)).is_err());
+        assert!(report(screen, Some(Rect::new(0.0, 0.0, 200.0, 400.0)), None).is_err());
+        assert!(report(screen, Some(Rect::new(0.0, 200.0, 201.0, 200.0)), None).is_err());
+        assert!(report(Size::new(f64::NAN, 400.0), None, None).is_err());
+        assert!(report(Size::new(0.0, 400.0), None, None).is_err());
+    }
 
     #[test]
     fn ime_action_needs_a_single_enabled_action_on_the_keyboard() {

@@ -124,7 +124,9 @@ Tether may offer more tools than this file lists.
   `keyboard_only: true` with `format: json` alone returns the upright screen size, orientation,
   keyboard bounds and an optional Done or Search key rectangle, without labels or field values.
   Rectangles use `[x, y, width, height]` in the reported screen space. A missing keyboard is
-  `null`; an unsupported device fails the call instead of returning its tree.
+  `null`; an unsupported device fails the call instead of returning its tree. This works on
+  iPhone and iPad simulators and the main display of Android 11+ emulators with the helper.
+  If the keyboard does not expose a unique action beside Space, `action` is `null`.
 - `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`).
   Returns settled, waited_ms, reason (ax-quiet, frames-quiet or timeout), and a diff from the
   last ref snapshot or diff. The added and removed lists contain elements with refs. The

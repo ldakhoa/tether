@@ -12,6 +12,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
+| On-screen keyboard bounds (`describe_ui` with `keyboard_only`) | iPhone and iPad | No | Android 11+ with the helper, main display only | No |
 | [Capture a fleet agent's steps](flows.md#capture-a-fleet-agents-steps) | Capture and verify | No | Capture and verify | No |
 | [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
 | [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
