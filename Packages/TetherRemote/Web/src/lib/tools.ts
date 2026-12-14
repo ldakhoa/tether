@@ -385,7 +385,7 @@ export function parseApps(result: RemoteResult): InstalledAppEntry[] {
       || String(a.name).localeCompare(String(b.name)));
 }
 
-const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?) (\w+) (\S+?)(?:\[(\d+)\])?(?: \(([^)]*)\))? (.*)$/s;
+const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?) (\w+) (?:([^\[\]\r\n]{1,255}?)\[(\d+)\]|(\S+))(?: \(([^)]*)\))? (.*)$/s;
 
 /**
  * One line of `read_logs`.
@@ -393,8 +393,8 @@ const LOG_LINE = /^(\d{4}-\d\d-\d\dT[\d:.]+Z?) (\w+) (\S+?)(?:\[(\d+)\])?(?: \((
 export function parseLogLine(text: string): LogEntry {
   const match = LOG_LINE.exec(text);
   if (!match) return { note: true, text };
-  const [, time, level, process, pid, subsystem, message] = match;
-  return { time, level, process, pid: pid ? Number(pid) : undefined, subsystem, message, text };
+  const [, time, level, namedProcess, pid, bareProcess, subsystem, message] = match;
+  return { time, level, process: namedProcess ?? bareProcess, pid: pid ? Number(pid) : undefined, subsystem, message, text };
 }
 
 /** The lines of a `read_logs` reply. */
