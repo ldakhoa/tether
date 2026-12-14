@@ -1178,6 +1178,94 @@ async fn runtime_inventory_is_bounded_admin_only_and_lives_with_its_connection()
 }
 
 #[tokio::test]
+async fn device_views_survive_restart_and_reject_foreign_or_outdated_edits() {
+    let mut fleet = Fleet::start("account-views").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let tester = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let member = fleet.get("/api/fleet", &tester).await.json()["member_id"].clone();
+    let filters =
+        json!({"words":"Pixel","version":"Android 16","availability":"free","group":"mac"});
+    let mut save = json!({"action":"save_device_view","member":member,"name":"  QA devices  ","filters":filters});
+    assert_eq!(
+        action(&fleet, &admin, save.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        action(&fleet, &tester, save.clone()).await.status,
+        StatusCode::OK
+    );
+    save["name"] = json!("qa DEVICES");
+    assert_eq!(
+        action(&fleet, &tester, save.clone()).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    fleet.restart().await;
+    let views =
+        async |cookie: &str| fleet.get("/api/fleet", cookie).await.json()["device_views"].clone();
+    assert_eq!(views(&admin).await, json!([]));
+    let first = views(&tester).await;
+    assert_eq!(first[0]["name"], "QA devices");
+    assert_eq!(first[0]["filters"], filters);
+    let mut delete = json!({"action":"delete_device_view","member":member,"id":first[0]["id"]});
+    let mut foreign = delete.clone();
+    foreign["member"] = fleet.get("/api/fleet", &admin).await.json()["member_id"].clone();
+    assert_eq!(
+        action(&fleet, &admin, foreign).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    save["replace"] = first[0]["id"].clone();
+    save["filters"]["words"] = json!("iPhone");
+    assert_eq!(
+        action(&fleet, &tester, save.clone()).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        action(&fleet, &tester, save).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        action(&fleet, &tester, delete.clone()).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let current = views(&tester).await;
+    assert_eq!(current[0]["filters"]["words"], "iPhone");
+    delete["id"] = current[0]["id"].clone();
+    assert_eq!(action(&fleet, &tester, delete).await.status, StatusCode::OK);
+    assert_eq!(views(&tester).await, json!([]));
+}
+
+#[tokio::test]
+async fn device_views_bound_names_filters_and_count() {
+    let fleet = Fleet::start("account-view-limits").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let member = fleet.get("/api/fleet", &admin).await.json()["member_id"].clone();
+    let mut save = json!({"action":"save_device_view","member":member,"name":"Test","filters":{"words":"","version":""}});
+    for (key, value) in [
+        ("group", json!("unknown")),
+        ("availability", json!("all")),
+        ("words", json!("a".repeat(161))),
+        ("version", json!("a\nb")),
+        ("hidden", json!(true)),
+    ] {
+        let mut invalid = save.clone();
+        invalid["filters"][key] = value;
+        assert_eq!(
+            action(&fleet, &admin, invalid).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for index in 0..=20 {
+        save["name"] = json!(format!("View {index}"));
+        let expected = if index < 20 {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        assert_eq!(action(&fleet, &admin, save.clone()).await.status, expected);
+    }
+}
+
+#[tokio::test]
 async fn favorites_are_personal_and_admin_labels_leave_automation_names_alone() {
     let fleet = Fleet::start("account-favorites").await;
     let admin = cookie(action(&fleet, "", setup()).await);

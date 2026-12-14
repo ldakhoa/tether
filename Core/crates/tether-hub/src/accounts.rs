@@ -75,6 +75,47 @@ struct Person {
     tokens: Vec<Token>,
     #[serde(default)]
     favorites: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    device_views: Vec<DeviceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct DeviceView {
+    id: String,
+    name: String,
+    filters: DeviceFilters,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceFilters {
+    words: String,
+    version: String,
+    #[serde(default)]
+    availability: String,
+    #[serde(default)]
+    group: String,
+}
+
+impl DeviceFilters {
+    fn checked(mut self) -> Result<Self, Error> {
+        if !matches!(self.group.as_str(), "" | "form" | "mac")
+            || !matches!(
+                self.availability.as_str(),
+                "" | "free" | "mine" | "held" | "off"
+            )
+            || [&self.words, &self.version]
+                .iter()
+                .any(|text| text.chars().count() > 160 || text.chars().any(char::is_control))
+        {
+            return Err(Error::Invalid(
+                "Check the device filters. Search and system version can each contain up to 160 characters.",
+            ));
+        }
+        self.words = self.words.trim().to_owned();
+        self.version = self.version.trim().to_owned();
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +377,7 @@ impl Team {
             joined: now(),
             tokens: Vec::new(),
             favorites: BTreeSet::new(),
+            device_views: Vec::new(),
         });
         Ok(key)
     }
@@ -391,6 +433,10 @@ impl Team {
             name: person.name.clone(),
             role: person.role,
         })
+    }
+
+    pub fn device_views(&self, key: &str) -> Option<Value> {
+        Some(json!(self.person(key).ok()?.device_views))
     }
 
     pub fn dashboard(&self, key: &str, hosts: &mut [Value]) -> Option<Role> {
@@ -525,6 +571,16 @@ pub enum Action {
     },
     Profile {
         name: String,
+    },
+    SaveDeviceView {
+        member: String,
+        name: String,
+        filters: DeviceFilters,
+        replace: Option<String>,
+    },
+    DeleteDeviceView {
+        member: String,
+        id: String,
     },
     Favorite {
         host: String,
@@ -731,6 +787,53 @@ fn change(
     team.links.retain(|link| link.expires > now());
     match action {
         Action::Profile { name } => person.name = label(&name)?,
+        Action::SaveDeviceView {
+            member,
+            name,
+            filters,
+            replace,
+        } => {
+            if member != secrets::member_id(actor) {
+                return Err(Error::Forbidden);
+            }
+            let name = label(&name)?;
+            let filters = filters.checked()?;
+            let views = &mut person.device_views;
+            if views.iter().any(|view| {
+                Some(&view.id) != replace.as_ref()
+                    && view.name.to_lowercase() == name.to_lowercase()
+            }) {
+                return Err(Error::Invalid("Choose another name for this view."));
+            }
+            let view = DeviceView {
+                id: identifier(),
+                name,
+                filters,
+            };
+            if let Some(id) = replace {
+                let current = views
+                    .iter_mut()
+                    .find(|saved| saved.id == id)
+                    .ok_or(Error::Invalid("This view changed. Refresh and try again."))?;
+                *current = view;
+            } else {
+                if views.len() >= 20 {
+                    return Err(Error::Invalid("Delete a saved view before adding another."));
+                }
+                views.push(view);
+            }
+        }
+        Action::DeleteDeviceView { member, id } => {
+            if member != secrets::member_id(actor) {
+                return Err(Error::Forbidden);
+            }
+            let views = &mut person.device_views;
+            let index = views
+                .iter()
+                .position(|saved| saved.id == id)
+                .ok_or(Error::Invalid("This view changed. Refresh and try again."))?;
+            views.remove(index);
+        }
         Action::Favorite {
             host,
             device,
