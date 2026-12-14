@@ -9,6 +9,7 @@ positive() { [[ $1 =~ ^[1-9][0-9]{0,17}$ ]]; }
 
 [[ -n $CONTROL_TOKEN && -n $WRITER_TOKEN && $CONTROL_TOKEN != "$WRITER_TOKEN" && -n $FLEET_ORIGIN ]] || fail 'Supply a hub and separate control and writer tokens.'
 [[ $PARALLEL =~ ^([1-9]|1[0-6])$ ]] || fail 'parallel must be 1 through 16.'
+[[ $RETRIES =~ ^[0-3]$ ]] || fail 'retries must be 0 through 3.'
 [[ -z $APP_ID ]] || positive "$APP_ID" || fail 'Invalid app-id.'
 [[ -n $FLOWS && -e $FLOWS && ! -L $FLOWS ]] || fail 'Choose a flow file or directory.'
 [[ -z $DASHBOARD_ORIGIN || $DASHBOARD_ORIGIN == https://* ]] || fail 'dashboard-origin requires HTTPS.'
@@ -44,6 +45,7 @@ printf 'build-id=%s\n' "$id" >> "$GITHUB_OUTPUT"
 if [[ $FLOWS == -* ]]; then FLOWS="./$FLOWS"; fi
 args=(flow run "$FLOWS" --build "$id" --parallel "$PARALLEL" --ci-provider github --ci-commit "$GITHUB_SHA"
       --summary "$GITHUB_STEP_SUMMARY" --junit "$xml" --json)
+if [[ $RETRIES != 0 ]]; then args+=(--retries "$RETRIES"); fi
 if [[ -n $DASHBOARD_ORIGIN ]]; then args+=(--dashboard-origin "$DASHBOARD_ORIGIN"); fi
 status=0
 TETHER_HUB_URL="$FLEET_ORIGIN" TETHER_HUB_API_TOKEN="$CONTROL_TOKEN" TETHER_HUB_RUN_TOKEN="$WRITER_TOKEN" \

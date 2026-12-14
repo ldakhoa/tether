@@ -26,6 +26,9 @@ inputs:
   parallel:
     description: Number of workers from 1 to 16
     default: '1'
+  retries:
+    description: Extra attempts per product failure (0 to 3). Actions repeat and flaky passes still fail CI.
+    default: '0'
   dashboard-origin:
     description: Optional HTTPS origin to publish in the summary, never inferred from hub
   install:
@@ -85,5 +88,6 @@ runs:
         PLATFORM: ${{ inputs.platform }}
         LABEL: ${{ inputs.label }}
         PARALLEL: ${{ inputs.parallel }}
+        RETRIES: ${{ inputs.retries }}
         DASHBOARD_ORIGIN: ${{ inputs.dashboard-origin }}
       run: bash "$GITHUB_ACTION_PATH/run.sh"

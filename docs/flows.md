@@ -218,6 +218,9 @@ Choose one source:
   For branch selection use the same exact label on upload and lookup. The label is not proof
   of source revision. For reproducible jobs use an ID instead. See [build selection](fleet-cli.md#upload-a-build).
 
+For replay-safe flows only, set `retries: '1'` to [retry product failures](#retry-product-failures).
+The default is zero. Retries never repeat the build upload or selection.
+
 The action writes a numbered job summary. Only add `dashboard-origin` if the dashboard's
 HTTPS origin may be public. `steps.fleet.outputs.build-id` identifies the selected build;
 `run-id` is set only if the hub created a report. `exit-code` is the flow command's status.

@@ -82,7 +82,7 @@ class Action(unittest.TestCase):
                    GITHUB_OUTPUT=output, GITHUB_STEP_SUMMARY=summary, GITHUB_SHA='abc123',
                    FLEET_ORIGIN=origin, WRITER_TOKEN=WRITER, CONTROL_TOKEN=CONTROL,
                    BUILD='', LABEL='', PLATFORM='', APP_ID='', UPLOAD='', FLOWS='-suite.yml',
-                   PARALLEL='1', DASHBOARD_ORIGIN='')
+                   PARALLEL='1', RETRIES='0', DASHBOARD_ORIGIN='')
         env.update(inputs)
         result = subprocess.run(['bash', SCRIPT], cwd=self.root, env=env, capture_output=True,
                                 text=True, timeout=15)
@@ -97,7 +97,7 @@ class Action(unittest.TestCase):
 
     def test_skipped_suite_keeps_reports_and_exit_status_for_each_build_source(self):
         for inputs, requests in [
-            (dict(BUILD='42'), 0),
+            (dict(BUILD='42', RETRIES='3'), 0),
             (dict(BUILD='latest', APP_ID='7', PLATFORM='ios', LABEL='release/main'), 2),
             (dict(UPLOAD='App.app.zip', LABEL='release/main'), 1),
         ]:
@@ -114,6 +114,7 @@ class Action(unittest.TestCase):
 
     def test_bad_combinations_stop_before_any_request(self):
         for inputs in [dict(BUILD='latest'), dict(BUILD='42', LABEL='branch'),
+                       dict(UPLOAD='App.app.zip', RETRIES='4'), dict(BUILD='42', RETRIES='1 --no-record'),
                        dict(UPLOAD='App.app.zip', BUILD='42'), dict(BUILD='42', PARALLEL='17'),
                        dict(BUILD='42', CONTROL_TOKEN=WRITER), dict(BUILD='42\nother=1')]:
             self.assertEqual(self.invoke(**inputs), {})
@@ -129,6 +130,7 @@ class Action(unittest.TestCase):
         client.write_text('''#!/usr/bin/env bash
 set -eu
 [[ $1 == flow && $2 == run && $3 == ./-suite.yml && $4 == --build && $5 == 42 ]]
+[[ ${@: -2:1} == --retries && ${@: -1} == 2 ]]
 [[ $TETHER_HUB_API_TOKEN == test-only-control && $TETHER_HUB_RUN_TOKEN == test-only-writer ]]
 [[ -z ${WRITER_TOKEN+x} && -z ${CONTROL_TOKEN+x} ]]
 printf '%s' "$TETHER_HUB_RUN_TOKEN" >&2
@@ -137,7 +139,7 @@ exit "$STATUS"
 ''')
         client.chmod(0o700)
         for status in (0, 1, 130, 143):
-            result = self.invoke(expected=status, CLIENT=client, BUILD='42', STATUS=str(status))
+            result = self.invoke(expected=status, CLIENT=client, BUILD='42', STATUS=str(status), RETRIES='2')
             self.assertEqual(result['exit-code'], str(status))
             self.assertNotIn('run-id', result)
             self.assertTrue(Path(result['results']).is_file())
