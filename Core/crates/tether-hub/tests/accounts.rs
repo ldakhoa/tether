@@ -824,6 +824,65 @@ async fn invitations_are_single_use_and_changes_interrupt_live_connections() {
 }
 
 #[tokio::test]
+async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_creation_date() {
+    let mut fleet = Fleet::start("viewer-tokens").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let request = json!({"action":"token","name":"Read reports","days":365,"host":false,"write":false,"devices":false});
+    for scope in ["devices", "host", "write"] {
+        let mut denied = request.clone();
+        denied[scope] = json!(true);
+        assert_eq!(
+            action(&fleet, &viewer, denied).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    for days in [0, 366] {
+        let mut invalid = request.clone();
+        invalid["days"] = json!(days);
+        assert_eq!(
+            action(&fleet, &viewer, invalid).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let issued = action(&fleet, &viewer, request).await.json();
+    let bearer = issued["token"].as_str().unwrap();
+    let settings = fleet.get("/api/account", &viewer).await.json();
+    assert!(!settings.to_string().contains(bearer));
+    let token = &settings["tokens"][0];
+    assert_eq!(
+        token["expires"].as_i64().unwrap() - token["created"].as_i64().unwrap(),
+        365 * 86400
+    );
+    assert_eq!(api(&fleet, bearer).await, StatusCode::OK);
+    let revoke = json!({"action":"revoke","id":token["id"]});
+    assert_eq!(
+        action(&fleet, &admin, revoke.clone()).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    fleet.stop().await;
+    let file = fleet.state_dir.join("hub.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let people = state["team"]["people"].as_array_mut().unwrap();
+    let owner = people
+        .iter_mut()
+        .find(|person| person["id"] == settings["profile"]["id"])
+        .unwrap();
+    owner["tokens"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("created");
+    std::fs::write(file, state.to_string()).unwrap();
+    fleet.restart().await;
+    let legacy = fleet.get("/api/account", &viewer).await.json();
+    assert_eq!(legacy["tokens"][0]["id"], token["id"]);
+    assert!(legacy["tokens"][0]["created"].is_null());
+    assert_eq!(api(&fleet, bearer).await, StatusCode::OK);
+    assert_eq!(action(&fleet, &viewer, revoke).await.status, StatusCode::OK);
+    assert_eq!(api(&fleet, bearer).await, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn resetting_an_account_revokes_tokens_only_when_the_link_is_used() {
     let fleet = Fleet::start("account-reset").await;
     let admin = cookie(action(&fleet, "", setup()).await);

@@ -81,6 +81,7 @@ struct Person {
 struct Token {
     id: String,
     name: String,
+    created: Option<i64>,
     hash: String,
     host: Option<String>,
     write: bool,
@@ -367,7 +368,7 @@ impl Team {
             result["password_resets"] = Value::Array(resets);
         }
         result["tokens"] = person.tokens.iter().map(|token| json!({
-            "id":token.id, "name":token.name, "host":token.host, "write":token.write,
+            "id":token.id, "name":token.name, "created":token.created, "host":token.host, "write":token.write,
             "devices":token.devices, "expires":token.expires, "expired":token.expires.is_some_and(|until| until <= now()),
         })).collect();
         Ok(result)
@@ -779,14 +780,16 @@ fn change(
             } else {
                 None
             };
+            let created = now();
             person.tokens.push(Token {
                 name,
+                created: Some(created),
                 id: identifier(),
                 hash,
                 host: host_id,
                 write: !host && write,
                 devices,
-                expires: days.map(|days| now() + i64::from(days) * 86400),
+                expires: days.map(|days| created + i64::from(days) * 86400),
             });
             result = json!({"token":secret});
         }
