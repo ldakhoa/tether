@@ -451,6 +451,11 @@ impl DeviceAgent for RemoteAgent {
             Err(ToolFailure::Invalid(_)) => return failed("Check the device tool's arguments."),
             Err(ToolFailure::Cancelled) => return failed("Cancelled."),
             other => {
+                if let Err(ToolFailure::Failed(message)) = &other
+                    && let Some(reason) = tether_core::flow::paste_warning(tool, message)
+                {
+                    return failed(reason);
+                }
                 if targeted
                     && let Err(ToolFailure::Failed(message)) = other
                     && let Some(reason) = reach::target_refusal(

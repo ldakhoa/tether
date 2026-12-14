@@ -690,6 +690,7 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
             match reply {
                 Ok(Reply::Done { text }) => Ok(text),
                 Ok(Reply::Failed { message }) => Err(tether_core::tools::reach::refusal(&message)
+                    .or_else(|| tether_core::flow::paste_warning(&request.tool, &message))
                     .unwrap_or("The device operation failed. Check the device and the hold.")),
                 _ => {
                     lost = true;

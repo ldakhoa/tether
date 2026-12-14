@@ -47,6 +47,13 @@ runs one file at a time. The report stays in file order. All device names and id
 distinct booted devices before any action starts, even when there are fewer files than devices.
 The usual holds and approval prompts still apply. There is no automatic retry on another device.
 
+On Apple simulators, characters outside the US keyboard layout may require Paste.
+If the same readable focused field stays unchanged after Paste, replay stops with
+an environment error. Check the field before trying again: an unchanged value
+doesn't prove the app refused Paste. The warning contains no field contents.
+This check is best effort, not a guarantee of insertion. In particular, it skips
+ambiguous focus, inputs over 4096 UTF-8 bytes and text already present in the field.
+
 ## Retry product failures
 
 `tether flow run smoke.yaml --retries 2 --junit results.xml` allows up to two extra attempts.

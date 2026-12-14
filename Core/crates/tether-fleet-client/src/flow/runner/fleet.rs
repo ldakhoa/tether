@@ -290,7 +290,9 @@ impl Driver for Device {
             Reply::Failed { message } => Err(match reach::refusal(&message) {
                 Some(reason) => Problem::before_touch(reason),
                 None => Problem::environment(
-                    "Fleet operation failed. Check Mac approval and the device hold.",
+                    tether_core::flow::paste_warning(tool.name(), &message).unwrap_or(
+                        "Fleet operation failed. Check Mac approval and the device hold.",
+                    ),
                 ),
             }),
             _ => Err(Problem::environment(

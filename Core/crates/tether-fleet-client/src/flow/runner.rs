@@ -470,6 +470,9 @@ impl Driver for Local {
             .map_err(|failure| Problem::environment(details(&failure.message)))?;
         if result["isError"] == true {
             let text = render::texts(&result).join("\n");
+            if let Some(reason) = flow::paste_warning(name, &text) {
+                return Err(Problem::environment(reason));
+            }
             if let Some(reason) = reach::target_refusal(&text, reference.as_deref()) {
                 return Err(Problem::before_touch(reason));
             }

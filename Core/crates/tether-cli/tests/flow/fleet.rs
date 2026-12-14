@@ -29,6 +29,7 @@ struct Hub {
     devices: Vec<Value>,
     build: Value,
     refuse: &'static str,
+    refusal: &'static str,
     close: &'static str,
     no_keyframe: bool,
     delay_video_until_finish: Option<Barrier>,
@@ -44,6 +45,7 @@ impl Default for Hub {
             devices: vec![row("A")],
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
             refuse: "",
+            refusal: PRIVATE,
             close: "",
             no_keyframe: false,
             delay_video_until_finish: None,
@@ -86,7 +88,7 @@ impl Hub {
         let mut stream = WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
         self.log(&format!("{letter}:hold"), Value::Null);
         let denial = || Reply::Failed {
-            message: PRIVATE.into(),
+            message: self.refusal.into(),
         };
         let first = if let Some(wait) = self.pressure(letter, "hold") {
             wait
@@ -1467,6 +1469,72 @@ fn one_install_denial_leaves_unstarted_flows_for_other_workers() {
             .count(),
         2
     );
+}
+
+#[test]
+fn unchanged_paste_is_actionable_without_leaking_or_retrying_private_input() {
+    let warning =
+        "The focused field did not change after Paste. Check the field before trying again.";
+    for refusal in [
+        warning,
+        "The focused field did not change after Paste. Check the field before trying again. private-input-never-echo",
+    ] {
+        let world = allow();
+        file(
+            &world,
+            "type.yml",
+            "steps: [{type: {secret: TEST_INPUT}}, back]",
+        );
+        let hub = Hub {
+            refuse: "type_text",
+            refusal,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &["type.yml", "--secret", "TEST_INPUT", "--retries", "2"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT), ("TEST_INPUT", PRIVATE)],
+        );
+        assert_eq!(ran.code, 2);
+        let case = &ran.json()["flows"][0];
+        assert_eq!(case["problem"]["kind"], "environment");
+        assert_eq!(
+            case["problem"]["message"] == format!("step 1 (type): {warning}"),
+            refusal == warning
+        );
+        let upload = trace.payload("/flows/0");
+        assert_eq!(upload["steps"][0]["message"] == warning, refusal == warning);
+        assert!(!upload.to_string().contains(PRIVATE));
+        assert_eq!(
+            trace
+                .actions()
+                .iter()
+                .filter(|item| **item == "A:type_text")
+                .count(),
+            1
+        );
+        assert!(!trace.actions().contains(&"A:go_back"));
+        world
+            .backend
+            .fake_session("FAKE-IPHONE")
+            .unwrap()
+            .set_typing_failure(Some(refusal));
+        let local = run(
+            &world.socket,
+            &[
+                "flow",
+                "run",
+                "type.yml",
+                "--secret",
+                "TEST_INPUT",
+                "--json",
+            ],
+            &[("TEST_INPUT", PRIVATE)],
+        );
+        assert_eq!(local.code, 2);
+        assert_eq!(local.stdout.contains(warning), refusal == warning);
+        assert!(!local.stdout.contains(PRIVATE) && !local.stderr.contains(PRIVATE));
+    }
 }
 
 #[test]
