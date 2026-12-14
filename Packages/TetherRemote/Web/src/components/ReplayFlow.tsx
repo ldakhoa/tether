@@ -29,6 +29,7 @@ interface ReplayProps {
   onStart: () => void;
   onFinish: (verification?: Verification) => void;
   onEdit: (index?: number, suggestedId?: string) => void;
+  onReviewChecks: (index: number) => void;
   onExport: () => void;
 }
 
@@ -88,7 +89,7 @@ function SkippedTaps({ capture, excluded, keep, onChange }: {
   </div>;
 }
 
-export function ReplayFlow({ mode, connection, screen, capture, selection, launch, clear, observe, verification, frame, network, simulatorKeyboard, stop, onStart, onFinish, onEdit, onExport }: ReplayProps) {
+export function ReplayFlow({ mode, connection, screen, capture, selection, launch, clear, observe, verification, frame, network, simulatorKeyboard, stop, onStart, onFinish, onEdit, onReviewChecks, onExport }: ReplayProps) {
   const [status, setStatus] = useState<'ready' | 'running' | 'passed' | 'failed' | 'stopped'>('ready');
   const [progress, setProgress] = useState<Progress>({ index: 0, phase: 'checking' });
   const [results, setResults] = useState<Map<number, StepResult>>(new Map());
@@ -263,6 +264,11 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
           {result.message && <p className="text-error break-words">{result.message}</p>}
           <Evidence result={result} step={actions[index]} next={actions[index + 1]} observed={observe ? result.observed : undefined}
             proposed={isPress(actions[index]) ? verification?.additions.get(actions[index]) : undefined} />
+          {connection.config?.fleetHub && !matching && status === 'failed' && result.status === 'failed'
+            && isPress(actions[index]) && actions[index].expect && positions[index - offset] !== undefined &&
+            <button type="button" className="push-button mt-1" onClick={() => onReviewChecks(positions[index - offset])}>
+              Edit Expected Changes…
+            </button>}
           {observe && !running && Boolean(result.repairs?.length) && <div className="mt-1 space-y-1">
             <p>Similar IDs on the screen after failure. Select one to review before replacing the target.</p>
             <div className="flex flex-wrap gap-1">

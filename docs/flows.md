@@ -706,6 +706,10 @@ each suggested change you want, or enter your own and choose **Add Check**. **Do
 your selections; **Cancel** discards the edits. Capture suggestions come from one interaction.
 Only checks you add go into the file by default. Verify again after adding them.
 
+In Fleet, choose **Ignore Numbers** beside an added label if its counter or time varies.
+**Match Exactly** restores the original check. After a failed Verify, **Edit Expected Changes…**
+opens that press directly. Review the other checks before retrying. Nothing runs automatically.
+
 The browser prefers unique IDs, then controls near the top, suggesting up to four additions
 and four removals. It skips fields and keyboard controls and suppresses label suggestions if
 it detects an input on any sampled screen. It filters common clocks, dates, changing counts,
@@ -788,6 +792,11 @@ steps:
   entire accessibility label including case, accents and spaces. It never matches a field value.
   Narrow it with `role` (`text` also matches `StaticText`), `checked` for a toggle or `selected`
   for selection. Use booleans, not quoted strings. An unreported state is not `false`.
+- `{text: 'Page 1/20', ignore_numbers: true}` accepts `Page 4/120` but not `Page 4`, `Page 4-120`
+  or `page 4/120`. Each run of Unicode numeric characters must still be present. All other
+  characters, roles and states still match exactly. Use only with `text` containing numbers,
+  never when a specific amount or count is the point of the test. The original label remains
+  in the file. Use an updated host for browser verification.
 - Use one or both lists, with 1–64 entries in total. Don't repeat the same check or require
   something the other list excludes. The older single `visible` and `absent` forms still work
   but cannot be mixed with these lists.

@@ -26,9 +26,21 @@ pub struct Changes {
 struct Expected {
     id: Option<String>,
     text: Option<String>,
+    #[serde(default)]
+    ignore_numbers: bool,
     role: Option<String>,
     checked: Option<bool>,
     selected: Option<bool>,
+}
+
+fn number_shape(text: &str) -> impl Iterator<Item = char> + '_ {
+    let mut in_number = false;
+    text.chars().filter_map(move |character| {
+        let numeric = character.is_numeric();
+        let repeated = numeric && in_number;
+        in_number = numeric;
+        (!repeated).then_some(if numeric { '0' } else { character })
+    })
 }
 
 fn effect_role(role: &str) -> String {
@@ -53,12 +65,33 @@ impl Expected {
         {
             return Err("each expected element needs either id or text and no blank names".into());
         }
+        if self.ignore_numbers {
+            let Some(text) = self
+                .text
+                .as_mut()
+                .filter(|text| text.chars().any(char::is_numeric))
+            else {
+                return Err("ignore_numbers needs text containing a number".into());
+            };
+            *text = number_shape(text).collect();
+        }
         Ok(())
+    }
+
+    fn matches_label(&self, label: Option<&str>) -> bool {
+        match (self.text.as_deref(), label) {
+            (None, _) => true,
+            (Some(expected), Some(actual)) if self.ignore_numbers => {
+                expected.chars().eq(number_shape(actual))
+            }
+            (Some(expected), actual) => Some(expected) == actual,
+        }
     }
 
     fn excludes(&self, required: &Self) -> bool {
         self.id == required.id
-            && self.text == required.text
+            && (self.ignore_numbers || !required.ignore_numbers)
+            && self.matches_label(required.text.as_deref())
             && (self.role.is_none() || self.role == required.role)
             && (self.checked.is_none() || self.checked == required.checked)
             && (self.selected.is_none() || self.selected == required.selected)
@@ -68,7 +101,7 @@ impl Expected {
         let mut present = Some(false);
         for element in elements {
             if (self.id.is_some() && self.id != element.identifier)
-                || (self.text.is_some() && self.text != element.label)
+                || !self.matches_label(element.label.as_deref())
                 || self
                     .role
                     .as_ref()
@@ -114,7 +147,7 @@ impl Changes {
             return Err("expect needs lists of elements without null fields".into());
         }
         let mut changes: Self = serde_json::from_value(value)
-            .map_err(|_| "expect needs appear and/or gone lists with id or text, optional role and boolean checked or selected")?;
+            .map_err(|_| "expect needs appear and/or gone lists with id or text, optional role and boolean checked, selected or ignore_numbers")?;
         if !(1..=64).contains(&(changes.appear.len() + changes.gone.len())) {
             return Err("expect needs 1 to 64 elements in total".into());
         }
@@ -201,6 +234,38 @@ impl Condition {
                 } else {
                     "expected an element to disappear"
                 }))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn numeric_runs_are_required_and_the_remaining_label_is_literal() {
+        for ignore in [false, true] {
+            let mut item: Expected = serde_json::from_value(json!({
+                "text":"Café #12:03", "ignore_numbers":ignore
+            }))
+            .unwrap();
+            item.validate().unwrap();
+            assert!(item.matches_label(Some("Café #12:03")));
+            assert_eq!(item.matches_label(Some("Café #0:٥٦٧")), ignore);
+            assert!(!item.matches_label(None));
+            for other in [
+                "Cafe #12:03",
+                "café #12:03",
+                "Café #:03",
+                "Café #12:03 ",
+                "Café #12.03",
+                "Café #1203",
+                "Café ##:03",
+                "Café #-12:03",
+            ] {
+                assert!(!item.matches_label(Some(other)), "{other}");
             }
         }
     }

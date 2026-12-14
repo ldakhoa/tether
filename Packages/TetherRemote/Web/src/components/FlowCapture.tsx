@@ -651,6 +651,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           network={network} observe={observations} verification={verifiedChanges} stop={stopReplay}
           onStart={() => { setVerified(null); setRunning(true); }}
           onFinish={result => { setRunning(false); if (result) setVerified({ ...result, draft: steps }); }}
+          onReviewChecks={position => { selectStep(position); setPage('changes'); }}
           onEdit={(position, id) => {
             if (position !== undefined) setIndex(position);
             setSelector(id ?? '');
@@ -659,7 +660,8 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           }} onExport={showExport} />
       </Sheet>}
       {page === 'changes' && isPress(selected) && <Sheet title={`Expected Changes · Step ${index + 1}`} onCancel={() => setPage('edit')}>
-        <ExpectedChanges initial={changes(selected.expect)} suggestions={observations ? capture.suggestions(selected) : []} onCancel={() => setPage('edit')}
+        <ExpectedChanges allowNumberMatching={connection.config?.fleetHub === true}
+          initial={changes(selected.expect)} suggestions={observations ? capture.suggestions(selected) : []} onCancel={() => setPage('edit')}
           onSave={rows => { capture.editPress(index, { changes: rows }); setPage('edit'); }} />
       </Sheet>}
       {page === 'export' && file && <Sheet title={file.name} onCancel={() => setPage('edit')}>

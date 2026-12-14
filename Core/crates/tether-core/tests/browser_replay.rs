@@ -246,6 +246,30 @@ async fn multiple_effects_are_verified_on_the_new_screen() {
 }
 
 #[tokio::test]
+async fn flexible_labels_verify_only_after_a_change_and_never_disclose_the_label() {
+    let harness = setup();
+    let step = json!({"tap":{"id":"go"},"expect":{
+        "appear":[{"text":"Page 1/2","ignore_numbers":true,"role":"text"}],
+        "gone":[{"text":"Page 1/2"}]
+    }});
+    let tree = |label: &str| {
+        let page = UiElement::new("StaticText", Rect::new(25.0, 180.0, 100.0, 60.0)).label(label);
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))
+            .children(vec![button(), page])
+    };
+    harness.phone().set_ui_tree(tree("Page 3/10"));
+    let result = report(&harness, json!({"mode":"verify","step":step})).await;
+    assert_eq!(result["kind"], "product", "{result}");
+    assert!(harness.phone().touches().is_empty());
+    harness.phone().set_ui_tree(tree("Page 1/2"));
+    harness.phone().set_tree_after_tap(tree("Page １２/٣"));
+    let result = report(&harness, json!({"mode":"verify","step":step})).await;
+    assert_eq!(result["evidence"]["effect"], "confirmed", "{result}");
+    assert!(!result.to_string().contains("Page"));
+    assert_eq!(harness.phone().touches().len(), 2);
+}
+
+#[tokio::test]
 async fn wrong_viewport_missing_target_and_preexisting_effect_do_not_touch() {
     let harness = setup();
     for (step, kind) in [

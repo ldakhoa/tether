@@ -1,10 +1,11 @@
 import { X } from 'lucide-react';
 import { useState } from 'react';
-import { changeError, changeKey } from '../lib/flowEffects.ts';
+import { changeError, changeKey, toggleNumbers } from '../lib/flowEffects.ts';
 import type { ReplayChecks } from '../lib/flowChecks.ts';
 import type { Change } from '../lib/flowEffects.ts';
 
 interface Props {
+  allowNumberMatching: boolean;
   initial: Change[];
   suggestions: Change[];
   onCancel: () => void;
@@ -13,6 +14,7 @@ interface Props {
 
 export function description({ list, item }: Change) {
   return [list === 'appear' ? 'Appears' : 'Disappears', item.id ? `ID: ${item.id}` : `“${item.text}”`, item.role,
+    item.ignore_numbers ? 'Ignoring numbers' : '',
     item.checked === undefined ? '' : item.checked ? 'Checked' : 'Unchecked',
     item.selected === undefined ? '' : item.selected ? 'Selected' : 'Not selected'].filter(Boolean).join(' · ');
 }
@@ -44,7 +46,7 @@ export function ObservedChanges({ candidates, confirmed, checked, onRemove }: {
   </div>;
 }
 
-export function ExpectedChanges({ initial, suggestions, onCancel, onSave }: Props) {
+export function ExpectedChanges({ allowNumberMatching, initial, suggestions, onCancel, onSave }: Props) {
   const [rows, setRows] = useState(initial);
   const [list, setList] = useState<Change['list']>('appear');
   const [byLabel, setByLabel] = useState(false);
@@ -63,11 +65,21 @@ export function ExpectedChanges({ initial, suggestions, onCancel, onSave }: Prop
   return <>
     <p>All checks must hold on the same screen after the press. If they already hold before it, the flow stops without pressing.</p>
     {rows.length > 0 && <ul className="max-h-36 space-y-1 overflow-auto" aria-label="Expected changes">
-      {rows.map((row, index) => <li key={JSON.stringify(row)} className="flex items-center gap-2 text-primary">
-        <span className="min-w-0 flex-1 break-all">{description(row)}</span>
-        <button type="button" className="push-button" aria-label={`Remove ${description(row)}`}
-          onClick={() => setRows(rows.filter((_, position) => index !== position))}>Remove</button>
-      </li>)}
+      {rows.map((row, index) => {
+        const alternative = allowNumberMatching && toggleNumbers(row);
+        const others = () => rows.filter((_, position) => index !== position);
+        const conflict = alternative && changeError(others(), alternative);
+        return <li key={JSON.stringify(row)} className="flex items-center gap-2 text-primary">
+          <span className="min-w-0 flex-1 break-all">{description(row)}</span>
+          {alternative && <button type="button" className="push-button" disabled={Boolean(conflict)}
+            title={conflict || (row.item.ignore_numbers ? 'Match the full label exactly' : 'Only the numbers in this label may vary')}
+            onClick={() => setRows(rows.map(current => current === row ? alternative : current))}>
+            {row.item.ignore_numbers ? 'Match Exactly' : 'Ignore Numbers'}
+          </button>}
+          <button type="button" className="push-button" aria-label={`Remove ${description(row)}`}
+            onClick={() => setRows(others())}>Remove</button>
+        </li>;
+      })}
     </ul>}
     {available.length > 0 && <div className="space-y-1 border-t border-separator pt-2">
       <p>Suggested from observed changes. Add only checks you expect to pass every time.</p>

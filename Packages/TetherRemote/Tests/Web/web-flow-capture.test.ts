@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FlowCapture, HISTORY_LIMIT, STEP_LIMIT, flowFile, flowInput, flowSteps, isPress, matchTargets } from '../../Web/src/lib/flowCapture.ts';
-import { changeError, changes, effectSample, expectation, observeChanges, suggestChanges } from '../../Web/src/lib/flowEffects.ts';
+import { changeError, changeKey, changes, effectSample, expectation, observeChanges, suggestChanges, toggleNumbers } from '../../Web/src/lib/flowEffects.ts';
 import type { Change } from '../../Web/src/lib/flowEffects.ts';
 import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
 import type { ElementTree, TreeElement } from '../../Web/src/types.ts';
@@ -115,6 +115,25 @@ test('the editor rejects duplicate and contradictory states without confusing fa
   assert.match(changeError(Array(64).fill(rows[0]), { list: 'gone', item: { id: 'next' } })!, /64/);
   assert.equal(expectation([]), undefined);
   assert.deepEqual(changes(expectation(rows)), rows);
+});
+
+test('number matching is opt-in, reversible and preserves state constraints and the original label', () => {
+  const exact: Change = { list: 'appear', item: { text: 'Page 1/23', role: 'text', selected: false } };
+  const flexible = toggleNumbers(exact)!;
+  assert.deepEqual(toggleNumbers(flexible), exact);
+  assert.notEqual(changeKey(flexible), changeKey(exact));
+  assert.equal(toggleNumbers({ list: 'appear', item: { id: 'page1' } }), undefined);
+  assert.equal(toggleNumbers({ list: 'gone', item: { text: 'Empty' } }), undefined);
+  const equivalent: Change = { list: 'appear', item: { text: 'Page １２/٣', ignore_numbers: true, role: 'StaticText', selected: false } };
+  assert.equal(changeKey(equivalent), changeKey(flexible));
+  assert.match(changeError([flexible], equivalent)!, /already/);
+  assert.match(changeError([exact], { ...equivalent, list: 'gone' })!, /exclude/);
+  assert.equal(changeError([flexible], { ...exact, list: 'gone' }), null);
+  assert.equal(changeError([exact], { list: 'gone', item: { text: 'Page 1/2', ignore_numbers: true, selected: true } }), null);
+  assert.equal(changeError([exact], { list: 'gone', item: { text: 'Page 1-2', ignore_numbers: true } }), null);
+  const file = flowFile('Pages', '', [{ tap: { id: 'next' }, expect: expectation([flexible]) }], '');
+  assert.match(file.yaml, /"ignore_numbers":true/);
+  assert.match(file.yaml, /Page 1\/23/);
 });
 
 test('only reviewed effects export, survive replacing a position, and can be cleared without an empty expect', () => {
