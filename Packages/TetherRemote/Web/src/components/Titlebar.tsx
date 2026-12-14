@@ -17,6 +17,7 @@ import {
   Layers3,
   LayoutFreeform,
   LayoutGrid,
+  ListChecks,
   Lock,
   Mic,
   Play,
@@ -129,6 +130,7 @@ interface TitlebarProps {
   showsFrame: boolean;
   onToggleFrame: () => void;
   showTouches: boolean;
+  onCaptureFlow?: () => void;
   onToggleShowTouches: (checked: boolean) => void;
   /** Left out while the live device takes no photos or videos. */
   onImportMedia?: () => void;
@@ -203,6 +205,7 @@ export function Titlebar({
   showsFrame,
   onToggleFrame,
   showTouches,
+  onCaptureFlow,
   onToggleShowTouches,
   onImportMedia,
   onAddApps,
@@ -510,6 +513,11 @@ export function Titlebar({
                   checked={showTouches}
                   onCheckedChange={onToggleShowTouches}
                 />
+                {onCaptureFlow && <MacMenuItem
+                  icon={<ListChecks className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                  label="Capture Flow…"
+                  onClick={onCaptureFlow}
+                />}
                 <MacMenuSeparator />
                 {isAndroid && canGoBack && (
                   <MacMenuItem

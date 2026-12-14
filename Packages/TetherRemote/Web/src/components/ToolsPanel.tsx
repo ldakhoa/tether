@@ -4,7 +4,7 @@
 // Views and Network.
 
 import { Check, Copy, Plus } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { KeyboardEvent } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { appHint } from '../lib/appUpload.ts';
@@ -23,8 +23,6 @@ import type {
   StagePicker,
 } from '../types.ts';
 import {
-  LOG_LIMIT,
-  LOG_POLL_MS,
   LOG_SECONDS,
   TABS,
   availableTabs,
@@ -32,7 +30,6 @@ import {
   callToolMessage,
   filterLogs,
   parseApps,
-  parseLogs,
   replyText,
   shortTime,
 } from '../lib/tools.ts';
@@ -45,6 +42,9 @@ import { AppActions } from './AppActions.tsx';
 import { DeviceInfo } from './DeviceInfo.tsx';
 import { DeviceSettings } from './DeviceSettings.tsx';
 import { DiagnosticReports } from './DiagnosticReports.tsx';
+import { LogProcess } from './LogProcess.tsx';
+import { LogReader } from '../lib/logReader.ts';
+import { FleetReview } from './FleetReview.tsx';
 import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
 import { WebViewsTab } from './WebViewsTab.tsx';
@@ -69,7 +69,7 @@ const REPORT_SECTIONS = [
 const LOG_LEVEL_OPTIONS = [
   { value: 'debug', label: 'Debug' },
   { value: 'info', label: 'Info' },
-  { value: 'default', label: 'Default' },
+  { value: 'notice', label: 'Notice' },
   { value: 'error', label: 'Error' },
   { value: 'fault', label: 'Fault' },
 ] as const;
@@ -126,6 +126,10 @@ export class StaleReply extends Error {
 interface ToolsPanelProps {
   offeredTools: RemoteTool[];
   open: boolean;
+  reviewBuildId: number | null;
+  reviewProcess: string | null;
+  waitingForBuild: boolean;
+  uploadRevision: number;
   selectedDevice: Device | null;
   device: Device | null;
   connection: Connection | null;
@@ -165,6 +169,10 @@ interface VisibleInspectorTab {
 export function ToolsPanel({
   offeredTools,
   open,
+  reviewBuildId,
+  reviewProcess,
+  waitingForBuild,
+  uploadRevision,
   selectedDevice,
   device,
   connection,
@@ -202,6 +210,7 @@ export function ToolsPanel({
       const title = id === 'logs' && !hasReports ? 'Logs' : spec.title;
       list.push({ id: spec.id, title, icon: spec.icon });
     };
+    if (reviewBuildId !== null) list.push({ id: 'review', title: 'Build Review', icon: 'review' });
     pushTool('settings');
     if (selectedDevice) {
       list.push({ id: 'info', title: 'Info', icon: 'info' });
@@ -215,19 +224,18 @@ export function ToolsPanel({
     // Last, as on the Mac.
     if (agentsAvailable) list.push({ id: 'agent', title: 'Agent', icon: 'sparkle' });
     return list;
-  }, [toolTabIds, hasReports, selectedDevice, agentsAvailable]);
+  }, [toolTabIds, hasReports, selectedDevice, agentsAvailable, reviewBuildId]);
 
   const tabIds = useMemo(() => visibleTabs.map((t) => t.id), [visibleTabs]);
   const [preferredTab, setPreferredTab] = useState(() => readStorage(TAB_KEY) ?? 'settings');
+  const [reviewSelected, setReviewSelected] = useState(true);
   const [handledRequest, setHandledRequest] = useState(tabRequest);
   if (tabRequest !== handledRequest) {
     setHandledRequest(tabRequest);
-    if (tabRequest) {
-      setPreferredTab(tabRequest.id);
-      writeStorage(TAB_KEY, tabRequest.id);
-    }
+    if (tabRequest) showTab(tabRequest.id);
   }
-  const activeTab = tabIds.includes(preferredTab) ? preferredTab : tabIds[0] ?? 'info';
+  const activeTab = reviewBuildId !== null && reviewSelected ? 'review'
+    : tabIds.includes(preferredTab) ? preferredTab : tabIds[0] ?? 'info';
   const shown = visibleTabs.length > 0 && open;
   const [reportsSection, setReportsSection] = useState<'logs' | 'diagnostics'>('logs');
   const readingReports = hasReports && (!hasLogs || reportsSection === 'diagnostics');
@@ -245,17 +253,17 @@ export function ToolsPanel({
   /** The app whose data is shown in place of the apps list. */
   const [appData, setAppData] = useState<{ view: 'defaults' | 'files'; app: InstalledApp } | null>(null);
 
-  const [logs, setLogs] = useState<ReturnType<typeof parseLogs>>([]);
+  const logScope = JSON.stringify([device?.id, reviewBuildId, reviewProcess]);
+  const [selection, setSelection] = useState({ scope: logScope, process: reviewProcess });
+  if (selection.scope !== logScope) setSelection({ scope: logScope, process: reviewProcess });
+  const logProcess = selection.scope === logScope ? selection.process : reviewProcess;
   const [logsFilter, setLogsFilter] = useState('');
   const [logsLevel, setLogsLevel] = useState('info');
   const [logsWindow, setLogsWindow] = useState(String(LOG_SECONDS));
   const [logsFollow, setLogsFollow] = useState(true);
-  const [logsStatus, setLogsStatus] = useState('');
-  const [logsBusy, setLogsBusy] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
 
   const generationRef = useRef(0);
-  const logsInFlightRef = useRef(false);
   const logsListRef = useRef<HTMLOListElement>(null);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const deviceIdRef = useRef<string | null>(null);
@@ -300,26 +308,13 @@ export function ToolsPanel({
     }
   }, [callTool, device]);
 
-  const refreshLogs = useCallback(async (level = logsLevel, windowSeconds = Number(logsWindow)) => {
-    if (!device || logsInFlightRef.current) return;
-    logsInFlightRef.current = true;
-    setLogsBusy(true);
-    try {
-      const parsed = parseLogs(await callTool('read_logs', {
-        last_seconds: windowSeconds,
-        limit: LOG_LIMIT,
-        level,
-      }));
-      setLogs(parsed);
-      setLogsStatus(parsed.length ? '' : `No log lines in the last ${Math.round(windowSeconds / 60)} min.`);
-    } catch (error) {
-      if (error instanceof StaleReply) return;
-      setLogsStatus(errorMessage(error));
-    } finally {
-      logsInFlightRef.current = false;
-      setLogsBusy(false);
-    }
-  }, [callTool, device, logsLevel, logsWindow]);
+  const canReadLogs = logsActive && Boolean(deviceId) && !waitingForBuild;
+  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess),
+    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs]);
+  const { lines: logs, status: logsStatus, busy: logsBusy } = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
+  useEffect(() => {
+    if (canReadLogs) return reader.watch(document, logsFollow);
+  }, [canReadLogs, reader, logsFollow]);
 
   // Reset per-device panel state whenever the selected booted device changes.
   const prevResetDeviceIdRef = useRef<string | null>(deviceId ?? null);
@@ -329,9 +324,7 @@ export function ToolsPanel({
     prevResetDeviceIdRef.current = nextId;
     setApps([]);
     setAppData(null);
-    setLogs([]);
     setAppsStatus('');
-    setLogsStatus('');
   }, [deviceId]);
 
   // An install changes the apps: read them again when they are next shown.
@@ -345,25 +338,7 @@ export function ToolsPanel({
   useEffect(() => {
     if (!shown || !device) return;
     if ((activeTab === 'apps' || activeTab === 'actions') && !apps.length && !appsBusy && !appsStatus) refreshApps();
-    if (logsActive && !logs.length && !logsInFlightRef.current && !logsStatus) refreshLogs();
-  }, [shown, activeTab, device, apps.length, logs.length, appsBusy, appsStatus, logsStatus, logsActive, refreshApps, refreshLogs]);
-
-  // Poll logs while they are shown, the page is visible and Follow is on.
-  useEffect(() => {
-    let timer = 0;
-    const syncPolling = () => {
-      clearInterval(timer);
-      if (logsActive && device && logsFollow && document.visibilityState === 'visible') {
-        timer = setInterval(() => refreshLogs(), LOG_POLL_MS);
-      }
-    };
-    syncPolling();
-    document.addEventListener('visibilitychange', syncPolling);
-    return () => {
-      clearInterval(timer);
-      document.removeEventListener('visibilitychange', syncPolling);
-    };
-  }, [logsActive, device, logsFollow, refreshLogs]);
+  }, [shown, activeTab, device, apps.length, appsBusy, appsStatus, refreshApps]);
 
   const uprightScreen = useMemo<Size | null>(() => {
     const info = mirrorView.info;
@@ -419,7 +394,8 @@ export function ToolsPanel({
   }
 
   function showTab(id: string) {
-    if (!tabIds.includes(id)) return;
+    if (reviewBuildId !== null) setReviewSelected(id === 'review');
+    if (id === 'review') return;
     setPreferredTab(id);
     writeStorage(TAB_KEY, id);
   }
@@ -477,11 +453,11 @@ export function ToolsPanel({
   }
 
   const noRunningDevice = !device;
-  const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent';
+  const needsRunningDevice = activeTab !== 'info' && activeTab !== 'agent' && activeTab !== 'review';
   const selectedIndex = visibleTabs.findIndex((tab) => tab.id === activeTab);
 
   return (
-    <aside id="tools" className="inspector" aria-label="Debugging tools" hidden={!shown}>
+    <aside id="tools" className="inspector" aria-label={reviewBuildId === null ? 'Debugging tools' : 'Build review and debugging tools'} hidden={!shown}>
       {onResizeStart && (
         <div
           className="resize-handle resize-handle-left"
@@ -525,6 +501,11 @@ export function ToolsPanel({
           })}
         </div>
       </header>
+
+      {reviewBuildId !== null && <section id="panel-review" role="tabpanel" aria-labelledby="tab-review"
+        hidden={activeTab !== 'review'} className="inspector-panel flex min-h-0 flex-1 flex-col px-2">
+        <FleetReview key={reviewBuildId} buildId={reviewBuildId} active={shown && activeTab === 'review'} uploadRevision={uploadRevision} />
+      </section>}
 
       {/* Info tab works for any selected device (booted, shut down or unavailable). */}
       {shown && activeTab === 'info' && (
@@ -719,6 +700,8 @@ export function ToolsPanel({
           )}
 
           <div className="flex flex-1 flex-col gap-2 min-h-0" hidden={!logsActive}>
+            {canReadLogs && <LogProcess key={logScope} build={reviewProcess} selected={logProcess} lines={logs}
+              onSelect={(process) => setSelection({ scope: logScope, process })} />}
             <div className="inspector-bar flex flex-none items-center gap-1.5">
               <MacFilterField
                 id="logs-filter"
@@ -732,10 +715,7 @@ export function ToolsPanel({
                     ariaLabel="Minimum log level"
                     value={logsLevel}
                     options={LOG_LEVEL_OPTIONS}
-                    onValueChange={(next) => {
-                      setLogsLevel(next);
-                      void refreshLogs(next, Number(logsWindow));
-                    }}
+                    onValueChange={setLogsLevel}
                   />
                 )}
               />
@@ -760,10 +740,7 @@ export function ToolsPanel({
                 ariaLabel="Log time window"
                 value={logsWindow}
                 options={LOG_WINDOW_OPTIONS}
-                onValueChange={(next) => {
-                  setLogsWindow(next);
-                  void refreshLogs(logsLevel, Number(next));
-                }}
+                onValueChange={setLogsWindow}
               />
               <div className="flex flex-none items-center gap-1.5 ml-auto text-[11px] text-secondary">
                 <span>Follow</span>
@@ -786,7 +763,7 @@ export function ToolsPanel({
               >
                 {filteredLogs.length === 0 && !logsBusy && (
                   <li className="px-2.5 py-6 text-center font-sans text-[11.5px] text-secondary">
-                    {logsFilter ? 'No matching log lines.' : 'No recent log lines.'}
+                    {waitingForBuild ? 'Reading the build…' : logsFilter ? 'No matching log lines.' : 'No recent log lines.'}
                   </li>
                 )}
                 {filteredLogs.map((line, index) => (
@@ -841,8 +818,8 @@ export function ToolsPanel({
                   type="button"
                   className="grid place-items-center flex-none w-7 h-7 rounded-full border-0 bg-transparent text-secondary hover:text-primary hover:bg-hover active:bg-pressed disabled:opacity-40 transition-colors"
                   aria-label="Refresh Logs"
-                  disabled={logsBusy}
-                  onClick={() => refreshLogs()}
+                  disabled={logsBusy || !canReadLogs}
+                  onClick={() => void reader.refresh()}
                 >
                   <Icon name="refresh" className={`icon w-3.5 h-3.5 ${logsBusy ? 'animate-spin' : ''}`} />
                 </button>

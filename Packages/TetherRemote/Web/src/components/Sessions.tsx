@@ -4,7 +4,7 @@
 // file keeps the page's one copy of them and draws them. A host that keeps no sessions never says
 // who holds anything, and then none of this shows.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { LiveStore } from '../lib/liveStore.ts';
@@ -104,6 +104,23 @@ class PageSessions {
 
 export const pageSessions = new PageSessions();
 
+export function useSessionCleanup(connection: Connection | null, deviceId: string | undefined, cleanup: () => void) {
+  useLayoutEffect(() => {
+    if (!deviceId || !connection) return;
+    const ended = connection.on('sessionEnded', (event: SessionEndedMessage) => {
+      if (event.deviceId === deviceId) cleanup();
+    });
+    const disconnected = connection.on('disconnected', cleanup);
+    window.addEventListener('pagehide', cleanup);
+    return () => {
+      ended();
+      disconnected();
+      window.removeEventListener('pagehide', cleanup);
+      cleanup();
+    };
+  }, [deviceId, connection, cleanup]);
+}
+
 /** Who holds each device, redrawn when that changes. */
 export function useSessions(): SessionsSnapshot {
   return useSyncExternalStore(pageSessions.book.subscribe, pageSessions.book.getSnapshot);
@@ -126,7 +143,7 @@ export function useSessionClock(snapshot: SessionsSnapshot): number {
  * The line above a device this person has (with End Session) or an agent drives (with Take
  * Control). It is a status region, so a change is read out.
  */
-export function SessionBar({ device }: { device: Pick<Device, 'id' | 'name'> | null }) {
+export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'name'> | null; onEnd: () => void }) {
   const snapshot = useSessions();
   const session = device ? snapshot.byDevice.get(device.id) : undefined;
   const bar = device && session ? sessionBar(device.name, session) : null;
@@ -145,8 +162,10 @@ export function SessionBar({ device }: { device: Pick<Device, 'id' | 'name'> | n
               type="button"
               className="push-button"
               onClick={() => {
-                if (bar.action?.kind === 'end') void pageSessions.endSession(device.id);
-                else pageSessions.askTakeOver(device);
+                if (bar.action?.kind === 'end') {
+                  onEnd();
+                  void pageSessions.endSession(device.id);
+                } else pageSessions.askTakeOver(device);
               }}
             >
               {bar.action.label}

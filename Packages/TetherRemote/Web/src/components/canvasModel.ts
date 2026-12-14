@@ -26,7 +26,9 @@ const EMPTY: CanvasState = { members: [], seeded: false };
  * passes the key it files the Mac under (`HostConfig.storageKey`), which under a fleet hub
  * includes the Mac's folder on the hub.
  */
-export function useCanvasModel(hostId: string | null, devices: Device[], devicesReady: boolean, showsFrame: boolean) {
+export function useCanvasModel(
+  hostId: string | null, devices: Device[], devicesReady: boolean, showsFrame: boolean, openSingle: boolean,
+) {
   const [state, setState] = useState<CanvasState>(() => (hostId ? readCanvasState(storage(), hostId) : EMPTY));
   const [loadedFor, setLoadedFor] = useState(hostId);
   if (loadedFor !== hostId) {
@@ -34,7 +36,7 @@ export function useCanvasModel(hostId: string | null, devices: Device[], devices
     setState(hostId ? readCanvasState(storage(), hostId) : EMPTY);
   }
   const ready = devicesReady && hostId !== null && loadedFor === hostId;
-  const [active, setActiveState] = useState(() => readCanvasActive(storage()));
+  const [active, setActiveState] = useState(() => !openSingle && readCanvasActive(storage()));
   /** Each device's shape as its mirror last reported it, so a turned iPad is placed as it is drawn. */
   const shapes = useRef(new Map<string, DeviceShapeHint>());
   const devicesRef = useRef(devices);

@@ -1778,6 +1778,11 @@
     cursor: pointer;
   }
 
+  .session-codec[data-software="true"] {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent-text);
+  }
+
   /* The bar is measured by its own room, which a sidebar or the inspector takes from the window. In
      the floating canvas bar it takes the width of its buttons and has no room to measure. */
   #toolbar {
@@ -1871,6 +1876,15 @@
 
   .side-button[data-pressed] {
     filter: brightness(0.7);
+  }
+
+  .capsule-button[data-microphone="live"] {
+    background: color-mix(in srgb, var(--error) 15%, transparent);
+    color: var(--error);
+  }
+
+  .capsule-button[data-microphone="waiting"] {
+    color: var(--accent);
   }
 
   .record-button[data-recording="true"] {

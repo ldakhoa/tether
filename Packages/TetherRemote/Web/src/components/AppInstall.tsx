@@ -2,14 +2,20 @@
 // Apps tab. One hook serves the whole page, so an install keeps going, with its notice, while
 // another device or view is shown.
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
 import { appExtension, appFileProblem, appInstallRefusal, installApps } from '../lib/appUpload.ts';
 import type { AppDevice, InstallNotice } from '../lib/appUpload.ts';
+import { downloadBuild, type FleetBuild } from '../lib/fleetBuild.ts';
+import { errorMessage, type Device } from '../types.ts';
+import { useSessionCleanup } from './Sessions.tsx';
 
-export function useAppInstall(connection: Connection | null, tools: ReadonlySet<string>) {
+export function useAppInstall(
+  connection: Connection | null, tools: ReadonlySet<string>, fleetTarget: Device | null,
+) {
   const inputRef = useRef<HTMLInputElement>(null);
   const running = useRef<AbortController | null>(null);
+  const fleetInstall = useRef<AbortController | null>(null);
   /** The device Add Apps… was chosen for, kept while the file chooser is open. */
   const chosenFor = useRef<AppDevice | null>(null);
   const [notice, setNotice] = useState<InstallNotice | null>(null);
@@ -29,28 +35,56 @@ export function useAppInstall(connection: Connection | null, tools: ReadonlySet<
   }, [connection]);
 
   const refusal = () => appInstallRefusal(connection?.protocolVersion ?? 0, tools);
+  const available = refusal() === null;
+  const cancelFleet = useCallback(() => fleetInstall.current?.abort(), []);
+  useSessionCleanup(connection, available ? fleetTarget?.id : undefined, cancelFleet);
 
   /** Installs dropped or chosen files on `device`, or says why they cannot be. */
-  async function install(device: AppDevice | null, files: File[], folders: string[] = []) {
+  async function install(device: AppDevice | null, source: File[] | FleetBuild, folders: string[] = []) {
     // Another install is under way: its notice, with Cancel, is already up.
     if (running.current) return;
     if (!connection || !device) {
       setNotice({ text: 'Select a running device to install an app on it.', error: true });
       return;
     }
-    const problem = refusal() ?? appFileProblem(files, folders, device);
-    if (problem) {
-      setNotice({ text: problem, error: true });
+    const reason = refusal();
+    if (reason) {
+      setNotice({ text: reason, error: true });
       return;
     }
     const controller = new AbortController();
     running.current = controller;
-    const installed = await installApps(connection, device, files, (next) => {
+    const report = (next: InstallNotice) => {
       // A page that has moved to another host shows nothing about the last one.
       if (running.current === controller) setNotice(next);
-    }, controller.signal);
-    if (running.current === controller) running.current = null;
-    if (installed) setRevision((value) => value + 1);
+    };
+    try {
+      let files: File[];
+      if (Array.isArray(source)) {
+        files = source;
+      } else {
+        if (!connection.isConnected || !fleetTarget || fleetTarget.id !== device.id) {
+          throw new Error('Select the device you opened this build for.');
+        }
+        fleetInstall.current = controller;
+        const text = `Downloading ${source.name}`;
+        report({ text: `${text}…`, running: true });
+        files = [await downloadBuild(source, fleetTarget, controller.signal, (percent) => {
+          report({ text: `${text} · ${percent}%`, running: true });
+        })];
+        controller.signal.throwIfAborted();
+      }
+      const problem = appFileProblem(files, folders, device);
+      if (problem) throw new Error(problem);
+      const installed = await installApps(connection, device, files, report, controller.signal);
+      if (installed && running.current === controller) setRevision((value) => value + 1);
+    } catch (error) {
+      report(controller.signal.aborted ? { text: 'Install cancelled.', done: true }
+        : { text: errorMessage(error), error: true });
+    } finally {
+      if (running.current === controller) running.current = null;
+      if (fleetInstall.current === controller) fleetInstall.current = null;
+    }
   }
 
   return {
@@ -59,7 +93,7 @@ export function useAppInstall(connection: Connection | null, tools: ReadonlySet<
     revision,
     install,
     /** Whether Add Apps… is offered at all. */
-    available: refusal() === null,
+    available,
     busy: Boolean(notice?.running),
     choose(device: AppDevice) {
       const input = inputRef.current;
@@ -72,6 +106,7 @@ export function useAppInstall(connection: Connection | null, tools: ReadonlySet<
       void install(chosenFor.current, files);
     },
     cancel: () => running.current?.abort(),
+    cancelFleet,
     dismiss: () => setNotice(null),
   };
 }
