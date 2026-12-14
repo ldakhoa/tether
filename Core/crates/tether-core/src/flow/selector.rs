@@ -17,6 +17,19 @@ pub struct Snapshot {
     pub elements: Vec<Element>,
 }
 
+fn same_frame(previous: Option<Frame>, current: Option<Frame>) -> bool {
+    match (previous, current) {
+        (Some(before), Some(after)) => {
+            (before.x - after.x).abs() < 0.5
+                && (before.y - after.y).abs() < 0.5
+                && (before.width - after.width).abs() < 0.5
+                && (before.height - after.height).abs() < 0.5
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl Snapshot {
     pub fn same_layout(&self, other: &Self) -> bool {
         self.screen.width == other.screen.width
@@ -30,14 +43,8 @@ impl Snapshot {
                     previous.role == current.role
                         && (previous.center.horizontal - current.center.horizontal).abs() < 0.5
                         && (previous.center.vertical - current.center.vertical).abs() < 0.5
-                        && match (previous.frame, current.frame) {
-                            (Some(before), Some(after)) => {
-                                (before.width - after.width).abs() < 0.5
-                                    && (before.height - after.height).abs() < 0.5
-                            }
-                            (None, None) => true,
-                            _ => false,
-                        }
+                        && same_frame(previous.frame, current.frame)
+                        && same_frame(previous.visible_frame, current.visible_frame)
                 })
     }
 }
@@ -310,6 +317,47 @@ fn edit_distance(left: &[char], right: &[char]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_tracks_clipping_even_when_the_button_does_not_move() {
+        let button = || screen(&[("button", "save", "Save")]);
+        let full = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 20.0,
+            height: 40.0,
+        };
+        let mut before = button();
+        let mut after = button();
+        before.elements[0].frame = Some(full);
+        after.elements[0].frame = Some(full);
+        let clipped = Frame {
+            height: 20.0,
+            ..full
+        };
+        after.elements[0].visible_frame = Some(clipped);
+        assert!(!before.same_layout(&after));
+        assert!(!after.same_layout(&before));
+        before.elements[0].visible_frame = Some(clipped);
+        for changed in [
+            Frame { y: 0.5, ..clipped },
+            Frame {
+                x: 1.0,
+                width: 19.0,
+                ..clipped
+            },
+            Frame {
+                height: 19.0,
+                ..clipped
+            },
+        ] {
+            after.elements[0].visible_frame = Some(changed);
+            assert!(!before.same_layout(&after));
+        }
+        after.elements[0].visible_frame = Some(Frame { y: 0.49, ..clipped });
+        after.elements[0].label = Some("Saved".into());
+        assert!(before.same_layout(&after));
+    }
 
     fn screen(rows: &[(&str, &str, &str)]) -> Snapshot {
         let elements = rows
