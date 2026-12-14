@@ -1239,6 +1239,34 @@ test('watch groups captured actions, preserves distinct flow steps and closes Te
   assert.equal(groups[3].file, undefined);
 });
 
+test('watch counts distinct arrivals and finds the latest failure across interleaved and pruned groups', () => {
+  const { context, socket } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const first = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  socket.emit(first);
+  socket.emit({ ...first, flow: 2, status: 'failed' });
+  socket.emit({ ...first, status: 'failed' });
+  socket.emit({ ...first, flow: 2, status: 'failed' });
+  socket.emit({ state: 'lagged' });
+  socket.emit({ ...first, step: -1 });
+  assert.equal(context.latest.received, 2);
+  assert.equal(context.latest.failure.id, 'flow:1');
+  assert.equal(context.latest.failure.step, 1);
+  for (let step = 2; step <= 100; step++) socket.emit({ ...first, step, status: 'passed' });
+  assert.equal(context.latest.received, 101);
+  assert.equal(context.latest.failure.id, 'flow:2');
+  socket.emit({ ...first, step: 101, status: 'passed' });
+  assert.equal(context.latest.failure, undefined);
+  socket.emit({ verification, result: { status: 'unavailable' } });
+  assert.equal(context.latest.failure.id, 'verify:3');
+  assert.equal(context.latest.failure.step, undefined);
+  socket.emit({ verification: { ...verification, flow: 4 }, result: { status: 'failed', step: 2 } });
+  socket.emit({ state: 'ended' });
+  assert.equal(context.latest.failure.id, 'verify:4');
+  assert.equal(context.latest.failure.step, 2);
+  assert.equal(context.latest.received, 102);
+});
+
 test('watch retains verified files after 100 rows and uses only explicit local copy and download actions', async () => {
   const { context, socket, timers, get } = watchPage();
   const copies: string[] = [];

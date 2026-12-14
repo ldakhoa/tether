@@ -38,6 +38,8 @@ const connectWatchDashboard = (() => {
   let missed = false;
   let paused = false;
   let finished = false;
+  let received = 0;
+  let failures = 0;
 
   function state(name) {
     status.dataset.state = name;
@@ -62,7 +64,16 @@ const connectWatchDashboard = (() => {
     });
     const note = missed ? 'Some steps were missed while disconnected.' : 'Up to 100 steps · Not saved';
     if (draw) {
-      draw({ groups, note });
+      let failure;
+      for (const group of groups) {
+        for (const row of group.rows) {
+          if (row.failure > (failure?.order ?? 0)) failure = { order: row.failure, id: group.id, step: row.step };
+        }
+        if (group.result?.failure > (failure?.order ?? 0)) {
+          failure = { order: group.result.failure, id: group.id, step: group.result.step };
+        }
+      }
+      draw({ groups, note, received, failure });
       return;
     }
     const following = inspector.scrollHeight - inspector.clientHeight - inspector.scrollTop < 32;
@@ -158,6 +169,10 @@ const connectWatchDashboard = (() => {
         }
         group.result = { status: 'passed', label: result.oversized ? 'Passed · YAML too large to share' : 'Passed' };
       } else return;
+      if (group.result.status === 'failed') {
+        group.result.failure = ++failures;
+        if (result.status === 'failed') group.result.step = result.step;
+      }
     }
     if (!sections.has(id) && currentTest) {
       currentTest.collapsed = currentTest.closeNow = true;
@@ -250,8 +265,11 @@ const connectWatchDashboard = (() => {
     const key = `${group.id}:${source}:${event.step}`;
     const label = event.action === 'type' && Number.isSafeInteger(event.characters)
       ? `Type ${event.characters} character${event.characters === 1 ? '' : 's'}` : actions[event.action];
-    const step = event.test ? (group.rows.get(key)?.step ?? ++group.count) : event.step;
-    group.rows.set(key, { step, label: event.test && !direct ? `Flow ${event.flow} · ${label}` : label, status: event.status,
+    const prior = group.rows.get(key);
+    if (!prior) received++;
+    const step = event.test ? (prior?.step ?? ++group.count) : event.step;
+    const failure = event.status === 'failed' ? prior?.failure ?? ++failures : undefined;
+    group.rows.set(key, { step, failure, label: event.test && !direct ? `Flow ${event.flow} · ${label}` : label, status: event.status,
       outcome: { running: 'Running', failed: 'Failed', passed: 'Passed' }[event.status] });
     steps.set(key, group);
     if (steps.size > 100) {
