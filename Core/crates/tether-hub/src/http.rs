@@ -627,6 +627,7 @@ fn fleet(shared: &Shared, headers: &HeaderMap) -> Response<Body> {
             "role": role,
             // The id Macs know this member by, so the page tells the member's own devices.
             "member_id": member.id,
+            "session_grace_seconds": shared.session_grace.as_secs(),
             "hosts": hosts,
             // Without the browser page the fleet page says so instead of offering to open Macs.
             "page": shared.page.is_some(),

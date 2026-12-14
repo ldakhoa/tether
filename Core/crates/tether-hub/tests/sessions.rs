@@ -152,6 +152,7 @@ async fn names_members_to_a_mac_and_shows_who_holds_each_device() {
     assert_ne!(my_id, other_id);
     assert!(mac.member_lists.lock().unwrap()[0].contains(&my_id));
     assert_eq!(me["hosts"][0]["sessions"], true);
+    assert_eq!(me["session_grace_seconds"], 90);
 
     // A pairing request names the member, by the id the page knows them by.
     let code = fleet
