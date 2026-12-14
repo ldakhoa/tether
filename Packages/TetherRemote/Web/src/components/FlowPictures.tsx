@@ -117,6 +117,40 @@ export function PictureDifference({ mismatch, positions, offset }: { mismatch: M
   </>;
 }
 
+export const STEP_PAGE = 200;
+
+export function StepPages({ count, index, onChange }: { count: number; index: number; onChange: (next: number) => void }) {
+  if (count <= STEP_PAGE) return null;
+  const page = Math.floor(index / STEP_PAGE);
+  const pages = Math.ceil(count / STEP_PAGE);
+  return <div className="flex items-center gap-1">
+    <button type="button" className="push-button" disabled={!page} onClick={() => onChange(page * STEP_PAGE - 1)}>Previous</button>
+    <select className="mac-input min-w-0 flex-1" aria-label="Step group" value={page}
+      onChange={event => onChange(Number(event.target.value) * STEP_PAGE)}>
+      {Array.from({ length: pages }, (_, position) => <option key={position} value={position}>
+        {position * STEP_PAGE + 1}–{Math.min(count, (position + 1) * STEP_PAGE)}
+      </option>)}
+    </select>
+    <button type="button" className="push-button" disabled={page === pages - 1} onClick={() => onChange((page + 1) * STEP_PAGE)}>Next</button>
+  </div>;
+}
+
+function RangeNumber({ label, value, min, max, onChange }: {
+  label: string; value: number; min: number; max: number; onChange: (next: number) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (input.current && input.current !== document.activeElement) input.current.value = String(value);
+  }, [value]);
+  return <label className="flex items-center gap-1">{label}
+    <input ref={input} className="mac-input w-20" type="number" min={min} max={max} defaultValue={value}
+      onChange={event => {
+        const next = event.currentTarget.valueAsNumber;
+        if (Number.isInteger(next) && next >= min && next <= max) onChange(next);
+      }} onBlur={event => { event.currentTarget.value = String(value); }} />
+  </label>;
+}
+
 export function StepRange({ steps, capture, onCancel, onApply }: {
   steps: readonly Action[]; capture: FlowCapture; onCancel: () => void;
   onApply: (start: number, end: number, choices: ReadonlyMap<number, boolean>) => void;
@@ -125,13 +159,18 @@ export function StepRange({ steps, capture, onCancel, onApply }: {
   const [index, setIndex] = useState(0);
   const [choices, setChoices] = useState(new Map<number, boolean>());
   const strip = useRef<HTMLDivElement>(null);
+  const focusStep = useRef(false);
+  const offset = index - index % STEP_PAGE;
   const selected = capture.picture(index);
   const rotation = capture.startRotation(start, end, choices);
   const tap = capture.tapDecision(index, start, end);
   const included = choices.get(index) ?? tap?.kept;
   useLayoutEffect(() => {
-    strip.current?.children[index]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [index]);
+    const button = strip.current?.children[index - offset] as HTMLButtonElement | undefined;
+    if (focusStep.current) button?.focus({ preventScroll: true });
+    focusStep.current = false;
+    button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [index, offset]);
   function move(first: number, last: number) {
     if (first >= last) return;
     setIndex(first !== start ? first : last - 1);
@@ -146,6 +185,10 @@ export function StepRange({ steps, capture, onCancel, onApply }: {
   }
   return <>
     <p>Keep steps {start + 1}–{end} of {steps.length}. Applying removes the other steps and their pictures from this draft.</p>
+    {steps.length > STEP_PAGE && <div className="flex flex-wrap justify-between gap-1">
+      <RangeNumber label="From" value={start + 1} min={1} max={end} onChange={next => move(next - 1, end)} />
+      <RangeNumber label="Through" value={end} min={start + 1} max={steps.length} onChange={next => move(start, next)} />
+    </div>}
     {rotation && <p>Replay will start in {rotation.replace('_', ' ')}.</p>}
     <Slider.Root value={[start, end]} min={0} max={steps.length} step={1} minStepsBetweenValues={1} thumbCollisionBehavior="none"
       thumbAlignment="edge" className="flex items-center" onValueChange={next => move(next[0], next[1])}>
@@ -157,16 +200,18 @@ export function StepRange({ steps, capture, onCancel, onApply }: {
         </Slider.Track>
       </Slider.Control>
     </Slider.Root>
+    <StepPages count={steps.length} index={index} onChange={setIndex} />
     <div className="flex gap-1 overflow-x-auto py-1" ref={strip} role="group" aria-label="Recorded steps" onKeyDown={event => {
       if (event.altKey || event.metaKey || event.ctrlKey) return;
       const next = event.key === 'ArrowLeft' ? Math.max(0, index - 1) : event.key === 'ArrowRight' ? Math.min(steps.length - 1, index + 1)
         : event.key === 'Home' ? 0 : event.key === 'End' ? steps.length - 1 : undefined;
       if (next === undefined) return;
       event.preventDefault();
+      focusStep.current = next !== index;
       setIndex(next);
-      (strip.current?.children[next] as HTMLButtonElement | undefined)?.focus({ preventScroll: true });
     }}>
-      {steps.map((step, position) => {
+      {steps.slice(offset, offset + STEP_PAGE).map((step, local) => {
+        const position = offset + local;
         const frame = capture.picture(position);
         const inRange = position >= start && position < end;
         const decision = capture.tapDecision(position, start, end);

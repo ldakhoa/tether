@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FlowCapture, STEP_LIMIT, flowFile, flowInput, flowSteps, isPress, matchTargets } from '../../Web/src/lib/flowCapture.ts';
+import { FlowCapture, HISTORY_LIMIT, STEP_LIMIT, flowFile, flowInput, flowSteps, isPress, matchTargets } from '../../Web/src/lib/flowCapture.ts';
 import { changeError, changes, effectSample, expectation, observeChanges, suggestChanges } from '../../Web/src/lib/flowEffects.ts';
 import type { Change } from '../../Web/src/lib/flowEffects.ts';
 import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
@@ -462,19 +462,61 @@ test('other devices and old foldable frames do not count; a new screen or pause 
   assert.equal(capture.getSnapshot().omitted, 1);
 });
 
-test('the recorder stops at the step limit, keeping refusal warnings when steps are trimmed', () => {
+test('long captures keep recording beyond the replay limit without discarding warnings on trim', () => {
   const capture = new FlowCapture(false);
   capture.edit(Array(STEP_LIMIT - 1).fill('back'));
   capture.refused();
   capture.receive(action({ type: 'button', button: 'home' }), screen, 200);
   capture.setPaused(false);
   capture.receive(action({ type: 'button', button: 'lock' }), screen, 201);
-  assert.equal(capture.getSnapshot().paused, true);
-  assert.equal(capture.getSnapshot().steps.length, STEP_LIMIT);
+  assert.equal(capture.getSnapshot().paused, false);
+  assert.equal(capture.getSnapshot().steps.length, STEP_LIMIT + 1);
   capture.edit(capture.getSnapshot().steps.slice(-1));
   assert.equal(capture.getSnapshot().refused, true);
   capture.setPaused(false);
-  assert.deepEqual(capture.getSnapshot().steps, [{ button: 'home' }]);
+  assert.deepEqual(capture.getSnapshot().steps, [{ button: 'lock' }]);
+});
+
+test('rolling history drops only completed actions and keeps orientation, typing and snapshots aligned', () => {
+  const capture = new FlowCapture(false);
+  assert.equal(HISTORY_LIMIT, 20_000);
+  capture.edit(Array(HISTORY_LIMIT - 1).fill('back'));
+  const sideways = { ...screen, orientation: 'landscapeRight' as const };
+  capture.receive({ deviceId: 'phone', action: { tap: { id: 'search' } } }, sideways, 1);
+  const full = capture.getSnapshot();
+  capture.receive({ deviceId: 'phone', action: 'unsupported' }, screen, 2);
+  assert.equal(capture.getSnapshot().dropped, 0);
+  capture.receive({ deviceId: 'phone', action: 'private' }, sideways, 3);
+  capture.receive({ deviceId: 'phone', action: 'private' }, sideways, 4);
+  assert.equal(capture.getSnapshot().steps.length, HISTORY_LIMIT);
+  assert.equal(capture.getSnapshot().dropped, 1);
+  assert.equal(capture.canReadTyping, true);
+  assert.deepEqual(full.steps.at(-1), { tap: { id: 'search' } });
+  capture.receive({ deviceId: 'phone', action: 'ime_action' }, sideways, 5);
+  capture.setPaused(true);
+  capture.receive({ deviceId: 'phone', action: 'back' }, screen, 6);
+  assert.equal(capture.getSnapshot().dropped, 2);
+  assert.equal(capture.getSnapshot().omitted, 1);
+  capture.splice(0, HISTORY_LIMIT - 3);
+  assert.equal(capture.selection().rotation, 'landscape_right');
+  assert.deepEqual(capture.selection().steps, [{ tap: { id: 'search' } }, { type: { secret: 'INPUT_1', clear: true } }, 'ime_action']);
+  capture.setPaused(false);
+  capture.receive({ deviceId: 'phone', action: 'back' }, screen, 7);
+  assert.equal(capture.getSnapshot().steps.length, 4);
+  assert.equal(capture.getSnapshot().dropped, 2);
+});
+
+test('a full history can be trimmed in stages but never extended past the memory limit by editing', () => {
+  const capture = new FlowCapture(false);
+  capture.edit(Array(HISTORY_LIMIT).fill('back'));
+  const original = capture.getSnapshot();
+  capture.edit(Array(HISTORY_LIMIT + 1).fill('back'));
+  capture.splice(0, 0, 'settle');
+  assert.equal(capture.getSnapshot(), original);
+  capture.splice(0, 2, 'settle');
+  assert.equal(capture.getSnapshot().steps.length, HISTORY_LIMIT - 1);
+  assert.equal(capture.getSnapshot().steps[0], 'settle');
+  assert.equal(capture.getSnapshot().dropped, 0);
 });
 
 test('saved YAML quotes user text, deduplicates tags, and maps platform controls to CLI names', () => {

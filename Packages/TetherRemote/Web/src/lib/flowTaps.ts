@@ -93,7 +93,7 @@ export class TapHistory {
     this.#decisions.delete(position);
   }
 
-  splice(start: number, count: number, added: number) {
+  splice(start: number, count: number, added: number, rolling = false) {
     const map = (index: number) => index < start ? index : index < start + count ? -1 : index - count + added;
     const decisions = new Map<number, Decision>();
     const quick = new Set<number>();
@@ -108,7 +108,7 @@ export class TapHistory {
     }
     this.#decisions = decisions;
     this.#quick = quick;
-    this.interrupt();
+    if (!rolling) this.interrupt();
   }
 }
 

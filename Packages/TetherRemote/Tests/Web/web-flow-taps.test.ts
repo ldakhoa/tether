@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { FlowCapture, flowFile, flowSteps } from '../../Web/src/lib/flowCapture.ts';
+import { FlowCapture, HISTORY_LIMIT, flowFile, flowSteps } from '../../Web/src/lib/flowCapture.ts';
 import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
 import type { Picture } from '../../Web/src/lib/flowPictures.ts';
 import { movingList, scrollCandidate, scrollSample, watchScroll } from '../../Web/src/lib/flowTaps.ts';
@@ -30,6 +30,22 @@ function repeats() {
   capture.setPaused(true);
   return capture;
 }
+
+test('rolling past the history limit keeps new and existing tap pairs attached to the right pictures', () => {
+  const capture = new FlowCapture(true);
+  capture.edit(Array(HISTORY_LIMIT - 1).fill('back'));
+  tap(capture, 0);
+  tap(capture, 900);
+  tap(capture, 3000, { horizontal: 0.25, frame: picture(255) });
+  assert.equal(capture.getSnapshot().dropped, 2);
+  assert.deepEqual(capture.selection().excluded, [HISTORY_LIMIT - 3]);
+  capture.splice(0, HISTORY_LIMIT - 3);
+  assert.deepEqual(capture.selection().positions, [1, 2]);
+  assert.equal(capture.picture(0)?.picture.pixels[0], 0);
+  assert.equal(capture.picture(2)?.picture.pixels[0], 255);
+  capture.splice(1, 1);
+  assert.deepEqual(capture.selection().positions, [0, 1]);
+});
 
 test('a repeated tap on unchanged content stays reviewable but only the retry enters replay and YAML', () => {
   const capture = repeats();

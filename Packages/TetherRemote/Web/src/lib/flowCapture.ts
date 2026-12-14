@@ -163,6 +163,7 @@ interface Gesture {
 }
 
 export const STEP_LIMIT = 1000;
+export const HISTORY_LIMIT = 20_000;
 
 export function inputNameError(steps: readonly Action[], index: number, name: string, fields?: FieldInputs): string | null {
   if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name)) return 'Use letters, digits and underscores. Don’t start with a digit.';
@@ -176,6 +177,7 @@ export function inputNameError(steps: readonly Action[], index: number, name: st
 
 interface CaptureState {
   steps: readonly Action[];
+  dropped: number;
   grouping: boolean;
   omitted: number;
   refused: boolean;
@@ -206,7 +208,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
   #oldestPicture = 0;
 
   constructor(coordinates: boolean) {
-    super({ steps: [], grouping: false, omitted: 0, refused: false, matching: false, paused: false });
+    super({ steps: [], grouping: false, omitted: 0, dropped: 0, refused: false, matching: false, paused: false });
     this.#coordinates = coordinates;
   }
 
@@ -230,7 +232,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#gesture = null;
     this.#targets = [];
     const state = this.getSnapshot();
-    this.set({ ...state, paused: paused || state.steps.length >= STEP_LIMIT, matching: false });
+    this.set({ ...state, paused, matching: false });
   }
 
   screenChanged(): void {
@@ -494,16 +496,21 @@ export class FlowCapture extends LiveStore<CaptureState> {
   splice(index: number, count: number, ...insert: Action[]): void {
     const steps = [...this.getSnapshot().steps];
     if (!Number.isInteger(index) || !Number.isInteger(count) || index < 0 || count < 0 || index + count > steps.length
-      || steps.length - count + insert.length > STEP_LIMIT) return;
+      || steps.length - count + insert.length > HISTORY_LIMIT) return;
     steps.splice(index, count, ...insert);
-    this.#orientations.splice(index, count, ...insert.map(() => undefined));
-    this.#taps.splice(index, count, insert.length);
+    this.#spliceMetadata(index, count, insert.length);
+    this.#update(steps);
+  }
+
+  #spliceMetadata(index: number, count: number, added: number, rolling = false) {
+    this.#orientations.splice(index, count, ...Array(added).fill(undefined));
+    this.#taps.splice(index, count, added, rolling);
     this.checks.clear();
     const reindex = <Frame extends { picture?: Picture }>(frames: Map<number, Frame>) => {
       const retained = new Map<number, Frame>();
       for (const [position, frame] of frames) {
         if (position < index) retained.set(position, frame);
-        else if (position >= index + count) retained.set(position - count + insert.length, frame);
+        else if (position >= index + count) retained.set(position - count + added, frame);
         else if (frame.picture) this.#pictureBytes -= frame.picture.pixels.byteLength;
       }
       return retained;
@@ -511,11 +518,10 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#pictures = reindex(this.#pictures);
     this.#after = reindex(this.#after);
     this.#oldestPicture = Math.max(0, this.#oldestPicture - count);
-    this.#update(steps);
   }
 
   edit(steps: readonly Action[]): void {
-    if (steps.length > STEP_LIMIT) return;
+    if (steps.length > HISTORY_LIMIT) return;
     this.fields.invalidate();
     this.#orientations = Array(steps.length).fill(undefined);
     this.#pictures.clear();
@@ -539,7 +545,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
         && this.#taps.decision(steps, index + 1)?.kept !== false) return step;
       return this.#swipes.get(step) ?? step;
     });
-    this.set({ ...this.getSnapshot(), steps: linked, paused: this.getSnapshot().paused || linked.length >= STEP_LIMIT });
+    this.set({ ...this.getSnapshot(), steps: linked });
   }
 
   renameInput(index: number, name: string): void {
@@ -589,9 +595,12 @@ export class FlowCapture extends LiveStore<CaptureState> {
 
   #finish(action: Action | null, orientation?: Orientation, picture?: Picture, from?: Position, to?: Position, end?: number): void {
     const snapshot = this.getSnapshot();
-    if (action) this.#orientations[snapshot.steps.length] = orientation;
-    if (action && this.#reservePicture(snapshot.steps.length, this.canPhotograph ? picture : undefined) && picture) {
-      this.#pictures.set(snapshot.steps.length, { picture, from, to });
+    const drop = action && snapshot.steps.length === HISTORY_LIMIT ? 1 : 0;
+    const position = snapshot.steps.length - drop;
+    if (drop) this.#spliceMetadata(0, drop, 0, true);
+    if (action) this.#orientations[position] = orientation;
+    if (action && this.#reservePicture(position, this.canPhotograph ? picture : undefined) && picture) {
+      this.#pictures.set(position, { picture, from, to });
     }
     this.#typing = false;
     const contact = this.#gesture && end !== undefined && this.canObserve ? {
@@ -603,9 +612,9 @@ export class FlowCapture extends LiveStore<CaptureState> {
     } else this.#cancelPicture();
     this.#gesture = null;
     this.#targets = [];
-    const steps = action ? [...snapshot.steps, action] : snapshot.steps;
-    this.#taps.record(steps, action ? contact : undefined, this.#pictures.get(snapshot.steps.length)?.picture, from);
-    this.set({ ...snapshot, steps, matching: false, paused: steps.length >= STEP_LIMIT, omitted: snapshot.omitted + (action ? 0 : 1) });
+    const steps = action ? (drop ? snapshot.steps.slice(drop) : snapshot.steps).concat([action]) : snapshot.steps;
+    this.#taps.record(steps, action ? contact : undefined, this.#pictures.get(position)?.picture, from);
+    this.set({ ...snapshot, steps, matching: false, dropped: snapshot.dropped + drop, omitted: snapshot.omitted + (action ? 0 : 1) });
   }
 
   receive(input: FlowInput, screen: CaptureScreen, now: number, picture?: Picture, movingList?: Rect): void {

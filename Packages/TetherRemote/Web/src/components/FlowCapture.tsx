@@ -2,7 +2,7 @@ import { ListChecks, Pause, Play, Trash2 } from 'lucide-react';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
 import type { Connection } from '../lib/connection.ts';
-import { FlowCapture, STEP_LIMIT, canClearApp, flowFile, inputNameError, isPress, matchTargets, viewport } from '../lib/flowCapture.ts';
+import { FlowCapture, HISTORY_LIMIT, STEP_LIMIT, canClearApp, flowFile, inputNameError, isPress, matchTargets, viewport } from '../lib/flowCapture.ts';
 import type { Action, CaptureBuild, CaptureScreen, FlowInput } from '../lib/flowCapture.ts';
 import { withChecks } from '../lib/flowChecks.ts';
 import { changes, effectSample, observeChanges } from '../lib/flowEffects.ts';
@@ -15,7 +15,7 @@ import { copyText, saveBlob } from '../lib/saving.ts';
 import { readTree } from '../lib/flowReplay.ts';
 import type { Pass, ReplayNetwork, Verification } from '../lib/flowReplay.ts';
 import { ReplayFlow } from './ReplayFlow.tsx';
-import { StepImage, StepRange, stepTitle } from './FlowPictures.tsx';
+import { STEP_PAGE, StepImage, StepPages, StepRange, stepTitle } from './FlowPictures.tsx';
 import { ExpectedChanges, ObservedChanges } from './ExpectedChanges.tsx';
 import { AfterTap, ExpectedLabels } from './AfterTap.tsx';
 
@@ -164,7 +164,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   onClose, capture, suggest, pictures, detect, stopDetecting, remember }: CaptureProps & {
   capture: FlowCapture; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void; remember: boolean;
 }) {
-  const { steps, paused, grouping, matching, omitted, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
+  const { steps, paused, grouping, matching, omitted, dropped, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
   const [page, setPage] = useState<'capture' | 'edit' | 'range' | 'after' | 'changes' | 'export' | 'discard' | Pass>('capture');
   const [initialLabel, setInitialLabel] = useState<string>();
   const [running, setRunning] = useState(false);
@@ -186,7 +186,8 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const before = useRef<ReturnType<typeof effectSample>>(null);
   const pendingPicture = useRef<{ picture: Picture; time: number } | null>(null);
   const { deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight } = screen;
-  const full = steps.length >= STEP_LIMIT;
+  const full = steps.length >= HISTORY_LIMIT;
+  const offset = index - index % STEP_PAGE;
   const replay = page === 'match' || page === 'verify';
   const canClear = canClearApp(launch, build);
   const stopReplay = useRef<AbortController | null>(null);
@@ -356,6 +357,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   }, [capture, connection, pictures, deviceId, preparePicture, paused, grouping, steps, omitted]);
 
   function pause(value: boolean) {
+    if (!value) setVerified(null);
     request.current++;
     pendingPicture.current = null;
     before.current = null;
@@ -399,6 +401,12 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
     setPage('edit');
   }
 
+  function selectStep(position: number) {
+    setIndex(position);
+    setOperation('visible');
+    setSelector('');
+  }
+
   const selected = steps[index];
   const next = steps[index + 1];
   const passed = verified?.draft === steps;
@@ -409,7 +417,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const result = capture.afterTap(index);
   const labels = result?.checks.map(check => check.visible.label) ?? [];
   const tap = capture.tapDecision(index);
-  const selection = useMemo(() => capture.selection(), [capture, steps]);
+  const selection = useMemo(() => paused ? capture.selection() : { steps: [], positions: [], excluded: [], rotation: undefined }, [capture, paused, steps]);
   const startup = (clear ? 2 : launch.trim() ? 1 : 0) + Number(Boolean(selection.rotation));
   const remaining = STEP_LIMIT - selection.steps.length - startup;
   const openResult = (label?: string) => { setInitialLabel(label); setPage('after'); };
@@ -446,15 +454,14 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const reviewing = page === 'edit' || page === 'export' || replay;
   const additions = page === 'export' && includeChanges ? verifiedChanges?.additions : undefined;
   const file = useMemo(() => {
-    if (!reviewing) return null;
+    if (!reviewing || remaining < 0) return null;
     const actions = additions ? selection.steps.map(step => isPress(step) ? withChecks(step, additions) : step) : selection.steps;
     return flowFile(name, tags, actions, launch, clear, selection.rotation, capture.fields);
-  }, [reviewing, name, tags, selection, launch, clear, additions, capture]);
+  }, [reviewing, remaining, name, tags, selection, launch, clear, additions, capture]);
   const showExport = () => { setExportNotice(''); setIncludeChanges(false); setPage('export'); };
-  const note = [omitted ? `${omitted} omitted` : '', refused ? 'Input refused' : ''].filter(Boolean).join(' · ');
+  const note = [dropped ? `${dropped} older steps dropped` : '', omitted ? `${omitted} omitted` : '', refused ? 'Input refused' : ''].filter(Boolean).join(' · ');
   const validLaunch = !launch.trim() || /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(launch.trim());
-  const excess = (file?.count ?? 0) - STEP_LIMIT;
-  const canRun = validLaunch && selection.steps.length > 0 && excess <= 0 && !file?.tooLarge && (!clear || canClear);
+  const canRun = validLaunch && selection.steps.length > 0 && remaining >= 0 && !file?.tooLarge && (!clear || canClear);
   useLayoutEffect(() => {
     if (replay && !canRun) {
       stopReplay.current?.abort();
@@ -474,7 +481,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
       <div className="flex flex-none flex-wrap items-center gap-2 border-b border-separator bg-control px-4 py-1.5 text-[12px] text-secondary">
         <span className="flex items-center gap-1.5 flex-1" role="status">
           <span className={`w-2 h-2 rounded-full ${paused ? 'bg-secondary' : 'bg-error'}`} />
-          {full ? 'Flow full' : paused ? 'Flow paused' : grouping ? 'Grouping keys' : 'Capturing flow'} · {steps.length} {steps.length === 1 ? 'step' : 'steps'}
+          {paused ? 'Flow paused' : grouping ? 'Grouping keys' : 'Capturing flow'} · {steps.length} {steps.length === 1 ? 'step' : 'steps'}
           {pictures && ` · ${capture.canObserve ? `${capture.pictureCount} ${capture.pictureCount === 1 ? 'picture' : 'pictures'}` : 'Pictures off'}`}
           {detect && !paused && !grouping && ` · ${{
             checking: 'Checking keyboard… Wait before tapping', confirming: 'Checking dismissal…',
@@ -498,7 +505,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           setNotice('');
           capture.groupKeys(!grouping);
         }}>{grouping ? 'Stop Grouping' : 'Group Keys'}</button>}
-        <button type="button" className="push-button" disabled={full} onClick={() => pause(!paused)}>
+        <button type="button" className="push-button" onClick={() => pause(!paused)}>
           {paused ? <Play size={12} aria-hidden /> : <Pause size={12} aria-hidden />}{paused ? 'Resume' : 'Pause'}
         </button>
         <button type="button" className="push-button" onClick={review}>Review…</button>
@@ -509,6 +516,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
         {selection.steps.some(step => typeof step === 'object' && 'viewport' in step) && <p>Position steps require the same screen size and layout. Replace a position with a control ID when possible.</p>}
         {selection.excluded.length > 0 && <p role="status" className="text-primary">{selection.excluded.length} {selection.excluded.length === 1 ? 'tap is' : 'taps are'} left out of replay and YAML. Select a skipped tap to put it back.</p>}
         {omitted > 0 && <p role="status">{omitted} unsupported, cancelled or unmatched actions left out.</p>}
+        {dropped > 0 && <p role="status">Capture dropped {dropped} older {dropped === 1 ? 'step' : 'steps'}. Check the starting screen before replay.</p>}
         {refused && <p className="text-error">The host refused input during capture. Remove affected steps before running.</p>}
         <div className="grid grid-cols-2 gap-2">
           <label>Name<input className="mac-input w-full" value={name} maxLength={100} onChange={(event) => setName(event.target.value)} /></label>
@@ -523,16 +531,20 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
         {clear ? <p className="text-error">Match, Verify and the saved flow will each ask to permanently delete this app’s data. The app stays installed. Simulator Keychain items remain.</p>
           : !canClear && <p>{!build ? 'Enter the exact bundle ID or package name to enable clearing data.'
             : build.bundleId ? 'Use the build’s app identifier to enable clearing data.' : 'Cannot verify this build’s app identifier. Clearing is unavailable.'}</p>}
-        {excess > 0 && <p className="text-error">Remove {excess} {excess === 1 ? 'step' : 'steps'} to make room for the startup actions.</p>}
+        {remaining < 0 && <p className="text-error">Choose a shorter range or remove {-remaining} {remaining === -1 ? 'step' : 'steps'}. Replay and export allow {STEP_LIMIT} steps including startup actions and checks.</p>}
         {file?.tooLarge && <p className="text-error">This flow exceeds 1 MiB. Remove steps or checks before replay or export.</p>}
         {steps.length ? <>
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
+              <StepPages count={steps.length} index={index} onChange={selectStep} />
               <select className="mac-input w-full h-auto!" aria-label="Captured steps" size={Math.min(7, Math.max(2, steps.length))}
-                value={index} onChange={(event) => { setIndex(Number(event.target.value)); setOperation('visible'); setSelector(''); }}>
-                {steps.map((step, position) => <option key={position} value={position} className="py-1" title={JSON.stringify(step)}>
-                  {position + 1}. {capture.tapDecision(position)?.kept === false && 'Skipped · '}{capture.fragile(position) && 'Fragile · '}{typeof step === 'object' && 'scroll' in step && 'Auto · '}{stepTitle(step)}{capture.afterTap(position)?.checks.length ? ' · Checked' : ''}
-                </option>)}
+                value={index} onChange={event => selectStep(Number(event.target.value))}>
+                {steps.slice(offset, offset + STEP_PAGE).map((step, local) => {
+                  const position = offset + local;
+                  return <option key={position} value={position} className="py-1" title={JSON.stringify(step)}>
+                    {position + 1}. {capture.tapDecision(position)?.kept === false && 'Skipped · '}{capture.fragile(position) && 'Fragile · '}{typeof step === 'object' && 'scroll' in step && 'Auto · '}{stepTitle(step)}{capture.afterTap(position)?.checks.length ? ' · Checked' : ''}
+                  </option>;
+                })}
               </select>
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
                 {capture.fragile(index) && <span className="rounded bg-warning/15 px-1.5 text-warning">Fragile</span>}

@@ -276,8 +276,10 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    You can also opt into [automatic key grouping](#automatic-key-grouping) before starting.
 4. Choose **Review…** to pause, trim, remove a step, replace a position with an ID or insert a
    visibility check after the selected step. **Choose Range…** shows steps in order. Drag either
-   handle, focus it and use the arrow keys, or choose **Drop First** or **Drop Last**. Tab past
-   the handles to browse steps with the left and right arrows, Home and End. Check any dimmed
+   handle, focus it and use the arrow keys, or choose **Drop First** or **Drop Last**. For more
+   than 200 steps, use **Step group** to jump between groups or enter the first and last step
+   numbers in **From** and **Through**. On the step strip, use the left and right arrows,
+   Home and End to move across groups. Check any dimmed
    [skipped taps](#skipped-taps). **Keep Range** removes steps outside the selection and applies
    your tap choices to this draft. **Cancel** leaves the draft intact.
    If the first included action was recorded sideways, the flow turns to that same side
@@ -307,7 +309,10 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    selects the text for you. Go back to edit another version or choose **Done** to close capture.
 
 Capture is held in the tab. Leaving the device, losing the session or disconnecting discards it.
-A browser capture can hold up to 1,000 steps including startup actions and up to 1 MiB of YAML. Saving never
+Capture keeps the latest 20,000 actions. When an older action falls out, its picture and checks
+go with it. Review shows how many actions were dropped. Check the starting screen and choose a
+shorter range before replaying or saving. Browser replay and export allow up to 1,000 steps
+including startup actions and added checks, and up to 1 MiB of YAML. Saving never
 runs the steps. Validate with `tether flow check`, then restore the app's starting state and use
 `tether flow run` on a test device to confirm the result.
 
