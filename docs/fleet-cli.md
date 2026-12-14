@@ -109,7 +109,12 @@ require confirmation at that Mac and can briefly interrupt connections.
 
 ## Connect
 
-Create an API token in **Settings → Tokens** on the hub. Supply it as `TETHER_HUB_API_TOKEN`
+Choose **Settings → Tokens → New token** on the hub. Viewers can create read-only tokens.
+Developers, QA and administrators can also choose build write or device control. Only
+administrators can connect a Mac. The default is read-only for 30 days. Filter by name or
+expiration to review tokens due within seven days. Revoking a Mac token disconnects that Mac.
+
+Supply the API token as `TETHER_HUB_API_TOKEN`
 through a secret manager or masked job variable. Never put a token in arguments or a URL.
 Use an HTTPS origin without a path, credentials, query or fragment. Plain HTTP works only on
 loopback. The client verifies TLS and does not follow redirects.

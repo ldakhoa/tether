@@ -285,6 +285,7 @@ export function filterMembers(members: TeamMember[], query: string) {
 
 export interface SettingsView {
   view: 'settings';
+  tokens?: import('./tokenSettings.ts').TokenSettings | null;
   members?: TeamMember[];
   grace?: { seconds: number; custom: boolean; save: (button: HTMLButtonElement, seconds: number | null) => Promise<boolean> } | null;
   invitations?: { id: string; email: string; reset?: boolean; detail: string; revoke: (control: HTMLButtonElement) => Promise<boolean> }[];

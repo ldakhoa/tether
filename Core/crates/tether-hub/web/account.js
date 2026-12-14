@@ -12,6 +12,8 @@ let dashboard = null;
 let invitations = [];
 let teamMembers = [];
 let enhancedMembers = false;
+let tokenSettings = null;
+let enhancedTokens = false;
 let enhancedInvitations = false;
 let enhancedGrace = false;
 let gracePolicy = null;
@@ -21,6 +23,12 @@ function connectSettingsDashboard(draw, features) {
   enhancedInvitations = Boolean(features?.invitations);
   enhancedMembers = Boolean(features?.members && byId('member-filter'));
   if (enhancedMembers) byId('members').replaceChildren();
+  enhancedTokens = Boolean(features?.tokens && byId('token-controls'));
+  if (enhancedTokens) {
+    byId('token-form').closest('section').hidden = true;
+    byId('token-list').closest('section').hidden = true;
+    byId('token-list').replaceChildren();
+  }
   enhancedGrace = Boolean(features?.disconnectGrace);
   if (enhancedGrace) byId('disconnect-controls').replaceChildren();
   if (enhancedInvitations) byId('invitations').replaceChildren();
@@ -39,6 +47,7 @@ function publishSettings() {
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
     members: enhancedMembers && location.hash === '#team' && profile.role === 'admin' ? teamMembers : [],
+    tokens: enhancedTokens && location.hash === '#tokens' ? tokenSettings : null,
     tabs: tabs.map(tab => ({ label: tab.textContent, href: tab.hash, active: tab.hasAttribute('aria-current') })) });
 }
 
@@ -73,7 +82,10 @@ function showSecret(result, action) {
   byId('secret-value').select();
 }
 
-byId('secret').addEventListener('close', () => { byId('secret-value').value = ''; });
+byId('secret').addEventListener('close', () => {
+  byId('secret-value').value = '';
+  if (enhancedTokens && location.hash === '#tokens') byId('new-token')?.focus();
+});
 byId('done').addEventListener('click', () => byId('secret').close());
 byId('copy').addEventListener('click', async () => {
   const value = byId('secret-value');
@@ -98,6 +110,7 @@ async function submit(control, action, fields, redirect = false) {
       return true;
     }
     if (result.token || result.link) showSecret(result, action);
+    else if (action === 'revoke') announce('Token revoked.');
     else if (action === 'revoke_reset') announce('Password reset link revoked.');
     else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');
     await load();
@@ -223,12 +236,18 @@ function drawTeam(members) {
 }
 
 function drawTokens(tokens) {
+  tokenSettings = {
+    owner: profile.id, role: profile.role, items: tokens.slice().reverse(),
+    create: (control, fields) => submit(control, 'token', fields),
+    revoke: (control, id) => submit(control, 'revoke', { id }),
+  };
+  if (enhancedTokens) return;
   const list = byId('token-list');
   list.replaceChildren();
   if (!tokens.length) list.append('No tokens yet.');
   for (const token of tokens) {
     const expiry = token.expired ? 'Expired' : token.expires ? `Expires ${date(token.expires)}` : 'No expiration';
-    const access = token.host ? 'Mac' : token.devices ? 'View and control virtual devices' : token.write ? 'View and write builds' : 'View';
+    const access = token.host ? 'Mac' : token.devices ? 'View and control virtual devices' : token.write && profile.role !== 'viewer' ? 'View and write builds' : 'View';
     const actions = row(list, token.name, `${access} · ${expiry}`);
     button(actions, 'Revoke…', 'revoke', token.id, `Revoke the token “${token.name}”? This cannot be undone.`);
   }
@@ -439,14 +458,17 @@ async function load() {
   byId('tabs').hidden = false;
   byId('tabs').querySelector('[href="#team"]').hidden = !data.members;
   byId('tabs').querySelector('[href="#defaults"]').hidden = profile.role !== 'admin';
-  byId('tabs').querySelector('[href="#tokens"]').hidden = profile.role === 'viewer';
+  byId('tabs').querySelector('[href="#tokens"]').hidden = false;
   byId('tabs').querySelector('[href="#hooks"]').hidden = profile.role === 'viewer';
   byId('title').textContent = 'Settings';
   byId('identity').textContent = `${profile.email} · ${roles[profile.role]}`;
   byId('profile-form').elements.name.value = profile.name;
   byId('workspace-form').elements.name.value = data.workspace;
   drawGrace(profile.role === 'admin' ? data.disconnect_grace : null);
-  byId('host-option').disabled = profile.role !== 'admin';
+  for (const option of tokenForm.elements.access.options) {
+    option.disabled = option.value === 'host' ? profile.role !== 'admin' : option.value !== 'view' && profile.role === 'viewer';
+  }
+  if (tokenForm.elements.access.selectedOptions[0]?.disabled) tokenForm.elements.access.value = 'view';
   drawTeam(data.members || []);
   drawPendingLinks(data.invitations || [], data.password_resets || [], data.members || []);
   drawTokens(data.tokens);
@@ -457,7 +479,10 @@ for (const action of ['profile', 'password', 'workspace', 'invite']) bind(byId(`
 roleOptions(byId('invite-form').elements.role, 'qa');
 const tokenForm = byId('token-form');
 tokenForm.elements.access.onchange = () => { byId('devices-hint').hidden = tokenForm.elements.access.value !== 'devices'; };
-tokenForm.addEventListener('reset', () => { byId('devices-hint').hidden = true; });
+tokenForm.addEventListener('reset', () => {
+  byId('devices-hint').hidden = byId('expiry-hint').hidden = true;
+  byId('days').hidden = tokenForm.elements.days.disabled = true;
+});
 tokenForm.elements.lifetime.onchange = () => {
   const lifetime = tokenForm.elements.lifetime.value;
   byId('days').hidden = tokenForm.elements.days.disabled = lifetime !== 'custom';
