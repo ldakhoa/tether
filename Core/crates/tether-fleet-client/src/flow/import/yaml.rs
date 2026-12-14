@@ -9,6 +9,7 @@ pub(super) struct Document {
 }
 
 pub(super) struct Node {
+    range: std::ops::Range<usize>,
     pub line: usize,
     pub size: usize,
     last: usize,
@@ -96,6 +97,7 @@ type Events<'input> = std::vec::IntoIter<(Event<'input>, Span)>;
 
 fn node(events: &mut Events<'_>, depth: usize) -> Result<Node, usize> {
     let (event, span) = events.next().ok_or(1usize)?;
+    let mut range = span.start.index()..span.end.index();
     let line = span.start.line();
     if depth > 48 {
         return Err(line);
@@ -112,6 +114,9 @@ fn node(events: &mut Events<'_>, depth: usize) -> Result<Node, usize> {
             loop {
                 let (key, location) = events.next().ok_or(line)?;
                 if key == Event::MappingEnd {
+                    if location.end.index() > location.start.index() {
+                        range.end = location.start.index() + 1;
+                    }
                     break;
                 }
                 let Event::Scalar(key, _, 0, None) = key else {
@@ -121,6 +126,7 @@ fn node(events: &mut Events<'_>, depth: usize) -> Result<Node, usize> {
                     return Err(location.start.line());
                 }
                 let mut value = node(events, depth + 1)?;
+                range.end = value.range.end;
                 value.line = location.start.line();
                 last = value.last;
                 entries.push((key.into_owned(), value));
@@ -149,6 +155,7 @@ fn node(events: &mut Events<'_>, depth: usize) -> Result<Node, usize> {
         Data::List(items) => items.iter().map(|node| node.size).sum(),
     };
     Ok(Node {
+        range,
         line,
         last,
         size,
@@ -156,25 +163,73 @@ fn node(events: &mut Events<'_>, depth: usize) -> Result<Node, usize> {
     })
 }
 
-impl Document {
-    pub fn parse(source: &str) -> Result<Self, usize> {
-        let mut events = Vec::new();
-        for item in Parser::new_from_str(source) {
-            let (event, span) = item.map_err(|error| error.marker().line())?;
-            if events.len() >= 100_000 {
-                return Err(span.start.line());
-            }
-            if !matches!(
-                event,
-                Event::StreamStart
-                    | Event::StreamEnd
-                    | Event::DocumentStart(_)
-                    | Event::DocumentEnd
-            ) {
-                events.push((event, span));
+fn events(source: &str) -> Result<Events<'_>, usize> {
+    let mut events = Vec::new();
+    for item in Parser::new_from_str(source) {
+        let (event, span) = item.map_err(|error| error.marker().line())?;
+        if events.len() >= 100_000 {
+            return Err(span.start.line());
+        }
+        if !matches!(
+            event,
+            Event::StreamStart | Event::StreamEnd | Event::DocumentStart(_) | Event::DocumentEnd
+        ) {
+            events.push((event, span));
+        }
+    }
+    Ok(events.into_iter())
+}
+
+pub(crate) fn selector_range(
+    source: &str,
+    index: usize,
+    action: &str,
+    nested: bool,
+) -> Option<std::ops::Range<usize>> {
+    let mut events = events(source).ok()?;
+    let root = node(&mut events, 0).ok()?;
+    if events.next().is_some() {
+        return None;
+    }
+    let args = root.get("steps")?.list()?.get(index)?.get(action)?;
+    let target = if nested { args.get("target")? } else { args };
+    let start = target.range.start;
+    let end = target.range.end;
+    let mut offsets = source
+        .char_indices()
+        .map(|(offset, _)| offset)
+        .chain([source.len()]);
+    let first = offsets.nth(start)?;
+    let mut last = offsets.nth(end.checked_sub(start + 1)?)?;
+    let tail = target
+        .fields()
+        .and_then(|fields| fields.last())
+        .map_or(target, |(_, value)| value);
+    if tail.range.end == end {
+        let offset = source.char_indices().nth(tail.range.start)?.0;
+        let mut chars = source.get(offset..last)?.char_indices().peekable();
+        let (_, quote) = chars.next()?;
+        if matches!(quote, '\'' | '"') {
+            loop {
+                let (position, letter) = chars.next()?;
+                if quote == '"' && letter == '\\' {
+                    chars.next()?;
+                } else if letter == quote {
+                    if quote == '\'' && chars.next_if(|(_, next)| *next == quote).is_some() {
+                        continue;
+                    }
+                    last = offset + position + 1;
+                    break;
+                }
             }
         }
-        let mut events = events.into_iter();
+    }
+    Some(first..last)
+}
+
+impl Document {
+    pub fn parse(source: &str) -> Result<Self, usize> {
+        let mut events = events(source)?;
         let first = node(&mut events, 0)?;
         let (config, commands) = match first.data {
             Data::List(commands) => (Vec::new(), commands),

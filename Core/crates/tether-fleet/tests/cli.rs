@@ -629,6 +629,66 @@ fn summaries_reject_aliased_reports_and_require_reporting_for_dashboard_links() 
 }
 
 #[test]
+fn selector_patch_checks_one_copy_offline_without_overwriting_any_path() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let original = "steps:\n  - tap: ${BUTTON} # old name\n  - visible: ${DONE}\n";
+    fs::write(root.join("test.yml"), original).unwrap();
+    fs::write(
+        root.join("patch.json"),
+        r#"[{"op":"replace","path":"/steps/0/tap","value":{"id":"save"}}]"#,
+    )
+    .unwrap();
+    symlink("test.yml", root.join("alias.yml")).unwrap();
+    let args = [
+        "flow",
+        "check",
+        "test.yml",
+        "--selector-patch",
+        "patch.json",
+        "--var",
+        "BUTTON=Old",
+        "--var",
+        "DONE=Success",
+        "--write-copy",
+    ];
+    for path in ["test.yml", "alias.yml", "patch.json"] {
+        invoke(cli(root).args(args).arg(path), 2);
+    }
+    invoke(
+        cli(root)
+            .args(args)
+            .args(["copy.yml", "--junit", "test.yml"]),
+        2,
+    );
+    invoke(cli(root).args(args).args(["copy.yml", "test.yml"]), 2);
+    invoke(
+        cli(root)
+            .args(args)
+            .args(["copy.yml", "--secret", "SECRET"]),
+        2,
+    );
+    assert!(!root.join("copy.yml").exists());
+    let result = invoke(
+        cli(root)
+            .env("TETHER_HUB_URL", "invalid")
+            .args(args)
+            .args(["copy.yml", "--json"]),
+        0,
+    );
+    let report: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(report["flows"][0]["file"], "copy.yml");
+    assert_eq!(report["flows"][0]["status"], "checked");
+    assert_eq!(fs::read_to_string(root.join("test.yml")).unwrap(), original);
+    let copy = root.join("copy.yml");
+    assert_eq!(
+        fs::read_to_string(&copy).unwrap(),
+        original.replace("${BUTTON}", r#"{"id":"save"}"#)
+    );
+    assert_eq!(fs::metadata(copy).unwrap().permissions().mode() & 0o077, 0);
+}
+
+#[test]
 fn check_is_offline_sorted_and_bounded_and_run_has_no_local_fallback() {
     let home = tempdir().unwrap();
     let folder = home.path().join("flows");

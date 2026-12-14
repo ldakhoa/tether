@@ -2,6 +2,7 @@ mod fleet;
 mod format;
 mod import;
 mod live;
+mod patch;
 mod record;
 pub mod replay;
 mod report;
@@ -35,6 +36,16 @@ pub(crate) fn save_draft(
 }
 
 pub const OPTIONS: &[Opt] = &[
+    Opt::value(
+        "selector-patch",
+        "file",
+        "Check only. Apply one reviewed selector patch to a new YAML copy with --write-copy.",
+    ),
+    Opt::value(
+        "write-copy",
+        "file",
+        "Check only. Save the validated flow with --selector-patch. Never overwrites a file.",
+    ),
     Opt::value(
         "from",
         "format",
@@ -198,6 +209,9 @@ pub const OPTIONS: &[Opt] = &[
 
 pub fn validate(parsed: &Parsed) -> Result<(), String> {
     let mode = parsed.positionals.first().map(String::as_str);
+    if parsed.value("selector-patch").is_some() || parsed.value("write-copy").is_some() {
+        return patch::validate(parsed);
+    }
     report::validate_summary(parsed)?;
     if let Some(count) = parsed.value("retries")
         && (mode != Some("run")
@@ -310,6 +324,20 @@ pub fn run(
         }
         report::finish(&cases, globals.json, parsed, Recording::default())
     };
+    if parsed.value("selector-patch").is_some() {
+        let result = patch::validate(parsed)
+            .and_then(|()| options(parsed))
+            .and_then(|(variables, _)| patch::save(parsed, &variables));
+        return match result {
+            Ok(flow) => report::finish(
+                &[Case::new(&flow)],
+                globals.json,
+                parsed,
+                Recording::default(),
+            ),
+            Err(error) => setup_error(None, error),
+        };
+    }
     if parsed.value("dashboard-origin").is_some()
         && parsed.value("record-hub").is_none()
         && (parsed.value("hub").is_none() || run_token.is_none() || parsed.has("no-record"))

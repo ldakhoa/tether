@@ -639,8 +639,26 @@ fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
         assert_eq!(doc["steps"][1][action], options);
         assert_eq!(doc["steps"][1]["expect"]["visible"], "Saved");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-        std::fs::write(world.folder().join("fixed.yml"), doc.to_string()).unwrap();
-        assert_eq!(world.tether(&["flow", "check", "fixed.yml"]).code, 0);
+        let output = format!("fixed-{action}.yml");
+        let patch_file = folder.join("selector-1.patch.json");
+        let args = [
+            "flow",
+            "check",
+            "nested.yml",
+            "--selector-patch",
+            patch_file.to_str().unwrap(),
+            "--write-copy",
+            &output,
+        ];
+        let checked = world.tether(&args);
+        assert_eq!(checked.code, 0, "{} {}", checked.stdout, checked.stderr);
+        assert_eq!(world.tether(&["flow", "check", &output]).code, 0);
+        assert_eq!(world.tether(&args).code, 2);
+        assert_eq!(
+            std::fs::read_to_string(world.folder().join(output)).unwrap(),
+            doc.to_string()
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
     assert!(phone.touches().is_empty());
 }

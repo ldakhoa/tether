@@ -826,8 +826,30 @@ step two changes only the target, keeping the press duration and any `expect` ch
 Paths count from zero. Check `selector_path` against the original revision before
 applying **one** alternative. A patch does not check the previous selector. A
 selector expressed as a variable becomes a literal; the variable definition stays
-unchanged. A YAML round trip can lose formatting and comments, so review the diff
-and run `tether-fleet flow check` on the edited copy before replaying.
+unchanged.
+
+### Check a selector patch offline
+
+Use the patch file from the failure folder or save **Runs ▸ Review patch ▸ Copy Patch**
+as `selector-1.patch.json`. To try it on a new copy, run
+
+```sh
+tether-fleet flow check checkout.yaml \
+  --selector-patch selector-1.patch.json --write-copy checkout.review.yaml
+diff -u checkout.yaml checkout.review.yaml
+```
+
+Both CLIs accept these options. Pass the original public `--var` overrides if
+needed. The command checks one source file and the proposed copy without a device,
+hub or secret values. It only creates the output if the path is unused and the
+edited YAML differs by exactly one touch selector with the same wait deadline.
+It preserves the source outside the selector, including line endings. Comments
+inside the replaced selector can disappear. Edit manually for YAML anchors,
+aliases, custom tags or a selector the checker cannot isolate. Keep the copy
+outside any folder your CI runs as a suite.
+
+Review the diff before replay. The check cannot tell if another revision has a
+different control at the same step or if the new target still matches the device.
 
 ## Expected changes
 
@@ -1248,7 +1270,7 @@ By default, selector suggestions stay local. Add `--share-selectors` with `--rec
 your team may see control identifiers, roles and labels from the test screen. A failed touch can
 then include up to three suggested selector mappings. **Runs ▸ Copy Selector** copies a mapping to
 review in place of the existing selector, not the whole action. Expand **Review patch**
-to see the exact path and use **Copy Patch** for a JSON Patch tool. Older reports
+to see the exact path and use **Copy Patch** to [check a copy offline](#check-a-selector-patch-offline). Older reports
 without a target path only offer **Copy Selector**. Tether never sends suggestions if
 any supplied file contains a secret step, even one excluded by tags.
 
