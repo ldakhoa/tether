@@ -161,6 +161,46 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
     Ok(results)
 }
 
+fn retries(fields: &Value, result: &mut Value) -> Result<()> {
+    let Some(raw) = fields.get("attempts") else {
+        return Ok(());
+    };
+    let invalid_history =
+        || invalid("Expected two to four attempts starting with a product failure.");
+    let attempts = raw
+        .as_array()
+        .filter(|items| (2..=4).contains(&items.len()))
+        .ok_or_else(invalid_history)?;
+    if fields["status"] != "failed" || fields["failureKind"] != "product" {
+        return Err(invalid_history());
+    }
+    let mut total = 0i64;
+    let mut history = Vec::new();
+    for (index, attempt) in attempts.iter().enumerate() {
+        let outcome = match attempt["outcome"].as_str() {
+            Some("product") => "product",
+            Some(last @ ("passed" | "environment")) if index + 1 == attempts.len() => last,
+            _ => return Err(invalid_history()),
+        };
+        let steps = attempt["steps"]
+            .as_u64()
+            .filter(|count| *count <= 10_000 && (*count > 0 || outcome == "environment"))
+            .ok_or_else(invalid_history)?;
+        if index == 0 && steps != result["steps"].as_array().unwrap().len() as u64 {
+            return Err(invalid_history());
+        }
+        let elapsed = duration(attempt)?;
+        total = total.checked_add(elapsed).ok_or_else(invalid_history)?;
+        history.push(json!({"outcome":outcome,"durationMs":elapsed,"steps":steps}));
+    }
+    if total != duration(fields)? {
+        return Err(invalid_history());
+    }
+    result["flaky"] = json!(attempts.last().unwrap()["outcome"] == "passed");
+    result["attempts"] = Value::Array(history);
+    Ok(())
+}
+
 fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Result<usize> {
     let status = outcome(fields)?;
     if status == "skipped" && completed(database, run, index)? {
@@ -177,6 +217,7 @@ fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Resul
     });
     let mut result = json!({"steps":steps(fields)?,"durationMs":duration(fields)?,"failureKind":text(fields,"failureKind",50),
         "failureMessage":text(fields,"failureMessage",4000),"skipReason":text(fields,"skipReason",100),"screenshotNote":missed});
+    retries(fields, &mut result)?;
     if status != "skipped" && fields["videoPending"] == true {
         result["videoPending"] = json!(true);
     }
@@ -379,6 +420,7 @@ const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_nam
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id) AS total,
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='passed') AS passed,
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='failed') AS failed,
+    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='failed' AND json_extract(result,'$.flaky')=1) AS flaky_count,
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='skipped') AS skipped
     FROM flow_runs r LEFT JOIN builds b ON b.id=r.build_id LEFT JOIN apps a ON a.id=b.app_id";
 
@@ -395,7 +437,7 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
         json!({"id":string("id")?,"status":string("status")?,"failureKind":string("failure_kind")?,"errorMessage":string("message")?,
         "createdAt":number("created_at")?,"finishedAt":number("finished_at")?,"createdBy":string("author")?,"finishedBy":string("finished_by")?,"client":string("client")?,
         "exitCode":number("exit_code")?,"isCi":!ci.is_null(),"ci":ci,"build":build,"total":number("total")?,"passed":number("passed")?,
-        "failed":number("failed")?,"skipped":number("skipped")?,"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
+        "failed":number("failed")?,"flakyCount":number("flaky_count")?,"skipped":number("skipped")?,"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
     )
 }
 

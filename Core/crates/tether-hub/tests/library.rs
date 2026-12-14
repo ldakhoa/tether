@@ -635,6 +635,25 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
         StatusCode::BAD_REQUEST
     );
     let body = json!({"status":"failed","durationMs":20,"failureKind":"product","failureMessage":"Not visible","steps":[{"name":"tap","durationMs":20,"status":"failed","index":1,"typedText":"not retained","suggestions":[{"yaml":"tap: Next"}]}]});
+    let mut body = body;
+    let failed = json!({"outcome":"product","durationMs":10,"steps":1});
+    let passed = json!({"outcome":"passed","durationMs":10,"steps":2,"private":"not retained"});
+    for invalid in [
+        json!([]),
+        json!([failed]),
+        json!([passed, failed]),
+        json!([failed, failed, passed]),
+        json!([failed,{"outcome":"passed","durationMs":i64::MAX,"steps":1}]),
+        json!([failed, failed, failed, failed, passed]),
+    ] {
+        body["attempts"] = invalid;
+        assert_eq!(
+            post(&format!("{path}/flows/0"), body.clone()).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    body["attempts"] = json!([failed, passed]);
+    body["flaky"] = json!(false);
     ok(post(&format!("{path}/flows/0"), body).await);
     assert_eq!(
         upload(&fleet, &admin, &image, png()).await.status,
@@ -718,6 +737,9 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
     assert_eq!(report["flows"][0]["hasScreenshot"], true);
     assert!(report["flows"][0]["screenshotNote"].is_null());
     assert_eq!(report["failureKind"], "product");
+    assert_eq!(report["flakyCount"], 1);
+    assert_eq!(report["flows"][0]["flaky"], true);
+    assert_eq!(report["flows"][0]["attempts"][1]["outcome"], "passed");
     assert_eq!(report["build"]["appName"], "Notes");
     assert_eq!(report["flows"][0]["device"]["deviceName"], "Test Phone");
     assert_eq!(
