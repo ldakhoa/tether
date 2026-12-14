@@ -261,10 +261,11 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
 2. Choose **Start Capture**. When the Mac offers `describe_ui`, choose **Match Next** before
    a touch. Wait for the screen read to finish. Tether looks for a unique enabled identifier at
    that location, preferring the smallest control. Matching alone keeps no labels or screenshots.
-   Each match is for one gesture. If the first step is typing in an already focused Android field,
-   choose **Match Next** and type within three seconds of the notice. When the field has a unique
-   ID and Android explicitly marks it nonsecure, the draft adds a tap before the input. Otherwise
-   tap the field yourself. Swipes require positions. Changing screens can invalidate a match.
+   Each match is for one gesture. To start by typing in an already focused field on an iPhone or
+   iPad simulator or Android emulator, choose **Match Next** and type within three seconds of the
+   notice. If the device confirms a nonsecure field with a unique ID, the draft adds a tap before
+   the input, even for an empty field. Otherwise tap the field yourself. Swipes require positions.
+   Changing screens can invalidate a match.
 3. **Pause** before sensitive actions. The tab pauses when hidden. Consecutive computer keystrokes
    and pasted text become a placeholder such as `INPUT_1`, not their original values. Supply the
    intended final text as a [secret](#variables-and-private-input) at run time. Links and unsupported actions are omitted.
@@ -292,7 +293,8 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    Select a private input and choose **Rename private input** to give it an environment
    variable name. Enter the name only, never its value. **Replace the focused field’s contents**
    is on by default. Turn it off to type at the cursor. Keep the tap that focuses the field.
-   On Android emulators you can [read the final field value](#reading-a-test-field) for replay.
+   On iPhone and iPad simulators and Android emulators you can
+   [read the final field value](#reading-a-test-field) for replay.
    If the app needs a separate Done, Search or Next, select the input and choose **Add Keyboard
    Action**. Remove any duplicate key tap. See [field actions](#field-actions) for device limits.
 5. Check omitted or refused actions and remove sensitive identifiers and positions. On a simulator
@@ -332,14 +334,18 @@ input, even when detection is on.
 
 ### Reading a test field
 
-On an Android emulator, match a field by ID, tap it and type. While the same field still has
+On an iPhone or iPad simulator or Android emulator, match a field by ID, tap it and type.
+Before pressing Done or moving to another control, while the same field still has
 focus, open **Review…** and choose **Read Focused Field** on the last typing step. This reads
 the screen's accessibility tree once. Only do this on test screens. The tab keeps the final
 value for Match and Verify, including any corrections or composed characters. It doesn't need
 the individual keys. **Forget Value** goes back to asking for input each time.
 
 The ID must be unique and the enabled field fully on screen. Android must explicitly report a
-nonsecure text field. Tether leaves a placeholder for missing, ambiguous or sensitive fields
+nonsecure text field. On Apple simulators, the native text field must belong to the foreground
+app and still have focus when the value, character count and complete text range agree.
+Web views, system sheets, masked values and secure fields cannot supply a replay value.
+Tether leaves a placeholder for missing, ambiguous or sensitive fields
 and for values of 500 or more characters, which may be truncated. A failed read doesn't replace
 the placeholder with an empty string. Two inputs can share a name only if the tab has confirmed
 identical private values. Give them separate names before forgetting one.

@@ -545,7 +545,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             </label>
             <p>{selected.type.clear ? 'Replacement uses the entire final text and needs Android 13 or later on emulators.' : 'Replay types at the cursor without clearing the field.'}</p>
             <FieldValue capture={capture} steps={steps} index={index} connection={connection} deviceId={deviceId}
-              canRead={keyboardDevice === 'android' && canMatch && !refused} />
+              canRead={!!keyboardDevice && canMatch && !refused} />
           </>}
           {selected === 'ime_action' && <p>Uses the focused field’s action, such as Next, Search or Done. This can submit a form. Requires Android 11 or later or a visible iPhone or iPad simulator keyboard.</p>}
           {typeof selected === 'object' && 'scroll' in selected && <div className="flex items-center gap-2 rounded-lg bg-control p-2">
