@@ -313,23 +313,27 @@ enum HostAudio {
     }
 
     static func devices(input: Bool) -> [Device] {
+        ids().compactMap { id in
+            guard hasStreams(id, input: input), let uid = string(kAudioDevicePropertyDeviceUID, of: id) else { return nil }
+            return Device(uid: uid, name: string(kAudioObjectPropertyName, of: id) ?? uid)
+        }
+    }
+
+    static func ids() -> [AudioObjectID] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids.compactMap { id in
-            guard hasStreams(id, input: input), let uid = string(kAudioDevicePropertyDeviceUID, of: id) else { return nil }
-            return Device(uid: uid, name: string(kAudioObjectPropertyName, of: id) ?? uid)
-        }
+        return ids
     }
 
     static func hasDevice(uid: String, input: Bool) -> Bool {
         devices(input: input).contains { $0.uid == uid }
     }
 
-    private static func hasStreams(_ id: AudioObjectID, input: Bool) -> Bool {
+    static func hasStreams(_ id: AudioObjectID, input: Bool) -> Bool {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyStreams,
             mScope: input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput,
@@ -338,7 +342,7 @@ enum HostAudio {
         return AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr && size > 0
     }
 
-    private static func string(_ selector: AudioObjectPropertySelector, of id: AudioObjectID) -> String? {
+    static func string(_ selector: AudioObjectPropertySelector, of id: AudioObjectID) -> String? {
         var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var value: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)

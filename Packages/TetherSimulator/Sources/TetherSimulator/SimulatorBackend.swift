@@ -114,21 +114,21 @@ public final class SimulatorBackend: DeviceBackend {
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
-        let slim = (options.slim || bootsSlim())
-            && SimulatorSlimBoot.supports(
-                platform: SimulatorMapping.platform(
-                    runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier,
-                    productFamily: info.productFamily)?.rawValue,
-                runtimeVersion: info.runtimeVersion ?? SimulatorMapping.osVersion(fromRuntimeIdentifier: info.runtimeIdentifier))
+        let platform = SimulatorMapping.platform(
+            runtimeIdentifier: info.runtimeIdentifier, platformIdentifier: info.runtimePlatformIdentifier, productFamily: info.productFamily)
+        let version = info.runtimeVersion ?? SimulatorMapping.osVersion(fromRuntimeIdentifier: info.runtimeIdentifier)
+        let tier = SimulatorServiceTier.supports(platform: platform, version: version) ? options.serviceTier : nil
+        let slim = (options.slim || bootsSlim()) && SimulatorSlimBoot.supports(platform: platform?.rawValue, runtimeVersion: version)
+        let services = tier.map(SimulatorSlimBoot.services) ?? (slim ? SimulatorSlimBoot.disabledServices : [])
         var startedSlim = false
         switch SimulatorMapping.state(raw: info.state) {
         case .booted, .booting:
             break
         case .shuttingDown:
             try await waitForState(of: device, timeout: .seconds(120)) { $0 == .shutdown }
-            startedSlim = try await startBoot(device, slim: slim)
+            startedSlim = try await startBoot(device, services: services, required: tier != nil)
         default:
-            startedSlim = try await startBoot(device, slim: slim)
+            startedSlim = try await startBoot(device, services: services, required: tier != nil)
         }
         try await waitForState(of: device, timeout: .seconds(300)) { $0 == .booted }
         if startedSlim {
@@ -137,7 +137,16 @@ public final class SimulatorBackend: DeviceBackend {
             if let printed, printed.succeeded, SimulatorSlimBoot.isCanaryDisabled(printDisabledOutput: printed.standardOutput),
                 let bootTime = SimulatorBootState.bootTime(dataPath: device.info().dataPath)
             {
-                SimulatorBootState.shared.update(udid: id.rawValue, bootTime: bootTime) { $0.slim = true }
+                SimulatorBootState.shared.update(udid: id.rawValue, bootTime: bootTime) {
+                    $0.slim = true
+                    $0.serviceTier = tier
+                }
+            }
+        }
+        if let tier {
+            let current = Self.bootRecord(device.info())
+            guard tier.name == .stock ? current?.slim != true : current?.serviceTier == tier else {
+                throw DeviceError.operationFailed("The simulator did not confirm the requested service tier.")
             }
         }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
@@ -350,7 +359,8 @@ public final class SimulatorBackend: DeviceBackend {
 
     /// `temporary` is the ids an agent made as temporary; left out, it is read from the record.
     static func record(from info: TSBDeviceInfo, temporary: Set<String>? = nil) -> SimulatorRecord {
-        SimulatorRecord(
+        let boot = bootRecord(info)
+        return SimulatorRecord(
             udid: info.udid,
             name: info.name,
             state: info.state,
@@ -363,44 +373,47 @@ public final class SimulatorBackend: DeviceBackend {
             productFamily: info.productFamily,
             modelIdentifier: info.modelIdentifier,
             mainScreenScale: info.mainScreenScale,
-            isSlim: isSlim(info),
+            isSlim: boot?.slim ?? false,
+            serviceTier: boot?.serviceTier,
             isTemporary: (temporary ?? TemporarySimulatorRecord.standard.ids).contains(info.udid)
         )
     }
 
     /// Whether the device's current boot was a slim one, from the record `boot(_:options:)`
     /// left; only booting and booted devices have a current boot.
-    static func isSlim(_ info: TSBDeviceInfo, store: SimulatorBootState = .shared) -> Bool {
+    private static func bootRecord(_ info: TSBDeviceInfo) -> SimulatorBootState.Record? {
         let state = SimulatorMapping.state(raw: info.state)
-        guard state == .booted || state == .booting else { return false }
-        return store.record(udid: info.udid, bootTime: SimulatorBootState.bootTime(dataPath: info.dataPath))?.slim ?? false
+        guard state == .booted || state == .booting else { return nil }
+        return SimulatorBootState.shared.record(udid: info.udid, bootTime: SimulatorBootState.bootTime(dataPath: info.dataPath))
     }
 
     // MARK: Boot helpers
 
     /// Starts the boot; with `slim`, through `SimulatorSlimBoot`'s launchd override store.
     /// Returns whether this call started a slim boot.
-    private func startBoot(_ device: TSBDevice, slim: Bool) async throws -> Bool {
+    private func startBoot(_ device: TSBDevice, services: [String], required: Bool) async throws -> Bool {
         let udid = device.info().udid
+        let restoreError = DeviceError.operationFailed("Could not restore the simulator’s service settings.")
         // A slim boot that a dead process left half done would otherwise make this boot (and
         // Xcode's next one) slim.
-        SimulatorSlimBoot.restore(udid: udid)
+        guard SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
         var slimmed = false
-        if slim {
+        if !services.isEmpty {
             do {
-                try SimulatorSlimBoot.prepare(udid: udid)
+                try SimulatorSlimBoot.prepare(udid: udid, services: services)
                 slimmed = true
             } catch {
-                SimulatorSlimBoot.restore(udid: udid)  // boot full rather than fail
+                guard SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
+                if required { throw DeviceError.operationFailed("Could not prepare the requested service tier.") }
             }
         }
         // launchd_sim has read the store by the time the boot call returns.
-        defer { if slimmed { SimulatorSlimBoot.restore(udid: udid) } }
         do {
             try await awaitBridge(timeout: .seconds(300), operation: "booting") { resume in
                 device.boot { error in resume(error.map { .failure($0) } ?? .success(())) }
             }
         } catch {
+            guard !slimmed || SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
             // Someone else booted it meanwhile: carry on and wait for it.
             let state = SimulatorMapping.state(raw: device.info().state)
             if state != .booting && state != .booted {
@@ -408,6 +421,7 @@ public final class SimulatorBackend: DeviceBackend {
             }
             return false
         }
+        guard !slimmed || SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
         return slimmed
     }
 

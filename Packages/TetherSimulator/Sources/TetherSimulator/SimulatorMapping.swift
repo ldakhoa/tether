@@ -20,6 +20,7 @@ struct SimulatorRecord: Hashable, Sendable {
     var mainScreenScale: Double
     /// This boot was started slim (recorded by Tether; CoreSimulator does not say).
     var isSlim: Bool = false
+    var serviceTier: SimulatorServiceTier?
     /// An agent made this simulator for its own session (recorded by Tether).
     var isTemporary: Bool = false
 }
@@ -75,6 +76,7 @@ enum SimulatorMapping {
             backendID: backendID,
             unavailabilityReason: state == .unavailable ? "The simulator is being created." : nil,
             isSlim: record.isSlim && (state == .booted || state == .booting),
+            serviceTier: state == .booted || state == .booting ? record.serviceTier : nil,
             isTemporary: record.isTemporary
         )
     }

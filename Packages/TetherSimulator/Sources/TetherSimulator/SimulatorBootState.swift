@@ -14,6 +14,7 @@ final class SimulatorBootState: Sendable {
     struct Record: Codable, Equatable, Sendable {
         var bootTime: String
         var slim: Bool = false
+        var serviceTier: SimulatorServiceTier?
         var location: StoredLocation?
     }
 
