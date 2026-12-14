@@ -490,6 +490,9 @@ impl Recording {
                     .and_then(|steps| steps.last_mut())
                 && step["status"] == "failed"
             {
+                if let Some(path) = &case.selector_path {
+                    step["selectorPath"] = json!(path);
+                }
                 step["suggestions"] = problem
                     .suggestions
                     .iter()

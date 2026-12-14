@@ -649,11 +649,13 @@ fn only_opted_in_reports_include_checked_selectors_on_the_failed_step() {
         let steps = &posts[2].1["steps"];
         assert!(steps[0].get("suggestions").is_none());
         if share && !private {
+            assert_eq!(steps[1]["selectorPath"], "/steps/1/tap");
             assert_eq!(
                 steps[1]["suggestions"],
                 json!([{"yaml":r#"{"id":"submit"}"#}])
             );
         } else {
+            assert!(steps[1].get("selectorPath").is_none());
             assert!(steps[1].get("suggestions").is_none());
         }
         assert!(!posts[2].1.to_string().contains("Save"));

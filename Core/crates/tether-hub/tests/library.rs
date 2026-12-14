@@ -1024,6 +1024,70 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
 }
 
 #[tokio::test]
+async fn selector_patches_are_scoped_to_the_failed_touch_and_built_from_safe_mappings() {
+    let fleet = Fleet::start("library-patches").await;
+    let admin = admin(&fleet).await;
+    let cases = [
+        ("tap", "/steps/1/tap", json!({"id":"save"}), true),
+        (
+            "pinch",
+            "/steps/1/pinch/target",
+            json!({"label":"Map","exact":true,"within":2}),
+            true,
+        ),
+        ("pinch", "/steps/1/pinch", json!({"id":"map"}), false),
+        ("tap", "/steps/0/tap", json!({"id":"save"}), false),
+        ("visible", "/steps/1/visible", json!({"id":"save"}), false),
+        ("tap", "/steps/1/tap", json!({"id":"${INPUT}"}), false),
+        ("tap", "/steps/1/tap", json!({"label":"Save"}), false),
+        (
+            "tap",
+            "/steps/1/tap",
+            json!({"id":"save","target":"other"}),
+            false,
+        ),
+        (
+            "tap",
+            "/steps/1/tap",
+            json!({"id":"save","within":-1}),
+            false,
+        ),
+        (
+            "tap",
+            "/steps/1/tap",
+            json!({"id":"save","label":"Save","exact":true}),
+            false,
+        ),
+    ];
+    let flows = vec![json!({"name":"review"}); cases.len()];
+    let body = json!({"client":"test","flows":flows});
+    let created = ok(send(&fleet, &admin, "POST", "/api/v1/runs", body).await);
+    let run = format!("/api/v1/runs/{}", created["id"].as_str().unwrap());
+    for (index, (name, path, value, _)) in cases.iter().enumerate() {
+        let body = json!({"status":"failed","durationMs":2,"failureKind":"product","steps":[
+            {"name":"tap","status":"passed","durationMs":1},
+            {"name":name,"status":"failed","durationMs":1,"selectorPath":path,
+             "suggestions":[{"yaml":value.to_string(),"patch":[{"op":"remove","path":"/steps"}]}]}
+        ]});
+        let route = format!("{run}/flows/{index}");
+        ok(send(&fleet, &admin, "POST", &route, body).await);
+    }
+    let report = ok(fleet.get(&run, &admin).await);
+    for (index, (_, path, value, valid)) in cases.iter().enumerate() {
+        let suggestion = &report["flows"][index]["steps"][1]["suggestions"][0];
+        assert_eq!(suggestion["yaml"], value.to_string());
+        if *valid {
+            assert_eq!(
+                suggestion["patch"],
+                json!([{"op":"replace","path":path,"value":value}])
+            );
+        } else {
+            assert!(suggestion.get("patch").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn flaky_pages_skip_unrecovered_retries_in_both_directions() {
     let fleet = Fleet::start("library-flaky").await;
     let admin = admin(&fleet).await;

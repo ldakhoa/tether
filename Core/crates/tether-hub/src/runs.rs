@@ -137,6 +137,53 @@ fn outcome(fields: &Value) -> Result<&str> {
     }
 }
 
+fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
+    let action = step["name"].as_str()?;
+    if step["status"] != "failed"
+        || !matches!(action, "tap" | "double_tap" | "long_press" | "pinch")
+    {
+        return None;
+    }
+    let path = step["selectorPath"].as_str()?;
+    let direct = format!("/steps/{index}/{action}");
+    if path != format!("{direct}/target") && (action == "pinch" || path != direct) {
+        return None;
+    }
+    let value = serde_json::from_str::<Value>(yaml).ok()?;
+    let fields = value.as_object()?;
+    let by_id = fields.contains_key("id");
+    if !matches!(
+        (
+            by_id,
+            fields.contains_key("label"),
+            fields.contains_key("exact")
+        ),
+        (true, false, false) | (false, true, true)
+    ) {
+        return None;
+    }
+    for (key, field) in fields {
+        let valid = match key.as_str() {
+            "id" | "label" | "role" => field.as_str().is_some_and(|text| {
+                !text.trim().is_empty()
+                    && text.len() <= 128
+                    && !text.chars().any(char::is_control)
+                    && !text.contains("${")
+                    && !text.contains(['\u{2028}', '\u{2029}', '\u{fffe}', '\u{ffff}'])
+            }),
+            "exact" => field == true,
+            "within" => field
+                .as_f64()
+                .is_some_and(|seconds| (1.0..=600_000.0).contains(&(seconds * 1000.0).round())),
+            _ => false,
+        };
+        if !valid {
+            return None;
+        }
+    }
+    Some(json!([{"op":"replace","path":path,"value":value}]))
+}
+
 fn steps(fields: &Value) -> Result<Vec<Value>> {
     let rows = fields["steps"]
         .as_array()
@@ -151,7 +198,16 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
             .take(3)
             .filter_map(|item| {
                 let yaml = text(item, "yaml", 2048)?;
-                Some(json!({"yaml":yaml}))
+                let mut suggestion = json!({"yaml":yaml});
+                if fields["status"] == "failed"
+                    && fields["failureKind"] == "product"
+                    && index + 1 == rows.len()
+                    && item["yaml"] == yaml
+                    && let Some(patch) = selector_patch(step, index, &yaml)
+                {
+                    suggestion["patch"] = patch;
+                }
+                Some(suggestion)
             })
             .collect::<Vec<_>>();
         results.push(json!({"index":step["index"].as_u64().unwrap_or(index as u64),"name":required(step,"name",500)?,"status":outcome(step)?,
