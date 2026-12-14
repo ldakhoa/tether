@@ -1,4 +1,4 @@
-import { errorMessage, type CallTool, type RemoteResult } from '../types.ts';
+import { errorMessage, RemoteRequestError, type CallTool, type RemoteResult } from '../types.ts';
 import { LiveStore } from './liveStore.ts';
 import { LOG_LIMIT, LOG_POLL_MS, parseJSON, parseLogs, type LogEntry } from './tools.ts';
 
@@ -93,6 +93,9 @@ export class LogReader extends LiveStore<LogState> {
   #structured: boolean;
   #session: boolean;
   #live: boolean;
+  #retryHistory?: ReturnType<typeof setTimeout>;
+  #interruptStream?: () => void;
+  #restart?: () => void;
 
   constructor(call: CallTool, level: string, seconds: number, process: string | null, structured: boolean | 'session' | 'live' = false) {
     super({ lines: [], status: '', busy: false });
@@ -107,9 +110,15 @@ export class LogReader extends LiveStore<LogState> {
 
   watch(page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>, follow: boolean) {
     let timer: ReturnType<typeof setInterval> | undefined;
+    let retryStream: ReturnType<typeof setTimeout> | undefined;
     let stopStream: (() => void) | undefined;
     const pause = () => {
       clearInterval(timer);
+      clearTimeout(retryStream);
+      retryStream = undefined;
+      clearTimeout(this.#retryHistory);
+      this.#interruptStream = undefined;
+      this.#restart = undefined;
       this.#active = false;
       this.#generation++;
       stopStream?.();
@@ -128,9 +137,13 @@ export class LogReader extends LiveStore<LogState> {
       if (!this.#live || !globalThis.crypto?.randomUUID) return poll();
       const args = { process: this.#process, level: this.#level, seconds: this.#seconds, watch: crypto.randomUUID() };
       const generation = this.#generation;
+      this.#interruptStream = () => {
+        pause();
+        this.#restart = sync;
+      };
       stopStream = () => { void this.#call('watch_app_logs', { ...args, stop: true }).catch(() => {}); };
+      let initial = true;
       const stream = async () => {
-        let initial = true;
         while (this.#generation === generation) {
           const reply = await this.#call('watch_app_logs', args);
           if (this.#generation !== generation) return;
@@ -139,18 +152,30 @@ export class LogReader extends LiveStore<LogState> {
           const incoming = batch.lines.filter(line => line.note || line.process === this.#process);
           const state = this.getSnapshot();
           const lines = mergeStream(state.lines, incoming, this.#seconds, initial);
-          if (incoming.length || lines.length !== state.lines.length) {
+          if (incoming.length || lines.length !== state.lines.length || retryStream !== undefined) {
+            retryStream = undefined;
             this.set({ ...state, lines, status: lines.length ? '' : 'Waiting for app logs…' });
           }
-          if (batch.ended) { poll(); return; }
+          if (batch.ended) {
+            this.#interruptStream = undefined;
+            clearTimeout(this.#retryHistory);
+            poll();
+            return;
+          }
           initial = false;
         }
       };
-      void stream().catch(error => {
+      const followStream = () => void stream().catch(error => {
         if (generation !== this.#generation) return;
-        this.#generation++;
+        if (error instanceof RemoteRequestError && error.code === 'busy') {
+          this.set({ ...this.getSnapshot(), status: 'Mac busy. Retrying live logs…' });
+          retryStream = setTimeout(followStream, LOG_POLL_MS);
+          return;
+        }
+        this.#interruptStream?.();
         this.set({ lines: [], status: errorMessage(error), busy: false });
       });
+      followStream();
     };
     sync();
     page.addEventListener('visibilitychange', sync);
@@ -161,8 +186,10 @@ export class LogReader extends LiveStore<LogState> {
   }
 
   async refresh(): Promise<void> {
+    if (this.#restart) return this.#restart();
     const state = this.getSnapshot();
     if (state.busy || !this.#active) return;
+    clearTimeout(this.#retryHistory);
     const generation = this.#generation;
     this.set({ ...state, busy: true });
     try {
@@ -190,7 +217,14 @@ export class LogReader extends LiveStore<LogState> {
       const status = lines.length ? '' : `No log lines in the last ${Math.round(this.#seconds / 60)} min.`;
       this.set({ lines, status, busy: false });
     } catch (error) {
-      if (generation === this.#generation) this.set({ lines: [], status: errorMessage(error), busy: false });
+      if (generation !== this.#generation) return;
+      if (this.#session && error instanceof RemoteRequestError && error.code === 'busy') {
+        if (this.#interruptStream) this.#retryHistory = setTimeout(() => void this.refresh(), LOG_POLL_MS);
+        this.set({ ...this.getSnapshot(), status: errorMessage(error), busy: false });
+        return;
+      }
+      this.#interruptStream?.();
+      this.set({ lines: [], status: errorMessage(error), busy: false });
     }
   }
 }

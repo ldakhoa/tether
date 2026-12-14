@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { buildProcess, isFrameworkLog, processOptions, validProcess } from '../../Web/src/lib/logProcess.ts';
 import { buildLogWindow, LogReader, logWatchMode } from '../../Web/src/lib/logReader.ts';
 import { LOG_LIMIT, LOG_POLL_MS, parseLogLine } from '../../Web/src/lib/tools.ts';
-import type { RemoteResult } from '../../Web/src/types.ts';
+import { RemoteRequestError, type RemoteResult } from '../../Web/src/types.ts';
 
 const note = '… Showing the newest 500 lines, the limit; older ones may exist.';
 const first = '2026-12-06T10:42:07.123Z notice Notes Demo[4120] (org.example.notes/app) Started';
@@ -55,6 +55,90 @@ test('live batches overlap the initial snapshot once, preserve duplicate events 
     stop();
     assert.deepEqual(stops, [tokens[0]]);
   }
+});
+
+test('busy history and live reads recover independently without losing runs or deduplicating later events', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = () => new Promise<void>(resolve => setImmediate(resolve));
+  const time = new Date().toISOString();
+  const watches: unknown[] = [];
+  let reads = 0;
+  const reader = new LogReader(async (tool, args) => {
+    if (args?.stop) return reply('{}');
+    if (tool === 'read_logs') {
+      if (++reads === 1) throw new RemoteRequestError('busy', 'Wait');
+      return batch(['same'], false, time);
+    }
+    watches.push(args?.watch);
+    if (watches.length % 2 === 0) throw new RemoteRequestError('busy', 'Wait');
+    return batch(['same'], false, time);
+  }, 'info', 60, 'Notes', 'live');
+  const stop = reader.watch(page(), true);
+  await settle();
+  context.mock.timers.tick(LOG_POLL_MS - 1);
+  assert.equal(reads, 1);
+  assert.equal(watches.length, 2);
+  assert.equal(reader.getSnapshot().lines.length, 1);
+  context.mock.timers.tick(1);
+  await settle();
+  assert.equal(reads, 2);
+  assert.equal(watches.length, 4);
+  assert.equal(new Set(watches).size, 1);
+  assert.deepEqual(reader.getSnapshot().lines.map(line => line.message), ['same', 'same']);
+  stop();
+  context.mock.timers.tick(LOG_POLL_MS * 2);
+  assert.equal(watches.length, 4);
+});
+
+test('a refusal cancels retries on either channel even if its message looks like a busy host', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const refused of ['watch_app_logs', 'read_logs']) {
+    const denial = Promise.withResolvers<RemoteResult>();
+    let calls = 0;
+    let stops = 0;
+    const reader = new LogReader(async (tool, args) => {
+      if (args?.stop) { stops++; return reply('{}'); }
+      calls++;
+      if (tool === refused) return denial.promise;
+      throw new RemoteRequestError('busy', 'Wait');
+    }, 'info', 60, 'Notes', 'live');
+    const stop = reader.watch(page(), true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    denial.reject(new RemoteRequestError('failed', 'Wait'));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    context.mock.timers.tick(LOG_POLL_MS * 2);
+    assert.equal(calls, 2);
+    assert.equal(stops, 1);
+    assert.deepEqual(reader.getSnapshot(), { lines: [], status: 'Wait', busy: false });
+    stop();
+    assert.equal(stops, 1);
+  }
+});
+
+test('manual refresh starts a new watch after a refusal and rejects late data from the old watch', async () => {
+  const old = Promise.withResolvers<RemoteResult>();
+  const watches: unknown[] = [];
+  let reads = 0;
+  const reader = new LogReader(async (tool, args) => {
+    if (args?.stop) return reply('{}');
+    if (tool === 'read_logs') {
+      if (++reads === 1) throw new RemoteRequestError('failed', 'Denied');
+      return batch(['fresh']);
+    }
+    watches.push(args?.watch);
+    return watches.length === 1 ? old.promise : new Promise<RemoteResult>(() => {});
+  }, 'info', 60, 'Notes', 'live');
+  const stop = reader.watch(page(), true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reader.getSnapshot().status, 'Denied');
+  await reader.refresh();
+  old.resolve(batch(['stale']));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(new Set(watches).size, 2);
+  assert.deepEqual(reader.getSnapshot().lines.map(line => line.message), ['fresh']);
+  stop();
+  await reader.refresh();
+  assert.equal(reads, 2);
 });
 
 test('only a clean end falls back to snapshots; a refusal also discards late history', async context => {
