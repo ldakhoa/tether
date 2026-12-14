@@ -1316,6 +1316,8 @@ test('run screenshots are scoped to completed flows and supplied hub paths canno
       { idx: 2, name: 'Search', status: 'failed', screenshotNote: 'too-large' },
       { idx: '../', name: 'Invalid', status: 'passed', hasScreenshot: true },
       { idx: 4, name: 'Skipped', status: 'skipped', hasScreenshot: true },
+      { idx: 5, name: 'Completed', status: 'passed', screenshotNote: 'connection-lost' },
+      { idx: 6, name: 'Pending', status: 'running', screenshotNote: 'connection-lost' },
     ],
   } } : { status: 401, body: {} }, `?run=${id}`);
   await settle();
@@ -1334,6 +1336,7 @@ test('run screenshots are scoped to completed flows and supplied hub paths canno
     { src: `/api/v1/runs/${id}/flows/0/screenshot`, label: 'Screen at failure' },
     { src: `/api/v1/runs/${id}/flows/1/screenshot`, label: 'Final screen' },
     { note: 'The screenshot exceeded 5 MiB.' }, null, null,
+    { note: 'The device connection ended before the screenshot arrived.' }, null,
   ]);
   assert.deepEqual(page.posted, []);
 });

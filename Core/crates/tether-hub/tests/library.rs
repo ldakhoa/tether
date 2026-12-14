@@ -883,7 +883,12 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
     }
     body["attempts"] = json!([failed, passed]);
     body["flaky"] = json!(false);
+    body["screenshotMissed"] = json!("connection-lost");
     ok(post(&format!("{path}/flows/0"), body).await);
+    assert_eq!(
+        ok(fleet.get(&path, &admin).await)["flows"][0]["screenshotNote"],
+        "connection-lost"
+    );
     assert_eq!(
         upload(&fleet, &admin, &image, png()).await.status,
         StatusCode::FORBIDDEN

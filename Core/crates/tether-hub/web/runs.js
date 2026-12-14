@@ -129,6 +129,7 @@ runHistory = (() => {
       case 'not-image': return { note: 'The device did not return a PNG or JPEG image.' };
       case 'storage-full': return { note: 'The hub had no space for the screenshot.' };
       case 'not-taken': return { note: 'The device did not return a screenshot.' };
+      case 'connection-lost': return { note: 'The device connection ended before the screenshot arrived.' };
       default: return null;
     }
   }

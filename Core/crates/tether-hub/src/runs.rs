@@ -212,7 +212,7 @@ fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Resul
     let missed = fields["screenshotMissed"].as_str().filter(|value| {
         matches!(
             *value,
-            "too-large" | "not-image" | "storage-full" | "not-taken"
+            "too-large" | "not-image" | "storage-full" | "not-taken" | "connection-lost"
         ) && status != "skipped"
     });
     let mut result = json!({"steps":steps(fields)?,"durationMs":duration(fields)?,"failureKind":text(fields,"failureKind",50),

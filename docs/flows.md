@@ -1243,6 +1243,12 @@ never upload a screen. Images can still contain notifications, account details o
 outside the flow. The hub accepts one PNG or JPEG per flow, up to 5 MiB. Missing or rejected
 images do not change the outcome or stop subsequent reporting.
 
+If the Fleet connection ends while waiting for a screenshot, the worker stops.
+The completed flow keeps its result, and no retry is counted for a lost session.
+Local JSON records `screenshot_missed: "connection-lost"` on the affected case or
+attempt. When sharing screenshots, Runs shows why the first screen is missing.
+A declined screenshot alone does not end the session or prevent retries.
+
 For [fleet execution](#run-on-a-fleet) only, `--share-video` saves a silent movie per flow for
 everyone with read access. It needs a separate `TETHER_HUB_RUN_TOKEN`. Any secret step in
 any file disables it for the whole run. `--share-live` is a temporary view, not permission to
