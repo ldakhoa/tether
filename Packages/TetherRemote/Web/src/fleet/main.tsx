@@ -1,7 +1,7 @@
 import './style.css';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut, Radio,
-  MonitorSmartphone, PanelLeft, PanelsTopLeft, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
+  MonitorSmartphone, PanelLeft, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -122,7 +122,7 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
   return (
     <div data-compact={compact} className="flex h-full min-w-0 flex-col gap-3 md:gap-5">
       <div className="flex min-w-0 items-center gap-2.5 px-1">
-        <div className="fleet-emblem fleet-brand"><PanelsTopLeft size={15} aria-hidden /></div>
+        <img className="fleet-brand shrink-0" src="/fleet-icon.png" width={24} height={24} alt="" />
         <div className="fleet-brand min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold tracking-tight" title={model.title}>{model.title}</h1>
         </div>
@@ -285,7 +285,7 @@ function DashboardApp() {
     return () => { delete document.body.dataset.dashboard; };
   }, [entry]);
   if (entry) return <div className="flex flex-col items-center gap-3">
-    <div className="fleet-emblem"><PanelsTopLeft size={18} aria-hidden /></div>
+    <img src="/fleet-icon.png" width={36} height={36} alt="" />
     <h1 className="text-center text-xl font-semibold">{model.title}</h1>
     {model.view === 'access' && <a href="/" className="text-xs text-accent-text">Back to Fleet</a>}
   </div>;

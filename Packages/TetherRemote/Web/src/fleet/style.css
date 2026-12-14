@@ -117,11 +117,6 @@ body[data-dashboard="entry"] { padding: min(15vh, 110px) 16px 32px; }
 body[data-dashboard="entry"] > main { max-width: 396px; padding: 20px 0; }
 body[data-dashboard="entry"] #message, #account-link { text-align: center; }
 body.account[data-dashboard] #access { margin: 0; padding: 22px; box-shadow: 0 6px 24px #00000008; }
-body[data-dashboard="entry"] .fleet-emblem { width: 36px; height: 36px; border-radius: 10px; }
-
-.fleet-emblem {
-  @apply grid size-6 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground;
-}
 
 .fleet-nav { @apply flex flex-col gap-0.5; }
 .fleet-link {

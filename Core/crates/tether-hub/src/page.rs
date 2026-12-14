@@ -80,6 +80,10 @@ pub fn style() -> Response<Body> {
     file(STYLE, "text/css; charset=utf-8")
 }
 
+pub fn icon() -> Response<Body> {
+    file(&include_bytes!("../web/fleet-icon.png")[..], "image/png")
+}
+
 /// What a Mac's page address shows a browser that has not joined.
 pub fn not_member() -> Response<Body> {
     let mut response = file(

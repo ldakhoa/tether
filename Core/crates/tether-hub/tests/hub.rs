@@ -130,6 +130,7 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
         assert!(!policy.contains("wasm-unsafe-eval"));
         assert!(answer.text().contains("/dashboard/ui.js"), "{path}");
         assert!(answer.text().contains("/dashboard/ui.css"), "{path}");
+        assert!(answer.text().contains("/fleet-icon.png"), "{path}");
         if path == "/watch" {
             assert!(policy.contains(&format!("connect-src 'self' ws://{}", fleet.host())));
             assert!(!answer.text().contains("/fleet.js"));
@@ -180,6 +181,18 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
     })
     .await;
     for fleet in [partial, Fleet::start_without_page("no-dashboard").await] {
+        let icon = fleet
+            .send("GET", "/fleet-icon.png", &[], Bytes::new())
+            .await;
+        only_hub_headers(&icon, &[]);
+        assert_eq!(icon.status, StatusCode::OK);
+        assert_eq!(icon.header("content-type").as_deref(), Some("image/png"));
+        assert_eq!(icon.body.as_ref(), include_bytes!("../web/fleet-icon.png"));
+        let head = fleet
+            .send("HEAD", "/fleet-icon.png", &[], Bytes::new())
+            .await;
+        assert_eq!(head.status, StatusCode::OK);
+        assert!(head.body.is_empty());
         for (path, script) in [
             ("/", "/fleet.js"),
             ("/account", "/account.js"),
@@ -188,6 +201,7 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
             let answer = fleet.send("GET", path, &[], Bytes::new()).await;
             assert_eq!(answer.status, StatusCode::OK);
             assert!(answer.text().contains(script));
+            assert!(answer.text().contains("/fleet-icon.png"));
             assert!(!answer.text().contains("/dashboard/"));
         }
     }

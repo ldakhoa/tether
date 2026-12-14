@@ -297,6 +297,7 @@ pub async fn handle(
             secure(&shared, response)
         }
         (Method::GET | Method::HEAD, "/fleet.css") => secure(&shared, page::style()),
+        (Method::GET | Method::HEAD, "/fleet-icon.png") => secure(&shared, page::icon()),
         (Method::GET | Method::HEAD, "/favicon.ico") => {
             let mut response = Response::new(full(Bytes::new()));
             *response.status_mut() = StatusCode::NO_CONTENT;
