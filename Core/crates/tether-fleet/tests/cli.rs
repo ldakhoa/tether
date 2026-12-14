@@ -42,7 +42,7 @@ fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles(
     let report = invoke(
         cli(home.path())
             .env("ANDROID_HOME", &root)
-            .args(["--json", "doctor", "android"]),
+            .args(["--json", "doctor", "android", "--listen", "0"]),
         1,
     );
     let json: Value = serde_json::from_str(&report).unwrap();
@@ -56,9 +56,12 @@ fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles(
     fs::write(&adb, "#!/bin/sh\ntouch ran-adb").unwrap();
     fs::set_permissions(&adb, Permissions::from_mode(0o700)).unwrap();
     let report = invoke(
-        cli(home.path())
-            .env("ANDROID_SDK_ROOT", &root)
-            .args(["doctor", "android", "--json"]),
+        cli(home.path()).env("ANDROID_SDK_ROOT", &root).args([
+            "doctor",
+            "android",
+            "--listen=0",
+            "--json",
+        ]),
         1,
     );
     let json: Value = serde_json::from_str(&report).unwrap();
@@ -74,6 +77,11 @@ fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles(
         &["--hub", "http://localhost", "doctor", "android"][..],
         &["doctor", "android", "--json", "--json"],
         &["doctor", "android", "ios"],
+        &["doctor", "net-filter", "--listen", "0"],
+        &["doctor", "hub", "--listen", "42", "--listen=43"],
+        &["doctor", "hub", "--listen"],
+        &["doctor", "hub", "--listen=65536"],
+        &["doctor", "hub", "--listen", "private-response"],
     ] {
         assert!(invoke(cli(home.path()).args(args), 2).contains("Usage:"));
     }
@@ -162,6 +170,10 @@ struct Request {
 }
 
 fn hub(status: &str, body: &str) -> (String, thread::JoinHandle<Request>) {
+    server(status, body, true)
+}
+
+fn server(status: &str, body: &str, authorized: bool) -> (String, thread::JoinHandle<Request>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -188,7 +200,14 @@ fn hub(status: &str, body: &str) -> (String, thread::JoinHandle<Request>) {
             assert!(input.read_line(&mut headers).unwrap() > 0);
             assert!(headers.len() < 16 * 1024);
         }
-        assert!(headers.contains(&format!("authorization: Bearer {TOKEN}\r\n")));
+        if authorized {
+            assert!(headers.contains(&format!("authorization: Bearer {TOKEN}\r\n")));
+        } else {
+            assert_eq!(
+                headers,
+                "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            );
+        }
         assert!(!headers.contains(WRITER) && !headers.contains("unrelated-local-token"));
         let length = headers
             .lines()
@@ -202,6 +221,51 @@ fn hub(status: &str, body: &str) -> (String, thread::JoinHandle<Request>) {
         Request { headers, body }
     });
     (origin, handle)
+}
+
+#[test]
+fn hub_doctor_checks_only_the_configured_loopback_endpoint_without_credentials() {
+    let home = tempdir().unwrap();
+    for (status, body, expected, code) in [
+        ("200 OK\r\nx-tether-hub: ok", "ok\n", "ok", 0),
+        ("200 OK", "ok\n", "warning", 0),
+        ("200 OK", "private-response", "fail", 1),
+        ("503 Unavailable", "ok\n", "fail", 1),
+        (
+            "302 Found\r\nLocation: https://private-response.invalid",
+            "",
+            "fail",
+            1,
+        ),
+    ] {
+        let (origin, handle) = server(status, body, false);
+        let port = origin.rsplit_once(':').unwrap().1;
+        let report = invoke(
+            cli(home.path())
+                .env("TETHER_HUB_LISTEN", format!("0.0.0.0:{port}"))
+                .args(["doctor", "hub", "--json"]),
+            code,
+        );
+        assert!(handle.join().unwrap().body.is_empty());
+        let result: Value = serde_json::from_str(&report).unwrap();
+        assert_eq!(result["ok"], code == 0);
+        assert!(result["ios"].is_null() && result["android"].is_null());
+        assert_eq!(result["common"].as_array().unwrap().len(), 1);
+        assert_eq!(result["common"][0]["id"], "hub_port");
+        assert_eq!(result["common"][0]["status"], expected);
+        assert!(report.contains(&format!("127.0.0.1:{port}")));
+    }
+    let (origin, handle) = server("200 OK\r\nx-tether-hub: ok", "ok\n", false);
+    let port = origin.rsplit_once(':').unwrap().1;
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_LISTEN", "private-response")
+            .args(["doctor", "hub", "--listen", &format!("localhost:{port}")]),
+        0,
+    );
+    handle.join().unwrap();
+    assert!(output.contains("already running"));
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 #[test]

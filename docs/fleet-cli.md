@@ -35,6 +35,7 @@ leaving `build/fleet/bin/tether-fleet` native. To host devices instead, see the
 ```sh
 tether-fleet doctor ios --json       # Xcode and iOS tools, optional filter
 tether-fleet doctor android          # SDK, image and device checks
+tether-fleet doctor hub --listen 48641 --json  # only the local hub port
 tether-fleet doctor net-filter       # require a working filter, skip the hub port check
 ```
 
@@ -53,8 +54,15 @@ emulator, aapt, system image and virtual device configuration. It does not run S
 start adb or boot anything. A missing image or device is a warning, not a failure. On Linux
 this checks the SDK only; the Fleet device host still runs on a Mac.
 
-The common checks try binding the default hub port `127.0.0.1:48640` (even a running hub
-will fail this check) and check Node.js in standard system and Homebrew locations on `PATH`.
+The common checks use `--listen`, then `TETHER_HUB_LISTEN`, then `127.0.0.1:48640`.
+Pass the same address as `tether-hub serve` (a port alone means IPv4 loopback). Use
+`doctor hub` for this check alone. A free port or an already running Fleet hub passes.
+On a busy loopback port, doctor requests `/healthz` with a one-second timeout, without
+credentials or redirects. A healthy reply without the Fleet marker warns, as older hubs
+may omit it. An unrelated or unresponsive service fails. Wildcard addresses are checked
+on loopback only; specific non-loopback addresses are skipped with a warning.
+
+The platform checks also look for Node.js in standard system and Homebrew locations on `PATH`.
 Node.js 22.18+ is only needed to build the web client from source, so this is advisory.
 `--json` prints `ok` and the `common`, `ios` and `android` check lists. Unchecked sections
 are `null`. Each check has `id`, `status` (`ok`, `warning`, `fail`) and `message`. Both forms

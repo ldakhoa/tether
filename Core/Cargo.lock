@@ -2551,6 +2551,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tether-fleet-client",
+ "tether-hub-link",
+ "tokio",
 ]
 
 [[package]]

@@ -1,15 +1,19 @@
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
+use tether_hub_link::health::{self, HUB_HEADER, LISTEN_VARIABLE};
 
 use crate::{android, ios, network, probe};
 
-const HELP: &str = "Usage: tether-fleet doctor [ios|android|net-filter] [--json]
-Check local host tools and the default hub port. No hub connection or device boot.
+const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]
+       tether-fleet doctor net-filter [--json]
+Check local host tools and the local hub port without booting devices.
+Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
+On a busy loopback port, check /healthz without credentials. No remote connections.
 Default: Android, plus iOS on macOS. Use net-filter to require only the iOS network filter.
 Warnings do not change the exit status. Failed checks exit 1.";
 
@@ -61,16 +65,74 @@ impl Check {
     }
 }
 
-fn port_check(port: u16) -> Check {
-    let address = (Ipv4Addr::LOCALHOST, port);
-    Check::required(
-        "hub_port",
-        TcpListener::bind(address).is_ok(),
-        &format!("The default hub port {port} is free on loopback."),
-        &format!(
-            "Cannot bind 127.0.0.1:{port}. Check for an existing hub before starting another."
+fn health_status(reply: &[u8]) -> Status {
+    let Some((head, "ok\n")) = std::str::from_utf8(reply)
+        .ok()
+        .and_then(|text| text.split_once("\r\n\r\n"))
+    else {
+        return Status::Fail;
+    };
+    let mut headers = head.split("\r\n");
+    if !headers
+        .next()
+        .is_some_and(|line| line.starts_with("HTTP/1.1 200 "))
+    {
+        return Status::Fail;
+    }
+    for header in headers {
+        if let Some((name, value)) = header.split_once(':')
+            && name.eq_ignore_ascii_case(HUB_HEADER)
+        {
+            return if value.trim() == "ok" {
+                Status::Ok
+            } else {
+                Status::Fail
+            };
+        }
+    }
+    Status::Warning
+}
+
+fn port_check(listen: SocketAddr) -> Check {
+    let address = health::local_address(listen);
+    let check = |status, message| Check::new("hub_port", status, message);
+    if !address.ip().is_loopback() {
+        return check(
+            Status::Warning,
+            format!(
+                "Skipped {address}: doctor only checks loopback. Use tether-hub health on the hub machine."
+            ),
+        );
+    }
+    match TcpListener::bind(address) {
+        Ok(_) if address.port() == 0 => {
+            return check(
+                Status::Ok,
+                format!("An automatic port is available on {}.", address.ip()),
+            );
+        }
+        Ok(_) => return check(Status::Ok, format!("The hub address {address} is free.")),
+        Err(error) if error.kind() != std::io::ErrorKind::AddrInUse => {
+            return check(Status::Fail, format!("Cannot bind {address}: {error}"));
+        }
+        Err(_) => (),
+    }
+    let status = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .and_then(|runtime| runtime.block_on(health::response(address, Duration::from_secs(1))))
+        .map_or(Status::Fail, |reply| health_status(&reply));
+    let message = match status {
+        Status::Ok => format!("A Fleet hub is already running on {address}."),
+        Status::Warning => format!(
+            "{address} answers /healthz but did not identify itself. It may be an older hub."
         ),
-    )
+        Status::Fail => format!(
+            "{address} is in use and did not answer as a healthy hub. Check the service or choose another --listen address."
+        ),
+    };
+    check(status, message)
 }
 
 fn supports_web_build(version: &str) -> bool {
@@ -147,19 +209,29 @@ fn report(groups: [(&str, Option<Vec<Check>>); 3], as_json: bool) -> i32 {
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut as_json = false;
     let mut words = Vec::new();
-    for word in args {
+    let mut listen = None;
+    let mut arguments = args.iter();
+    while let Some(word) = arguments.next() {
         match word.as_str() {
             "--json" if !as_json => as_json = true,
+            "--listen" if listen.is_none() => listen = Some(arguments.next().ok_or(HELP)?.as_str()),
+            flag if flag.starts_with("--listen=") && listen.is_none() => {
+                listen = flag.strip_prefix("--listen=")
+            }
             other => words.push(other),
         }
     }
     let (check_ios, check_android) = match words.as_slice() {
         ["doctor", "--help" | "-h"]
-        | ["doctor", "android" | "ios" | "net-filter", "--help" | "-h"] => {
+        | [
+            "doctor",
+            "android" | "ios" | "hub" | "net-filter",
+            "--help" | "-h",
+        ] => {
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        ["doctor", "net-filter"] => {
+        ["doctor", "net-filter"] if listen.is_none() => {
             return Ok(report(
                 [
                     ("common", None),
@@ -171,12 +243,24 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
         ["doctor", "ios"] => (true, false),
         ["doctor", "android"] => (false, true),
+        ["doctor", "hub"] => (false, false),
         ["doctor"] => (cfg!(target_os = "macos"), true),
         _ => return Err(HELP.into()),
     };
+    let configured = std::env::var(LISTEN_VARIABLE)
+        .ok()
+        .filter(|value| !value.is_empty());
+    let address = health::listen_address(listen.or(configured.as_deref())).map_err(|_| {
+        format!("{HELP}\nUse a port or IP address with a port for --listen or TETHER_HUB_LISTEN.")
+    })?;
+    let mut common = Vec::new();
+    if check_ios || check_android {
+        common.push(node_check());
+    }
+    common.push(port_check(address));
     Ok(report(
         [
-            ("common", Some(vec![node_check(), port_check(48640)])),
+            ("common", Some(common)),
             ("ios", check_ios.then(ios::checks)),
             (
                 "android",
@@ -193,10 +277,39 @@ mod tests {
 
     #[test]
     fn port_check_does_not_interfere_with_a_running_server() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert_eq!(port_check(port).status, Status::Fail);
-        assert_eq!(port_check(0).status, Status::Ok);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(
+            port_check(listener.local_addr().unwrap()).status,
+            Status::Fail
+        );
+        assert_eq!(
+            port_check("127.0.0.1:0".parse().unwrap()).status,
+            Status::Ok
+        );
+        assert_eq!(
+            port_check("192.0.2.1:443".parse().unwrap()).status,
+            Status::Warning
+        );
+    }
+
+    #[test]
+    fn health_needs_the_status_body_and_hub_marker() {
+        assert_eq!(
+            health_status(b"HTTP/1.1 200 OK\r\nX-Tether-Hub: ok\r\n\r\nok\n"),
+            Status::Ok
+        );
+        assert_eq!(
+            health_status(b"HTTP/1.1 200 OK\r\n\r\nok\n"),
+            Status::Warning
+        );
+        for reply in [
+            "HTTP/1.1 302 Found\r\nX-Tether-Hub: ok\r\n\r\nok\n",
+            "HTTP/1.1 200 OK\r\nX-Tether-Hub: no\r\n\r\nok\n",
+            "HTTP/1.1 200 OK\r\n\r\nX-Tether-Hub: ok\r\n\r\nok\n",
+            "HTTP/1.1 200 OK\r\nX-Tether-Hub: ok\r\n\r\nnot ok\n",
+        ] {
+            assert_eq!(health_status(reply.as_bytes()), Status::Fail);
+        }
     }
 
     #[test]
