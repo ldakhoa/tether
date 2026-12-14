@@ -446,11 +446,20 @@ Allow Debugging Tools in the Browser controls access to the panel.
   Choose **All Processes** for the device log, or **Other Process…** to enter an exact process
   name. Turn off **Follow** to stop refreshing while you read.
 
-  While you hold a Fleet device, **Follow** checks the build's main process every three
-  seconds while the page is visible, even with Reports closed. Other processes and direct
-  connections only refresh in the Logs panel. Each change of process ID (PID) in the visible
-  build logs gets a heading. This can show a relaunch from the home screen, but a short run
-  between checks can be missed. A heading isn't proof that the previous process exited.
+  While you hold a Fleet device, **Follow** watches the build's main process while the
+  page is visible, even with Reports closed. With a live mirror and a Mac that offers
+  **Follow App Logs**, the page reads recent history and the Mac streams new lines from
+  the simulator or emulator. The Mac batches lines for delivery, keeping at most 500 lines
+  and about 64 KB between reads. It stops the watch when you pause, hide the page or lose
+  access, and expires abandoned watches after eight idle seconds. Reading logs must already
+  be allowed without approval. A watch cannot claim a device.
+
+  Older Macs and devices whose log stream ends use three-second snapshots, which can miss
+  short runs. Other processes and direct connections only refresh in the Logs panel. Each
+  change of process ID (PID) in the visible build logs gets a heading. This can show a
+  relaunch from the home screen, but isn't proof that the previous process exited. Android
+  uses the process list and available process start and death events from the system server.
+  Lines without an identifiable process are left out of process-specific results.
 
   With structured logs, the page keeps recent lines from PIDs no longer in the Mac's reply
   in memory, within the selected window and up to 500 lines. Changing the process, level,

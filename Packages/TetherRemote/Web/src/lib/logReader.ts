@@ -2,7 +2,7 @@ import { errorMessage, type CallTool, type RemoteResult } from '../types.ts';
 import { LiveStore } from './liveStore.ts';
 import { LOG_LIMIT, LOG_POLL_MS, parseJSON, parseLogs, type LogEntry } from './tools.ts';
 
-function structuredLogs(reply: RemoteResult): LogEntry[] {
+function structuredLogs(reply: RemoteResult) {
   const result = parseJSON(reply, 'log');
   const invalid = new Error('Tether sent log entries the page cannot read.');
   if (!Array.isArray(result?.entries) || !Number.isSafeInteger(result.omitted) || result.omitted < 0
@@ -20,7 +20,7 @@ function structuredLogs(reply: RemoteResult): LogEntry[] {
     const text = `${time} ${level} ${process}${pid === null ? '' : `[${pid}]`}${label ? ` (${label})` : ''} ${message}`;
     lines.push({ time, level, process, pid: pid ?? undefined, source: { subsystem, category }, subsystem: label || undefined, message, text });
   }
-  return lines;
+  return { lines, ended: result.ended };
 }
 
 interface LogState {
@@ -47,7 +47,11 @@ export function buildLogWindow(previous: LogEntry[], current: LogEntry[], second
     return time >= cutoff && time <= now;
   });
   if (!earlier.length) return current;
-  const entries = earlier.concat(current.filter(line => !line.note));
+  return boundedWindow([...earlier, ...current], notes);
+}
+
+function boundedWindow(lines: LogEntry[], notes: LogEntry[]) {
+  const entries = lines.filter(line => !line.note);
   entries.sort((left, right) => Date.parse(left.time) - Date.parse(right.time));
   let remaining = 512 * 1024;
   let start = entries.length;
@@ -60,6 +64,25 @@ export function buildLogWindow(previous: LogEntry[], current: LogEntry[], second
   return [...notes, ...entries.slice(start)];
 }
 
+function mergeStream(previous: LogEntry[], incoming: LogEntry[], seconds: number, overlap: boolean) {
+  const now = Date.now();
+  const retained = previous.filter(line => {
+    if (line.note) return false;
+    const age = now - Date.parse(line.time);
+    return age >= 0 && age <= seconds * 1000;
+  });
+  const counts = new Map<string, number>();
+  if (overlap) for (const line of retained) counts.set(line.text, (counts.get(line.text) ?? 0) + 1);
+  for (const line of incoming) {
+    if (line.note) continue;
+    const count = counts.get(line.text) ?? 0;
+    if (count) counts.set(line.text, count - 1);
+    else retained.push(line);
+  }
+  const note = incoming.find(line => line.note) ?? previous.find(line => line.note);
+  return boundedWindow(retained, note && retained.length ? [note] : []);
+}
+
 export class LogReader extends LiveStore<LogState> {
   #call: CallTool;
   #level: string;
@@ -69,23 +92,28 @@ export class LogReader extends LiveStore<LogState> {
   #active = false;
   #structured: boolean;
   #session: boolean;
+  #live: boolean;
 
-  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured: boolean | 'session' = false) {
+  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured: boolean | 'session' | 'live' = false) {
     super({ lines: [], status: '', busy: false });
     this.#call = call;
     this.#level = level;
     this.#seconds = seconds;
     this.#process = process;
     this.#structured = Boolean(structured);
-    this.#session = structured === 'session' && Boolean(process);
+    this.#session = typeof structured === 'string' && Boolean(process);
+    this.#live = this.#session && structured === 'live';
   }
 
   watch(page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>, follow: boolean) {
     let timer: ReturnType<typeof setInterval> | undefined;
+    let stopStream: (() => void) | undefined;
     const pause = () => {
       clearInterval(timer);
       this.#active = false;
       this.#generation++;
+      stopStream?.();
+      stopStream = undefined;
       const state = this.getSnapshot();
       if (state.busy) this.set({ ...state, busy: false });
     };
@@ -95,7 +123,34 @@ export class LogReader extends LiveStore<LogState> {
       this.#active = true;
       const { lines, status } = this.getSnapshot();
       if (follow || (!lines.length && !status)) void this.refresh();
-      if (follow) timer = setInterval(() => void this.refresh(), LOG_POLL_MS);
+      if (!follow) return;
+      const poll = () => { timer = setInterval(() => void this.refresh(), LOG_POLL_MS); };
+      if (!this.#live || !globalThis.crypto?.randomUUID) return poll();
+      const args = { process: this.#process, level: this.#level, seconds: this.#seconds, watch: crypto.randomUUID() };
+      const generation = this.#generation;
+      stopStream = () => { void this.#call('watch_app_logs', { ...args, stop: true }).catch(() => {}); };
+      const stream = async () => {
+        let initial = true;
+        while (this.#generation === generation) {
+          const reply = await this.#call('watch_app_logs', args);
+          if (this.#generation !== generation) return;
+          const batch = structuredLogs(reply);
+          if (typeof batch.ended !== 'boolean') throw new Error('Invalid app log stream.');
+          const incoming = batch.lines.filter(line => line.note || line.process === this.#process);
+          const state = this.getSnapshot();
+          const lines = mergeStream(state.lines, incoming, this.#seconds, initial);
+          if (incoming.length || lines.length !== state.lines.length) {
+            this.set({ ...state, lines, status: lines.length ? '' : 'Waiting for app logs…' });
+          }
+          if (batch.ended) { poll(); return; }
+          initial = false;
+        }
+      };
+      void stream().catch(error => {
+        if (generation !== this.#generation) return;
+        this.#generation++;
+        this.set({ lines: [], status: errorMessage(error), busy: false });
+      });
     };
     sync();
     page.addEventListener('visibilitychange', sync);
@@ -127,10 +182,11 @@ export class LogReader extends LiveStore<LogState> {
       }
       if (generation !== this.#generation) return;
       const parsed = this.#structured && reply.type === 'tool' && reply.text.trimStart().startsWith('{')
-        ? structuredLogs(reply) : parseLogs(reply);
+        ? structuredLogs(reply).lines : parseLogs(reply);
       const matches = this.#process ? parsed.filter((line) => line.process === this.#process
         || (line.note && /^… (?:Showing the newest|\d+ older lines left out)/.test(line.text))) : parsed;
-      const lines = this.#session && this.#structured ? buildLogWindow(state.lines, matches, this.#seconds) : matches;
+      const lines = this.#live ? mergeStream(this.getSnapshot().lines, matches, this.#seconds, true)
+        : this.#session && this.#structured ? buildLogWindow(state.lines, matches, this.#seconds) : matches;
       const status = lines.length ? '' : `No log lines in the last ${Math.round(this.#seconds / 60)} min.`;
       this.set({ lines, status, busy: false });
     } catch (error) {

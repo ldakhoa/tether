@@ -11,6 +11,75 @@ const other = '2026-12-06T10:42:07.124Z notice OtherApp[401] (org.example.notes/
 const reply = (text: string): RemoteResult => ({ type: 'tool', text, isError: false, truncated: false });
 const page = () => Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
 
+function batch(messages: string[], ended = false, time = new Date().toISOString()) {
+  const entries = messages.map(message => ({ time, level: 'info', process: message === 'private' ? 'Other' : 'Notes',
+    pid: 5, category: null, subsystem: null, message }));
+  return reply(JSON.stringify({ entries, omitted: 0, at_limit: false, ended }));
+}
+
+test('live batches overlap the initial snapshot once, preserve duplicate events and stop on hide', async () => {
+  for (const first of ['history', 'live']) {
+    const snapshot = Promise.withResolvers<RemoteResult>();
+    const pulls: Array<ReturnType<typeof Promise.withResolvers<RemoteResult>>> = [];
+    const tokens: unknown[] = [];
+    const stops: unknown[] = [];
+    const reader = new LogReader((tool, args) => {
+      if (tool === 'read_logs') return snapshot.promise;
+      assert.equal(tool, 'watch_app_logs');
+      assert.equal(args?.process, 'Notes');
+      if (args?.stop) { stops.push(args.watch); return Promise.resolve(reply('{}')); }
+      tokens.push(args?.watch);
+      const pull = Promise.withResolvers<RemoteResult>();
+      pulls.push(pull);
+      return pull.promise;
+    }, 'info', 60, 'Notes', 'live');
+    const document = page();
+    const stop = reader.watch(document, true);
+    const time = new Date().toISOString();
+    const history = () => snapshot.resolve(batch(['same', 'private'], false, time));
+    const live = () => pulls[0].resolve(batch(['same', 'same', 'private'], false, time));
+    if (first === 'history') history(); else live();
+    await Promise.resolve();
+    if (first === 'history') live(); else history();
+    await Promise.resolve();
+    pulls[1].resolve(batch(['same'], false, time));
+    await Promise.resolve();
+    assert.deepEqual(reader.getSnapshot().lines.map(line => line.message), ['same', 'same', 'same']);
+    assert.equal(new Set(tokens).size, 1);
+    document.visibilityState = 'hidden';
+    document.dispatchEvent(new Event('visibilitychange'));
+    pulls[2].resolve(batch(['late']));
+    await Promise.resolve();
+    assert.equal(reader.getSnapshot().lines.length, 3);
+    assert.equal(pulls.length, 3);
+    stop();
+    assert.deepEqual(stops, [tokens[0]]);
+  }
+});
+
+test('only a clean end falls back to snapshots; a refusal also discards late history', async context => {
+  context.mock.timers.enable({ apis: ['setInterval'] });
+  for (const denied of [true, false]) {
+    let reads = 0;
+    const initial = Promise.withResolvers<RemoteResult>();
+    const reader = new LogReader(async (tool, args) => {
+      if (tool === 'read_logs') { reads++; return initial.promise; }
+      if (args?.stop) return reply('{}');
+      if (denied) throw new Error('Access denied');
+      return batch(['last'], true);
+    }, 'info', 60, 'Notes', 'live');
+    const stop = reader.watch(page(), true);
+    await Promise.resolve();
+    await Promise.resolve();
+    initial.resolve(batch(['history']));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    context.mock.timers.tick(LOG_POLL_MS);
+    assert.equal(reads, denied ? 1 : 2);
+    if (denied) assert.deepEqual(reader.getSnapshot(), { lines: [], status: 'Access denied', busy: false });
+    stop();
+  }
+});
+
 test('only the holder following the exact build process reads outside Reports', () => {
   const held = { hold: 0, available: true, visible: false, follow: true, buildProcess: true };
   assert.equal(logWatchMode(held), 'session');

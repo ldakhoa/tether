@@ -349,8 +349,10 @@ export function ToolsPanel({
   const canReadLogs = logMode !== 'off';
   const installRevision = buildLogs ? appInstall.revision : 0;
   const [showFrameworks, setShowFrameworks] = useState(false);
-  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, buildLogs ? 'session' : false),
-    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, buildLogs, installRevision]);
+  const liveLogs = toolNames.has('watch_app_logs') && mirrorView.status === 'live' && mirrorView.deviceId === deviceId;
+  const logSource = buildLogs ? (liveLogs ? 'live' : 'session') : false;
+  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, logSource),
+    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, logSource, installRevision]);
   const { lines: logs, status: logsStatus, busy: logsBusy } = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
   useEffect(() => {
     if (canReadLogs) return reader.watch(document, logsFollow);
