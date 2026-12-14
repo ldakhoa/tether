@@ -1,0 +1,136 @@
+# The `tether-fleet` command
+
+Use `tether-fleet` on a Linux or macOS runner to talk to an existing [fleet hub](fleet.md).
+It needs neither Xcode nor the Tether app, daemon, local MCP helper or `tether` executable.
+The Macs in the fleet still host the devices. Use `tether` for local work and `tether-hub` or
+`tether hub` to run the server.
+
+## Install
+
+With a Rust toolchain and a C compiler, run one of these from the repository root:
+
+```sh
+make install-fleet-cli                    # ~/.local/bin/tether-fleet (override PREFIX if needed)
+cargo install --locked --path Core/crates/tether-fleet
+```
+
+`make fleet-cli` builds `build/fleet/bin/tether-fleet` without installing it. To ship the binary
+to another runner with the same OS and architecture, `make package-fleet-cli` also uses Node.js
+to collect dependency notices and produces `build/tether-fleet-<target>.tar.gz`. Extract it and
+put its `bin` directory on `PATH`. `tether-fleet --version` does not contact the hub.
+
+To package just the client for an Intel Mac from another Mac, run:
+
+```sh
+rustup target add x86_64-apple-darwin
+make package-fleet-cli FLEET_TARGET=x86_64-apple-darwin
+```
+
+This builds `build/tether-fleet-x86_64-apple-darwin.tar.gz` with a separate staging directory,
+leaving `build/fleet/bin/tether-fleet` native. To host devices instead, see the
+[standalone Intel host](standalone.md#intel-macs).
+
+## Simulator network on the host Mac
+
+Three local commands use the optional [Tether Network app](simulator-network.md), not the hub.
+Run `tether-fleet doctor ios` to check approval, availability and versions, `tether-fleet setup ios`
+to enable the filter or `tether-fleet migrate net-filter` after updating the app. These commands
+take neither `--hub` nor `--json`. Installation and upgrades require confirmation at that Mac;
+they can briefly interrupt connections. They are not required on a CI runner.
+
+## Connect
+
+Create an API token in **Settings → Tokens** on the hub. Supply it as `TETHER_HUB_API_TOKEN`
+through a secret manager or masked job variable. Never put a token in arguments or a URL.
+Use an HTTPS origin without a path, credentials, query or fragment. Plain HTTP works only on
+loopback. The client verifies TLS and does not follow redirects.
+
+```sh
+tether-fleet login https://fleet.example.com
+tether-fleet builds list --limit 5
+tether-fleet runs list --status failed --failure-kind product --json
+tether-fleet logout
+```
+
+`login` checks that the token can read the library before saving **only the origin** in
+`$XDG_CONFIG_HOME/tether/fleet-origin` (default `~/.config/tether/fleet-origin`). Keep the
+token in the environment for each invocation. `logout` removes that file, not the token on the
+hub or any environment variable. A failed login leaves the previous origin unchanged.
+
+In CI, skip login. Set `TETHER_HUB_URL` in trusted job configuration or pass `--hub <origin>`.
+An explicit origin takes precedence over the environment, then the saved origin. Never let
+an untrusted change choose where a job sends credentials. No connection falls back to the
+local Mac, `TETHER_DEVICE`, a local MCP socket or a `tether connect` profile.
+
+| Task | Token in `TETHER_HUB_API_TOKEN` |
+| --- | --- |
+| Login, list builds or runs, read-only MCP | View access |
+| Upload a build | Build-write access |
+| List eligible devices, run flows or use MCP device tools | Device control, with [Mac opt-in](fleet.md#control-a-virtual-device-from-an-agent) |
+| Check or import flows offline | None |
+
+## Upload a build
+
+In the upload job, supply a **build-write** token. The client streams one regular file up to
+500 MiB. Use a simulator `.app.zip`, `.tar.gz` or `.tgz` archive or an Android `.apk`. A hub
+or proxy can impose a smaller limit. The hub checks the archive before accepting it.
+
+```sh
+tether-fleet builds upload Notes.app.zip --label staging --comment "Smoke test" --json
+tether-fleet builds list --platform ios --page 0 --limit 10 --json
+```
+
+The response includes the build `id` and `app_id`. Pass the build ID to the test job, **not**
+the writer token. Use `--app-id`, `--version-name`, `--build-number` and `--status` to set
+optional metadata. If the connection fails during an upload, check the library before repeating
+it: the hub may have stored the file even if the response was lost.
+
+## Run and inspect tests
+
+In the test job, supply a **device control** token. To publish reports, set a separate write
+token in `TETHER_HUB_RUN_TOKEN`. Use `--no-record` to disable automatic reporting. The run
+still produces local results if the hub cannot store the report. For local validation use
+`flow check` without `--hub`.
+
+```sh
+tether-fleet flow check ./flows --json
+tether-fleet devices list --json
+tether-fleet flow run ./flows --build 42 --parallel 4 --junit results.xml --json
+tether-fleet flow run smoke.yml --device 'Test Pixel' --no-record
+tether-fleet runs list --build 42 --status failed --json
+```
+
+`check` and `run` take files or directories. Each directory expands recursively to `.yaml` and
+`.yml` files sorted by path. Hidden entries and links inside directories are skipped. Empty
+directories supplied as inputs are errors. The limit is 500 files per command. A parallel run
+requires a build or `--platform ios|android`, never both. `--build` installs the build unless
+`--no-install` is given. Holds and Mac approval requirements apply to both CLIs. See
+[flow selection, admission, sharing and cleanup](flows.md#run-on-a-fleet) and the
+[offline importer](flows.md#import-a-mobile-yaml-suite).
+
+On an Android emulator, Fleet turns off airplane mode on boot and checks it before each file.
+If the Mac can't confirm it is off, no steps run on that worker. This does not change proxy
+conditions or guarantee connectivity. Use `flow check` for validation without touching a device.
+
+Add `--share-video` to `flow run` only when the team may see the entire device screen. This
+[records silent videos](run-videos.md#record-a-fleet-flow) for step-by-step playback in **Runs**.
+It needs `TETHER_HUB_RUN_TOKEN` and is disabled for all files if any one contains a secret step.
+
+`--json` writes structured results to stdout. Lists include an `items` array. Build pages start
+at zero; use `nextCursor` with `runs list --before` and `prevCursor` with `--after`.
+Flow exit codes are 0 for success, 1 for product failures or import gaps, 2 for setup or
+environment failures, and 130 or 143 for cancellation by SIGINT or SIGTERM during a fleet run.
+
+## Agent access
+
+Set the MCP client's command to `tether-fleet` with arguments `mcp --hub https://fleet.example.com`.
+Pass a view-only token in the client's private environment. This starts a stdio server, not an
+HTTP listener. It exposes read-only reports by default. Use a device token and `--allow-devices`
+only with permission. Reading local flow files, requesting installs or app data clears, live
+sharing and screenshots have separate switches. See [Fleet MCP](fleet.md#control-a-virtual-device-from-an-agent)
+and `tether-fleet mcp --help`. Do not add `--json` to the MCP command.
+
+`--share-live` exposes the device screen and a redacted timeline. For captures, the
+[Watch page](fleet.md#watch-a-fleet-agent) shows verification attempts. Sharing flow names
+and verified YAML requires `--share-verified-flows` in addition to `--allow-devices`,
+`--allow-clear-state` and `--share-live`. Use only synthetic data safe for the whole team.

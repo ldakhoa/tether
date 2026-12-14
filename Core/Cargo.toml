@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/tether-cli",
     "crates/tether-core",
+    "crates/tether-fleet",
+    "crates/tether-fleet-client",
     "crates/tether-ffi",
     "crates/tether-h264-wasm",
     "crates/tether-hub",

@@ -1,0 +1,350 @@
+mod inputs;
+mod network;
+mod profile;
+
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+use tether_fleet_client::http_client::HttpClient;
+use tether_fleet_client::render::print_json;
+use tether_fleet_client::session::exit;
+use tether_fleet_client::spec::{self, FleetDeviceAccess, Opt, Parsed};
+use tether_fleet_client::{Globals, fleet_mcp, flow, library};
+
+const HELP: &str = "tether-fleet — control a remote fleet without a local Mac or daemon
+
+Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
+
+  login [origin]           Verify TETHER_HUB_API_TOKEN and save only the hub origin
+  logout                   Forget the saved origin, without revoking any tokens
+  devices list             List virtual devices (device control token)
+  builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
+  builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
+  runs list                [--limit 1..100] [--build ID] [--status STATUS] [--flow NAME]
+  flow check <paths>…      Validate files or directories offline
+  flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
+  flow import <paths>…     Convert local files offline with --from maestro
+  mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
+
+On the simulator Mac only, without --hub or --json:
+  doctor ios               Check Tether Network approval, availability and version
+  setup ios                Ask to enable the installed Tether Network app
+  migrate net-filter       Upgrade the network filter from that app
+
+Hub: --hub overrides TETHER_HUB_URL and the saved origin. HTTPS only except loopback.
+Use TETHER_HUB_API_TOKEN for API access. For flow run, set a separate write token
+in TETHER_HUB_RUN_TOKEN to record results. Tokens are never accepted as arguments.
+Use tether-fleet <command> --help for options.";
+
+const COMMON: &[Opt] = &[
+    Opt::value("hub", "origin", "Trusted Fleet origin."),
+    Opt::flag("json", "Print machine-readable output."),
+    Opt::flag("help", "Show command help.").short('h'),
+];
+const SELECT: &[Opt] = &[
+    Opt::value("device", "name", "Exact fleet device name.").short('d'),
+    Opt::value("timeout", "seconds", "Alias for --within."),
+];
+const BUILDS: &[Opt] = &[
+    Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
+    Opt::value("page", "number", "Zero-based page number."),
+    Opt::value("platform", "platform", "ios or android."),
+    Opt::value(
+        "app-id",
+        "id",
+        "Filter by app, or assign an upload to an app.",
+    ),
+    Opt::value("status", "status", "Initial review status for an upload."),
+    Opt::value("version-name", "name", "Display version for an upload."),
+    Opt::value(
+        "build-number",
+        "number",
+        "Display build number for an upload.",
+    ),
+    Opt::value("label", "label", "Label for an upload."),
+    Opt::value("comment", "text", "First comment on the uploaded build."),
+];
+const RUNS: &[Opt] = &[
+    Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
+    Opt::value("build", "id", "Build ID."),
+    Opt::value("before", "cursor", "Next page cursor."),
+    Opt::value("after", "cursor", "Previous page cursor."),
+    Opt::value("flow", "name", "Flow name."),
+    Opt::value("status", "state", "running, passed, failed or aborted."),
+    Opt::value("failure-kind", "kind", "product or environment."),
+    Opt::value("ci", "boolean", "true for CI or false for manual runs."),
+];
+
+fn main() {
+    let token = std::env::var("TETHER_HUB_API_TOKEN").ok();
+    let writer = std::env::var("TETHER_HUB_RUN_TOKEN").ok();
+    unsafe {
+        std::env::remove_var("TETHER_HUB_API_TOKEN");
+        std::env::remove_var("TETHER_HUB_RUN_TOKEN");
+    }
+    let Some(args) = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string().ok())
+        .collect::<Option<Vec<_>>>()
+    else {
+        eprintln!("tether-fleet: arguments must be UTF-8");
+        std::process::exit(exit::USAGE);
+    };
+    let code = run(&args, token.as_deref(), writer.as_deref()).unwrap_or_else(|error| {
+        eprintln!("tether-fleet: {error}");
+        exit::USAGE
+    });
+    std::process::exit(code);
+}
+
+fn command(args: &[String]) -> Result<&str, String> {
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--hub" => {
+                words.next().ok_or("--hub needs an origin")?;
+            }
+            "--json" => (),
+            flag if flag.starts_with("--hub=") => (),
+            other => return Ok(other),
+        }
+    }
+    Err("missing command; try tether-fleet --help".into())
+}
+
+fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32, String> {
+    let name = command(args)?;
+    let mut options = COMMON.iter().collect::<Vec<_>>();
+    match name {
+        "doctor" | "setup" | "migrate" => return network::run(args),
+        "-V" | "--version" => {
+            println!("tether-fleet {}", env!("CARGO_PKG_VERSION"));
+            return Ok(exit::OK);
+        }
+        "-h" | "--help" | "help" => {
+            println!("{HELP}");
+            return Ok(exit::OK);
+        }
+        "login" | "logout" | "devices" => (),
+        "builds" => options.extend(BUILDS),
+        "runs" => options.extend(RUNS),
+        "mcp" => options.extend(fleet_mcp::OPTIONS),
+        "flow" => {
+            options.extend(SELECT);
+            options.extend(
+                flow::OPTIONS
+                    .iter()
+                    .filter(|option| !matches!(option.long, "hub" | "record-hub" | "build-id")),
+            );
+        }
+        _ => return Err("unknown command; try tether-fleet --help".into()),
+    }
+    let mut parsed = spec::parse(args, &options)?;
+    if parsed.has("help") {
+        println!("{HELP}\n\n{name} options:");
+        for option in options {
+            let value = option
+                .value
+                .map(|value| format!(" <{value}>"))
+                .unwrap_or_default();
+            println!("  --{}{value}\n      {}", option.long, option.help);
+        }
+        return Ok(exit::OK);
+    }
+    if !parsed.rest.is_empty() || parsed.positionals.first().map(String::as_str) != Some(name) {
+        return Err("unexpected arguments; try tether-fleet --help".into());
+    }
+    parsed.positionals.remove(0);
+    for option in options {
+        if !matches!(
+            option.long,
+            "var" | "secret" | "include-tags" | "exclude-tags" | "env"
+        ) && parsed.values(option.long).len() > 1
+        {
+            return Err(format!("pass --{} only once", option.long));
+        }
+    }
+    let json = parsed.has("json");
+    let hub = parsed.value("hub");
+    let words = parsed
+        .positionals
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    if name == "flow" {
+        flow::validate(&parsed)?;
+        if words[0] == "run" {
+            let origin = profile::origin(hub)?;
+            parsed.set_default_hub(origin);
+        } else if hub.is_some()
+            || parsed.value("device").is_some()
+            || parsed.value("timeout").is_some()
+        {
+            return Err("--hub, --device and --timeout require flow run".into());
+        }
+        if parsed.positionals[0] != "import" {
+            let paths = inputs::expand(&parsed.positionals[1..])?;
+            parsed.positionals.truncate(1);
+            parsed.positionals.extend(paths);
+        }
+        return Ok(flow::run(
+            &parsed,
+            &Globals {
+                json,
+                ..Globals::default()
+            },
+            token,
+            writer,
+        ));
+    }
+    if name == "logout" && words.is_empty() && hub.is_none() {
+        profile::forget()?;
+        if json {
+            print_json(&json!({"ok":true}));
+        } else {
+            println!("Forgot the saved fleet origin.");
+        }
+        return Ok(exit::OK);
+    }
+    let explicit = match (name, words.as_slice()) {
+        ("login" | "mcp", [origin]) if hub.is_none() => Some(*origin),
+        ("login" | "mcp", [])
+        | ("devices" | "builds" | "runs", ["list"])
+        | ("builds", ["upload", _]) => hub,
+        _ => return Err(format!("invalid arguments; try tether-fleet {name} --help")),
+    };
+    let origin = profile::origin(explicit)?;
+    if name == "mcp" {
+        if json {
+            return Err("mcp uses JSON-RPC on stdio; omit --json".into());
+        }
+        let access = FleetDeviceAccess::parse(&parsed)?;
+        return Ok(fleet_mcp::run(
+            &origin,
+            token,
+            parsed.has("allow-screenshots"),
+            access,
+        ));
+    }
+    let client = HttpClient::hub(&origin, "--hub", token)?;
+    if name == "login" {
+        library::list(
+            &client,
+            "builds",
+            &Map::from_iter([("limit".into(), json!(1))]),
+        )?;
+        let origin = client.hub_origin();
+        profile::save(&origin)?;
+        if json {
+            print_json(&json!({"origin":origin}));
+        } else {
+            println!("Verified {origin}. Saved the origin only.");
+        }
+    } else if let ["upload", path] = words.as_slice() {
+        if ["limit", "page", "platform"]
+            .iter()
+            .any(|key| parsed.value(key).is_some())
+        {
+            return Err("--limit, --page and --platform require builds list".into());
+        }
+        let fields = [
+            ("app-id", "app_id"),
+            ("version-name", "version_name"),
+            ("build-number", "build_number"),
+            ("label", "label"),
+            ("comment", "comment"),
+            ("status", "status"),
+        ]
+        .into_iter()
+        .filter_map(|(flag, key)| parsed.value(flag).map(|value| (key, value)))
+        .collect::<Vec<_>>();
+        let build = library::upload(&client, Path::new(path), &fields)?;
+        if json {
+            print_json(&build);
+        } else {
+            println!("Uploaded build {} (app {}).", build["id"], build["app_id"]);
+        }
+    } else {
+        let page = library::list(&client, name, &filters(name, &parsed)?)?;
+        if json {
+            print_json(&page);
+        } else {
+            print_rows(name, page["items"].as_array().unwrap());
+        }
+    }
+    Ok(exit::OK)
+}
+
+fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
+    let mut filters = Map::new();
+    for flag in match name {
+        "builds" => BUILDS,
+        "runs" => RUNS,
+        _ => &[],
+    } {
+        let Some(value) = parsed.value(flag.long) else {
+            continue;
+        };
+        let key = match flag.long {
+            "app-id" => "appId",
+            "build" => "buildId",
+            "failure-kind" => "failureKind",
+            "status" | "version-name" | "build-number" | "label" | "comment"
+                if name == "builds" =>
+            {
+                return Err(format!("--{} requires builds upload", flag.long));
+            }
+            other => other,
+        };
+        let field = match key {
+            "limit" | "page" | "appId" | "buildId" | "before" | "after" => json!(
+                value
+                    .parse::<i64>()
+                    .map_err(|_| format!("--{} requires an integer", flag.long))?
+            ),
+            "ci" => json!(
+                value
+                    .parse::<bool>()
+                    .map_err(|_| "--ci requires true or false")?
+            ),
+            _ => json!(value),
+        };
+        filters.insert(key.into(), field);
+    }
+    Ok(filters)
+}
+
+fn print_rows(name: &str, rows: &[Value]) {
+    let columns: &[&str] = match name {
+        "devices" => &[
+            "sessionId",
+            "name",
+            "platform",
+            "osVersion",
+            "state",
+            "busy",
+            "host",
+        ],
+        "builds" => &[
+            "id",
+            "name",
+            "platform",
+            "version_name",
+            "build_number",
+            "status_label",
+        ],
+        _ => &["id", "status", "passed", "failed", "skipped", "failureKind"],
+    };
+    println!("{}", columns.join("\t"));
+    for row in rows {
+        let cells = columns
+            .iter()
+            .map(|key| match &row[key] {
+                Value::String(text) => text.chars().filter(|ch| !ch.is_control()).collect(),
+                scalar @ (Value::Bool(_) | Value::Number(_)) => scalar.to_string(),
+                _ => "-".into(),
+            })
+            .collect::<Vec<_>>();
+        println!("{}", cells.join("\t"));
+    }
+}

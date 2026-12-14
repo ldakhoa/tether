@@ -1,0 +1,466 @@
+use std::fs::{self, Permissions};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
+use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::tempdir;
+
+const TOKEN: &str = "test-only-device-credential";
+const WRITER: &str = "test-only-report-credential";
+const EMPTY: &str = r#"{"items":[]}"#;
+
+#[test]
+fn standalone_help_and_version_need_no_host_or_profile_and_bad_paths_do_not_panic() {
+    let home = tempdir().unwrap();
+    let version = invoke(cli(home.path()).arg("--version"), 0);
+    assert_eq!(
+        version.trim(),
+        concat!("tether-fleet ", env!("CARGO_PKG_VERSION"))
+    );
+    for name in [
+        "flow", "mcp", "runs", "builds", "devices", "login", "logout", "doctor", "setup", "migrate",
+    ] {
+        let help = invoke(cli(home.path()).args([name, "--help"]), 0);
+        assert!(help.contains("Usage: tether-fleet"));
+        assert!(!help.contains("--socket") && !help.contains("--record-hub"));
+    }
+    let path = std::ffi::OsStr::from_bytes(b"invalid-\xff.yml");
+    assert!(invoke(cli(home.path()).args(["flow", "check"]).arg(path), 2).contains("UTF-8"));
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn network_setup_never_runs_unattended_or_targets_the_hub() {
+    let home = tempdir().unwrap();
+    for args in [
+        &["setup", "ios"][..],
+        &["migrate", "net-filter", "--ignore-running-devices"],
+    ] {
+        let result = invoke(cli(home.path()).args(args).env("SSH_TTY", "test"), 2);
+        assert!(result.contains("local terminal"));
+    }
+    for args in [
+        &["doctor", "ios", "--json"][..],
+        &["--hub", "http://localhost", "migrate", "net-filter"],
+        &["setup", "ios", "--ignore-running-devices"],
+    ] {
+        assert!(invoke(cli(home.path()).args(args), 2).contains("Usage: tether-fleet"));
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+fn cli(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tether-fleet"));
+    command
+        .env_clear()
+        .current_dir(root)
+        .env("HOME", root)
+        .env("TETHER_HUB_API_TOKEN", TOKEN)
+        .env("TETHER_HUB_RUN_TOKEN", WRITER)
+        .env("TETHER_AUTH_TOKEN", "unrelated-local-token")
+        .env("TETHER_DEVICE", "local-only");
+    command
+}
+
+fn invoke(command: &mut Command, expected: i32) -> String {
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for secret in [TOKEN, WRITER, "unrelated-local-token", "private-response"] {
+        assert!(!stdout.contains(secret) && !stderr.contains(secret));
+    }
+    assert_eq!(output.status.code(), Some(expected), "{stdout} {stderr}");
+    if expected == 0 {
+        stdout
+    } else {
+        format!("{stdout} {stderr}")
+    }
+}
+
+struct Request {
+    headers: String,
+    body: Vec<u8>,
+}
+
+fn hub(status: &str, body: &str) -> (String, thread::JoinHandle<Request>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let reply = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let handle = thread::spawn(move || {
+        let start = Instant::now();
+        let mut socket = loop {
+            if let Ok((stream, _)) = listener.accept() {
+                break stream;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no request");
+            thread::sleep(Duration::from_millis(5));
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut input = BufReader::new(&socket);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(input.read_line(&mut headers).unwrap() > 0);
+            assert!(headers.len() < 16 * 1024);
+        }
+        assert!(headers.contains(&format!("authorization: Bearer {TOKEN}\r\n")));
+        assert!(!headers.contains(WRITER) && !headers.contains("unrelated-local-token"));
+        let length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map(|size| size.parse::<usize>().unwrap())
+            .unwrap_or_default();
+        assert!(length < 512 * 1024);
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).unwrap();
+        let _ = socket.write_all(reply.as_bytes());
+        Request { headers, body }
+    });
+    (origin, handle)
+}
+
+#[test]
+fn login_persists_only_the_verified_origin_and_failed_replacement_is_atomic() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub("200 OK", EMPTY);
+    let login = invoke(
+        cli(home.path()).args(["login", &format!("{origin}/"), "--json"]),
+        0,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&login).unwrap()["origin"],
+        origin
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/builds?limit=1 ")
+    );
+    let profile = home.path().join(".config/tether/fleet-origin");
+    assert_eq!(fs::read_to_string(&profile).unwrap(), origin);
+    assert_eq!(
+        fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    for (status, response) in [
+        ("401 Unauthorized", "private-response"),
+        ("200 OK", "{}"),
+        ("200 OK", "not JSON"),
+    ] {
+        let (other, server) = hub(status, response);
+        invoke(cli(home.path()).args(["login", &other]), 2);
+        server.join().unwrap();
+        assert_eq!(fs::read_to_string(&profile).unwrap(), origin);
+    }
+    let denied = invoke(
+        cli(home.path())
+            .args(["devices", "list"])
+            .env_remove("TETHER_HUB_API_TOKEN"),
+        2,
+    );
+    assert!(denied.contains("TETHER_HUB_API_TOKEN"));
+    for _ in 0..2 {
+        invoke(cli(home.path()).arg("logout"), 0);
+    }
+    assert!(!profile.exists());
+}
+
+#[test]
+fn explicit_and_environment_hubs_override_but_never_rewrite_the_profile() {
+    let home = tempdir().unwrap();
+    let folder = home.path().join(".config/tether");
+    fs::create_dir_all(&folder).unwrap();
+    let profile = folder.join("fleet-origin");
+    fs::write(&profile, "http://example.com").unwrap();
+    fs::set_permissions(&profile, Permissions::from_mode(0o644)).unwrap();
+    assert!(invoke(cli(home.path()).args(["runs", "list"]), 2).contains("unsafe"));
+    let (origin, server) = hub("200 OK", EMPTY);
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", "http://example.com")
+            .args([
+                "--json", "--hub", &origin, "runs", "list", "--ci", "false", "--flow", "A & B",
+                "--limit", "5",
+            ]),
+        0,
+    );
+    assert_eq!(output.trim(), EMPTY);
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/runs?ci=0&flow=A+%26+B&limit=5 ")
+    );
+    let (origin, server) = hub("200 OK", r#"{"items":[{"name":"Demo\u001b[2J\nname"}]}"#);
+    let output = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", origin)
+            .args(["devices", "list"]),
+        0,
+    );
+    assert!(!output.contains('\x1b') && output.contains("Demo[2Jname"));
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .headers
+            .starts_with("GET /api/v1/devices ")
+    );
+    assert_eq!(fs::read_to_string(profile).unwrap(), "http://example.com");
+}
+
+#[test]
+fn origins_credentials_and_scope_flags_fail_closed() {
+    let home = tempdir().unwrap();
+    for origin in [
+        "http://example.com",
+        "https://user:pass@example.com",
+        "https://example.com/path",
+        "https://example.com?token=private-response",
+        "https://example.com#private-response",
+        "",
+        "file:///tmp",
+    ] {
+        invoke(cli(home.path()).args(["mcp", origin]), 2);
+    }
+    for args in [
+        &["devices", "list", "--token", TOKEN][..],
+        &["runs", "list", "--auth-token", WRITER],
+        &["login", "--hub", "http://localhost", "http://localhost"],
+        &[
+            "login",
+            "--hub",
+            "http://localhost",
+            "--hub",
+            "http://localhost",
+        ],
+        &[
+            "flow",
+            "run",
+            "test.yml",
+            "--record-hub",
+            "http://localhost",
+        ],
+        &["flow", "run", "test.yml", "--socket", "demo.sock"],
+        &["mcp", "--json"],
+        &["mcp", "--allow-clear-state"],
+        &["mcp", "--allow-installs"],
+        &["mcp", "--allow-flow-files"],
+        &["mcp", "--share-live"],
+        &["mcp", "--share-verified-flows"],
+        &[
+            "mcp",
+            "--allow-devices",
+            "--share-live",
+            "--share-verified-flows",
+        ],
+        &[
+            "mcp",
+            "--allow-devices",
+            "--allow-clear-state",
+            "--share-verified-flows",
+        ],
+        &["runs", "list", "--limit", "0"],
+        &["runs", "list", "--before", "2", "--after", "1"],
+        &["builds", "list", "--platform", "other"],
+        &["builds", "list", "--label", "bad"],
+        &["builds", "upload", "file.apk", "--page", "0"],
+    ] {
+        invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", "http://127.0.0.1:1")
+                .args(args),
+            2,
+        );
+    }
+    let error = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_API_TOKEN", "bad\r\ntoken")
+            .args(["login", "http://localhost"]),
+        2,
+    );
+    assert!(error.contains("valid TETHER_HUB_API_TOKEN"));
+}
+
+#[test]
+fn redirects_never_forward_bearer_tokens_and_large_or_invalid_pages_fail() {
+    let home = tempdir().unwrap();
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let redirect = format!(
+        "307 Temporary Redirect\r\nLocation: http://{}",
+        sink.local_addr().unwrap()
+    );
+    let (origin, server) = hub(&redirect, "private-response");
+    assert!(invoke(cli(home.path()).args(["runs", "list", "--hub", &origin]), 2).contains("307"));
+    server.join().unwrap();
+    assert!(sink.accept().is_err());
+    for body in [
+        r#"{"items":[1]}"#.to_string(),
+        format!(
+            r#"{{"items":[],"padding":"{}"}}"#,
+            "x".repeat(2 * 1024 * 1024)
+        ),
+    ] {
+        let (origin, server) = hub("200 OK", &body);
+        invoke(
+            cli(home.path()).args(["builds", "list", "--hub", &origin]),
+            2,
+        );
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn multipart_upload_preserves_large_binary_and_utf8_and_checks_the_receipt() {
+    let home = tempdir().unwrap();
+    let bytes: Vec<u8> = (0..=255).cycle().take(210_257).collect();
+    fs::write(home.path().join("demo.apk"), &bytes).unwrap();
+    for (status, data, code) in [
+        ("201 Created", r#"{"id":7,"app_id":2}"#, 0),
+        ("201 Created", r#"{"id":-3}"#, 2),
+        ("403 Forbidden", "private-response", 2),
+    ] {
+        let (origin, server) = hub(status, data);
+        let output = invoke(
+            cli(home.path()).env("TETHER_HUB_URL", origin).args([
+                "builds",
+                "upload",
+                "demo.apk",
+                "--comment",
+                "Test ✓\nreview",
+                "--json",
+            ]),
+            code,
+        );
+        if code == 0 {
+            assert_eq!(serde_json::from_str::<Value>(&output).unwrap()["id"], 7);
+        }
+        let request = server.join().unwrap();
+        assert!(request.headers.starts_with("POST /api/v1/builds "));
+        let boundary = request
+            .headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-type: multipart/form-data; boundary="))
+            .unwrap();
+        let prefix = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"comment\"\r\n\r\nTest ✓\nreview\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"demo.apk\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        );
+        assert_eq!(
+            request
+                .body
+                .strip_prefix(prefix.as_bytes())
+                .unwrap()
+                .strip_suffix(format!("\r\n--{boundary}--\r\n").as_bytes())
+                .unwrap(),
+            bytes
+        );
+    }
+}
+
+#[test]
+fn unsafe_or_empty_files_and_invalid_metadata_never_reach_the_network() {
+    let home = tempdir().unwrap();
+    fs::write(home.path().join("valid.apk"), [1]).unwrap();
+    fs::write(home.path().join("bad\r\nfile.apk"), [2]).unwrap();
+    fs::File::create(home.path().join("empty.app.zip")).unwrap();
+    fs::File::create(home.path().join("large.apk"))
+        .unwrap()
+        .set_len(500 * 1024 * 1024 + 1)
+        .unwrap();
+    fs::create_dir(home.path().join("folder.apk")).unwrap();
+    symlink("valid.apk", home.path().join("link.apk")).unwrap();
+    let sink = TcpListener::bind("127.0.0.1:0").unwrap();
+    sink.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", sink.local_addr().unwrap());
+    for args in [
+        &["empty.app.zip"][..],
+        &["bad\r\nfile.apk"],
+        &["folder.apk"],
+        &["link.apk"],
+        &["large.apk"],
+        &["missing.apk"],
+        &["valid.apk", "--status", "unknown"],
+        &["valid.apk", "--app-id", "0"],
+        &["valid.apk", "--label", "x", "--label", "y"],
+    ] {
+        let error = invoke(
+            cli(home.path())
+                .env("TETHER_HUB_URL", &origin)
+                .args(["builds", "upload"])
+                .args(args),
+            2,
+        );
+        assert!(!error.contains("connection"));
+        assert!(sink.accept().is_err());
+    }
+}
+
+#[test]
+fn check_is_offline_sorted_and_bounded_and_run_has_no_local_fallback() {
+    let home = tempdir().unwrap();
+    let folder = home.path().join("flows");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    for name in ["z.yml", "a.yaml", "nested/b.YML"] {
+        fs::write(folder.join(name), "steps: [back]").unwrap();
+    }
+    for name in [".hidden.yml", "notes.md"] {
+        fs::write(folder.join(name), "invalid").unwrap();
+    }
+    symlink("..", folder.join("recursive")).unwrap();
+    symlink(".hidden.yml", folder.join("alias.yml")).unwrap();
+    let output = invoke(
+        cli(home.path())
+            .env_remove("TETHER_HUB_API_TOKEN")
+            .env("TETHER_HUB_URL", "invalid")
+            .args(["flow", "check", "flows", "--json"]),
+        0,
+    );
+    let checked: Value = serde_json::from_str(&output).unwrap();
+    let files: Vec<_> = checked["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| case["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["flows/a.yaml", "flows/nested/b.YML", "flows/z.yml"]);
+    assert!(invoke(cli(home.path()).args(["flow", "run", "flows"]), 2).contains("TETHER_HUB_URL"));
+    invoke(
+        cli(home.path()).args(["flow", "check", "flows/alias.yml"]),
+        2,
+    );
+    invoke(
+        cli(home.path())
+            .args(["flow", "check"])
+            .args(std::iter::repeat_n("flows/z.yml", 501)),
+        2,
+    );
+    let result = invoke(
+        cli(home.path()).env("TETHER_HUB_RUN_TOKEN", TOKEN).args([
+            "flow",
+            "run",
+            "flows",
+            "--hub",
+            "http://localhost",
+            "--device",
+            "Test",
+        ]),
+        2,
+    );
+    assert!(result.contains("separate device control"));
+}
