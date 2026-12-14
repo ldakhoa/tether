@@ -11,7 +11,7 @@ export interface PickLabel {
 export type LabelCheck = { visible: { label: string; exact: true } };
 
 export interface TapResult {
-  picture: Picture;
+  picture?: Picture;
   labels: readonly (PickLabel & { previous?: boolean })[];
   checks: readonly LabelCheck[];
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FlowCapture, flowFile } from '../../Web/src/lib/flowCapture.ts';
 import type { Action, CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
-import { PICTURE_BUDGET, PictureChecks, canTakePicture, comparePictures, samePicture, skipPicture, takePicture } from '../../Web/src/lib/flowPictures.ts';
+import { PICTURE_BUDGET, PICTURE_WINDOW, PictureChecks, canTakePicture, comparePictures, samePicture, skipPicture, takePicture } from '../../Web/src/lib/flowPictures.ts';
 import type { Mismatch, Picture } from '../../Web/src/lib/flowPictures.ts';
 import type { ElementTree, TreeElement } from '../../Web/src/types.ts';
 
@@ -78,16 +78,40 @@ test('range edits keep repeated steps distinct and release removed pictures; arb
   assert.equal(capture.pictureCount, 0);
 });
 
-test('exhausting the picture budget does not lose actions and removing a picture frees its space', () => {
+test('a full picture budget retains the newest frames without losing actions', () => {
   const capture = new FlowCapture(false);
   const large = picture(0, 216, 216);
   const count = Math.floor(PICTURE_BUDGET / large.pixels.byteLength);
   for (let index = 0; index <= count; index++) capture.receive(back, screen, index, large);
   assert.equal(capture.pictureCount, count);
   assert.equal(capture.getSnapshot().steps.length, count + 1);
+  assert.equal(capture.picture(0), undefined);
+  assert.equal(capture.picture(count)?.picture, large);
   capture.splice(0, 1);
   capture.receive(back, screen, 200, large);
   assert.equal(capture.picture(count)?.picture, large);
+  assert.equal(capture.pictureCount, count);
+  assert.equal(capture.picture(0), undefined);
+  capture.splice(1, 1);
+  capture.receive(back, screen, 201, large);
+  assert.equal(capture.picture(1)?.picture, large);
+  assert.equal(capture.pictureCount, count);
+});
+
+test('a picture expires by action age even when later steps have no picture', () => {
+  const capture = new FlowCapture(false);
+  const first = picture();
+  capture.receive(back, screen, 0, first);
+  for (let index = 1; index < PICTURE_WINDOW; index++) capture.receive(back, screen, index);
+  assert.equal(capture.picture(0)?.picture, first);
+  capture.receive(back, screen, 501);
+  assert.equal(capture.pictureCount, 0);
+  capture.splice(0, PICTURE_WINDOW);
+  capture.receive(back, screen, 502, first);
+  assert.equal(capture.picture(1)?.picture, first);
+  capture.receive(back, screen, 503, { ...first, pixels: new Uint8ClampedArray(PICTURE_BUDGET + 1) });
+  assert.equal(capture.pictureCount, 1);
+  assert.equal(capture.picture(1)?.picture, first);
 });
 
 test('private input even while paused and refusals prevent future pictures; unrelated devices do not', () => {

@@ -376,8 +376,9 @@ The browser blanks the top status area and skips pictures when it detects a keyb
 input field, an incomplete control tree or a 3D view. Detection is not a guarantee: apps can
 draw private data anywhere. **Pause** before sensitive actions. Computer typing or pasting,
 even while paused, disables new pictures for the draft. So does refused input during capture.
-The tab keeps up to 16 MiB of pictures, shared between steps and tap results. Pictures are not
-in YAML, run reports or hub storage.
+The tab keeps pictures for the most recent 300 steps, up to 16 MiB shared between steps and tap
+results. The oldest pictures and unselected labels go first. Checks you added still run and can
+be removed even when their picture has expired. Pictures are not in YAML, run reports or hub storage.
 
 During **Match…**, a step with a picture waits up to about three seconds for the screen to
 match. If it still differs or the current picture is unavailable, replay pauses **before**

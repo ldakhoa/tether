@@ -17,6 +17,7 @@ export interface StepPicture {
 }
 
 export const PICTURE_BUDGET = 16 * 1024 * 1024;
+export const PICTURE_WINDOW = 300;
 
 function changed(first: Picture, second: Picture, offset: number) {
   return Math.abs(first.pixels[offset] - second.pixels[offset])

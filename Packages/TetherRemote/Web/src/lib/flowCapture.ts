@@ -4,7 +4,7 @@ import { FieldInputs, protectedField, validFieldTree } from './flowFields.ts';
 import type { Change, Expectation } from './flowEffects.ts';
 import { ReplayChecks, withChecks } from './flowChecks.ts';
 import type { ObservedChecks } from './flowChecks.ts';
-import { PICTURE_BUDGET, PictureChecks } from './flowPictures.ts';
+import { PICTURE_BUDGET, PICTURE_WINDOW, PictureChecks } from './flowPictures.ts';
 import type { Picture, StepPicture } from './flowPictures.ts';
 import { TapHistory } from './flowTaps.ts';
 import { labelChecks, labelKey, pickLabels } from './flowLabels.ts';
@@ -203,6 +203,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
   #prepared?: { picture: Picture; names: Set<string> };
   #pendingTap?: { press: Press; time: number; before?: Set<string> };
   #pictureBytes = 0;
+  #oldestPicture = 0;
 
   constructor(coordinates: boolean) {
     super({ steps: [], grouping: false, omitted: 0, refused: false, matching: false, paused: false });
@@ -263,7 +264,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
   }
 
   get canPhotograph(): boolean {
-    return this.canObserve && !this.getSnapshot().paused && this.#pictureBytes < PICTURE_BUDGET;
+    return this.canObserve && !this.getSnapshot().paused;
   }
 
   get pictureCount(): number {
@@ -279,6 +280,23 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#pendingTap = undefined;
   }
 
+  #reservePicture(index: number, picture?: Picture): boolean {
+    const bytes = picture?.pixels.byteLength ?? 0;
+    while (this.#oldestPicture < index && (index - this.#oldestPicture >= PICTURE_WINDOW
+      || (bytes <= PICTURE_BUDGET && this.#pictureBytes + bytes > PICTURE_BUDGET))) {
+      const oldest = this.#oldestPicture++;
+      const after = this.#after.get(oldest);
+      this.#pictureBytes -= this.#pictures.get(oldest)?.picture.pixels.byteLength ?? 0;
+      this.#pictureBytes -= after?.picture?.pixels.byteLength ?? 0;
+      this.#pictures.delete(oldest);
+      if (after?.checks.length) this.#after.set(oldest, { labels: [], checks: after.checks });
+      else this.#after.delete(oldest);
+    }
+    if (!picture || !bytes || this.#pictureBytes + bytes > PICTURE_BUDGET) return false;
+    this.#pictureBytes += bytes;
+    return true;
+  }
+
   preparePicture(tree: ElementTree, size: Position, picture: Picture | null, now: number): void {
     const pending = this.#pendingTap;
     this.#cancelPicture();
@@ -286,13 +304,11 @@ export class FlowCapture extends LiveStore<CaptureState> {
     const labels = pickLabels(tree, size, picture);
     if (!labels) return;
     this.#prepared = { picture, names: new Set(labels.map(item => labelKey(item.label))) };
-    if (!pending || !(now >= pending.time && now - pending.time <= 2500)
-      || this.#pictureBytes + picture.pixels.byteLength > PICTURE_BUDGET) return;
+    if (!pending || !(now >= pending.time && now - pending.time <= 2500)) return;
     const { steps } = this.getSnapshot();
     const index = steps.length - 1;
-    if (steps[index] !== pending.press || this.#after.has(index)) return;
+    if (steps[index] !== pending.press || this.#after.has(index) || !this.#reservePicture(index, picture)) return;
     this.#after.set(index, { picture, checks: [], labels: labels.map(item => ({ ...item, previous: pending.before?.has(labelKey(item.label)) })) });
-    this.#pictureBytes += picture.pixels.byteLength;
     this.set({ ...this.getSnapshot() });
   }
 
@@ -305,12 +321,13 @@ export class FlowCapture extends LiveStore<CaptureState> {
     const result = this.#after.get(index);
     const step = steps[index];
     if (!paused || !result || !isPress(step) || !('tap' in step) || this.tapDecision(index)?.kept === false) return false;
-    const checks = labelChecks(result, selected, this.canObserve);
+    const checks = labelChecks(result, selected, !!result.picture && this.canObserve);
     if (!checks) return false;
     const added = checks.length - result.checks.length;
     if (added > 0 && this.selection().steps.length + added + startup > STEP_LIMIT) return false;
     if (!added && checks.every((check, position) => result.checks[position].visible.label === check.visible.label)) return true;
-    this.#after.set(index, { ...result, checks });
+    if (!result.picture && !checks.length) this.#after.delete(index);
+    else this.#after.set(index, { ...result, checks });
     this.#update([...steps]);
     return true;
   }
@@ -466,7 +483,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     if (typeof action !== 'object' || !('tap' in action)) {
       this.#taps.splice(index, 1, 1);
       const result = this.#after.get(index);
-      if (result) this.#pictureBytes -= result.picture.pixels.byteLength;
+      if (result?.picture) this.#pictureBytes -= result.picture.pixels.byteLength;
       this.#after.delete(index);
     }
     else if (this.#taps.keep(index, true)) this.checks.clear();
@@ -482,17 +499,18 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#orientations.splice(index, count, ...insert.map(() => undefined));
     this.#taps.splice(index, count, insert.length);
     this.checks.clear();
-    const reindex = <Frame extends { picture: Picture }>(frames: Map<number, Frame>) => {
+    const reindex = <Frame extends { picture?: Picture }>(frames: Map<number, Frame>) => {
       const retained = new Map<number, Frame>();
       for (const [position, frame] of frames) {
         if (position < index) retained.set(position, frame);
         else if (position >= index + count) retained.set(position - count + insert.length, frame);
-        else this.#pictureBytes -= frame.picture.pixels.byteLength;
+        else if (frame.picture) this.#pictureBytes -= frame.picture.pixels.byteLength;
       }
       return retained;
     };
     this.#pictures = reindex(this.#pictures);
     this.#after = reindex(this.#after);
+    this.#oldestPicture = Math.max(0, this.#oldestPicture - count);
     this.#update(steps);
   }
 
@@ -505,6 +523,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#taps = new TapHistory();
     this.forgetObservations();
     this.#pictureBytes = 0;
+    this.#oldestPicture = 0;
     this.#update(steps);
   }
 
@@ -571,9 +590,8 @@ export class FlowCapture extends LiveStore<CaptureState> {
   #finish(action: Action | null, orientation?: Orientation, picture?: Picture, from?: Position, to?: Position, end?: number): void {
     const snapshot = this.getSnapshot();
     if (action) this.#orientations[snapshot.steps.length] = orientation;
-    if (action && picture && this.canPhotograph && this.#pictureBytes + picture.pixels.byteLength <= PICTURE_BUDGET) {
+    if (action && this.#reservePicture(snapshot.steps.length, this.canPhotograph ? picture : undefined) && picture) {
       this.#pictures.set(snapshot.steps.length, { picture, from, to });
-      this.#pictureBytes += picture.pixels.byteLength;
     }
     this.#typing = false;
     const contact = this.#gesture && end !== undefined && this.canObserve ? {

@@ -5,6 +5,7 @@ import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts'
 import { labelAt, labelChecks, labelKey, pickLabels, picturePoint, timeOrDate } from '../../Web/src/lib/flowLabels.ts';
 import { effectSample, observeChanges } from '../../Web/src/lib/flowEffects.ts';
 import { replayFlow } from '../../Web/src/lib/flowReplay.ts';
+import { PICTURE_WINDOW } from '../../Web/src/lib/flowPictures.ts';
 import type { Progress } from '../../Web/src/lib/flowReplay.ts';
 import type { ElementTree, TreeElement } from '../../Web/src/types.ts';
 
@@ -34,12 +35,31 @@ test('labels are whole accessible text, not values, hints, identifiers, paths or
   const capture = recorded();
   const result = capture.afterTap(0)!;
   assert.deepEqual(result.labels.map(({ label, previous }) => [label, previous]), [['CAFE', true], ['Total: $123.45', false], ['완료', false]]);
-  assert.equal(result.picture.pixels[0], 255);
+  assert.equal(result.picture?.pixels[0], 255);
   assert.equal(capture.picture(0)?.picture.pixels[0], 0);
   assert.doesNotMatch(JSON.stringify(result.labels), /Not a label|Not a hint|path|identifier|StaticText/);
   assert.doesNotMatch(JSON.stringify(capture.getSnapshot()), /CAFE|Total|완료|pixel/);
   assert.doesNotMatch(flowFile('Example', '', capture.selection().steps, '').yaml, /CAFE|Total|완료|picture/);
   assert.equal(capture.afterTap(1), undefined);
+});
+
+test('expiring tap pictures removes unchosen labels but never drops an authored check', () => {
+  for (const checked of [false, true]) {
+    const capture = recorded();
+    if (checked) assert.ok(capture.setLabelChecks(0, ['완료']));
+    capture.setPaused(false);
+    for (let index = 2; index <= PICTURE_WINDOW; index++) capture.receive({ deviceId: 'test', action: 'back' }, display, index);
+    capture.setPaused(true);
+    assert.equal(capture.picture(0), undefined);
+    if (checked) {
+      assert.deepEqual(capture.afterTap(0), { checks: [{ visible: { exact: true, label: '완료' } }], labels: [] });
+      assert.equal(capture.setLabelChecks(0, ['CAFE']), false);
+      assert.deepEqual(capture.selection().steps[1], { visible: { exact: true, label: '완료' } });
+      assert.ok(capture.setLabelChecks(0, []));
+    }
+    assert.equal(capture.afterTap(0), undefined);
+    assert.equal(capture.selection().steps[1], 'back');
+  }
 });
 
 test('suggestions share their first screen with the picker, never a late or cancelled result', async () => {

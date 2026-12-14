@@ -40,7 +40,7 @@ export function AfterTap({ before, result, initial, allowNew, remaining, onSave,
   const added = selected && expected.some(label => labelKey(label) === labelKey(selected.label));
   const room = remaining + checks.length - expected.length;
   const duplicate = selected && labels.some(item => item !== selected && labelKey(item.label) === labelKey(selected.label));
-  const active = allowNew && screen === 'after';
+  const active = allowNew && picture && screen === 'after';
 
   function select(position: number) {
     setIndex(position);
@@ -53,7 +53,7 @@ export function AfterTap({ before, result, initial, allowNew, remaining, onSave,
   }
 
   return <>
-    {allowNew ? <>
+    {allowNew && picture ? <>
       <p>Select a label on the recorded screen or in the list. Each label you add becomes a separate visibility check immediately after the tap. Don’t add private information.</p>
       {before && <MacSegmentedControl ariaLabel="Recorded screen" value={screen} onChange={setScreen}
         options={[{ value: 'before', label: 'Before Tap' }, { value: 'after', label: 'After Tap' }]} />}
@@ -85,7 +85,8 @@ export function AfterTap({ before, result, initial, allowNew, remaining, onSave,
         </div>}
         {room <= 0 && <p role="status">The flow is full. Remove a step or a check before adding another.</p>}
       </>}
-    </> : <p>Picking new labels is off after private or refused input, or if screen access is lost. You can still remove checks.</p>}
+    </> : <p>{picture ? 'Picking new labels is off after private or refused input, or if screen access is lost.'
+      : 'The picture has expired.'} You can still remove checks.</p>}
     {expected.length > 0 && <ExpectedLabels labels={expected}
       onSelect={label => select(labels.findIndex(item => item.label === label))}
       onRemove={label => { setExpected(expected.filter(item => item !== label)); setNotice(''); }} />}
