@@ -532,6 +532,12 @@ struct TouchReachLiveTests {
                 #expect(receipts == ["verified", "verified", "delivered", nil, "verified", "delivered", "verified"])
                 _ = try await call("wait_for", ["label": "pressed-row-1"])
                 for mode in ["match", "verify"] {
+                    for (direction, row) in [("down", "row-16"), ("up", "row-1")] {
+                        try await replayOnTestDevice(server, udid, mode: mode, step: [
+                            "scroll": ["direction": .string(direction), "until": ["id": .string(row), "within": 10]]
+                        ])
+                        try await replayOnTestDevice(server, udid, mode: mode, step: ["visible": ["id": .string(row)]])
+                    }
                     for checked in [true, false] {
                         try await replayOnTestDevice(server, udid, mode: mode, step: [
                             "tap": ["id": "probe-toggle"],
