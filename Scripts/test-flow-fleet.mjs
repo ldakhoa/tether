@@ -1,0 +1,426 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+
+async function until(description, check) {
+    for (let attempt = 0; attempt < 120; attempt++) {
+        const result = await check()
+        if (result) return result
+        await delay(100)
+    }
+    throw new Error(`Timed out waiting for ${description}`)
+}
+
+async function fleet(context, { android = false, mixed = false, cap = 2, videoSettings = {} } = {}) {
+    const directory = mkdtempSync(join(tmpdir(), 'tf-'))
+    const socket = join(directory, 'demo.sock')
+    const children = []
+    context.after(async () => {
+        for (const child of children.reverse()) {
+            if (child.exitCode === null && child.signalCode === null) {
+                child.kill('SIGTERM')
+                await Promise.race([child.done, delay(2000, null, { ref: false })])
+                if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+            }
+            await child.done
+        }
+        rmSync(directory, { recursive: true, force: true })
+    })
+    function start(binary, args, variables = {}) {
+        const binaries = binary === 'tether-fleet' ? 'build/fleet/bin' : 'build/standalone/bin'
+        const child = spawn(resolve(binaries, binary), args, {
+            cwd: directory,
+            stdio: [args[0] === 'mcp' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+            env: {
+                HOME: directory, XDG_CONFIG_HOME: directory, XDG_STATE_HOME: directory,
+                PATH: process.env.PATH, TETHER_MCP_SOCKET: socket, TETHER_MCP_NO_LAUNCH: '1', ...variables,
+            },
+        })
+        child.output = ''
+        child.errors = ''
+        child.stdout.on('data', data => { child.output += data })
+        child.stderr.on('data', data => { child.errors += data })
+        child.done = once(child, 'close')
+        children.push(child)
+        return child
+    }
+    const hub = start('tether', [
+        'hub', 'serve', '--listen', '127.0.0.1:0', '--state-dir', 'hub',
+        '--load-limit', 'off', '--agent-devices', String(cap),
+    ])
+    const address = await until('loopback hub', () => {
+        assert.equal(hub.exitCode, null, 'hub exited')
+        return /the hub listens on (127\.0\.0\.1:\d+)\b/.exec(hub.errors)?.[1]
+    })
+    const origin = `http://${address}`
+    let cookie = ''
+    async function read(path) {
+        const response = await fetch(`${origin}/api/v1/${path}`, {
+            headers: { cookie }, signal: AbortSignal.timeout(5000), redirect: 'error',
+        })
+        assert.ok(response.ok, `${path}: ${response.status}`)
+        return response
+    }
+    async function account(body) {
+        const response = await fetch(`${origin}/api/account`, {
+            method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+            body: JSON.stringify(body), signal: AbortSignal.timeout(5000), redirect: 'error',
+        })
+        assert.ok(response.ok, `account setup: ${response.status}`)
+        cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie
+        return response.json()
+    }
+    await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
+    const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
+    const control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
+    const daemon = start('tether-daemon', [
+        '--demo', '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
+        '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
+        '--fleet-agent-access', '--allow', 'boot_device', ...(android ? ['--android-only'] : []),
+        ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
+    ], { TETHER_HUB_TOKEN: host.token, ...videoSettings })
+    async function watchFrame(link) {
+        const url = new URL(link)
+        assert.equal(url.origin, origin)
+        assert.match(url.hash, /^#[a-f0-9-]{36}$/)
+        const socket = new WebSocket(`ws://${address}/api/watch/${url.hash.slice(1)}`, { headers: { origin, cookie } })
+        socket.binaryType = 'arraybuffer'
+        let frame
+        socket.onmessage = event => {
+            if (event.data instanceof ArrayBuffer) frame = Buffer.from(event.data)
+        }
+        try {
+            await until('a live watch frame', () => {
+                assert.notEqual(socket.readyState, WebSocket.CLOSED, 'watch closed before its first frame')
+                return frame
+            })
+            assert.ok(frame.length <= 1024 * 1024)
+            assert.equal(frame.toString('hex', 0, 8), '89504e470d0a1a0a')
+            return Math.max(frame.readUInt32BE(16), frame.readUInt32BE(20))
+        } finally {
+            socket.close()
+        }
+    }
+    async function devices() {
+        assert.equal(daemon.exitCode, null, 'demo host exited')
+        const response = await fetch(`${origin}/api/v1/devices`, {
+            headers: { authorization: `Bearer ${control.token}` },
+            signal: AbortSignal.timeout(5000), redirect: 'error',
+        })
+        assert.ok(response.ok, `listing: ${response.status}`)
+        return (await response.json()).items
+    }
+    const cold = await until('stopped demo device', async () =>
+        (await devices()).find(device => device.state === 'shutdown' && !device.busy
+            && device.kind === (android ? 'emulator' : 'simulator')))
+    writeFileSync(join(directory, 'smoke.yml'), 'steps: [{absent: MissingExample}]\n')
+    writeFileSync(join(directory, 'turn.yml'), 'steps: [{rotate: landscape_left}, {rotate: right}, {absent: MissingExample}]\n')
+    writeFileSync(join(directory, 'video.yml'), 'steps: [{tap: [0.5, 0.4]}, {absent: MissingExample}]\n')
+    writeFileSync(join(directory, 'hold.yml'), 'steps: [{visible: {label: MissingExample, within: 45}}]\n')
+    function run(...args) {
+        return start('tether', [
+            'flow', 'run', '--hub', origin, '--json', '--no-record', ...args,
+        ], { TETHER_HUB_API_TOKEN: control.token })
+    }
+    async function finish(child, expected, released = cold, state = 'shutdown') {
+        await until('flow completion', () => child.exitCode !== null || child.signalCode !== null)
+        await child.done
+        for (const secret of [host.token, control.token]) {
+            assert.ok(!child.output.includes(secret) && !child.errors.includes(secret), 'credential in CLI output')
+        }
+        assert.equal(child.exitCode, expected, child.errors)
+        const result = JSON.parse(child.output)
+        assert.equal(result.exit_code, expected)
+        await until('hold and start cleanup', async () => {
+            const list = await devices()
+            return list.some(device => device.sessionId === released.sessionId && device.state === state && !device.busy)
+        })
+        return result.flows
+    }
+    function archive() {
+        const app = join(directory, 'Notes.app')
+        mkdirSync(app)
+        writeFileSync(join(app, 'Info.plist'), '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>Program</string><key>CFBundleIdentifier</key><string>com.example.Notes</string><key>CFBundleVersion</key><string>42</string></dict></plist>')
+        writeFileSync(join(app, 'Program'), 'demo fixture', { mode: 0o755 })
+        return execFileSync('/usr/bin/zip', ['-qr', '-', 'Notes.app'], { cwd: directory, env: {} })
+    }
+    async function captureAgent() {
+        const bytes = archive()
+        const body = new FormData()
+        body.append('file', new Blob([bytes]), 'Notes.app.zip')
+        const upload = await fetch(`${origin}/api/v1/builds`, {
+            method: 'POST', headers: { cookie, origin }, body, signal: AbortSignal.timeout(5000), redirect: 'error',
+        })
+        assert.ok(upload.ok, `upload: ${upload.status}`)
+        const { id: buildId } = await upload.json()
+        const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--allow-clear-state', '--share-live', '--share-verified-flows'], {
+            TETHER_HUB_API_TOKEN: control.token,
+        })
+        let sequence = 0
+        async function ask(method, params) {
+            const id = ++sequence
+            agent.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+            const reply = await until(method, () => {
+                assert.equal(agent.exitCode, null, agent.errors)
+                return agent.output.split('\n').slice(0, -1).map(line => JSON.parse(line)).find(line => line.id === id)
+            })
+            assert.equal(reply.error, undefined)
+            return reply.result
+        }
+        await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'demo', version: '1' } })
+        agent.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+        async function call(sessionId, name, fields = {}, failure = false) {
+            const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } })
+            const text = reply.content[0].text
+            assert.equal(Boolean(reply.isError), failure, `${name}: ${text}`)
+            return text.startsWith('{') ? JSON.parse(text) : text
+        }
+        return { agent, call, buildId }
+    }
+    async function standalone() {
+        const writer = await account({ action: 'token', name: 'Writer', host: false, write: true })
+        writeFileSync(join(directory, 'Notes.app.zip'), archive())
+        mkdirSync(join(directory, 'flows'))
+        for (const file of ['second.yml', 'first.yaml']) {
+            writeFileSync(join(directory, 'flows', file), 'steps: [{absent: MissingExample}]\n')
+        }
+        return async function invoke(args, { write = false, expected = 0 } = {}) {
+            const child = start('tether-fleet', [...args, '--json'], {
+                TETHER_HUB_API_TOKEN: write ? writer.token : control.token,
+                ...(args[0] === 'flow' ? { TETHER_HUB_RUN_TOKEN: writer.token } : {}),
+            })
+            await until('standalone completion', () => child.exitCode !== null || child.signalCode !== null)
+            await child.done
+            for (const secret of [host.token, control.token, writer.token]) {
+                assert.ok(!child.output.includes(secret) && !child.errors.includes(secret), 'credential in standalone output')
+            }
+            assert.equal(child.exitCode, expected, child.errors)
+            return expected === 0 ? JSON.parse(child.output) : child.errors
+        }
+    }
+    return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+}
+
+test('standalone CLI uses the hub exclusively, separates scopes and records a parallel run', async context => {
+    const { standalone, origin, cold, devices, report, read } = await fleet(context)
+    const invoke = await standalone()
+    assert.equal((await invoke(['login', origin])).origin, origin)
+    const list = await invoke(['devices', 'list'])
+    assert.ok(list.items.some(item => item.sessionId === cold.sessionId))
+    assert.match(await invoke(['devices', 'list'], { write: true, expected: 2 }), /403/)
+    const upload = ['builds', 'upload', 'Notes.app.zip', '--label', 'smoke', '--comment', 'Test run']
+    assert.match(await invoke(upload, { expected: 2 }), /403/)
+    const build = await invoke(upload, { write: true })
+    assert.equal(build.bundle_id, 'com.example.Notes')
+    const builds = await invoke(['builds', 'list', '--platform', 'ios', '--app-id', String(build.app_id)])
+    assert.deepEqual(builds.items.map(item => item.version_label), ['smoke'])
+    const result = await invoke(['flow', 'run', 'flows', '--build', String(build.id), '--no-install', '--parallel', '2', '--junit', 'report.xml'])
+    assert.deepEqual(result.flows.map(flow => flow.file), ['flows/first.yaml', 'flows/second.yml'])
+    assert.ok(result.flows.every(flow => flow.status === 'passed'))
+    assert.match(report(), /tests="2"/)
+    await until('released devices', async () => (await devices()).every(item => !item.busy))
+    const runs = await invoke(['runs', 'list', '--build', String(build.id), '--status', 'passed'])
+    assert.deepEqual(runs.items.map(run => run.passed), [2])
+    assert.match(runs.items[0].client, /^tether-fleet\//)
+    const detail = await (await read(`runs/${runs.items[0].id}`)).json()
+    assert.ok(detail.flows.every(flow => flow.video === null))
+    assert.equal((await invoke(['logout'])).ok, true)
+    assert.match(await invoke(['devices', 'list'], { expected: 2 }), /TETHER_HUB_URL/)
+})
+
+for (const android of [false, true]) {
+    test(`standalone shares a silent ${android ? 'emulator' : 'simulator'} flow video with timed steps`, async context => {
+        const { standalone, origin, cold, read } = await fleet(context, { android })
+        const invoke = await standalone()
+        await invoke(['login', origin])
+        const settings = await (await read('settings')).json()
+        if (settings.video_effective_cap_bytes < 1024 * 1024) return context.skip('disk reserve')
+        const result = await invoke(['flow', 'run', 'video.yml', 'smoke.yml', '--session', cold.sessionId,
+            '--share-video', ...(android ? ['--share-live'] : ['--share-screenshots'])])
+        assert.deepEqual(result.flows.map(flow => flow.status), ['passed', 'passed'])
+        const [run] = (await invoke(['runs', 'list'])).items
+        const detail = await (await read(`runs/${run.id}`)).json()
+        assert.ok(detail.flows.every(flow => flow.hasScreenshot === !android))
+        assert.equal(detail.flows[1].video?.endReason, 'done')
+        const second = await (await read(`runs/${run.id}/flows/1/video/index`)).json()
+        assert.equal(second.meta.stepStartsMs.length, 1)
+        assert.deepEqual(second.meta.gestures, [])
+        const clip = detail.flows[0].video
+        assert.equal(clip?.endReason, 'done')
+        assert.equal(clip.ended, true)
+        const path = `runs/${run.id}/flows/0/video`
+        const index = await (await read(`${path}/index`)).json()
+        assert.deepEqual(index.gaps, [])
+        assert.equal(index.meta.stepStartsMs.length, 2)
+        assert.ok(index.meta.stepStartsMs[0] <= index.meta.stepStartsMs[1])
+        assert.equal(index.meta.gestures.length, 1)
+        assert.ok(!JSON.stringify(index.meta).includes('MissingExample'))
+        const movie = Buffer.from(await (await read(path)).arrayBuffer())
+        assert.equal(movie.length, clip.bytes)
+        assert.equal(movie.toString('ascii', 4, 8), 'ftyp')
+        assert.ok(movie.includes('avc1') && movie.includes('moov') && movie.includes('mdat'))
+        assert.ok(!movie.includes('soun'))
+    })
+}
+
+for (const [expected, videoSettings] of [
+    [1280, {}],
+    [768, { TETHER_IOS_MAX_SIZE: '769', TETHER_MAX_SIZE: '1024', TETHER_MAX_SIZE_LAN: '480' }],
+]) {
+    test(`an authenticated MCP viewer receives a ${expected}px picture directly from the demo Mac`, async context => {
+        const { devices, captureAgent, watchFrame } = await fleet(context, { videoSettings })
+        const phone = (await devices()).find(device => device.kind === 'simulator' && device.state === 'booted')
+        const { call } = await captureAgent()
+        const session = await call(phone.sessionId, 'connect_device')
+        try {
+            assert.equal(await watchFrame(session.watchUrl), expected)
+        } finally {
+            await call(phone.sessionId, 'disconnect_device')
+        }
+    })
+}
+
+test('MCP captures only successful device actions and a headless Mac never silently approves the reset', async context => {
+    const { devices, captureAgent } = await fleet(context, { mixed: true })
+    const list = await devices()
+    const phone = list.find(device => device.kind === 'simulator' && device.state === 'booted').sessionId
+    const android = list.find(device => device.kind === 'emulator' && device.state === 'booted').sessionId
+    const { agent, call, buildId } = await captureAgent()
+    const input = 'private-demo-entry'
+    const initial = await call(phone, 'connect_device', { capture: true })
+    assert.equal(initial.capture, true)
+    assert.equal(initial.sharingVerifiedFlows, true)
+    assert.equal(new URL(initial.watchUrl).pathname, '/watch')
+    await call(phone, 'launch_app', { buildId: buildId + 100 }, true)
+    await call(phone, 'launch_app', { buildId })
+    await call(phone, 'query_ui_tree')
+    await call(phone, 'press_key', { key: 'X' }, true)
+    await call(phone, 'run_flow', { yaml: 'steps: [back, {type: blocked}]' }, true)
+    await call(phone, 'tap', { identifier: 'email-field' })
+    await call(phone, 'type_text', { text: input })
+    await call(phone, 'run_flow', { yaml: 'steps: [{visible: Welcome}]', buildId })
+    await call(phone, 'disconnect_device')
+    const recorded = await call(phone, 'list_captured_steps')
+    assert.deepEqual(recorded.steps.map(step => step.action), ['launch', 'tap', 'type', 'visible'])
+    assert.equal(recorded.steps[2].secret, true)
+    assert.equal(recorded.steps[3].source, 'run_flow')
+    assert.equal(recorded.steps[1].target, 'selector')
+    await call(android, 'list_captured_steps', {}, true)
+    assert.equal((await call(android, 'connect_device')).capture, false)
+    const mismatch = await call(android, 'capture_flow')
+    assert.equal(mismatch.verified, false)
+    assert.match(mismatch.reason, /build/)
+    assert.equal(mismatch.yaml, undefined)
+    await call(android, 'disconnect_device')
+    const resumed = await call(phone, 'connect_device')
+    assert.equal(resumed.capture, true)
+    assert.equal(resumed.sharingVerifiedFlows, true)
+    assert.notEqual(resumed.watchUrl, initial.watchUrl)
+    const denied = await call(phone, 'capture_flow', { secrets: [{ step: 3, name: 'TEST_INPUT' }] })
+    assert.equal(denied.verified, false)
+    assert.match(denied.reason, /reset failed/)
+    assert.match(denied.resetNote, /keyboard/)
+    assert.equal(denied.flowStep, 1)
+    assert.ok(!JSON.stringify(denied).includes(input))
+    assert.equal(denied.yaml, undefined)
+    assert.equal((await call(phone, 'list_captured_steps')).count, 4)
+    await call(phone, 'connect_device', { capture: true })
+    assert.equal((await call(phone, 'list_captured_steps')).count, 0)
+    await call(phone, 'connect_device', { capture: false })
+    await call(phone, 'list_captured_steps', {}, true)
+    await call(phone, 'disconnect_device')
+    assert.ok(!agent.output.includes(input) && !agent.errors.includes(input))
+})
+
+test('absolute and relative turn confirmations survive the Mac connector and hub', async context => {
+    const { run, finish, cold } = await fleet(context)
+    const flows = await finish(run('turn.yml', '--session', cold.sessionId), 0)
+    assert.equal(flows[0].status, 'passed')
+    assert.equal(flows[0].steps.length, 3)
+})
+
+test('a stopped simulator can boot, run and release twice with no wait budget', async context => {
+    const { run, finish, cold } = await fleet(context)
+    for (const selector of [['--device', cold.name], ['--session', cold.sessionId]]) {
+        const flows = await finish(run('smoke.yml', ...selector, '--admission-timeout', '0'), 0)
+        assert.equal(flows[0].status, 'passed')
+        assert.equal(flows[0].steps.length, 1)
+    }
+})
+
+test('service tiers apply per boot and a previously running simulator stays running', async context => {
+    const { run, finish, cold, devices } = await fleet(context)
+    const hot = (await devices()).find(device => device.kind === 'simulator' && device.state === 'booted')
+    assert.ok(hot)
+    const current = async device => (await devices()).find(entry => entry.sessionId === device.sessionId)
+    const coldJob = run('hold.yml', '--session', cold.sessionId, '--service-tier', 'slim', '--keep', 'push,photos')
+    await until('a slim boot with a hold', async () => {
+        assert.equal(coldJob.exitCode, null, coldJob.errors)
+        const device = await current(cold)
+        return device.busy && device.state === 'booted' && device.serviceTier === 'slim'
+    })
+    coldJob.kill('SIGTERM')
+    await finish(coldJob, 143)
+    assert.equal((await current(cold)).serviceTier, null)
+    assert.equal((await current(hot)).serviceTier, null)
+    for (const [expected, ...options] of [
+        ['lean', '--service-tier', 'lean'],
+        ['lean'],
+        ['slim', '--service-tier', 'slim', '--keep', 'contacts,push'],
+        ['slim', '--service-tier', 'slim', '--keep', 'push,contacts'],
+        ['slim', '--service-tier', 'slim', '--keep', 'photos'],
+        [null, '--service-tier', 'stock'],
+    ]) {
+        const job = run('smoke.yml', '--session', hot.sessionId, ...options)
+        const flows = await finish(job, 0, hot, 'booted')
+        assert.equal(flows[0].status, 'passed')
+        await until('active service tier after release', async () => (await current(hot)).serviceTier === expected)
+        assert.equal((await current(cold)).state, 'shutdown')
+    }
+})
+
+test('an emulator over the cap times out, cancels and yields work to a running device', async context => {
+    const { run, finish, cold, devices, report } = await fleet(context, { android: true, cap: 1 })
+    const stopped = ['smoke.yml', '--session', cold.sessionId]
+    const blocked = run(...stopped, '--admission-timeout', '2.5', '--junit', 'report.xml')
+    const flows = await finish(blocked, 2)
+    assert.match(blocked.errors, /limit for agent devices/)
+    assert.equal(flows[0].problem.kind, 'environment')
+    assert.equal(flows[0].steps.length, 0)
+    assert.match(report(), /admission timed out/)
+    const pending = run(...stopped)
+    await until('admission wait', () => pending.errors.includes('waiting for admission'))
+    pending.kill('SIGTERM')
+    await finish(pending, 143)
+    const shared = await finish(run('smoke.yml', 'smoke.yml', '--parallel', '2', '--platform', 'android', '--service-tier', 'slim'), 0)
+    assert.equal(shared.length, 2)
+    assert.ok(shared.every(flow => flow.status === 'passed' && flow.device === shared[0].device))
+    await until('all holds released', async () => (await devices()).every(device => !device.busy))
+})
+
+test('one job yields its start until another releases enough capacity on the same Mac', async context => {
+    const { run, finish, cold, devices } = await fleet(context, { mixed: true })
+    const tablet = (await devices()).find(device => device.kind === 'emulator' && device.state === 'shutdown')
+    assert.ok(tablet)
+    const first = run('hold.yml', '--session', cold.sessionId)
+    const running = async () => (await devices()).some(device =>
+        device.sessionId === cold.sessionId && device.state === 'booted' && device.busy)
+    await until('first job holding a started device', running)
+    const second = run('smoke.yml', '--session', tablet.sessionId, '--admission-timeout', '10')
+    await until('second job yielding to the first', () => second.errors.includes('limit for agent devices'))
+    assert.ok(await running())
+    await until('second job released before retry', async () => (await devices()).some(device =>
+        device.sessionId === tablet.sessionId && device.state === 'shutdown' && !device.busy))
+    first.kill('SIGTERM')
+    await finish(first, 143)
+    const flows = await finish(second, 0, tablet)
+    assert.equal(flows.length, 1)
+    assert.equal(flows[0].status, 'passed')
+    assert.equal(flows[0].steps.length, 1)
+})

@@ -1,0 +1,42 @@
+name: Fleet virtual devices
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-virtual-devices
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: vars.TETHER_DEVICE_CI == '1' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on:
+      group: tether-virtual-devices
+      labels: [self-hosted, macOS, ARM64]
+    timeout-minutes: 60
+    env:
+      FLOW_IOS: ${{ vars.TETHER_TEST_IOS }}
+      FLOW_ANDROID_API: ${{ vars.TETHER_TEST_ANDROID_API }}
+      JOBS: '6'
+      DEBUG: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the CLI and bindings
+        run: make bindings
+      - name: Check iPhone gestures and silent recording
+        run: bash Scripts/test-flow-live.sh ios
+      - name: Check simulator service tiers
+        run: make test-flow-services
+      - name: Check simulator keyboard reset for capture replay
+        run: make test-flow-keyboard
+      - name: Check Android search, touch and silent recording
+        run: bash Scripts/test-flow-live.sh android
+      - name: Check airplane mode and browser replay on Android
+        run: bash Scripts/test-flow-live.sh network
+      - name: Check emulator recovery and both screen transports
+        run: make test-android-display

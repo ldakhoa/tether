@@ -1,0 +1,118 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+jobs="${JOBS:-6}"
+if [[ $# != 1 || ! $jobs =~ ^[1-8]$ || ${TETHER_HEAVY_HELD:-0} == 1 || ${TETHER_SIM_HELD:-0} == 1 ]]; then
+    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-services, test-flow-android, test-android-network or test-android-display outside a build or device session.' >&2
+    exit 64
+fi
+package=Packages/TetherAgent
+expected=1
+export TETHER_ISOLATED_TEST_DEVICES=1
+case "$1" in
+    ios|services|keyboard)
+        suite=TouchReachLiveTests
+        if [[ $1 == services ]]; then
+            suite=SimulatorServiceTierLiveTests
+            package=Packages/TetherSimulator
+        elif [[ $1 == keyboard ]]; then
+            suite=SimulatorReplayKeyboardLiveTests
+            package=Packages/TetherSimulator
+        fi
+        version="${FLOW_IOS:-26-3}"
+        if [[ ! $version =~ ^[0-9]{2}-[0-9]+$ ]]; then
+            echo 'Set FLOW_IOS to an installed runtime version, e.g. 26-3.' >&2
+            exit 64
+        fi
+        ;;
+    android|display|network)
+        suite=AndroidScrollLiveTests
+        if [[ $1 == network ]]; then
+            package=Packages/TetherDaemon
+            suite=AndroidNetworkReplayLiveTests
+        elif [[ $1 == display ]]; then
+            package=Packages/TetherAndroid
+            suite=AndroidDisplayLiveTests
+            expected=2
+        fi
+        version="${FLOW_ANDROID_API:-35}"
+        if [[ ! $version =~ ^[0-9]{2}$ ]]; then
+            echo 'Set FLOW_ANDROID_API to a two-digit API level, e.g. 35.' >&2
+            exit 64
+        fi
+        ;;
+    *) echo 'Expected ios, services, keyboard, android, network or display.' >&2; exit 64 ;;
+esac
+
+export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
+if [[ $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then
+    echo 'Run make bindings first.' >&2
+    exit 66
+fi
+if [[ $1 == android || $1 == display || $1 == network ]]; then
+    Scripts/heavy.sh Scripts/build-android-agent.sh
+    Scripts/heavy.sh swift build --package-path Packages/TetherAndroid -j "$jobs" --product tether-android
+fi
+Scripts/heavy.sh swift build --build-tests --package-path "$package" -j "$jobs" -Xswiftc -warnings-as-errors
+
+scratch="$(mktemp -d -t tether-live-flow)"
+simulator=''
+cleanup() {
+    if [[ -n $simulator ]]; then xcrun simctl delete "$simulator"; fi
+    rm -rf "$scratch"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+name="TetherTest-Flow-$(uuidgen | cut -c1-12)"
+test_command=(Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs"
+    --filter "$suite" --xunit-output "$scratch/results.xml")
+if [[ $1 == ios || $1 == services || $1 == keyboard ]]; then
+    booted="$(xcrun simctl list devices booted)"
+    if [[ $booted == *TetherTest-* ]]; then
+        echo 'Another test simulator is already running.' >&2
+        exit 1
+    fi
+    model=iPhone-17
+    if [[ $1 == services ]]; then
+        name="TetherTest-Services-$(uuidgen | cut -c1-12)"
+        if [[ $version == 18-* ]]; then model=iPhone-16; fi
+    fi
+    simulator="$(xcrun simctl create "$name" "com.apple.CoreSimulator.SimDeviceType.$model" "com.apple.CoreSimulator.SimRuntime.iOS-$version")"
+    if [[ $1 == services ]]; then
+        TETHER_SIM_TESTS=1 TETHER_SIM_SERVICE_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
+    elif [[ $1 == keyboard ]]; then
+        TETHER_SIM_TESTS=1 TETHER_SIM_KEYBOARD_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
+    else
+        TETHER_REACH_LIVE_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
+    fi
+else
+    for file in "$HOME/Library/Caches/TemporaryItems/avd/running"/pid_*.ini "${TMPDIR:-/tmp}/avd/running"/pid_*.ini; do
+        [[ -f $file ]] || continue
+        pid="${file##*/pid_}"
+        pid="${pid%.ini}"
+        if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && { [[ $1 == network ]] || grep -q '^avd.name=TetherTest-' "$file"; }; then
+            echo 'Another emulator is already running.' >&2
+            exit 1
+        fi
+    done
+    export ANDROID_AVD_HOME="$scratch/avd"
+    mkdir "$ANDROID_AVD_HOME"
+    Scripts/heavy.sh Packages/TetherAndroid/.build/debug/tether-android create "$name" phone "system-images/android-$version/google_apis/arm64-v8a/"
+    if [[ $1 == network ]]; then
+        TETHER_NETWORK_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
+    elif [[ $1 == display ]]; then
+        TETHER_ANDROID_DISPLAY_LIVE_TESTS=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
+    else
+        TETHER_SCROLL_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
+    fi
+fi
+for report in "$scratch"/results*.xml; do
+    [[ -f $report ]] || continue
+    if [[ $(xmllint --xpath "count(//testcase[contains(@classname, '.$suite') and not(skipped or failure or error)])" "$report") == "$expected" ]]; then
+        exit 0
+    fi
+done
+echo "Expected $expected completed test(s) in $suite; check the device and test filter." >&2
+exit 1

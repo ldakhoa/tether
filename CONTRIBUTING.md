@@ -21,6 +21,39 @@ devices and Android emulators cover less than simulators, on purpose for now.
 build is named "Tether Debug" and keeps its own preferences, folders and socket, so it runs beside
 a release build without touching it.
 
+`make check` and `make test` include the fleet flow suite. To run it separately on macOS,
+use `make test-flow-fleet DEBUG=1`. It builds the
+standalone CLI and daemon and starts a temporary loopback hub with demo devices. This checks
+cold starts, service tier changes, worker timeouts, cancellation and competing jobs across the Rust and Swift boundary
+without a real device or an existing fleet account.
+
+For a live check, `make test-flow-services FLOW_IOS=26-3` creates a disposable iPhone simulator
+on the named installed runtime (iOS 18.5 or later). It checks the active services across slim,
+lean and stock boots, verifies that the previous settings are restored and deletes the simulator.
+
+`make test-android-display FLOW_ANDROID_API=35` creates a disposable Android emulator. It checks
+that frames resume after two gRPC stream resets, tests both gRPC and the H.264 agent, then removes
+the emulator. It needs the Google APIs ARM64 image, Android SDK build tools and a JDK. The live
+checks fail if the selected tests don't run. See [CLI flow checks](Core/README.md#checks) for
+the corresponding iPhone and Android tests through MCP.
+
+`make test-flow-keyboard FLOW_IOS=26-3` checks that resetting the last keyboard on a disposable
+iPhone simulator leaves its language list intact. It doesn't type or change the Mac's keyboard.
+
+`make test-android-network DEBUG=1 FLOW_ANDROID_API=35` uses the same Android prerequisites
+and requires that no other emulator is running. A paired WebSocket client takes the disposable
+emulator offline through the daemon, ends the session, checks that validation leaves airplane
+mode on, then confirms that replay restores it. It checks the emulator setting, not external
+connectivity. No physical device, network filter or device account is needed.
+
+The **Fleet virtual devices** workflow runs all five live checks on manual dispatch from the
+default branch only. It is off unless the repository variable `TETHER_DEVICE_CI` is `1`. Use
+only a dedicated, disposable Apple silicon Mac runner in the `tether-virtual-devices` group, with
+the build prerequisites, a working virtualization environment and no personal devices, accounts
+or signing keys. Restrict the runner group to this trusted workflow; don't expose it to pull
+requests. Set `TETHER_TEST_IOS` and `TETHER_TEST_ANDROID_API` to select installed runtimes
+(defaults `26-3` and `35`). Each check cleans up only the simulator or emulator it creates.
+
 ## Sending a change
 
 Open a pull request against `main`. Before you do:

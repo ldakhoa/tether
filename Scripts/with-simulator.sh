@@ -63,6 +63,7 @@ for runtime in json.load(sys.stdin)["devices"].values():
 
 shutdown_test_devices() {
     all_devices | while IFS=$'\t' read -r udid state name; do
+        if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && ",$devices," != *",$udid,"* ]]; then continue; fi
         case "$name" in
             "$prefix"*)
                 if [ "$state" != "Shutdown" ]; then

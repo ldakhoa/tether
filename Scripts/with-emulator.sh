@@ -153,6 +153,7 @@ stop_pid() {
 stop_test_emulators() {
     local pid name
     running_emulators | while IFS=$'\t' read -r pid name; do
+        if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && $name != "$avd" ]]; then continue; fi
         case "$name" in
             "$prefix"*) stop_pid "$pid" ;;
         esac
