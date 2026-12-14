@@ -104,13 +104,17 @@ function availableStorage(): StorageLike {
 export class Credentials {
   #storage: StorageLike;
   #data: StoredCredentials;
+  #generate: () => GeneratedIdentity;
+  #storageKey: string;
 
   /** Loads the identity, making one with `generateIdentity` the first time. */
-  constructor(generateIdentity: () => GeneratedIdentity, storage: StorageLike = availableStorage()) {
+  constructor(generateIdentity: () => GeneratedIdentity, storage: StorageLike = availableStorage(), member?: string) {
     this.#storage = storage;
+    this.#generate = generateIdentity;
+    this.#storageKey = member ? `${STORAGE_KEY}:${member}` : STORAGE_KEY;
     let data: Partial<StoredCredentials> | null = null;
     try {
-      data = JSON.parse(storage.getItem(STORAGE_KEY) ?? 'null') as Partial<StoredCredentials> | null;
+      data = JSON.parse(storage.getItem(this.#storageKey) ?? 'null') as Partial<StoredCredentials> | null;
     } catch {
       data = null;
     }
@@ -142,10 +146,14 @@ export class Credentials {
 
   #save(): void {
     try {
-      this.#storage.setItem(STORAGE_KEY, JSON.stringify(this.#data));
+      this.#storage.setItem(this.#storageKey, JSON.stringify(this.#data));
     } catch {
       // Full or refused: the credentials still work for this visit.
     }
+  }
+
+  forMember(member: string): Credentials {
+    return new Credentials(this.#generate, this.#storage, member);
   }
 
   get clientId(): string { return this.#data.clientId; }
