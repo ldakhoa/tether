@@ -648,6 +648,16 @@ function waitingSessions(reported) {
 
 let sessionReportTime = 0;
 
+function sessionBuild(fleet, session) {
+  const build = session.build;
+  if (!fleet.accounts || !session.id || session.holder !== 'member' || !Number.isSafeInteger(build?.id) || build.id < 1
+      || typeof build.name !== 'string' || !build.name.trim()) return null;
+  const text = value => typeof value === 'string' ? value.trim() : '';
+  const number = text(build.build_number);
+  const label = [build.name, text(build.version_name), number && `(${number})`, text(build.version_label), `#${build.id}`].filter(Boolean).join(' ');
+  return { id: build.id, href: `/?build=${build.id}#builds`, label, bundle: text(build.bundle_id) };
+}
+
 function sessionPanel(fleet, now, reported) {
   const selected = location.hash.startsWith('#sessions/') ? location.hash : null;
   const rows = reported.map(({ host, device, mine, waiting, until }) => {
@@ -664,13 +674,14 @@ function sessionPanel(fleet, now, reported) {
       return left <= 0 ? 'Expiry pending' : `Disconnected · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
     };
     const live = () => expires === null || expires > Date.now();
+    const build = sessionBuild(fleet, session);
     const visit = live() && fleet.page !== false ? async automatic => {
-      if (lastFleet === fleet && !busy && live()) await open(host, device, null, mine ? session.id : null, automatic === href ? href : false);
+      if (lastFleet === fleet && !busy && live()) await open(host, device, mine ? build?.id : null, mine ? session.id : null, automatic === href ? href : false);
     } : null;
     const review = !mine && fleet.role === 'admin' && (session.holder === 'agent' || waiting && session.holder === 'member');
     return {
       key: JSON.stringify([host.id, device.id, identity, session.holder, session.member?.id, mine]), href,
-      name: device.name, detail: deviceDetail(host, device), mine, waiting, state, expires,
+      name: device.name, detail: deviceDetail(host, device), mine, waiting, state, expires, build,
       holder: mine ? 'You' : holderName(session, fleet.member_id),
       started: since === null ? '' : new Date(since * 1000).toLocaleString(),
       resume: mine ? visit : null, review: review ? visit : null,
@@ -704,6 +715,11 @@ function renderSessions(fleet) {
     const title = element(row.href && !selected ? 'a' : 'div', 'name', row.name);
     if (row.href && !selected) title.href = row.href;
     label.append(title, element('div', 'detail', [row.detail, row.holder, row.state(Date.now()), row.started].filter(Boolean).join(' · ')));
+    if (row.build) {
+      const link = element('a', 'detail', `Installed: ${row.build.label}`);
+      link.href = row.build.href;
+      label.append(link);
+    }
     const actions = element('div', 'actions');
     if (row.resume) actions.append(button('Resume', true, row.resume, `resume:${row.key}`));
     if (row.review) actions.append(button('Review takeover…', true, row.review, `review:${row.key}`));
@@ -750,7 +766,7 @@ function renderWaiting(fleet, canOpen, now) {
     const left = Number.isFinite(until) ? `, ${span(until - now)} left` : '';
     label.append(element('div', 'detail', `${host.name} · ${systemText(device)}${left}`));
     const actions = element('div', 'actions');
-    actions.append(button('Resume', canOpen, () => open(host, device, null, device.session.id), `resume:${host.id}:${device.id}`));
+    actions.append(button('Resume', canOpen, () => open(host, device, sessionBuild(fleet, device.session)?.id, device.session.id), `resume:${host.id}:${device.id}`));
     if (host.ends_sessions === true) {
       const end = button('End', true, () => endSession(host, device, end), `end:${host.id}:${device.id}`);
       end.setAttribute('aria-label', `End your session on ${device.name}`);
@@ -902,7 +918,8 @@ function publishDashboard() {
     waiting: overview || view === 'builds' ? waitingSessions(reported).map(({ host, device, until }) => ({
       key: `${host.id}\n${device.id}`, name: device.name,
       detail: [host.name, systemText(device), Number.isFinite(until) ? `${span(until - now)} left` : ''].filter(Boolean).join(' · '),
-      resume: () => open(host, device, null, device.session.id), end: host.ends_sessions ? control => endSession(host, device, control) : null,
+      resume: () => open(host, device, sessionBuild(fleet, device.session)?.id, device.session.id),
+      end: host.ends_sessions ? control => endSession(host, device, control) : null,
     })) : [],
     hosts: overview ? fleet.hosts.map(host => ({
       ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),

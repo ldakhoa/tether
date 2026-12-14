@@ -69,6 +69,10 @@ function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; no
     <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
       <div className="font-medium">{row.href && !detail ? <a className="hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
       <div className="text-xs text-secondary">{row.detail}</div>
+      {row.build && <div className="mt-1 text-xs text-secondary">Installed:{' '}
+        <a className="text-accent-text hover:underline" href={row.build.href}>{row.build.label}</a>
+        {detail && row.build.bundle && <div className="mt-0.5 font-mono">{row.build.bundle}</div>}
+      </div>}
     </div>
     <div className="min-w-0 flex-1 basis-44 text-xs wrap-anywhere">
       <div className="flex items-center gap-1.5 tabular-nums">
@@ -111,7 +115,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
   const visible = rows.filter(row => {
     if (selected) return selected === row.href;
     if (filter === 'mine' && !row.mine || filter === 'waiting' && !row.waiting || filter === 'held' && row.waiting) return false;
-    const text = `${row.name} ${row.detail} ${row.holder}`.toLowerCase();
+    const text = [row.name, row.detail, row.holder, row.build?.label, row.build?.bundle].join(' ').toLowerCase();
     return terms.every(term => text.includes(term));
   });
   return <div className="flex flex-col gap-4">
@@ -128,7 +132,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       </Button></Tooltip>
     </div>
     {!selected && <div role="search" aria-label="Sessions" className="flex flex-wrap gap-2">
-      <SearchField value={words} ariaLabel="Find a session" placeholder="Device, system, Mac or holder" onChange={setWords} />
+      <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={setWords} />
       <Choice value={filter} options={filters} ariaLabel="Filter sessions" onValueChange={setFilter} />
     </div>}
     {visible.length ? <div role="list" className="fleet-card divide-y divide-separator">

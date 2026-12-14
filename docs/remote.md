@@ -310,7 +310,13 @@ person at a time. Without either, nothing here shows and every browser can use e
   the page says once why and when.
 - **Sessions** in Fleet lists connected and interrupted sessions on reporting Macs, including
   the holder, start time and time left to reconnect. Your interrupted sessions appear first.
-  Filter by holder, Mac, device, system or connection state. Open a session name to bookmark
+  Filter by holder, Mac, device, system or connection state. After a successful Fleet build
+  install, **Installed** links to the review. Search by app, bundle ID, version or build number
+  in Sessions or the command menu. Resume restores the review without reinstalling the app.
+  The hub checks the package digest and build ID against the downloaded artifact. This shows
+  the last matching browser install in that session, not the foreground app. A different
+  browser install, a takeover or deletion of the build clears the link.
+  Open a session name to bookmark
   its detail link. On Macs reporting individual session IDs, **Copy session link** shares
   that exact session with teammates. Opening a bookmark for your own active session or
   selecting **Resume** reconnects you, pairing the browser if needed. Teammates see the

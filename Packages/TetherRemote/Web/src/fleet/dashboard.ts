@@ -29,6 +29,7 @@ export interface SessionRow {
 
 export interface ActiveSession extends Omit<SessionRow, 'resume'> {
   href: string | null;
+  build: { id: number; href: string; label: string; bundle: string } | null;
   state: (time: number) => string;
   expires: number | null;
   mine: boolean;
@@ -278,8 +279,8 @@ export function commands(model: FleetView | SettingsView, query: string): Comman
   const words = query.trim();
   const terms = words.toLowerCase().split(/\s+/);
   const results: Command[] = [];
-  function add(item: Command) {
-    const text = `${item.label} ${item.detail ?? ''}`.toLowerCase();
+  function add(item: Command, keywords = '') {
+    const text = `${item.label} ${item.detail ?? ''} ${keywords}`.toLowerCase();
     if (terms.every(term => text.includes(term))) results.push(item);
   }
   for (const page of destinations(model)) {
@@ -311,8 +312,9 @@ export function commands(model: FleetView | SettingsView, query: string): Comman
   }
   for (const session of model.sessions?.rows ?? []) {
     const href = session.href;
-    if (href) add({ key: href, group: 'Sessions', label: session.name, detail: session.holder,
-      icon: '#sessions', run: () => location.assign(href) });
+    if (href) add({ key: href, group: 'Sessions', label: session.name,
+      detail: [session.holder, session.build?.label].filter(Boolean).join(' · '),
+      icon: '#sessions', run: () => location.assign(href) }, session.build?.bundle);
   }
   if (model.canOpen) {
     for (const device of model.searchDevices?.(words) ?? []) {

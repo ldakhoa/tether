@@ -2148,6 +2148,40 @@ test('Sessions lists connected Macs only, prioritizes interrupted holds and gate
   assert.ok(!('sessions' in view.latest()));
 });
 
+test('session builds link to the review, match command searches and resume without installing', async () => {
+  const page = fleetPage(address => address.endsWith('/config.json') ? { status: 200, body: { hostId: 'studio', versions: { max: 13 } } }
+    : address.endsWith('/pairing') ? { status: 200, body: { code: '123456' } } : { status: 401, body: {} });
+  await settle();
+  const went: string[] = [];
+  page.location.assign = address => { went.push(address); };
+  const view = dashboard(page);
+  page.location.hash = '#sessions';
+  const build = { id: 35, name: 'Notes', version_name: '2.3', build_number: '17', version_label: 'Staging', bundle_id: 'com.example.notes' };
+  const session = { id: 'D49108EF-FEA6-4373-B131-ACC54B45E469', holder: 'member', member: { id: 'm_me' },
+    state: 'waiting', since: NOW - 45, until: NOW + 60, build };
+  const display = (fields = {}, accounts = true) => page.render(mixedFleet({ accounts, hosts: [mac('Studio', {
+    sessions: true, devices: [model('A', { name: 'Phone', session: { ...session, ...fields } })],
+  })] }));
+  display();
+  const row = view.workspace().sessions.rows[0];
+  assert.equal(row.build?.label, 'Notes 2.3 (17) Staging #35');
+  assert.equal(row.build?.href, '/?build=35#builds');
+  for (const query of ['notes phone', 'com.example.notes', 'staging 17', '#35 2.3']) {
+    assert.ok(commands(view.workspace(), query).some(item => item.key === row.href), query);
+  }
+  await row.resume?.();
+  assert.deepEqual(went, [`/h/Studio/?device=A&build=35&session=${session.id}#pair=123456`]);
+  assert.deepEqual(page.posted.map(call => call.address), ['/api/hosts/Studio/pairing']);
+  for (const fields of [{ id: null }, { holder: 'agent' }, { build: { ...build, id: 0 } },
+    { build: { ...build, id: '35&other=1' } }, { build: { ...build, name: ' ' } }, { build: null }]) {
+    display(fields);
+    assert.equal(view.workspace().sessions.rows[0].build, null);
+    assert.ok(!commands(view.workspace(), 'notes').some(item => item.group === 'Sessions'));
+  }
+  display({}, false);
+  assert.equal(view.workspace().sessions.rows[0].build, null);
+});
+
 test('disconnect grace reports mixed Mac versions without shortening existing waits', async () => {
   const page = fleetPage();
   await settle();
