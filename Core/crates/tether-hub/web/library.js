@@ -351,7 +351,27 @@ buildLibrary = (() => {
 
   function releases({ items, total }) {
     const pagesCount = Math.ceil(total / 100);
-    snapshot = { ...snapshot, items: items.map(buildRow), page: page + 1, pages: pagesCount,
+    const owner = member;
+    const app = selected;
+    async function preview(id, signal) {
+      const available = () => !signal.aborted && owner === member && app === selected && location.hash === '#builds'
+        && snapshot?.preview === preview && snapshot.items?.some(item => item.id === id);
+      if (!Number.isSafeInteger(id) || id <= 0 || !available()) throw new Error('This build is no longer available.');
+      const result = await api(`builds/${id}/preview`, 'GET', undefined, signal);
+      if (!available() || result?.build?.id !== id || result.build.app_id !== app) throw new Error('This build is no longer available.');
+      const { build, comments, recordings, total } = result;
+      if (typeof build.name !== 'string' || (build.bundle_id != null && typeof build.bundle_id !== 'string')
+        || (build.status_label != null && !reviews.includes(build.status_label))
+        || !Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(recordings) || recordings < 0
+        || !Array.isArray(comments) || comments.length !== Math.min(total, 3)
+        || comments.some(note => !Number.isSafeInteger(note?.id) || note.id <= 0 || typeof note.body !== 'string'
+          || typeof note.author !== 'string' || !Number.isSafeInteger(note.createdAt) || note.createdAt <= 0
+          || typeof note.image !== 'boolean' || typeof note.truncated !== 'boolean')) throw new Error('Unable to read this review.');
+      const { title, status, detail, deletion, original } = buildRow(build);
+      return { title, status, detail, deletion, original, name: build.name, bundle: build.bundle_id, recordings, total,
+        comments: comments.map(note => ({ ...note, posted: date(note.createdAt) })) };
+    }
+    snapshot = { ...snapshot, items: items.map(buildRow), page: page + 1, pages: pagesCount, preview,
       empty: search.value || filter.value ? 'No builds match these filters.' : 'No builds yet.',
       previous: page > 0 ? () => { page--; load(); } : null,
       next: page + 1 < pagesCount ? () => { page++; load(); } : null };

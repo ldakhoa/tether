@@ -1509,6 +1509,56 @@ test('run durations retain sub-second precision and distinguish cancellations fr
   assert.equal(outcomeLabel({ status: 'not-run' }), 'Not run');
 });
 
+test('build preview is lazy, page-scoped and rejects late, malformed and cross-app reviews', async () => {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/apps') return { status: 200, body: [{ id: 4, name: 'Notes' }] };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [sampleBuild], total: 1 } };
+    return { status: 401, body: {} };
+  });
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  const fleet = mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' });
+  page.render(fleet);
+  await settle();
+  const catalog = view.workspace().library;
+  assert.ok(catalog && 'items' in catalog && catalog.items && catalog.preview);
+  const { preview } = catalog;
+  const calls: AbortSignal[] = [];
+  const result = { build: sampleBuild, total: 1, recordings: 2,
+    comments: [{ id: 45, author: 'QA', createdAt: NOW, body: 'Try this', image: true, truncated: false }] };
+  let response = result;
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    assert.equal(url, '/api/v1/builds/23/preview');
+    assert.equal(options.method, 'GET');
+    calls.push(options.signal!);
+    return { ok: true, json: async () => response };
+  };
+  const request = new AbortController();
+  for (const invalid of [0, -1, 23.5, 24, NaN]) await assert.rejects(preview(invalid, request.signal));
+  assert.equal(calls.length, 0);
+  const review = await preview(23, request.signal);
+  assert.equal(review.comments[0].body, 'Try this');
+  assert.equal(review.recordings, 2);
+  assert.equal(view.workspace().library, catalog);
+  assert.deepEqual(calls, [request.signal]);
+  for (const invalid of [{ build: { ...sampleBuild, id: 24 } }, { build: { ...sampleBuild, app_id: 5 } },
+    { total: 0 }, { recordings: -1 }, { comments: [{ ...result.comments[0], id: -1 }] }]) {
+    response = { ...result, ...invalid };
+    await assert.rejects(preview(23, request.signal));
+  }
+  response = result;
+  const late = preview(23, request.signal);
+  request.abort();
+  await assert.rejects(late);
+  const stale = preview(23, new AbortController().signal);
+  page.location.hash = '#macs';
+  page.showView();
+  await assert.rejects(stale);
+  await assert.rejects(preview(23, new AbortController().signal));
+  assert.equal(calls.length, 8);
+});
+
 test('the build library groups versions, gates edits and only offers compatible free devices', async () => {
   const page = fleetPage(address => {
     if (address === '/api/v1/apps') return { status: 200, body: [{ id: 4, name: 'Notes' }] };

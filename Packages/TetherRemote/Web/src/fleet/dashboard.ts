@@ -127,12 +127,21 @@ export interface BuildRow {
   remove?: (() => void) | null;
 }
 
+export interface BuildPreview extends Pick<BuildRow, 'title' | 'status' | 'detail' | 'deletion' | 'original'> {
+  name: string;
+  bundle: string | null;
+  recordings: number;
+  total: number;
+  comments: { id: number; author: string; posted: string; body: string; image: boolean; truncated: boolean }[];
+}
+
 export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean; linkedComment?: number | null } | {
   apps: { id: number; name: string }[];
   selected: number | null;
   selectApp: (id: number) => void;
 } & ({ items: null } | {
   items: BuildRow[];
+  preview?: (id: number, signal: AbortSignal) => Promise<BuildPreview>;
   empty: string;
   page: number;
   pages: number;

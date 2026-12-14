@@ -1,11 +1,14 @@
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { Badge } from './components/ui/badge.tsx';
-import { ArrowLeft, Box, Boxes, ChevronRight, ListChecks, MonitorSmartphone, Timer } from 'lucide-react';
-import { memo, useState } from 'react';
+import { ArrowLeft, Box, Boxes, ChevronRight, Eye, Image, ListChecks, MonitorSmartphone, Timer } from 'lucide-react';
+import { memo, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FleetReview } from '../components/FleetReview.tsx';
-import type { BuildLibrary, BuildRow } from './dashboard.ts';
+import type { BuildLibrary, BuildPreview, BuildRow } from './dashboard.ts';
+import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
+import { Tooltip } from './components/ui/tooltip.tsx';
+import { commentPath } from '../lib/fleetReview.ts';
 
 type Catalog = Extract<BuildLibrary, { apps: unknown }>;
 
@@ -32,17 +35,25 @@ function Apps({ catalog }: { catalog: Catalog }) {
   </>;
 }
 
-function Build({ build, review = false }: { build: BuildRow; review?: boolean }) {
+function Build({ build, review = false, preview }: { build: BuildRow; review?: boolean; preview?: () => void }) {
   return <article className="flex flex-wrap items-center gap-3 px-4 py-3">
     <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
       {review ? <h2 className="text-base font-semibold">{build.title}</h2> :
-        <button type="button" data-list-item="main" data-list-key={`build:${build.id}`} onClick={build.open} className="text-left font-medium text-accent-text hover:underline">{build.title}</button>}
+        <button type="button" data-list-item="main" data-list-key={`build:${build.id}`} onClick={build.open}
+          aria-keyshortcuts={preview ? 'Space' : undefined} onKeyDown={event => {
+            if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (!event.repeat) preview();
+          }} className="text-left font-medium text-accent-text hover:underline">{build.title}</button>}
       <div className="mt-1 text-xs text-secondary">{build.detail}</div>
       {build.original && <div className="mt-1 text-xs text-secondary">{build.original}</div>}
       {build.deletion && <div className="countdown mt-1 flex items-center gap-1 text-xs"><Timer size={13} aria-hidden />{build.deletion}</div>}
     </div>
     <div className="flex flex-wrap items-center gap-2">
       <Badge className="fleet-review-status" data-status={build.status}>{build.status}</Badge>
+      {preview && <Tooltip label={<>Preview build <kbd>Space</kbd></>}>
+        <Button variant="ghost" size="icon-sm" aria-label={`Preview build: ${build.title}`} aria-haspopup="dialog" onClick={preview}><Eye size={15} aria-hidden /></Button>
+      </Tooltip>}
       {build.edit && <Button variant="outline" size="sm" onClick={build.edit}>Edit…</Button>}
       <Button size="sm" disabled={!build.test} onClick={build.test ?? undefined}
         title={build.status === 'Done' ? 'Reopen the review to test this build again.' : undefined}>Test…</Button>
@@ -57,7 +68,53 @@ function Build({ build, review = false }: { build: BuildRow; review?: boolean })
   </article>;
 }
 
+function ReviewPreview({ id, load }: { id: number; load: (id: number, signal: AbortSignal) => Promise<BuildPreview> }) {
+  const [review, setReview] = useState<BuildPreview | null>(null);
+  const [error, setError] = useState('');
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    load(id, request.signal).then(result => {
+      if (!request.signal.aborted) setReview(result);
+    }).catch(reason => {
+      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Unable to load review.');
+    });
+    return () => request.abort();
+  }, [id, load, attempt]);
+  if (error) return <div role="alert" className="flex items-center justify-between gap-3 p-4">{error}
+    <Button variant="outline" size="sm" onClick={() => { setError(''); retry(value => value + 1); }}>Retry</Button>
+  </div>;
+  if (!review) return <p role="status" className="p-4 text-secondary">Loading review…</p>;
+  return <div className="wrap-anywhere px-1">
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="flex-1 basis-44 text-sm font-semibold">{review.name} · {review.title}</h3>
+      <Badge className="fleet-review-status" data-status={review.status}>{review.status}</Badge>
+    </div>
+    <div className="mt-1 space-y-1 text-xs text-secondary">
+      {review.bundle && <p className="font-mono">{review.bundle}</p>}
+      <p>{review.detail}</p>
+      {review.original && <p>{review.original}</p>}
+      {review.deletion && <p className="countdown">{review.deletion}</p>}
+    </div>
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs text-secondary">
+      <span>{review.total} {review.total === 1 ? 'comment' : 'comments'} · {review.recordings} {review.recordings === 1 ? 'recording' : 'recordings'}</span>
+      <a className="inline-flex items-center gap-1 text-accent-text hover:underline" href={`/?build=${id}#runs`}><ListChecks size={14} aria-hidden />Flow Runs</a>
+    </div>
+    {review.comments.length > 0 && <ol className="mt-1 divide-y divide-separator">{review.comments.map(note => <li key={note.id}>
+      <a href={commentPath(id, note.id)} className="-mx-1 block rounded-md px-1 py-2 hover:bg-hover">
+        <span className="flex flex-wrap items-center gap-x-2 text-xs"><strong className="font-medium">{note.author}</strong>
+          <span className="text-secondary">{note.posted}</span>
+          {note.image && <span className="inline-flex items-center gap-1 text-secondary"><Image size={12} aria-hidden />Image</span>}
+        </span>
+        <p className="mt-1 line-clamp-3 whitespace-pre-wrap">{note.body}{note.truncated && '…'}</p>
+      </a>
+    </li>)}</ol>}
+  </div>;
+}
+
 function Releases({ catalog }: { catalog: Catalog }) {
+  const { selected, select, close } = usePreviewSelection<number>('build');
+  if (selected !== null && !catalog.items?.some(item => item.id === selected)) select(null);
   if (!catalog.items) return null;
   const versions = new Map<string, BuildRow[]>();
   for (const build of catalog.items) {
@@ -65,6 +122,9 @@ function Releases({ catalog }: { catalog: Catalog }) {
     if (group) group.push(build);
     else versions.set(build.version, [build]);
   }
+  const ordered = [...versions.values()].flat();
+  const index = ordered.findIndex(item => item.id === selected);
+  const current = ordered[index];
   return <div className="mt-3 grid min-w-0 gap-3">
     {[...versions].map(([version, items], index) => <details key={version} open={index === 0} className="fleet-card group min-w-0">
       <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 font-semibold">
@@ -73,9 +133,14 @@ function Releases({ catalog }: { catalog: Catalog }) {
         <span className="ml-auto text-xs font-normal text-secondary">{items.length} {items.length === 1 ? 'build' : 'builds'}</span>
       </summary>
       <div className="divide-y divide-separator border-t border-separator">
-        {items.map(build => <Build key={build.id} build={build} />)}
+        {items.map(build => <Build key={build.id} build={build} preview={catalog.preview && (() => select(build.id))} />)}
       </div>
     </details>)}
+    {current && catalog.preview && <PreviewDialog kind="build" itemKey={current.id} index={index} count={ordered.length}
+      move={offset => select(ordered[index + offset]?.id ?? current.id)} open={current.open} close={close}
+      action={<Button size="sm" onClick={current.open}>Open Build <kbd>↵</kbd></Button>}>
+      <ReviewPreview id={current.id} load={catalog.preview} />
+    </PreviewDialog>}
     {!catalog.items.length && <div className="fleet-card flex flex-col items-center gap-2 p-7 text-center text-secondary">
       <Boxes size={26} aria-hidden />{catalog.empty}
     </div>}

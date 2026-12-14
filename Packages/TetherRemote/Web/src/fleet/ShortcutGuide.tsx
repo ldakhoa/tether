@@ -81,7 +81,7 @@ export function ShortcutGuide({ links, workspace, open, show, close, enabled, to
   if (workspace) {
     const rows: [string, string[]][] = [['Move between results', ['↑', '↓']], ['First or last result', ['Home', 'End']], ['Open focused result', ['Enter']], ['Return to filter', ['Esc']]];
     if (enabled) rows.unshift(['Focus filter', ['/']], ['Next or previous result', ['J', 'K']]);
-    if (links.some(link => link.href === '/#runs')) rows.push(['Preview a focused run', ['Space']]);
+    if (links.some(link => link.href === '/#runs')) rows.push(['Preview a focused build or run', ['Space']]);
     groups.push(['Lists', rows]);
   }
   return createPortal(<dialog ref={showDialog} aria-labelledby="shortcut-title" className="w-[min(500px,92vw)] border border-border p-0 text-foreground"
