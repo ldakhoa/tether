@@ -167,6 +167,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
   const { steps, paused, grouping, matching, omitted, dropped, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
   const [page, setPage] = useState<'capture' | 'edit' | 'range' | 'after' | 'changes' | 'export' | 'discard' | Pass>('capture');
   const [initialLabel, setInitialLabel] = useState<string>();
+  const [unmetIndices, setUnmetIndices] = useState<number[]>();
   const [running, setRunning] = useState(false);
   const [verified, setVerified] = useState<(Verification & { draft: typeof steps }) | null>(null);
   const [includeChanges, setIncludeChanges] = useState(false);
@@ -590,7 +591,10 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
             }}>Add Keyboard Action</button>}
             {result && <button type="button" className="push-button" disabled={tap?.kept === false || ((!pictures || !capture.canObserve) && !labels.length)}
               onClick={() => openResult()}>After This Tap…</button>}
-            {isPress(selected) && <button type="button" className="push-button" disabled={tap?.kept === false} onClick={() => setPage('changes')}>
+            {isPress(selected) && <button type="button" className="push-button" disabled={tap?.kept === false} onClick={() => {
+              setUnmetIndices(undefined);
+              setPage('changes');
+            }}>
               Expected Changes…{selected.expect ? ` (${changes(selected.expect).length})` : capture.suggestions(selected).length ? ' •' : ''}
             </button>}
             <button type="button" className="push-button" disabled={!index} onClick={() => { capture.splice(0, index); setIndex(0); }}>Trim Before</button>
@@ -651,7 +655,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           network={network} observe={observations} verification={verifiedChanges} stop={stopReplay}
           onStart={() => { setVerified(null); setRunning(true); }}
           onFinish={result => { setRunning(false); if (result) setVerified({ ...result, draft: steps }); }}
-          onReviewChecks={position => { selectStep(position); setPage('changes'); }}
+          onReviewChecks={(position, unmet) => { selectStep(position); setUnmetIndices(unmet); setPage('changes'); }}
           onEdit={(position, id) => {
             if (position !== undefined) setIndex(position);
             setSelector(id ?? '');
@@ -660,7 +664,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, k
           }} onExport={showExport} />
       </Sheet>}
       {page === 'changes' && isPress(selected) && <Sheet title={`Expected Changes · Step ${index + 1}`} onCancel={() => setPage('edit')}>
-        <ExpectedChanges allowNumberMatching={connection.config?.fleetHub === true}
+        <ExpectedChanges allowNumberMatching={connection.config?.fleetHub === true} unmetIndices={unmetIndices}
           initial={changes(selected.expect)} suggestions={observations ? capture.suggestions(selected) : []} onCancel={() => setPage('edit')}
           onSave={rows => { capture.editPress(index, { changes: rows }); setPage('edit'); }} />
       </Sheet>}

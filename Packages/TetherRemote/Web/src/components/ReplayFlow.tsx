@@ -29,16 +29,17 @@ interface ReplayProps {
   onStart: () => void;
   onFinish: (verification?: Verification) => void;
   onEdit: (index?: number, suggestedId?: string) => void;
-  onReviewChecks: (index: number) => void;
+  onReviewChecks: (index: number, unmet?: number[]) => void;
   onExport: () => void;
 }
 
 const phases = { checking: 'Checking', comparing: 'Comparing the screen before', running: 'Running', rotating: 'Waiting for rotation at', observing: 'Reading changes after', finished: 'Finished' };
 const reachLabels = { delivered: 'Gesture sent', verified: 'Target confirmed', unchecked: 'Target not confirmed by device' };
 
-function Evidence({ step, next, result, observed, proposed }: {
-  step: ReplayStep; next?: ReplayStep; result: StepResult; observed?: Change[] | null; proposed?: Change[];
+function Evidence({ step, next, result, observed, proposed, fleet }: {
+  step: ReplayStep; next?: ReplayStep; result: StepResult; observed?: Change[] | null; proposed?: Change[]; fleet: boolean;
 }) {
+  const unmet = fleet ? result.unmetIndices : undefined;
   const { reach, effect } = result.evidence;
   const required = isPress(step) ? changes(step.expect) : [];
   const followedByCheck = typeof next === 'object' && ('visible' in next || 'absent' in next);
@@ -46,13 +47,17 @@ function Evidence({ step, next, result, observed, proposed }: {
     : observed?.length === 0 ? 'No stable change detected in the readable controls.'
     : observed?.length && !required.length && !followedByCheck ? 'The screen changed, but this run didn’t check what changed.' : '';
   return <>
+    {unmet ? <p className="text-error">{unmet.length === 1 ? 'One check was not met.' : `${unmet.length} checks were not met.`}</p>
+      : result.message && <p className="text-error break-words">{result.message}</p>}
     {reach && <p>{reachLabels[reach]}{effect ? ` · change ${effect}` : followedByCheck ? ' · separate check follows' : ' · no change checked'}</p>}
     {reach === 'unchecked' && <p>The host didn’t return a target receipt. The gesture may have landed on another control.</p>}
     {reach === 'delivered' && isPress(step) && <p>A position has no control ID to confirm.</p>}
     {note && <p className="text-primary">{note}</p>}
     {required.length > 0 && <details open={result.status === 'failed'}>
       <summary className="cursor-pointer">Required changes ({required.length})</summary>
-      <ul className="pl-3 break-words">{required.map(row => <li key={changeKey(row)}>{description(row)}</li>)}</ul>
+      <ul className="pl-3 break-words">{required.map((row, index) => <li key={changeKey(row)}>
+        {unmet?.includes(index) && <strong className="text-error">Not met · </strong>}{description(row)}
+      </li>)}</ul>
     </details>}
     {Boolean(proposed?.length) && <details>
       <summary className="cursor-pointer">Optional checks in Preview ({proposed?.length})</summary>
@@ -261,12 +266,11 @@ export function ReplayFlow({ mode, connection, screen, capture, selection, launc
           <div className="flex gap-2 font-medium"><span className="min-w-0 break-words text-primary">{index + 1}. {index >= offset ? stepTitle(steps[index - offset]) : selection.rotation && index === offset - 1 ? `Rotate · ${selection.rotation.replace('_', ' ')}` : actionName(actions[index])}</span>
             <span className={result.status === 'failed' ? 'text-error' : 'text-secondary'}>{result.status}</span>
             <span className="ml-auto tabular-nums">{result.elapsed_ms} ms</span></div>
-          {result.message && <p className="text-error break-words">{result.message}</p>}
-          <Evidence result={result} step={actions[index]} next={actions[index + 1]} observed={observe ? result.observed : undefined}
+          <Evidence result={result} fleet={connection.config?.fleetHub === true} step={actions[index]} next={actions[index + 1]} observed={observe ? result.observed : undefined}
             proposed={isPress(actions[index]) ? verification?.additions.get(actions[index]) : undefined} />
           {connection.config?.fleetHub && !matching && status === 'failed' && result.status === 'failed'
             && isPress(actions[index]) && actions[index].expect && positions[index - offset] !== undefined &&
-            <button type="button" className="push-button mt-1" onClick={() => onReviewChecks(positions[index - offset])}>
+            <button type="button" className="push-button mt-1" onClick={() => onReviewChecks(positions[index - offset], result.unmetIndices)}>
               Edit Expected Changes…
             </button>}
           {observe && !running && Boolean(result.repairs?.length) && <div className="mt-1 space-y-1">

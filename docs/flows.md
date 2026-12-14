@@ -715,7 +715,10 @@ Only checks you add go into the file by default. Verify again after adding them.
 
 In Fleet, choose **Ignore Numbers** beside an added label if its counter or time varies.
 **Match Exactly** restores the original check. After a failed Verify, **Edit Expected Changes…**
-opens that press directly. Review the other checks before retrying. Nothing runs automatically.
+opens that press directly. With an updated Mac host, **Not met** marks individual checks that
+failed after the press, and the editor scrolls to the first one. A check that you remove or
+relax no longer carries the mark. This does not mean it passed: verify again after editing.
+Private-input flows omit these markers. Review the other checks before retrying. Nothing runs automatically.
 
 The browser prefers unique IDs, then controls near the top, suggesting up to four additions
 and four removals. It skips fields and keyboard controls and suppresses label suggestions if

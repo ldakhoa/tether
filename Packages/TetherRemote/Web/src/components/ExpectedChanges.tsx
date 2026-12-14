@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { changeError, changeKey, toggleNumbers } from '../lib/flowEffects.ts';
 import type { ReplayChecks } from '../lib/flowChecks.ts';
 import type { Change } from '../lib/flowEffects.ts';
@@ -7,6 +7,7 @@ import type { Change } from '../lib/flowEffects.ts';
 interface Props {
   allowNumberMatching: boolean;
   initial: Change[];
+  unmetIndices?: number[];
   suggestions: Change[];
   onCancel: () => void;
   onSave: (rows: Change[]) => void;
@@ -46,8 +47,26 @@ export function ObservedChanges({ candidates, confirmed, checked, onRemove }: {
   </div>;
 }
 
-export function ExpectedChanges({ allowNumberMatching, initial, suggestions, onCancel, onSave }: Props) {
+export function ExpectedChanges({ allowNumberMatching, initial, unmetIndices, suggestions, onCancel, onSave }: Props) {
   const [rows, setRows] = useState(initial);
+  const [unmet] = useState(() => new Set(initial.filter((_, index) => unmetIndices?.includes(index)).map(changeKey)));
+  const listRef = useRef<HTMLUListElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const restore = useRef<{ index: number; toggle: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const target = restore.current;
+    if (!target) return;
+    restore.current = null;
+    const row = listRef.current?.children.item(Math.min(target.index, rows.length - 1));
+    if (!(row instanceof HTMLElement)) nameRef.current?.focus();
+    else if (target.toggle) row.querySelector('button')?.focus();
+    else row.focus();
+  }, [rows]);
+  useLayoutEffect(() => {
+    const container = listRef.current;
+    const first = container?.querySelector('[data-unmet]');
+    if (container && first) container.scrollTop = first.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  }, []);
   const [list, setList] = useState<Change['list']>('appear');
   const [byLabel, setByLabel] = useState(false);
   const [name, setName] = useState('');
@@ -64,20 +83,30 @@ export function ExpectedChanges({ allowNumberMatching, initial, suggestions, onC
   const error = changeError(rows, change);
   return <>
     <p>All checks must hold on the same screen after the press. If they already hold before it, the flow stops without pressing.</p>
-    {rows.length > 0 && <ul className="max-h-36 space-y-1 overflow-auto" aria-label="Expected changes">
+    {unmet.size > 0 && <p role="status">{rows.some(row => unmet.has(changeKey(row))) ? 'Review the checks marked “Not met” before changing them.' : 'Verify again to test your edits.'}</p>}
+    {rows.length > 0 && <ul ref={listRef} className="max-h-36 space-y-1 overflow-auto" aria-label="Expected changes">
       {rows.map((row, index) => {
         const alternative = allowNumberMatching && toggleNumbers(row);
         const others = () => rows.filter((_, position) => index !== position);
         const conflict = alternative && changeError(others(), alternative);
-        return <li key={JSON.stringify(row)} className="flex items-center gap-2 text-primary">
-          <span className="min-w-0 flex-1 break-all">{description(row)}</span>
+        const missed = unmet.size > 0 && unmet.has(changeKey(row));
+        return <li key={JSON.stringify(row)} tabIndex={allowNumberMatching ? -1 : undefined} data-unmet={missed || undefined} className="flex items-center gap-2 text-primary">
+          <span className="min-w-0 flex-1 break-all">
+            {missed && <strong className="text-error">Not met · </strong>}{description(row)}
+          </span>
           {alternative && <button type="button" className="push-button" disabled={Boolean(conflict)}
             title={conflict || (row.item.ignore_numbers ? 'Match the full label exactly' : 'Only the numbers in this label may vary')}
-            onClick={() => setRows(rows.map(current => current === row ? alternative : current))}>
+            onClick={() => {
+              restore.current = { index, toggle: true };
+              setRows(rows.map(current => current === row ? alternative : current));
+            }}>
             {row.item.ignore_numbers ? 'Match Exactly' : 'Ignore Numbers'}
           </button>}
           <button type="button" className="push-button" aria-label={`Remove ${description(row)}`}
-            onClick={() => setRows(others())}>Remove</button>
+            onClick={() => {
+              if (allowNumberMatching) restore.current = { index, toggle: false };
+              setRows(others());
+            }}>Remove</button>
         </li>;
       })}
     </ul>}
@@ -103,7 +132,7 @@ export function ExpectedChanges({ allowNumberMatching, initial, suggestions, onC
         <select className="mac-input" aria-label="Match by" value={byLabel ? 'text' : 'id'} onChange={event => setByLabel(event.target.value === 'text')}>
           <option value="id">ID</option><option value="text">Exact label</option>
         </select>
-        <input className="mac-input min-w-28 flex-1" aria-label="Expected identifier or label" autoComplete="off" maxLength={160}
+        <input ref={nameRef} className="mac-input min-w-28 flex-1" aria-label="Expected identifier or label" autoComplete="off" maxLength={160}
           value={name} onChange={event => setName(event.target.value)} placeholder={byLabel ? 'Exact label' : 'Identifier'} />
       </div>
       <div className="flex flex-wrap gap-2">

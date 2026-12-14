@@ -2,7 +2,7 @@ import type { Connection } from './connection.ts';
 import { STEP_LIMIT, isPress, matchTargets, rotations, viewport } from './flowCapture.ts';
 import type { CaptureScreen, FlowCapture, ListScroll, Press, ReplayStep } from './flowCapture.ts';
 import type { ObservedChecks } from './flowChecks.ts';
-import { effectSample, readChanges } from './flowEffects.ts';
+import { changes, effectSample, readChanges } from './flowEffects.ts';
 import type { Change } from './flowEffects.ts';
 import { canTakePicture, skipPicture, takePicture } from './flowPictures.ts';
 import type { FrameSource, Mismatch } from './flowPictures.ts';
@@ -21,6 +21,7 @@ export interface StepResult {
   elapsed_ms: number;
   evidence: { reach?: 'delivered' | 'verified' | 'unchecked'; effect?: 'confirmed' | 'failed' };
   message?: string;
+  unmetIndices?: number[];
   id?: string;
   listScroll?: ListScroll;
   repairs?: string[];
@@ -169,7 +170,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         return callToolMessage(requestId, deviceId, 'flow_step', args);
       });
       if (!active() || result.type !== 'tool' || result.isError || result.truncated) throw new Error('Step did not finish');
-      return parseJSON<StepResult | { status: 'ready' } | { status: 'network-ready' } | { status: 'keyboard-ready' }>(result, 'step result');
+      return parseJSON<(StepResult & { unmet_indices?: unknown }) | { status: 'ready' } | { status: 'network-ready' } | { status: 'keyboard-ready' }>(result, 'step result');
     } finally {
       pending = undefined;
     }
@@ -298,6 +299,13 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         }
       } else if (privateFlow) {
         result.message = 'The step failed. Check the device and the private input.';
+      } else if (mode === 'verify' && press?.expect && result.evidence.reach && result.evidence.effect === 'failed') {
+        const unmet = response.unmet_indices;
+        const count = changes(press.expect).length;
+        if (Array.isArray(unmet) && unmet.length > 0 && unmet.length <= count && unmet.every((position, index) =>
+          Number.isSafeInteger(position) && position >= 0 && position < count && (!index || position > unmet[index - 1]))) {
+          result.unmetIndices = unmet;
+        }
       } else if (mode === 'verify' && observe && press && !result.evidence.reach && !result.evidence.effect
         && result.message === 'no visible element matched' && active()) {
         const target = 'tap' in press ? press.tap : press.long_press.target;

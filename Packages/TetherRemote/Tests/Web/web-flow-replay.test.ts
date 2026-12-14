@@ -49,6 +49,39 @@ test('the exact export including launch is checked in full before any action and
   assert.deepEqual(replay.events.filter(event => event.result).map(event => event.result!.elapsed_ms), [87, 87, 87]);
 });
 
+test('Verify identifies unmet checks across both lists without parsing a truncated host message', async () => {
+  const expect = { appear: [{ id: 'first' }, { text: 'Second' }], gone: [{ id: 'third' }, { text: 'Fourth' }] };
+  for (const action of [press, { long_press: { target: { id: 'save' }, duration_ms: 500 } }]) {
+    const trial = run([{ ...action, expect }], call => reply(call.requestId === 1 ? ready
+      : { ...failed, message: 'x'.repeat(600), unmet_indices: [0, 2, 3] }));
+    assert.equal(await replayFlow(trial.options), 'failed');
+    assert.deepEqual(trial.events.at(-1)?.result?.unmetIndices, [0, 2, 3]);
+    assert.equal(trial.calls.length, 2);
+  }
+});
+
+test('unknown or invalid positions never flag unrelated checks or hide the original failure', async () => {
+  const step = { ...press, expect: { gone: [{ id: 'one' }, { id: 'two' }] } };
+  for (const indices of [undefined, null, {}, '1', [], [0, 2], [0, -1], [0.5], ['1'], [false], [1, 0], [1, 1], [0, 1, 2]]) {
+    const trial = run([step], call => reply(call.requestId === 1 ? ready : { ...failed, unmet_indices: indices }));
+    assert.equal(await replayFlow(trial.options), 'failed');
+    assert.equal(trial.events.at(-1)?.result?.unmetIndices, undefined);
+    assert.equal(trial.events.at(-1)?.result?.message, failed.message);
+  }
+});
+
+test('no check markers for pre-touch failures, private drafts, Match or missing expectations', async () => {
+  const step = { tap: { id: 'save' }, expect: { appear: [{ id: 'done' }] } };
+  for (const variant of ['pre-touch', 'private', 'match', 'missing']) {
+    const steps = variant === 'private' ? [step, typed] : [variant === 'missing' ? press : step];
+    const response = { ...failed, evidence: variant === 'pre-touch' ? { effect: 'failed' } : failed.evidence, unmet_indices: [0] };
+    const trial = run(steps, call => reply(JSON.parse(call.argumentsJson).mode === 'check' ? ready : response), 'sensitive');
+    assert.equal(await replayFlow({ ...trial.options, mode: variant === 'match' ? 'match' : 'verify' }), 'failed');
+    assert.equal(trial.events.at(-1)?.result?.unmetIndices, undefined);
+    if (variant === 'private') assert.doesNotMatch(JSON.stringify(trial.events), /Change missing|sensitive/);
+  }
+});
+
 function turnedDraft() {
   const capture = new FlowCapture(false);
   capture.receive({ deviceId: screen.deviceId, action: { tap: { id: 'save' } } }, { ...screen, orientation: 'landscapeLeft' }, 5);
