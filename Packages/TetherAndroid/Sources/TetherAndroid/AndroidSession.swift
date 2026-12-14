@@ -83,7 +83,6 @@ public final class AndroidSession: DeviceSession {
         var nextIdentifier = 1
         /// Active Android `KeyEvent.META_*` modifier bits tracked across `sendKey` down/up events.
         var modifierMetaState: Int = 0
-        var processNames: [Int32: String] = [:]
         var touchMap: AndroidTouchMap?
         var touchRevision = 0
         var invalidated = false
@@ -1565,15 +1564,17 @@ public final class AndroidSession: DeviceSession {
     // MARK: Logs
 
     public func logStream(matching filter: LogFilter) -> AsyncThrowingStream<LogEntry, any Error> {
-        let (stream, continuation) = AsyncThrowingStream<LogEntry, any Error>.makeStream()
+        let (stream, continuation) = AsyncThrowingStream<LogEntry, any Error>.makeStream(bufferingPolicy: .bufferingNewest(2000))
         let pending = Mutex(Data())
-        let priority = AndroidParsing.logcatPriority(filter.minimumLevel)
+        let command = AndroidLogProcesses.command(filter: filter, live: true)
         let opened = Mutex<(any AdbStreamHandle)?>(nil)
         let task = Task { [weak self] in
             guard let self else { return }
             do {
+                let processes = Mutex(await logProcesses())
+                try Task.checkCancellation()
                 let adbStream = try await adb.open(
-                    "exec:logcat -v threadtime -v epoch -T 1 *:\(priority)",
+                    "exec:\(command)",
                     onData: { data in
                         let lines = pending.withLock { buffer -> [Substring] in
                             buffer.append(data)
@@ -1583,9 +1584,9 @@ public final class AndroidSession: DeviceSession {
                             return text.split(whereSeparator: \.isNewline)
                         }
                         for line in lines {
-                            guard var entry = AndroidParsing.logEntry(line) else { continue }
-                            if let pid = entry.processID, let name = self.cachedProcessName(pid) { entry.process = name }
-                            if filter.matches(entry) { continuation.yield(entry) }
+                            guard let entry = AndroidParsing.logEntry(line),
+                                let resolved = processes.withLock({ $0.resolve(entry, filter: filter) }) else { continue }
+                            continuation.yield(resolved)
                         }
                     },
                     onClose: { error in continuation.finish(throwing: error) })
@@ -1594,7 +1595,6 @@ public final class AndroidSession: DeviceSession {
                     return Task.isCancelled
                 }
                 if cancelled { adbStream.close() }
-                await self.refreshProcessNames()
             } catch {
                 continuation.finish(throwing: error)
             }
@@ -1607,31 +1607,23 @@ public final class AndroidSession: DeviceSession {
     }
 
     public func recentLogs(matching filter: LogFilter, last interval: Duration, limit: Int) async throws -> [LogEntry] {
-        await refreshProcessNames()
-        let priority = AndroidParsing.logcatPriority(filter.minimumLevel)
-        let output = try await adb.exec("logcat -d -v threadtime -v epoch -t 20000 *:\(priority)", timeout: .seconds(60))
+        guard limit > 0 else { return [] }
+        let output = try await adb.exec(AndroidLogProcesses.command(filter: filter, live: false), timeout: .seconds(60))
+        var processes = await logProcesses()
         let since = Date().addingTimeInterval(-interval.seconds)
         var entries: [LogEntry] = []
-        for line in String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline) {
-            guard var entry = AndroidParsing.logEntry(line), entry.date >= since else { continue }
-            if let pid = entry.processID, let name = cachedProcessName(pid) { entry.process = name }
-            if filter.matches(entry) { entries.append(entry) }
+        for line in String(decoding: output, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
+            guard let entry = AndroidParsing.logEntry(line), entry.date >= since,
+                let resolved = processes.resolve(entry, filter: filter, backwards: true) else { continue }
+            entries.append(resolved)
+            if entries.count == limit { break }
         }
-        return Array(entries.suffix(max(0, limit)))
+        return entries.reversed()
     }
 
-    func refreshProcessNames() async {
-        guard let output = try? await adb.shell("ps -A -o PID,NAME", timeout: .seconds(10)).output else { return }
-        var names: [Int32: String] = [:]
-        for line in output.split(whereSeparator: \.isNewline).dropFirst() {
-            let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: true)
-            if parts.count == 2, let pid = Int32(parts[0]) { names[pid] = parts[1].trimmingCharacters(in: .whitespaces) }
-        }
-        state.withLock { $0.processNames = names }
-    }
-
-    private func cachedProcessName(_ pid: Int32) -> String? {
-        state.withLock { $0.processNames[pid] }
+    private func logProcesses() async -> AndroidLogProcesses {
+        let output = try? await adb.shell("ps -A -o PID,UID,NAME", timeout: .seconds(10)).output
+        return AndroidLogProcesses(listing: output ?? "")
     }
 
     // MARK: Crash reports

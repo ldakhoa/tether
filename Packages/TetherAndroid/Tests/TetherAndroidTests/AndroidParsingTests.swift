@@ -386,6 +386,63 @@ struct KeyboardAndProcessParsingTests {
 }
 
 struct LogParsingTests {
+    private let listing = "PID UID NAME\n  501  1000 system_server\n  700  10101 org.other\n"
+    private let lifecycle = """
+        1796328033.100 700 700 E org.notes: not the app
+        1796328033.101 501 600 I am_proc_start: [0,700,10105,org.notes,activity,org.notes/.Main]
+        1796328033.102 700 700 I Notes: opened
+        1796328033.103 700 701 E AndroidRuntime: crash
+        1796328033.104 501 600 I am_proc_died: [0,700,org.notes,0,2]
+        1796328033.105 700 700 E org.notes: stale
+        1796328033.106 501 600 I am_proc_start: [0,700,10101,org.other,activity,org.other/.Main]
+        1796328033.107 700 700 E org.notes: reused
+        1796328033.108 501 600 I am_proc_start: [0,800,10105,org.notes,activity,org.notes/.Main]
+        1796328033.109 800 800 E UI: reopened
+        """
+
+    @Test func liveAndHistoricalLogsRespectProcessLifetimes() throws {
+        let entries = lifecycle.split(separator: "\n").compactMap { AndroidParsing.logEntry($0) }
+        try #require(entries.count == 10)
+        for level in [LogLevel.info, .error] {
+            let filter = LogFilter(process: "org.notes", minimumLevel: level)
+            var live = AndroidLogProcesses(listing: listing)
+            let observed = entries.compactMap { live.resolve($0, filter: filter) }
+            #expect(observed.map(\.message) == (level == .info ? ["opened", "crash", "reopened"] : ["crash", "reopened"]))
+            #expect(observed.allSatisfy { $0.process == "org.notes" })
+            #expect(observed.last?.category == "UI")
+            var history = AndroidLogProcesses(listing: listing + "800 10105 org.notes\n")
+            let previous = entries.reversed().compactMap { history.resolve($0, filter: filter, backwards: true) }
+            #expect(Array(previous.reversed()) == observed)
+        }
+    }
+
+    @Test func scopedLogsRequireKnownProcessesAndSystemEvents() throws {
+        let filter = LogFilter(process: "org.notes", minimumLevel: .info)
+        let unknown = try #require(AndroidParsing.logEntry("1796328033.106 800 800 I org.notes: tag only"))
+        for source in [listing, "", "501 10105 system_server", "501 1000 other"] {
+            var processes = AndroidLogProcesses(listing: source)
+            for event in ["700 700 I am_proc_start: [0,800,10105,org.notes,activity,home]",
+                "501 501 I am_proc_start: [0,800,broken,org.notes,activity,home]",
+                "501 501 I am_proc_start: [0,800]", "501 501 I am_proc_died: [0,800,org.notes]"] {
+                let entry = try #require(AndroidParsing.logEntry(Substring("1796328033.100 \(event)")))
+                #expect(processes.resolve(entry, filter: filter) == nil)
+                #expect(processes.resolve(unknown, filter: filter) == nil)
+            }
+            #expect(processes.resolve(unknown, filter: .everything)?.category == "org.notes")
+        }
+    }
+
+    @Test func lifecycleEventsAreRequestedOnlyForScopedReads() {
+        let filter = LogFilter(process: "org.notes", minimumLevel: .fault)
+        for live in [true, false] {
+            let command = AndroidLogProcesses.command(filter: filter, live: live)
+            #expect(command.contains(live ? "-T 1 " : "-d -t 20000 "))
+            #expect(command.contains("-b default -b events am_proc_start:I am_proc_died:I"))
+            #expect(!command.contains("org.notes"))
+            #expect(!AndroidLogProcesses.command(filter: .everything, live: live).contains("events"))
+        }
+    }
+
     @Test func epochLines() throws {
         let lines = try Fixture.text("logcat-epoch.txt").split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("---------") }
         let entries = lines.compactMap { AndroidParsing.logEntry($0) }
