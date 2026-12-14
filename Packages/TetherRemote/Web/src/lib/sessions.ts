@@ -130,6 +130,24 @@ export function mayShow(session: HeldSession | undefined): boolean {
   return sessionAccess(session) !== 'blocked';
 }
 
+/**
+ * Why this person's controls that act on a device are switched off, or null when they may act:
+ * the device is an agent's, which they can watch, or someone else's. Controls that only look stay.
+ */
+export function heldReason(deviceName: string, session: HeldSession | undefined): string | null {
+  if (!session) return null;
+  switch (session.holder.kind) {
+    case 'you':
+      return null;
+    case 'agent':
+      return `An agent is driving ${deviceName}. Take control to use it.`;
+    case 'person':
+      return session.waitingUntilMs === undefined
+        ? `${session.holder.name} is using ${deviceName}.`
+        : `${deviceName} is kept for ${session.holder.name}, who is away.`;
+  }
+}
+
 /** "under a minute", "1 min", "4 min", "1 h 5 min": time left, rounded up to the minute. */
 export function minutesLeft(ms: number): string {
   if (ms < 60_000) return 'under a minute';

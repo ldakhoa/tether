@@ -59,6 +59,8 @@ export interface RowMenuItem {
   disabled: boolean;
   /** Erases something, drawn in the destructive colour as the Mac does. */
   destructive?: boolean;
+  /** Why it is switched off, when that is not the device's state: someone else holds the device. */
+  reason?: string;
 }
 
 /** An item, or a line between groups. */
@@ -77,7 +79,14 @@ export interface RowMenuContext {
   canOpenWindow?: boolean;
   /** Whether the page is starting or shutting the device down already. */
   busy: boolean;
+  /** Why this person may not act on the device (`heldReason`): someone else holds it. */
+  held?: string | null;
 }
+
+/** The row actions that only look or open the page's own windows; the rest act on the device. */
+const LOOKING_ROW_ACTIONS: ReadonlySet<RowAction> = new Set<RowAction>([
+  'openInNewWindow', 'reconnect', 'stopMirroring', 'copyIdentifier',
+]);
 
 /** What the Mac calls the device's identifier: "UDID", "AVD Name" or "ADB Serial". */
 export function identifierLabel(device: Pick<Device, 'kind' | 'platform'>): string {
@@ -111,13 +120,22 @@ const isTransitioning = (device: Pick<Device, 'state'>): boolean =>
   device.state === 'booting' || device.state === 'shuttingDown';
 
 /** A row's context menu in the Mac's order and groups: the mirror, copying, changing the device,
- *  then starting or stopping it. Groups with nothing in them leave no line behind. */
+ *  then starting or stopping it. Groups with nothing in them leave no line behind. On a device
+ *  someone else holds, what acts on it is greyed out with the reason. */
 export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuEntry[] {
   const groups: RowMenuItem[][] = [];
   const booted = device.state === 'booted';
   const busy = context.busy || isTransitioning(device);
-  const item = (action: RowAction, label: string, enabled: boolean, destructive = false): RowMenuItem =>
-    (destructive ? { action, label, disabled: !enabled, destructive } : { action, label, disabled: !enabled });
+  const held = context.held ?? null;
+  const item = (action: RowAction, label: string, enabled: boolean, destructive = false): RowMenuItem => {
+    const entry: RowMenuItem = { action, label, disabled: !enabled };
+    if (destructive) entry.destructive = true;
+    if (held && !LOOKING_ROW_ACTIONS.has(action)) {
+      entry.disabled = true;
+      entry.reason = held;
+    }
+    return entry;
+  };
 
   const mirror: RowMenuItem[] = [];
   if (context.canOpenWindow ?? true) mirror.push(item('openInNewWindow', 'Open in New Window', booted));

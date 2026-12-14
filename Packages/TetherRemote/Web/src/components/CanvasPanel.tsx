@@ -19,7 +19,7 @@ import {
 } from '../lib/canvas.ts';
 import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canvas.ts';
 import type { Connection } from '../lib/connection.ts';
-import { describeState, describeSystem, unavailabilityAdvice } from '../lib/devices.ts';
+import { describeState, describeSystem, startingText, unavailabilityAdvice } from '../lib/devices.ts';
 import { InputController } from '../lib/input.ts';
 import { TouchStore } from '../lib/liveStore.ts';
 import { Mirror } from '../lib/mirror.ts';
@@ -655,7 +655,7 @@ function deviceMessage(
 ): DeviceMessage | null {
   if (shuttingDown || device.state === 'shuttingDown') return { style: 'busy', text: 'Shutting Down…' };
   if (device.state !== 'booted') {
-    if (booting || device.state === 'booting') return { style: 'busy', text: 'Starting…' };
+    if (booting || device.state === 'booting') return { style: 'busy', text: startingText(device) };
     if (device.state === 'shutdown' && device.canBoot) {
       return { style: 'start', button: { label: 'Start', help: `Start ${device.name}`, action: actions.boot } };
     }

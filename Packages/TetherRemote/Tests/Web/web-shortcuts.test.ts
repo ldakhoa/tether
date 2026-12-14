@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict,
+  ACTING_SHORTCUTS, SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict,
 } from '../../Web/src/lib/shortcuts.ts';
 import type { ShortcutAction, ToolbarState } from '../../Web/src/lib/shortcuts.ts';
 
@@ -106,4 +106,11 @@ test('a shortcut does what its button can, and no more', () => {
     ['home', 'rotateLeft', 'rotateRight', 'openURL', 'keyboard', 'sidebar']);
   assert.deepEqual(available({ shown: false }), ['sidebar']);
   assert.deepEqual(available({ connected: false }), ['sidebar']);
+});
+
+test('only the shortcuts that act on the device are switched off on one someone else holds', () => {
+  assert.deepEqual([...ACTING_SHORTCUTS].sort(), ['home', 'keyboard', 'openURL', 'rotateLeft', 'rotateRight']);
+  for (const looking of ['screenshot', 'record', 'sidebar'] as ShortcutAction[]) {
+    assert.equal(ACTING_SHORTCUTS.has(looking), false, looking);
+  }
 });

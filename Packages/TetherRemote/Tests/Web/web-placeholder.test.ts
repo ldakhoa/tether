@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { unavailabilityAdvice } from '../../Web/src/lib/devices.ts';
+import { startingText, unavailabilityAdvice } from '../../Web/src/lib/devices.ts';
 import {
   frameLayout,
   placeholderLayout,
@@ -17,6 +17,15 @@ import type { Device } from '../../Web/src/types.ts';
 
 const simulator = (reason?: string) => ({ kind: 'simulator' as const, unavailabilityReason: reason });
 const physical = (reason?: string) => ({ kind: 'physical' as const, unavailabilityReason: reason });
+
+test('a device waiting for its turn to start says why, in place of Starting…', () => {
+  const waiting = 'Another device is starting on this Mac; yours is next.';
+  assert.equal(startingText({ state: 'booting', unavailabilityReason: waiting }), waiting);
+  assert.equal(startingText({ state: 'booting', unavailabilityReason: '  ' }), 'Starting…');
+  assert.equal(startingText({ state: 'booting' }), 'Starting…');
+  // A shut-down device's reason is not a wait: it only starts once the person asks.
+  assert.equal(startingText({ state: 'shutdown', unavailabilityReason: waiting }), 'Starting…');
+});
 
 test('the advice follows the reason, whatever its case', () => {
   const cases: Array<[reason: string, advice: string]> = [

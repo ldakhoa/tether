@@ -4,6 +4,7 @@ import {
   SessionBook,
   ShownDevicesSender,
   heldCover,
+  heldReason,
   mayShow,
   minutesLeft,
   sessionAccess,
@@ -182,4 +183,21 @@ test('the book changes only when the sessions do, and redraws minutes only while
   assert.equal(tickInterval(book(fromHost).getSnapshot()), 15_000);
   store.clear();
   assert.equal(store.getSnapshot().kept, false);
+});
+
+test('the reason controls that act are off names who has the device, and is none for one\'s own', () => {
+  assert.equal(heldReason('Test iPhone', undefined), null);
+  assert.equal(heldReason('Test iPhone', { holder: { kind: 'you' }, sinceMs: NOW }), null);
+  assert.equal(
+    heldReason('Test iPhone', { holder: { kind: 'agent' }, sinceMs: NOW }),
+    'An agent is driving Test iPhone. Take control to use it.',
+  );
+  assert.equal(
+    heldReason('Test iPhone', { holder: { kind: 'person', name: 'Ana' }, sinceMs: NOW }),
+    'Ana is using Test iPhone.',
+  );
+  assert.equal(
+    heldReason('Test iPhone', { holder: { kind: 'person', name: 'Ana' }, sinceMs: NOW, waitingUntilMs: NOW + 60_000 }),
+    'Test iPhone is kept for Ana, who is away.',
+  );
 });

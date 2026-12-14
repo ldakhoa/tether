@@ -32,6 +32,11 @@ export const SHORTCUTS: Record<ShortcutAction, Shortcut> = {
   sidebar: { code: 'KeyS', control: true, symbols: '⌃⌘S' },
 };
 
+/** The shortcuts that act on the device, switched off on one someone else holds. */
+export const ACTING_SHORTCUTS: ReadonlySet<ShortcutAction> = new Set<ShortcutAction>([
+  'home', 'rotateLeft', 'rotateRight', 'openURL', 'keyboard',
+]);
+
 /**
  * The keys the stage takes for the clipboard while the device has the keyboard. Control stands
  * for Command on a keyboard without one (see `clipboardChord`).

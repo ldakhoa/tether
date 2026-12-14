@@ -52,12 +52,15 @@ export function MacMenuItem({
   shortcut,
   disabled,
   destructive,
+  reason,
   onClick,
 }: {
   icon?: ReactNode;
   label: string;
   shortcut?: string;
   disabled?: boolean;
+  /** Why it is switched off, as its tooltip and its description. */
+  reason?: string;
   /** Erases something: drawn in the error colour, as a Mac menu draws a destructive item. */
   destructive?: boolean;
   onClick: () => void;
@@ -65,6 +68,8 @@ export function MacMenuItem({
   return (
     <Menu.Item
       disabled={disabled}
+      title={reason}
+      aria-description={reason}
       onClick={onClick}
       data-destructive={destructive ? '' : undefined}
       className={`flex items-center gap-2 min-h-[26px] px-2.5 rounded-[7px] text-[12px] ${destructive ? 'text-error' : 'text-primary'} select-none outline-none data-[highlighted]:bg-accent data-[highlighted]:text-on-accent data-[disabled]:opacity-40`}
@@ -73,6 +78,15 @@ export function MacMenuItem({
       <span className="flex-1 truncate">{label}</span>
       {shortcut && <span className="text-[11px] opacity-60 tabular-nums">{shortcut}</span>}
     </Menu.Item>
+  );
+}
+
+/** A line of text at the top of a menu that says why some of its items are switched off. */
+export function MacMenuNote({ children }: { children: ReactNode }) {
+  return (
+    <div role="note" className="max-w-[260px] px-2.5 pt-1 pb-1.5 text-[11px] leading-snug text-secondary select-none">
+      {children}
+    </div>
   );
 }
 

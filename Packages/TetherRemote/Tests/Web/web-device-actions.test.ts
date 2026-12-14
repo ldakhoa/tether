@@ -318,3 +318,25 @@ test('Siri on a simulator says that it takes a few seconds to appear', () => {
   assert.equal(buttonNote({ kind: 'emulator', platform: 'android', name: 'Test Pixel' }, 'siri'), null);
   assert.equal(buttonNote({ kind: 'physical', platform: 'ios', name: 'Test iPhone' }, 'siri'), null);
 });
+
+test('on a device someone else holds, the row greys out what acts and keeps what only looks', () => {
+  const held = 'Ana is using Test Pixel.';
+  const entries = deviceRowMenu(emulator({ state: 'booted' }), context({ mirroring: true, held }));
+  const items = entries.filter((entry) => entry !== 'separator');
+  const looking = new Set(['Open in New Window', 'Reconnect', 'Stop Mirroring', 'Copy AVD Name']);
+  for (const item of items) {
+    if (looking.has(item.label)) {
+      assert.equal(item.disabled, false, item.label);
+      assert.equal(item.reason, undefined, item.label);
+    } else {
+      assert.equal(item.disabled, true, item.label);
+      assert.equal(item.reason, held, item.label);
+    }
+  }
+  assert.ok(items.some((item) => item.label === 'Shut Down…' && item.reason === held));
+  // Nobody else holds it: nothing changes.
+  assert.deepEqual(
+    deviceRowMenu(emulator({ state: 'booted' }), context({ held: null })),
+    deviceRowMenu(emulator({ state: 'booted' }), context()),
+  );
+});
