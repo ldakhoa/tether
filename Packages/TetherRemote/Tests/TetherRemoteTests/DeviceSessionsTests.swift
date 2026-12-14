@@ -457,6 +457,34 @@ struct DeviceSessionsTests {
         #expect(await f.sessions.state(of: Self.phone)?.isWaiting == true)
     }
 
+    @Test func disconnectGraceAffectsOnlyNewFleetMemberWaits() async throws {
+        let fixture = Fixture(grace: 90)
+        let sessions = fixture.sessions
+        let member = await fixture.connect(Self.ana)
+        let local = await fixture.connect(Self.atMac)
+        await sessions.setDisconnectGrace(10)
+        await sessions.setDisconnectGrace(9)
+        await sessions.setDisconnectGrace(86401)
+        await sessions.show(member, devices: [Self.phone])
+        await sessions.show(local, devices: [Self.tablet])
+        await sessions.show(member, devices: [])
+        await sessions.show(local, devices: [])
+        await sessions.setDisconnectGrace(86400)
+        await fixture.advance(10)
+        #expect(await sessions.state(of: Self.phone) == nil)
+        #expect(await sessions.state(of: Self.tablet)?.isWaiting == true)
+        #expect(await sessions.agentCall(Self.phone) == nil)
+        await fixture.advance(90)
+        #expect(await sessions.states().isEmpty)
+        await sessions.show(member, devices: [Self.phone])
+        await sessions.show(member, devices: [])
+        await sessions.setGrace(60)
+        await sessions.show(member, devices: [Self.tablet])
+        await sessions.show(member, devices: [])
+        await fixture.advance(60)
+        #expect(await sessions.states().map(\.deviceID) == [Self.phone])
+    }
+
     @Test func theGracePeriodCanChangeAndShortensOnlyNewWaits() async throws {
         let f = Fixture()
         let ana = await f.connect(Self.ana)

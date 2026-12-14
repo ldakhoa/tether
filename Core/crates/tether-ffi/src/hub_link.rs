@@ -316,6 +316,7 @@ pub trait FfiHubLinkHost: Send + Sync {
     /// fleet. Called after each welcome from a hub that shows sessions, when
     /// [`FfiHubLinkConfig::sessions`] is on.
     async fn session_grace(&self, seconds: u64);
+    async fn disconnect_grace(&self, seconds: u64);
 
     /// The ids of every member of the fleet now: end the sessions of members not among them.
     /// Called in order, one at a time, when [`FfiHubLinkConfig::sessions`] is on.
@@ -414,6 +415,14 @@ impl HostActions for Actions {
 
     async fn session_grace(&self, grace: Duration) {
         self.0.session_grace(grace.as_secs()).await;
+    }
+
+    fn supports_disconnect_grace(&self) -> bool {
+        true
+    }
+
+    async fn disconnect_grace(&self, grace: Duration) {
+        self.0.disconnect_grace(grace.as_secs()).await;
     }
 
     async fn members(&self, members: Vec<String>) {
@@ -639,6 +648,7 @@ mod tests {
         }
 
         async fn session_grace(&self, _: u64) {}
+        async fn disconnect_grace(&self, _: u64) {}
 
         async fn members(&self, _: Vec<String>) {}
 

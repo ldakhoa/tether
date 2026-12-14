@@ -76,6 +76,7 @@ pub const FEATURE_ADMISSION: &str = "admission";
 /// [`HostMessage::Hello`] when it does; a hub sends [`HubMessage::EndSession`] only to a Mac that
 /// lists it, and offers End on its page only for such a Mac.
 pub const FEATURE_END_SESSION: &str = "end_session";
+pub const FEATURE_DISCONNECT_GRACE: &str = "disconnect_grace";
 
 /// The load limit when nobody sets one: a Mac whose processor or memory use is over 80% takes no
 /// new session.
@@ -236,7 +237,9 @@ pub enum HubMessage {
         agent_devices: Option<u32>,
     },
     /// Dial a circuit with this id and connect it to the page server.
-    OpenCircuit { circuit: String },
+    OpenCircuit {
+        circuit: String,
+    },
     OpenAgentCircuit {
         circuit: String,
         device: String,
@@ -260,7 +263,12 @@ pub enum HubMessage {
     /// The ids of every member of the fleet now, sent after the welcome and whenever the members
     /// change, only to a Mac whose hello lists [`FEATURE_SESSIONS`]. The Mac ends the sessions of
     /// members no longer listed (an invite was removed).
-    Members { members: Vec<String> },
+    Members {
+        members: Vec<String>,
+    },
+    DisconnectGrace {
+        seconds: u64,
+    },
     /// A member asks, from the hub's page, to end their waiting session on device `device`.
     /// Sent only to a Mac whose hello lists [`FEATURE_END_SESSION`]. The Mac ends it only when
     /// the session is member `member`'s, and answers [`HostMessage::SessionEndAnswer`].

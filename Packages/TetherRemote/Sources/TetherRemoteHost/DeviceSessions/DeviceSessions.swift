@@ -108,6 +108,7 @@ public actor DeviceSessions {
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
+    private var disconnectGrace: TimeInterval?
     var holds: [String: Hold] = [:]
     var connections: [UUID: Connection] = [:]
     var devices: [String: SessionDevice] = [:]
@@ -191,6 +192,12 @@ public actor DeviceSessions {
     /// keep their deadline.
     public func setGrace(_ seconds: TimeInterval) {
         grace = max(0, seconds)
+        disconnectGrace = nil
+    }
+
+    public func setDisconnectGrace(_ seconds: TimeInterval) {
+        guard (10...86400).contains(seconds) else { return }
+        disconnectGrace = seconds
     }
 
     private func acceptsDevice(_ deviceID: String) -> Bool { deviceScope(deviceID) != .unavailable }
@@ -517,7 +524,8 @@ public actor DeviceSessions {
             } else if !shown, hold.waitingUntil == nil {
                 hold.accessGrant.revoke()
                 hold.accessGrant = SessionAccessGrant()
-                hold.waitingUntil = now.addingTimeInterval(grace)
+                let interval = person.memberID == nil ? grace : disconnectGrace ?? grace
+                hold.waitingUntil = now.addingTimeInterval(interval)
             } else {
                 continue
             }

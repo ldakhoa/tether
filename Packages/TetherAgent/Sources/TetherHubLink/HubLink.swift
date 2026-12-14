@@ -374,6 +374,10 @@ private final class LinkHost: FfiHubLinkHost {
         await sessions?.setGrace(TimeInterval(seconds))
     }
 
+    func disconnectGrace(seconds: UInt64) async {
+        await sessions?.setDisconnectGrace(TimeInterval(seconds))
+    }
+
     func agentAccess(device: String, owner: String, request: FfiAgentRequest) async -> FfiAgentAccess {
         guard let sessions, !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
             return .refused(message: "Device sessions are unavailable.")

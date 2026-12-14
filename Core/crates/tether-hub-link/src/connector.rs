@@ -23,10 +23,10 @@ use crate::load::{LOAD_FRESH_FOR, LoadMeter, LoadSource, LoadWatch, SystemLoad};
 use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
     CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
-    FEATURE_DEVICE_AGENT, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_RUNTIMES, FEATURE_SESSIONS,
-    HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL,
-    MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION,
-    RuntimeInventory,
+    FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
+    FEATURE_RUNTIMES, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage,
+    HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef,
+    PROTOCOL_VERSION, RuntimeInventory,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
@@ -74,6 +74,12 @@ pub trait HostActions: Send + Sync + 'static {
     /// the fleet: how long a session waits for a holder who went away. Called only when
     /// [`ConnectorConfig::sessions`] is on, after each welcome that gives one.
     async fn session_grace(&self, _grace: Duration) {}
+
+    fn supports_disconnect_grace(&self) -> bool {
+        false
+    }
+
+    async fn disconnect_grace(&self, _grace: Duration) {}
 
     /// The ids of every member of the fleet now: end the sessions of members not among them.
     /// Called only when [`ConnectorConfig::sessions`] is on, after the welcome and whenever the
@@ -390,6 +396,10 @@ impl Link {
         let agents = self.cancel.child_token();
         let _end_agents = agents.clone().drop_guard();
         let mut capabilities = Vec::new();
+        let updates_grace = self.sessions && self.actions.supports_disconnect_grace();
+        if updates_grace {
+            capabilities.push(FEATURE_DISCONNECT_GRACE.to_owned());
+        }
         let reports_runtimes = self.actions.reports_runtimes();
         if reports_runtimes {
             capabilities.push(FEATURE_RUNTIMES.to_owned());
@@ -469,6 +479,23 @@ impl Link {
         // The hub's member lists, applied one at a time and in order; a list that arrives while
         // the one before is still being applied replaces any that waited.
         let (members_tx, members_rx) = watch::channel(None::<Vec<String>>);
+        let (grace_tx, mut grace_rx) = watch::channel(None::<Duration>);
+        let _grace = (updates_grace
+            && shares_sessions
+            && features
+                .iter()
+                .any(|feature| feature == FEATURE_DISCONNECT_GRACE))
+        .then(|| {
+            let actions = self.actions.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                while grace_rx.changed().await.is_ok() {
+                    let grace = *grace_rx.borrow_and_update();
+                    if let Some(grace) = grace {
+                        let _ = timeout(ACTION_TIMEOUT, actions.disconnect_grace(grace)).await;
+                    }
+                }
+            }))
+        });
         let _members = self.sessions.then(|| {
             AbortOnDrop(tokio::spawn(apply_members(
                 self.actions.clone(),
@@ -554,6 +581,12 @@ impl Link {
                                     };
                                     let _ = outgoing.send(reply).await;
                                 });
+                            }
+                            Ok(HubMessage::DisconnectGrace { seconds }) => {
+                                let grace = Duration::from_secs(seconds);
+                                if (crate::sessions::MIN_GRACE..=crate::sessions::MAX_GRACE).contains(&grace) {
+                                    grace_tx.send_replace(Some(grace));
+                                }
                             }
                             Ok(HubMessage::Members { members }) => {
                                 if self.sessions {
