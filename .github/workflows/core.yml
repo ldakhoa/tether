@@ -6,12 +6,14 @@ on:
   push:
     branches: [main]
     paths:
+      - ".github/actions/fleet-flow/**"
       - "Core/**"
       - "Tools/tether-distribution/rust-notices.mjs"
       - "Makefile"
       - ".github/workflows/core.yml"
   pull_request:
     paths:
+      - ".github/actions/fleet-flow/**"
       - "Core/**"
       - "Tools/tether-distribution/rust-notices.mjs"
       - "Makefile"
@@ -44,6 +46,8 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - name: Test without the Mac CLI or hub
         run: cargo test --manifest-path Core/Cargo.toml --locked -j 4 -p tether-fleet-client -p tether-fleet
+      - name: Check the Fleet action against a loopback hub
+        run: python3 .github/actions/fleet-flow/test.py Core/target/debug/tether-fleet
       - name: Build and check the independent archive
         run: |
           make package-fleet-cli JOBS=4

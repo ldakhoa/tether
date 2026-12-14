@@ -170,6 +170,50 @@ evaluate checks ◄────────────── relay ◄───
 publish results ──────────────► Runs, linked to the build
 ```
 
+### Reusable GitHub Action
+
+Use [fleet-flow](../.github/actions/fleet-flow/action.yml) in a **trusted** Linux or macOS job
+after checkout and compilation of the app. The runner needs Bash and `jq`. By default the
+action installs `tether-fleet` from its own locked source, so provide Rust and a C compiler
+as well. Set `install: 'false'` to use a compatible, trusted `tether-fleet` already on `PATH`.
+In a different repository replace the local `uses:` value with the action's repository and
+path pinned to a reviewed full commit SHA. Do not use a local action checked out from an
+untrusted PR. Keep the origin and both credentials in protected environment secrets and
+pass them only to this step. Never let untrusted code, flows or artifacts use this runner.
+
+```yaml
+- name: Test simulator build
+  id: fleet
+  uses: ./.github/actions/fleet-flow
+  with:
+    hub: ${{ secrets.FLEET_ORIGIN }}
+    control-token: ${{ secrets.FLEET_CONTROL }}
+    writer-token: ${{ secrets.FLEET_WRITER }}
+    upload: Notes.app.zip
+    label: release/main
+    flows: tests/mobile
+    parallel: '2'
+```
+
+Choose one source:
+
+- `upload`: one supported archive. Optionally supply `app-id` and `label`.
+- `build: '42'`: use an existing build ID without other selection fields.
+- `build: latest`: supply `app-id`, `platform` (`ios` or `android`) and optionally `label`.
+  For branch selection use the same exact label on upload and lookup. The label is not proof
+  of source revision. For reproducible jobs use an ID instead. See [build selection](fleet-cli.md#upload-a-build).
+
+The action writes a numbered job summary. Only add `dashboard-origin` if the dashboard's
+HTTPS origin may be public. `steps.fleet.outputs.build-id` identifies the selected build;
+`run-id` is set only if the hub created a report. `exit-code` is the flow command's status.
+`results` and `junit` are paths to private files when available, not their contents. Use
+`if: always()` on a subsequent step that needs the reports even after a failed run. Diagnostics
+stay beside the reports in the runner's temporary folder. Clean up private files on persistent
+runners. An upload failure stops the action; check the library before retrying. A failed
+optional report upload does not turn a passing local test into a failure.
+
+### Explicit shell steps
+
 For example, put these GitHub Actions steps **after** building `Notes.app.zip` and checking
 out the trusted `flows/` directory. Keep the hub origin in trusted configuration. Never run
 unreviewed pull request code or flows with device access or writer credentials. Use an
@@ -211,8 +255,9 @@ steps:
       exit "$status"
 ```
 
-To reuse a build, skip the upload and set `BUILD_ID` to its numeric ID from **Builds** or
-`tether-fleet builds list --platform ios --json`. `--build` installs that build. This differs
+To reuse a build, skip the upload and set `BUILD_ID` to its numeric ID from **Builds** or use
+`BUILD_ID=$(tether-fleet builds latest --app-id 7 --platform ios --label release/main)`.
+`--build` installs that build. This differs
 from `tether flow run --record-hub … --build-id …`, which only links an existing build.
 
 `--summary <path>` appends Markdown. It includes the outcome, numbered flows, step counts,
