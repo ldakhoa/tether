@@ -1,7 +1,8 @@
 // Builds the page Tether serves to a paired web browser, and serves it while it is being worked
 // on. See README.md beside this file.
 
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
@@ -30,7 +31,13 @@ function hostPort(): number {
 export default defineConfig(({ command, mode }) => {
   if (mode === 'fleet') {
     return {
-      plugins: [tailwindcss(), react()],
+      resolve: { alias: { '@fleet': fileURLToPath(new URL('./src/fleet', import.meta.url)) } },
+      plugins: [tailwindcss(), react(), {
+        name: 'fleet-component-notice',
+        writeBundle({ dir }) {
+          if (dir) appendFileSync(join(dir, 'THIRD-PARTY-LICENSES.txt'), `\n${readFileSync(new URL('./NOTICE', import.meta.url), 'utf8')}`);
+        },
+      }],
       publicDir: false,
       define: { 'process.env.NODE_ENV': JSON.stringify('production') },
       build: {
