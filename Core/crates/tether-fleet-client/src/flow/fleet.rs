@@ -1,0 +1,417 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+use tether_core::tools::{Tool, call::exact_app_id};
+use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::{HubAddress, agent::build, dial::Dialer};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
+
+use super::{Bindings, Flow, format::Action, replay};
+use crate::{
+    devices::Row, fleet_mcp::devices::valid_session, http_client::HttpClient, spec::Parsed,
+};
+
+pub(super) struct Build {
+    pub id: i64,
+    pub bundle: String,
+    pub install: bool,
+    platform: String,
+}
+
+impl Build {
+    fn fetch(client: &HttpClient, id: i64, install: bool) -> Result<Self, String> {
+        let bytes = client
+            .get_hub(
+                &format!("/api/v1/builds/{id}"),
+                "application/json",
+                1024 * 1024,
+            )
+            .map_err(|error| format!("cannot verify build {id}: {error}"))?;
+        let entry: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid build metadata")?;
+        let bundle = entry["bundle_id"]
+            .as_str()
+            .filter(|value| exact_app_id(value))
+            .ok_or("cannot verify the build's app ID")?;
+        let platform = entry["platform"]
+            .as_str()
+            .filter(|value| matches!(*value, "ios" | "android"))
+            .ok_or("unknown build platform")?;
+        if entry["id"] != id
+            || !entry["bytes"]
+                .as_u64()
+                .is_some_and(|size| (1..=build::LIMIT).contains(&size))
+        {
+            return Err("expected the selected build, no larger than 500 MiB".into());
+        }
+        match entry.get("status_label") {
+            Some(Value::Null) => {}
+            Some(Value::String(label))
+                if matches!(label.as_str(), "Backlog" | "In Progress" | "Rejected") => {}
+            _ => return Err("choose an available build whose review is not Done".into()),
+        }
+        Ok(Self {
+            id,
+            bundle: bundle.into(),
+            platform: platform.into(),
+            install,
+        })
+    }
+}
+
+pub(super) struct Fleet {
+    pub stop: CancellationToken,
+    pub dialer: Dialer,
+    pub token: String,
+    pub build: Option<Build>,
+    pub parallel: Option<usize>,
+    pub admission_timeout: Duration,
+    pub service_tier: Option<ServiceTier>,
+    pub live: bool,
+    client: HttpClient,
+    platform: Option<String>,
+    name: Option<String>,
+    session: Option<String>,
+    allow_clear: bool,
+}
+
+pub(super) struct Signals {
+    _listener: tokio::runtime::Runtime,
+    exit: Arc<AtomicI32>,
+}
+
+impl Signals {
+    pub fn listen(fleet: &Fleet) -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()?;
+        let (mut interrupt, mut terminate) = {
+            let _guard = runtime.enter();
+            (
+                signal(SignalKind::interrupt())?,
+                signal(SignalKind::terminate())?,
+            )
+        };
+        let stop = fleet.stop.clone();
+        let exit = Arc::new(AtomicI32::new(0));
+        let code = exit.clone();
+        runtime.spawn(async move {
+            loop {
+                let received = tokio::select! {
+                    Some(()) = interrupt.recv() => 130,
+                    Some(()) = terminate.recv() => 143,
+                    else => return,
+                };
+                if code.swap(received, Ordering::SeqCst) != 0 {
+                    std::process::exit(received);
+                }
+                stop.cancel();
+                diagnostic!("cancelling fleet run; signal again to exit immediately");
+            }
+        });
+        Ok(Self {
+            _listener: runtime,
+            exit,
+        })
+    }
+
+    pub fn code(&self) -> Option<i32> {
+        let code = self.exit.load(Ordering::SeqCst);
+        (code != 0).then_some(code)
+    }
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
+}
+
+impl Fleet {
+    pub fn prepare(
+        parsed: &Parsed,
+        token: Option<&str>,
+        run_token: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        let Some(raw) = parsed.value("hub") else {
+            for option in [
+                "session",
+                "build",
+                "no-install",
+                "parallel",
+                "admission-timeout",
+                "service-tier",
+                "keep",
+                "platform",
+                "no-record",
+                "share-video",
+                "allow-clear-state",
+            ] {
+                if parsed.has(option) || parsed.value(option).is_some() {
+                    return Err(format!("--{option} requires --hub"));
+                }
+            }
+            return Ok(None);
+        };
+        if parsed.positionals[0] != "run" {
+            return Err("--hub requires flow run".into());
+        }
+        for option in [
+            "hub",
+            "device",
+            "session",
+            "build",
+            "parallel",
+            "platform",
+            "within",
+            "timeout",
+            "admission-timeout",
+            "service-tier",
+            "keep",
+        ] {
+            if parsed.values(option).len() > 1 {
+                return Err(format!("pass --{option} only once with --hub"));
+            }
+        }
+        if parsed.connection_url.is_some()
+            || parsed.has("no-launch")
+            || ["auth-token", "socket", "record-hub", "build-id"]
+                .iter()
+                .any(|name| parsed.value(name).is_some())
+        {
+            return Err(
+                "do not combine --hub with MCP connection options, --record-hub or --build-id"
+                    .into(),
+            );
+        }
+        let name = parsed.value("device");
+        let session = parsed.value("session");
+        let parallel = parsed
+            .value("parallel")
+            .map(|value| {
+                value
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|count| (1..=16).contains(count))
+                    .ok_or("--parallel needs an integer from 1 to 16")
+            })
+            .transpose()?;
+        if name.is_some() as usize + session.is_some() as usize + parallel.is_some() as usize > 1 {
+            return Err("choose only one of --session, --device and --parallel".into());
+        }
+        if name.is_some_and(|value| !safe_name(value))
+            || session.is_some_and(|value| !valid_session(value))
+        {
+            return Err("use an exact device name or a valid fleet session ID".into());
+        }
+        let build_id = parsed
+            .value("build")
+            .map(|value| {
+                value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|id| *id > 0)
+                    .ok_or("--build needs a positive integer")
+            })
+            .transpose()?;
+        if parsed.has("no-install") && build_id.is_none() {
+            return Err("--no-install requires --build".into());
+        }
+        let platform = parsed.value("platform");
+        if platform.is_some()
+            && (parallel.is_none()
+                || build_id.is_some()
+                || !matches!(platform, Some("ios" | "android")))
+        {
+            return Err("use --platform ios or android with --parallel and no --build".into());
+        }
+        if parallel.is_some() && platform.is_none() && build_id.is_none() {
+            return Err("--parallel requires --build or --platform".into());
+        }
+        if parsed.has("share-video") && (parsed.has("no-record") || run_token.is_none()) {
+            return Err("--share-video requires fleet reporting with TETHER_HUB_RUN_TOKEN".into());
+        }
+        if !parsed.has("no-record") && run_token.is_some() && token == run_token {
+            return Err("use separate device control and run reporting tokens".into());
+        }
+        let admission_timeout = parsed
+            .value("admission-timeout")
+            .unwrap_or("600")
+            .parse::<f64>()
+            .ok()
+            .filter(|seconds| *seconds == 0.0 || (0.001..=86_400.0).contains(seconds))
+            .map(Duration::from_secs_f64)
+            .ok_or("--admission-timeout needs 0 or 0.001 to 86400 seconds")?;
+        let service_tier = match (parsed.value("service-tier"), parsed.value("keep")) {
+            (None, Some(_)) => return Err("--keep requires --service-tier lean or slim".into()),
+            (None, None) => None,
+            (Some(name), keep) => {
+                let features = keep
+                    .into_iter()
+                    .flat_map(|value| value.split(','))
+                    .map(|feature| feature.trim().to_owned())
+                    .collect();
+                Some(ServiceTier::new(name, features)?)
+            }
+        };
+        let client = HttpClient::hub(raw, "--hub", token)?;
+        let dialer = Dialer::new(HubAddress::parse(raw).map_err(|error| error.to_string())?)
+            .map_err(|_| "cannot initialize fleet transport")?;
+        let build = build_id
+            .map(|id| Build::fetch(&client, id, !parsed.has("no-install")))
+            .transpose()?;
+        Ok(Some(Self {
+            stop: CancellationToken::new(),
+            dialer,
+            token: token.ok_or("missing device token")?.into(),
+            client,
+            build,
+            parallel,
+            admission_timeout,
+            service_tier,
+            platform: platform.map(str::to_owned),
+            name: name.map(str::to_owned),
+            session: session.map(str::to_owned),
+            allow_clear: session.is_some() || parsed.has("allow-clear-state"),
+            live: parsed.has("share-live"),
+        }))
+    }
+
+    pub fn bundle(&self) -> Option<&str> {
+        self.build.as_ref().map(|build| build.bundle.as_str())
+    }
+
+    pub fn skip(&self, index: usize, flow: &Flow) -> bool {
+        let Some(build) = &self.build else {
+            return false;
+        };
+        let other_launch = flow.steps.iter().any(|step| {
+            matches!(&step.action,
+            Action::Call { tool:Tool::LaunchApp, args, .. } if args["bundle_id"] != build.bundle)
+        });
+        if !flow.matches_app(&build.bundle) || other_launch {
+            diagnostic!(
+                "skipped flow {}: app does not match build {}",
+                index + 1,
+                build.id
+            );
+            return true;
+        }
+        false
+    }
+
+    pub fn validate(&self, flow: &Flow, secrets: &Bindings) -> Result<(), String> {
+        if !self.allow_clear && flow.clear_targets().next().is_some() {
+            return Err("fleet clear_state requires --session or --allow-clear-state".into());
+        }
+        replay::validate_fleet(flow, secrets)
+    }
+
+    pub fn devices(&self, count: usize) -> Result<Vec<Row>, String> {
+        if self.stop.is_cancelled() {
+            return Err("Fleet run cancelled.".into());
+        }
+        let bytes = self
+            .client
+            .get_hub("/api/v1/devices", "application/json", 4 * 1024 * 1024)
+            .map_err(|error| format!("cannot list fleet devices: {error}"))?;
+        let listing: Listing =
+            serde_json::from_slice(&bytes).map_err(|_| "invalid fleet device list")?;
+        let platform = self
+            .build
+            .as_ref()
+            .map(|build| build.platform.as_str())
+            .or(self.platform.as_deref());
+        let mut ids = HashSet::new();
+        let mut candidates = Vec::new();
+        let mut named = false;
+        for entry in listing.items {
+            if !valid_session(&entry.session_id)
+                || !ids.insert(entry.session_id.clone())
+                || !safe_name(&entry.name)
+                || !safe_name(&entry.display_name)
+            {
+                return Err("invalid or duplicate fleet device identity".into());
+            }
+            if let Some(name) = &self.name {
+                if name != &entry.name && name != &entry.display_name {
+                    continue;
+                }
+                if named {
+                    return Err("ambiguous fleet device name; use --session".into());
+                }
+                named = true;
+            } else if let Some(session) = &self.session {
+                if session != &entry.session_id {
+                    continue;
+                }
+            } else if entry.hidden || (self.parallel.is_none() && entry.state != "booted") {
+                continue;
+            }
+            let family = match (entry.kind.as_str(), entry.platform.as_str()) {
+                ("simulator", "iOS" | "iPadOS") => "ios",
+                ("emulator", "android" | "Android") => "android",
+                _ => continue,
+            };
+            if platform.is_some_and(|expected| expected != family)
+                || !matches!(entry.state.as_str(), "booted" | "shutdown")
+                || (self.parallel.is_some() && entry.busy)
+            {
+                continue;
+            }
+            candidates.push(entry);
+        }
+        if candidates.is_empty() {
+            return Err(
+                "no matching fleet device available; check the platform, state and selection"
+                    .into(),
+            );
+        }
+        if let Some(limit) = self.parallel {
+            candidates.sort_by_key(|entry| entry.state != "booted");
+            candidates.truncate(limit.min(count));
+        } else if candidates.len() != 1 {
+            return Err("multiple booted fleet devices; use --session or --device".into());
+        } else if candidates[0].busy {
+            return Err("the fleet device is busy; wait for it to be released".into());
+        }
+        Ok(candidates
+            .into_iter()
+            .map(|entry| Row {
+                id: entry.session_id,
+                name: entry.display_name,
+                kind: entry.kind,
+                platform: if entry.platform == "Android" {
+                    "android".into()
+                } else {
+                    entry.platform
+                },
+                os: entry.os_version.unwrap_or_default(),
+                state: entry.state,
+                reason: None,
+            })
+            .collect())
+    }
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    items: Vec<Device>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Device {
+    session_id: String,
+    name: String,
+    display_name: String,
+    kind: String,
+    platform: String,
+    os_version: Option<String>,
+    state: String,
+    busy: bool,
+    hidden: bool,
+}

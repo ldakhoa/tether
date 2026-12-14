@@ -1,0 +1,497 @@
+use std::collections::VecDeque;
+use std::future::Future;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tether_core::tools::{Tool, reach};
+use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::agent::{
+    ACTIVITY, ClaimError, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP,
+};
+use tokio::runtime::{Builder, Runtime};
+use tokio::time::{Instant, sleep_until, timeout};
+use tokio_util::sync::CancellationToken;
+
+use super::{Case, Driver, Flow, Options, Problem, Recording, Runner, Step};
+use crate::devices::Row;
+use crate::fleet_mcp::devices::{Connection, valid_image};
+use crate::flow::{
+    fleet::Fleet,
+    live, replay,
+    video::{Capture, Publisher},
+};
+
+const LOST: &str = "Fleet connection lost. Check the device state before repeating any input.";
+const CANCELLED: &str = "Fleet run cancelled. Check the device state before repeating any input.";
+const EXPIRED: &str = "Fleet admission timed out. Check the Mac's load and device limits.";
+const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
+
+fn wait<Output>(
+    runtime: &Runtime,
+    stop: &CancellationToken,
+    seconds: u64,
+    operation: impl Future<Output = Result<Output, impl Sized>>,
+) -> Result<Output, &'static str> {
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => Err(CANCELLED),
+            result = tokio::time::timeout(Duration::from_secs(seconds), operation) => result.map_err(|_| LOST)?.map_err(|_| LOST),
+        }
+    })
+}
+
+fn request(tool: &str, arguments: Value) -> Request {
+    Request {
+        tool: tool.into(),
+        arguments: arguments.as_object().unwrap().clone(),
+    }
+}
+
+struct Device {
+    runtime: Runtime,
+    stop: CancellationToken,
+    connection: Option<Connection>,
+    watch_id: Option<String>,
+    video: Option<Capture>,
+    flow: usize,
+}
+
+impl Device {
+    fn hold(
+        fleet: &Fleet,
+        row: &Row,
+        label: &str,
+        drained: &CancellationToken,
+    ) -> Result<Option<Self>, &'static str> {
+        let runtime = Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "Cannot start the fleet worker.")?;
+        let mut device = Self {
+            runtime,
+            stop: fleet.stop.clone(),
+            connection: None,
+            watch_id: None,
+            video: None,
+            flow: 0,
+        };
+        let deadline = Instant::now() + fleet.admission_timeout;
+        let mut last = None;
+        loop {
+            let claim = device.runtime.block_on(async {
+                let connect = async {
+                    if last.is_some() {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        if Instant::now() >= deadline {
+                            return Err(EXPIRED);
+                        }
+                    }
+                    let open = Connection::open(&fleet.dialer, &fleet.token, &row.id);
+                    timeout(Duration::from_secs(25), open)
+                        .await
+                        .map(Some)
+                        .map_err(|_| REFUSED)
+                };
+                tokio::select! {
+                    biased;
+                    _ = fleet.stop.cancelled() => Err(CANCELLED),
+                    _ = drained.cancelled() => Ok(None),
+                    _ = sleep_until(deadline), if last.is_some() => Err(EXPIRED),
+                    result = connect => result,
+                }
+            })?;
+            let reason = match claim {
+                None => return Ok(None),
+                Some(Err(ClaimError::Refused(_))) => return Err(REFUSED),
+                Some(Err(ClaimError::Waiting(reason))) => reason,
+                Some(Ok(connection)) => {
+                    device.connection = Some(connection);
+                    if drained.is_cancelled() {
+                        return Ok(None);
+                    }
+                    if last.is_some() && Instant::now() >= deadline {
+                        return Err(EXPIRED);
+                    }
+                    let tier = fleet.service_tier.as_ref().filter(|_| {
+                        row.kind == "simulator" && ServiceTier::supported(&row.platform, &row.os)
+                    });
+                    if !row.is_shut_down() && tier.is_none() {
+                        return Ok(Some(device));
+                    }
+                    let mut boot = request("boot_device", json!({"admission":"immediate"}));
+                    if let Some(tier) = tier {
+                        boot.arguments.insert("serviceTier".into(), json!(tier));
+                    }
+                    match device.exchange(&boot)? {
+                        Reply::Done { .. } => return Ok(Some(device)),
+                        Reply::Waiting { reason } => {
+                            device.release()?;
+                            reason
+                        }
+                        _ => {
+                            return Err(
+                                "The Mac could not boot the held device. Check Mac approval and fleet support.",
+                            );
+                        }
+                    }
+                }
+            };
+            if last != Some(reason) {
+                diagnostic!("{label}: waiting for admission. {reason}");
+                last = Some(reason);
+            }
+            if Instant::now() >= deadline {
+                return Err(EXPIRED);
+            }
+        }
+    }
+
+    fn exchange(&mut self, request: &Request) -> Result<Reply, &'static str> {
+        let connection = self.connection.as_mut().ok_or(LOST)?;
+        let seconds = if request.tool == "install_app" {
+            325
+        } else {
+            205
+        };
+        let time = self.video.as_ref().map(Capture::elapsed);
+        let result = wait(
+            &self.runtime,
+            &self.stop,
+            seconds,
+            connection.replay_observing(request, |reply| {
+                if let (Some(video), Some(time)) = (&mut self.video, time) {
+                    video.gesture(request, reply, time);
+                }
+            }),
+        );
+        if result.is_err() {
+            self.connection = None;
+        }
+        result
+    }
+
+    fn start_video(&mut self, publisher: &Publisher, index: usize) {
+        let Ok(file) = tempfile::tempfile() else {
+            return publisher.failed();
+        };
+        match self.exchange(&request(VIDEO_START, json!({}))) {
+            Ok(Reply::Done { text }) if text == "video-started" => {
+                self.video = Some(Capture::new(file))
+            }
+            Ok(Reply::Done { text }) if text == "video-no-keyframe" => {
+                publisher.no_keyframe(index, file)
+            }
+            _ => publisher.failed(),
+        }
+    }
+
+    fn stop_video(&mut self, publisher: &Publisher) -> Option<(Capture, u64, bool)> {
+        let clip = self.video.take()?;
+        match self.exchange(&request(VIDEO_STOP, json!({}))) {
+            Ok(Reply::FlowVideo { bytes, limited }) => Some((clip, bytes, limited)),
+            _ => {
+                if !self.stop.is_cancelled() {
+                    publisher.failed()
+                }
+                None
+            }
+        }
+    }
+
+    fn video_chunk(&mut self, seq: u64) -> Option<String> {
+        match self.exchange(&request(VIDEO_READ, json!({"seq":seq}))) {
+            Ok(Reply::VideoChunk { data }) => Some(data),
+            _ => None,
+        }
+    }
+
+    fn prepare(&mut self, fleet: &Fleet, drained: &CancellationToken) -> Result<(), &'static str> {
+        let args = fleet.build.as_ref().map_or_else(
+            || json!({}),
+            |build| json!({"buildId":build.id, "bundle_id":build.bundle}),
+        );
+        if !matches!(self.exchange(&request("check_flow", args))?, Reply::Done { text } if text == "flow-ready")
+        {
+            return Err("Fleet readiness check failed. Check the hold, build and platform.");
+        }
+        if let Some(build) = &fleet.build
+            && build.install
+            && !drained.is_cancelled()
+            && !matches!(
+                self.exchange(&request("install_app", json!({"buildId":build.id})))?,
+                Reply::Done { .. }
+            )
+        {
+            return Err("Build installation failed. Check Mac approval and device compatibility.");
+        }
+        Ok(())
+    }
+
+    fn share(&mut self, fleet: &Fleet) -> Result<String, &'static str> {
+        let connection = self.connection.as_mut().ok_or(LOST)?;
+        let (id, url) = wait(
+            &self.runtime,
+            &self.stop,
+            15,
+            connection.share(&fleet.dialer),
+        )
+        .map_err(|_| {
+            self.connection = None;
+            "Live sharing failed. Check the hub and Mac watch limits."
+        })?;
+        self.watch_id = Some(id);
+        Ok(url)
+    }
+
+    fn release(&mut self) -> Result<(), &'static str> {
+        if let Some(mut connection) = self.connection.take() {
+            let disconnect = request("disconnect_device", json!({}));
+            if !matches!(
+                wait(
+                    &self.runtime,
+                    &CancellationToken::new(),
+                    5,
+                    connection.request(&disconnect)
+                ),
+                Ok(Reply::Released)
+            ) {
+                return Err("The Mac did not confirm device release; closing the connection.");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        if let Err(message) = self.release() {
+            diagnostic!("{message}");
+        }
+    }
+}
+
+impl Driver for Device {
+    const CAN_BATCH: bool = false;
+
+    fn perform(&mut self, tool: Tool, args: Value, _: bool) -> Result<Value, Problem> {
+        let operation = replay::fleet_request(tool, args)
+            .ok_or_else(|| Problem::environment("Unsupported fleet operation."))?;
+        match self.exchange(&operation).map_err(Problem::environment)? {
+            Reply::Done { text } if tool != Tool::Screenshot => {
+                Ok(json!({"content":[{"type":"text","text":text}]}))
+            }
+            Reply::Image { mime, data }
+                if tool == Tool::Screenshot && valid_image(&mime, &data) =>
+            {
+                Ok(json!({"content":[{"type":"image","mimeType":mime,"data":data}]}))
+            }
+            Reply::Failed { message } => Err(match reach::refusal(&message) {
+                Some(reason) => Problem::before_touch(reason),
+                None => Problem::environment(
+                    "Fleet operation failed. Check Mac approval and the device hold.",
+                ),
+            }),
+            _ => Err(Problem::environment(
+                "Unexpected response from the fleet device.",
+            )),
+        }
+    }
+
+    fn activity(
+        &mut self,
+        number: usize,
+        step: &Step,
+        outcome: Option<bool>,
+    ) -> Result<(), Problem> {
+        if outcome.is_none()
+            && let Some(video) = &mut self.video
+        {
+            video.step();
+        }
+        if self.watch_id.is_none() {
+            return Ok(());
+        }
+        let mut event = live::step_event(self.flow, number, step);
+        if let Some(passed) = outcome {
+            live::finish_event(&mut event, step, passed);
+        }
+        match self
+            .exchange(&request(ACTIVITY, event))
+            .map_err(Problem::environment)?
+        {
+            Reply::Done { .. } => Ok(()),
+            _ => Err(Problem::environment(
+                "Could not report live fleet activity.",
+            )),
+        }
+    }
+}
+
+pub(in crate::flow) fn run_fleet(
+    flows: &[Flow],
+    cases: &mut [Case],
+    options: Options<'_>,
+    fleet: Fleet,
+    recording: &mut Recording,
+) {
+    let mut pending = VecDeque::new();
+    for (index, (flow, case)) in flows.iter().zip(cases).enumerate() {
+        if flow.skip {
+            recording.result(index, case, None, None);
+        } else {
+            pending.push_back((index, flow, case));
+        }
+    }
+    if fleet.live && options.private {
+        diagnostic!("live sharing disabled because a flow uses secrets");
+    }
+    let devices = match fleet.devices(pending.len()) {
+        Ok(devices) => devices,
+        Err(message) => {
+            for (index, _, case) in pending {
+                case.fail(Problem::environment(&message));
+                recording.result(index, case, None, None);
+            }
+            return;
+        }
+    };
+    let ci = recording.ci;
+    let recording = Mutex::new(recording);
+    let queue = Mutex::new(pending);
+    let drained = CancellationToken::new();
+    let failure = Mutex::new("No available fleet device remained to run this flow.");
+    std::thread::scope(|scope| {
+        for (slot, row) in devices.into_iter().enumerate() {
+            let (fleet, queue, recording, failure) = (&fleet, &queue, &recording, &failure);
+            let drained = &drained;
+            scope.spawn(move || {
+                let mut label = format!("Device {}", slot + 1);
+                if !options.private {
+                    label.push_str(&format!(" ({})", row.name));
+                }
+                let prepare = || {
+                    let Some(mut device) = Device::hold(fleet, &row, &label, drained)? else {
+                        return Ok(None);
+                    };
+                    if drained.is_cancelled() {
+                        return Ok(None);
+                    }
+                    device.prepare(fleet, drained)?;
+                    if drained.is_cancelled() {
+                        return Ok(None);
+                    }
+                    if fleet.live && !options.private {
+                        let url = device.share(fleet)?;
+                        if !ci {
+                            diagnostic!("watch {label}: {url}");
+                        }
+                    }
+                    Ok::<_, &'static str>(Some(device))
+                };
+                let driver = match prepare() {
+                    Ok(Some(device)) => device,
+                    Ok(None) => return,
+                    Err(message) => {
+                        diagnostic!("{label}: {message}");
+                        *failure.lock().unwrap() = message;
+                        return;
+                    }
+                };
+                let mut runner = Runner {
+                    driver,
+                    watch: None,
+                    within: options.within,
+                    private: options.private,
+                    cancelled: Some(&fleet.stop),
+                    secrets: options.secrets,
+                };
+                recording
+                    .lock()
+                    .unwrap()
+                    .device(slot, &row, runner.driver.watch_id.as_deref());
+                while !fleet.stop.is_cancelled() {
+                    let (index, flow, case) = {
+                        let mut pending = queue.lock().unwrap();
+                        let Some(next) = pending.pop_front() else {
+                            break;
+                        };
+                        if pending.is_empty() {
+                            drained.cancel();
+                        }
+                        next
+                    };
+                    runner.driver.flow = index + 1;
+                    if fleet.parallel.is_some() {
+                        case.device = Some(label.clone());
+                    }
+                    let (share, video) = {
+                        let mut report = recording.lock().unwrap();
+                        report.start(index, slot, &row);
+                        (report.capture_screen(), report.video())
+                    };
+                    if row.is_emulator()
+                        && let Err(reason) =
+                            replay::prepare_network(&fleet.stop, &mut |request| match runner
+                                .driver
+                                .exchange(&request)?
+                            {
+                                Reply::Done { text } => Ok(text),
+                                _ => Err(replay::NETWORK_FAILURE),
+                            })
+                    {
+                        case.fail(Problem::environment(reason));
+                        recording
+                            .lock()
+                            .unwrap()
+                            .result(index, case, Some(&row), None);
+                        *failure.lock().unwrap() = reason;
+                        break;
+                    }
+                    if let Some(publisher) = &video {
+                        runner.driver.start_video(publisher, index);
+                    }
+                    let screenshot = runner.run_flow(index, flow, case, options.artifacts, share);
+                    let stopped = video
+                        .as_ref()
+                        .and_then(|publisher| runner.driver.stop_video(publisher));
+                    let publisher = {
+                        let mut report = recording.lock().unwrap();
+                        case.video_pending = stopped.is_some();
+                        report.result(index, case, Some(&row), screenshot.as_ref());
+                        report.video()
+                    };
+                    if let (Some((clip, bytes, limited)), Some(publisher)) = (stopped, publisher)
+                        && clip
+                            .collect(&publisher, index, bytes, limited, |seq| {
+                                runner.driver.video_chunk(seq)
+                            })
+                            .is_none()
+                        && !fleet.stop.is_cancelled()
+                    {
+                        publisher.failed();
+                    }
+                    if runner.driver.connection.is_none()
+                        || case
+                            .problem
+                            .as_ref()
+                            .is_some_and(|problem| problem.kind == "environment")
+                    {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let recording = recording.into_inner().unwrap();
+    let reason = if fleet.stop.is_cancelled() {
+        CANCELLED
+    } else {
+        failure.into_inner().unwrap()
+    };
+    for (index, _, case) in queue.into_inner().unwrap() {
+        case.fail(Problem::environment(reason));
+        recording.result(index, case, None, None);
+    }
+}
