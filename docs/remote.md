@@ -321,6 +321,9 @@ person at a time. Without either, nothing here shows and every browser can use e
   the page says once why and when.
 - **Sessions** in Fleet lists connected and interrupted sessions on reporting Macs, including
   the holder, start time and time left to reconnect. Your interrupted sessions appear first.
+  **Waiting for you** on Devices and Builds shows the same countdown, installed build
+  and session link. Choose **Resume** before time runs out, or **End…** and confirm
+  to release the device. If the countdown expires, wait for the Mac's next report.
   Filter by holder, Mac, device, system or connection state. After a successful Fleet build
   install, **Installed** links to the review. Search by app, bundle ID, version or build number
   in Sessions or the command menu. Resume restores the review without reinstalling the app.

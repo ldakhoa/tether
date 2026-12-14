@@ -2618,6 +2618,47 @@ test('legacy session links never open a device automatically or select a replace
   assert.deepEqual(page.posted, []);
 });
 
+test('waiting actions reject expired or replaced sessions on Devices and Builds', async () => {
+  for (const hash of ['#macs', '#builds']) {
+    const page = fleetPage();
+    await settle();
+    const view = dashboard(page);
+    page.location.hash = hash;
+    let clock = Date.now();
+    page.context.Date = class extends Date { static now() { return clock; } };
+    const report = (id: string, until: number) => mixedFleet({ accounts: true, role: 'qa', hosts: [
+      mac('Studio', { sessions: true, ends_sessions: true, devices: [model('A', {
+        name: 'Phone', session: { id, state: 'waiting', holder: 'member', member: { id: 'm_me' },
+          since: NOW - 60, until, build: { id: 12, name: 'Notes' } },
+      })] }),
+    ] });
+    page.render(report('first', NOW + 2));
+    const [first] = view.workspace().waiting;
+    assert.equal(first, view.workspace().sessions.rows[0]);
+    assert.equal(first.build?.href, '/?build=12#builds');
+    assert.equal(first.state(clock), 'Disconnected · 0:02 left');
+    assert.ok(first.end && first.resume);
+    page.render(report('replacement', NOW + 2));
+    const [next] = view.workspace().waiting;
+    assert.notEqual(first.key, next.key);
+    await first.end({} as HTMLButtonElement);
+    await first.resume();
+    clock += 1000;
+    const workspace = view.workspace();
+    workspace.find({ ...workspace.finding, words: 'Phone' }, false);
+    assert.equal(view.workspace().waiting[0].expires, next.expires);
+    clock += 1000;
+    assert.equal(next.state(clock), 'Expiry pending');
+    await next.end?.({} as HTMLButtonElement);
+    await next.resume?.();
+    page.render(report('replacement', NOW));
+    assert.equal(view.workspace().waiting[0].end, null);
+    assert.equal(view.workspace().waiting[0].resume, null);
+    assert.deepEqual(page.asked, ['/api/fleet']);
+    assert.deepEqual(page.posted, []);
+  }
+});
+
 test('a member sees their waiting sessions above the list, resumes one, and ends another through the hub', async () => {
   let ended = false;
   let current = mixedFleet();
@@ -2648,8 +2689,8 @@ test('a member sees their waiting sessions above the list, resumes one, and ends
   assert.equal(page.element('waiting').hidden, false);
   // The one that ends soonest first; End only where the Mac lets the hub end a session.
   assert.deepEqual(page.waiting().map(texts), [
-    ['Lab iPhone', 'Lab Mac · iOS 26.2, 2 min left', 'Resume', 'End'],
-    ['Test iPhone', 'Studio Mac · iOS 26.0, 10 min left', 'Resume'],
+    ['Lab iPhone', 'iPhone 17 · iOS 26.2 · Lab Mac · Disconnected · 2:00 left', 'Resume', 'End…'],
+    ['Test iPhone', 'iPhone 17 Pro · iOS 26.0 · Studio Mac · Disconnected · 10:00 left', 'Resume'],
   ]);
   const [lab] = page.waiting();
   const [resume, end] = buttons(lab);
@@ -2666,6 +2707,14 @@ test('a member sees their waiting sessions above the list, resumes one, and ends
   // End asks the hub, which asks the Mac, and says it is done. The refresh right after it comes
   // before the Mac's next report, so the hub still lists the session as waiting.
   current = fleet;
+  page.context.confirm = (message: string) => {
+    assert.match(message, /End your session on Lab iPhone/);
+    return false;
+  };
+  end.listeners.get('click')!({});
+  assert.equal(ended, false);
+  assert.equal(end.disabled, false);
+  page.context.confirm = () => true;
   end.listeners.get('click')!({});
   assert.equal(end.disabled, true);
   await settle();
@@ -2694,6 +2743,7 @@ test('the Mac’s refusal to end a session is shown as the hub passes it on', as
   };
   fleet.hosts[1] = { ...fleet.hosts[1], ends_sessions: true };
   page.render(fleet);
+  page.context.confirm = () => true;
   buttons(page.waiting()[0])[1].listeners.get('click')!({});
   await settle();
   await settle();

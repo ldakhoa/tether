@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
+import { recoverListFocus } from './listKeys.ts';
 import { shareSessionURL, type ActiveSession, type FleetView } from './dashboard.ts';
 
 const filters = [
@@ -32,20 +33,38 @@ function ConfirmSession({ row, transfer, close, confirm }: { row: ActiveSession;
   </dialog>;
 }
 
-function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; now: number }) {
+type SessionContext = 'waiting' | 'list' | 'detail';
+
+function Session({ row, context, now }: { row: ActiveSession; context: SessionContext; now: number }) {
   const [pending, setPending] = useState(false);
   const [confirming, setConfirming] = useState<'end' | 'transfer' | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const item = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = item.current!;
+    return () => {
+      if (!element.contains(document.activeElement)) return;
+      const view = location.href;
+      queueMicrotask(() => {
+        if (location.href !== view || document.querySelector('dialog[open], [role="menu"]')) return;
+        recoverListFocus(element);
+        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.fleet-link[aria-current="page"]')?.focus();
+      });
+    };
+  }, []);
   const Symbol = row.waiting ? Clock3 : Radio;
   const share = shareSessionURL(row.href, location.href);
-  const visit = row.expires !== null && now >= row.expires ? null : row.resume ?? row.review;
-  return <div role="listitem" className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 sm:px-4">
+  const expired = row.expires !== null && now >= row.expires;
+  const visit = expired ? null : row.resume ?? row.review;
+  return <div role="listitem" ref={item} tabIndex={-1} data-list-key={`session-row:${row.key}`}
+    className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:px-4">
     <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
-      <div className="font-medium">{row.href && !detail ? <a data-list-item="main" data-list-key={`session:${row.key}`} className="hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
+      <div className="font-medium">{row.href && context !== 'detail' ? <a data-list-item={context === 'list' ? 'main' : undefined}
+        data-list-key={`session:${row.key}`} className="hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
       <div className="text-xs text-secondary">{row.detail}</div>
       {row.build && <div className="mt-1 text-xs text-secondary">Installed:{' '}
         <a className="text-accent-text hover:underline" href={row.build.href}>{row.build.label}</a>
-        {detail && row.build.bundle && <div className="mt-0.5 font-mono">{row.build.bundle}</div>}
+        {context === 'detail' && row.build.bundle && <div className="mt-0.5 font-mono">{row.build.bundle}</div>}
       </div>}
     </div>
     <div className="min-w-0 flex-1 basis-44 text-xs wrap-anywhere">
@@ -54,7 +73,7 @@ function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; no
       </div>
       <div className="mt-0.5 text-secondary">{row.holder}{row.started && ` · Started ${row.started}`}</div>
     </div>
-    {(share || row.end || row.transfer || visit) && <div className="flex min-w-0 flex-wrap items-center gap-2">
+    {!expired && (share || row.end || row.transfer || visit) && <div className="flex min-w-0 flex-wrap items-center gap-2">
       {share && <CopyLink kind="session" url={share} name={row.name} />}
       {row.end && <Button ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
         aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={() => setConfirming('end')}>End…</Button>}
@@ -77,10 +96,7 @@ function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; no
   </div>;
 }
 
-export function Sessions({ fleet }: { fleet: FleetView }) {
-  const { rows, selected, grace } = fleet.sessions;
-  const [words, setWords] = useState('');
-  const [filter, setFilter] = useState('');
+export function SessionList({ rows, context }: { rows: ActiveSession[]; context: SessionContext }) {
   const [time, setTime] = useState(Date.now);
   const ticking = rows.some(row => row.expires !== null && row.expires > time);
   useEffect(() => {
@@ -89,6 +105,15 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     return () => window.clearInterval(clock);
   }, [ticking]);
   const now = Math.max(time, Date.now());
+  return <div role="list" className="fleet-card divide-y divide-separator">
+    {rows.map(row => <Session key={`${row.key}:${row.waiting}:${row.expires !== null && now >= row.expires}`} row={row} context={context} now={now} />)}
+  </div>;
+}
+
+export function Sessions({ fleet }: { fleet: FleetView }) {
+  const { rows, selected, grace } = fleet.sessions;
+  const [words, setWords] = useState('');
+  const [filter, setFilter] = useState('');
   const terms = words.trim().toLowerCase().split(/\s+/);
   const visible = rows.filter(row => {
     if (selected) return selected === row.href;
@@ -113,9 +138,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={setWords} />
       <Choice value={filter} options={filters} ariaLabel="Filter sessions" onValueChange={setFilter} />
     </div>}
-    {visible.length ? <div role="list" className="fleet-card divide-y divide-separator">
-      {visible.map(row => <Session key={row.key} row={row} detail={!!selected} now={now} />)}
-    </div> : <div className="fleet-card px-4 py-6 text-center text-secondary">
+    {visible.length ? <SessionList rows={visible} context={selected ? 'detail' : 'list'} /> : <div className="fleet-card px-4 py-6 text-center text-secondary">
       {selected ? 'Session no longer available.' : !rows.length ? 'No active sessions.' : 'No matching sessions.'}
       {!selected && (filter || words) && <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setWords(''); }}>Clear filters</Button>}
     </div>}

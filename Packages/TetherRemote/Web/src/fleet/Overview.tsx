@@ -3,9 +3,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Choice, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { BookOpen, ChevronRight, Clock3, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
-import type { DeviceRow, FleetView, MacRow, SessionRow } from './dashboard.ts';
+import { BookOpen, ChevronRight, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
+import type { ReactNode } from 'react';
+import type { DeviceRow, FleetView, MacRow } from './dashboard.ts';
+import { SessionList } from './Sessions.tsx';
 
 const factorIcons = new Map([['phone', Smartphone], ['tablet', Tablet], ['foldable', BookOpen], ['watch', Watch], ['tv', Tv], ['headset', Glasses], ['other', Monitor]]);
 
@@ -55,32 +56,11 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
   );
 }
 
-function Waiting({ session, canOpen }: { session: SessionRow; canOpen: boolean }) {
-  const [ending, setEnding] = useState(false);
-  return (
-    <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-      <Clock3 size={16} className="text-accent-text" aria-hidden />
-      <div className="min-w-0 flex-1 wrap-anywhere">
-        <div className="font-medium">{session.name}</div>
-        <div className="text-xs text-secondary">{session.detail}</div>
-      </div>
-      {session.end && <Button variant="outline" size="sm" aria-label={`End your session on ${session.name}`}
-        disabled={ending} onClick={async (event) => {
-          setEnding(true);
-          try { await session.end?.(event.currentTarget); } finally { setEnding(false); }
-        }}>End</Button>}
-      <Button size="sm" disabled={!canOpen || ending} onClick={session.resume}>Resume</Button>
-    </div>
-  );
-}
-
 export function WaitingSessions({ fleet }: { fleet: FleetView }) {
   if (!fleet.waiting.length) return null;
   return <div>
     <h2 className="fleet-heading">Waiting for you</h2>
-    <div className="fleet-card divide-y divide-separator">
-      {fleet.waiting.map(session => <Waiting key={session.key} session={session} canOpen={fleet.canOpen} />)}
-    </div>
+    <SessionList rows={fleet.sessions.rows.filter(row => row.mine && row.waiting)} context="waiting" />
   </div>;
 }
 

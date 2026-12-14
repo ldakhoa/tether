@@ -20,15 +20,12 @@ export interface DeviceRow {
   edit: (() => void) | null;
 }
 
-export interface SessionRow {
+export interface ActiveSession {
   key: string;
   name: string;
   detail: string;
-  resume: () => Promise<void>;
+  resume: (() => Promise<void>) | null;
   end: ((control: HTMLButtonElement) => Promise<void>) | null;
-}
-
-export interface ActiveSession extends Omit<SessionRow, 'resume'> {
   href: string | null;
   build: { id: number; href: string; label: string; bundle: string } | null;
   state: (time: number) => string;
@@ -37,9 +34,8 @@ export interface ActiveSession extends Omit<SessionRow, 'resume'> {
   waiting: boolean;
   holder: string;
   started: string;
-  resume: SessionRow['resume'] | null;
-  review: SessionRow['resume'] | null;
-  transfer: SessionRow['resume'] | null;
+  review: (() => Promise<void>) | null;
+  transfer: (() => Promise<void>) | null;
 }
 
 export function shareSessionURL(href: string | null, current: string): string | null {
@@ -103,7 +99,7 @@ export interface FleetView {
   find: (next: FleetView['finding'], hidden: boolean) => void;
   searchDevices?: (words: string) => { key: string; name: string; detail: string; open: () => void }[];
   groups: { key: string; label: string; entries: DeviceRow[] }[];
-  waiting: SessionRow[];
+  waiting: ActiveSession[];
   hosts: MacRow[];
   range: string;
   ranges: SelectOption[];
