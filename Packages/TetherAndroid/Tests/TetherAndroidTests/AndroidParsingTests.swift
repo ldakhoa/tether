@@ -97,6 +97,39 @@ struct AVDTests {
         #expect(AndroidSDK.avdHome(environment: ["ANDROID_USER_HOME": "/u"], home: home).path(percentEncoded: false) == "/u/avd/")
     }
 
+    @Test func findsTheRequestedAdbSliceAndHandlesIncompleteHeaders() {
+        let arm: UInt32 = 0x0100_000C
+        let intel: UInt32 = 0x0100_0007
+        for cpu in [intel, arm] {
+            var thin = Data([0xCF, 0xFA, 0xED, 0xFE])
+            #expect(!AndroidSDK.supportsArchitecture(thin, cpuType: cpu))
+            thin.appendLE(cpu)
+            #expect(AndroidSDK.supportsArchitecture(thin, cpuType: cpu))
+            #expect(!AndroidSDK.supportsArchitecture(thin, cpuType: cpu == arm ? intel : arm))
+        }
+        for stride in [20, 32] {
+            var both = Data([0xCA, 0xFE, 0xBA, stride == 20 ? 0xBE : 0xBF])
+            both.appendBE(UInt32(2))
+            for cpu in [arm, intel] {
+                both.appendBE(cpu)
+                both.append(Data(repeating: 0, count: stride - 4))
+            }
+            #expect(AndroidSDK.supportsArchitecture(both, cpuType: intel))
+            #expect(AndroidSDK.supportsArchitecture(both, cpuType: arm))
+            #expect(!AndroidSDK.supportsArchitecture(both, cpuType: 7))
+            #expect(!AndroidSDK.supportsArchitecture(both.dropLast(), cpuType: arm))
+        }
+        #expect(AndroidSDK.supportsArchitecture(Data("#!/bin/sh".utf8), cpuType: intel))
+    }
+
+    @Test func suggestsAnImageThatRunsNatively() {
+        let abi = DeviceCatalog.androidSystemImageABI
+        #expect(DeviceCatalog.noAndroidSystemImage.contains(abi))
+        #expect(SystemImage(path: "", apiLevel: 35, tag: "", tagDisplay: "", abi: abi).runsNatively)
+        let incompatible = abi == "x86_64" ? "arm64-v8a" : "x86_64"
+        #expect(!SystemImage(path: "", apiLevel: 35, tag: "", tagDisplay: "", abi: incompatible).runsNatively)
+    }
+
     @Test func systemProperties() throws {
         let properties = AndroidParsing.systemProperties(try Fixture.text("getprop.txt"))
         #expect(properties["ro.build.version.release"] == "10")
@@ -123,6 +156,9 @@ struct DisplayParsingTests {
         #expect(AndroidParsing.displayRotation(try Fixture.text("window-displays-rotation-90.txt")) == 1)
         #expect(AndroidParsing.displayRotation("mRotation=3") == 3)
         #expect(AndroidParsing.displayRotation("SurfaceOrientation: 1") == nil)
+        for invalid in ["mRotation=10", "mRotation=4", "mCurrentRotation=ROTATION_360", "mCurrentRotation=ROTATION_45", "mCurrentRotation=ROTATION_90x"] {
+            #expect(AndroidParsing.displayRotation(invalid) == nil)
+        }
         for orientation in [DeviceOrientation.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight] {
             #expect(AndroidParsing.orientation(rotation: AndroidParsing.rotation(for: orientation)) == orientation)
         }
@@ -174,6 +210,36 @@ struct DisplayParsingTests {
 
 struct AccessibilityTests {
     let portrait = AndroidAccessibility.Geometry(nativePixelSize: CGSize(width: 1080, height: 2340), scale: 2.75, orientation: .portrait)
+
+    @Test func captureNeedsExplicitFocusAndPasswordState() {
+        for password in [nil, "unknown", "false", "true"] {
+            for focus in [nil, "false", "true"] {
+                for role in ["android.widget.EditText", "android.widget.Button"] {
+                    var attributes = ["class": role]
+                    attributes["password"] = password
+                    attributes["focused"] = focus
+                    let field = AndroidAccessibility.element(attributes: attributes, geometry: portrait)
+                    #expect(field.traits.contains("secure") == (password == "true"))
+                    #expect(field.traits.contains("nonSecure") == (role == "android.widget.EditText" && focus == "true" && password == "false"))
+                }
+            }
+        }
+    }
+
+    @Test func toggleStateRequiresAnExplicitValueAndKeepsTheLabel() {
+        for checked in [nil, "unknown", "true", "false"] {
+            var attributes = ["class": "custom.Toggle", "text": "Sound", "selected": "true", "checkable": "true"]
+            attributes["checked"] = checked
+            let row = AndroidAccessibility.element(attributes: attributes, geometry: portrait)
+            #expect(row.label == "Sound")
+            #expect(row.traits.contains("selected"))
+            #expect(row.traits.contains("checkable"))
+            #expect(row.traits.contains("checked") == (checked == "true"))
+            #expect(row.value == checked.flatMap { ["true": "1", "false": "0"][$0] })
+        }
+        let field = AndroidAccessibility.element(attributes: ["class": "android.widget.EditText", "text": "1", "checkable": "true", "checked": "true"], geometry: portrait)
+        #expect(!field.traits.contains("checked") && !field.traits.contains("checkable"))
+    }
 
     @Test func mapsTheSettingsScreen() throws {
         let tree = try AndroidAccessibility.tree(fromDump: try Fixture.data("uiautomator-settings.xml"), geometry: portrait)

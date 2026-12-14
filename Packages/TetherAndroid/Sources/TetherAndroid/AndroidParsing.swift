@@ -112,8 +112,8 @@ public enum AndroidParsing {
     /// from older releases' "mRotation=1". (`dumpsys input` is no use: it lists a
     /// "SurfaceOrientation" per input device and the first ones stay 0 when the screen turns.)
     public static func displayRotation(_ text: String) -> Int? {
-        if let match = text.firstMatch(of: /mCurrentRotation=ROTATION_(\d+)/) { return Int(match.1).map { $0 / 90 } }
-        if let match = text.firstMatch(of: /mRotation=(\d)/) { return Int(match.1) }
+        if let match = text.firstMatch(of: /\bmCurrentRotation=ROTATION_(0|90|180|270)\b/) { return Int(match.1).map { $0 / 90 } }
+        if let match = text.firstMatch(of: /\bmRotation=([0-3])\b/) { return Int(match.1) }
         return nil
     }
 

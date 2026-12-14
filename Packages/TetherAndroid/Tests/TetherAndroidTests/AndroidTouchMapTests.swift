@@ -1,0 +1,248 @@
+import Foundation
+import Synchronization
+import Testing
+import TetherCore
+
+@testable import TetherAndroid
+
+struct AndroidTouchMapTests {
+    private typealias Row = [String: Any]
+    private let middle = CGPoint(x: 50, y: 100)
+    private let portrait = AndroidAccessibility.Geometry(nativePixelSize: CGSize(width: 200, height: 400), scale: 2, orientation: .portrait)
+
+    private func node(_ name: String, parent: Int = 0, order: Int = 0, bounds: String = "[0,0][200,400]", extra: [String: String] = [:]) -> Row {
+        var attributes = ["class": "android.widget.Button", "bounds": bounds, "text": name, "resource-id": name]
+        attributes.merge(extra) { _, value in value }
+        return ["parent": parent, "order": order, "attributes": attributes]
+    }
+
+    private var root: Row { node("page", parent: -1) }
+
+    private func map(_ nodes: [Row], covers: [String] = [], rotation: Int = 0, geometry: AndroidAccessibility.Geometry? = nil) throws -> AndroidTouchMap {
+        let report: Row = ["nodes": nodes, "covers": covers, "width": rotation % 2 == 0 ? 200 : 400,
+                           "height": rotation % 2 == 0 ? 400 : 200, "rotation": rotation]
+        return try AndroidTouchMap(data: JSONSerialization.data(withJSONObject: report), geometry: geometry ?? portrait)
+    }
+
+    @Test func higherSiblingWinsEvenWhenItsNeighbourHasALaterDrawingChild() throws {
+        let report = try map([
+            root,
+            node("front", order: 5, bounds: "[70,100][130,300]"),
+            node("back", order: 2),
+            node("inside", parent: 2, order: 99),
+        ])
+        #expect(report.hit(at: middle)?.identifier == "front")
+        #expect(report.hit(at: CGPoint(x: 34, y: 100))?.identifier == "inside")
+        #expect(report.hit(at: CGPoint(x: 65, y: 100))?.identifier == "inside")
+    }
+
+    @Test func tiedLeadersAreInconclusiveButATieUnderTheLeaderDoesNotHideIt() throws {
+        let rows = [root, node("one", order: 4), node("two", order: 4), node("three", order: 2)]
+        #expect(try map(rows).hit(at: middle) == nil)
+        #expect(try map(rows + [node("four", order: 7)]).hit(at: middle)?.label == "four")
+        #expect(try map([root, node("one"), node("two")]).hit(at: middle) == nil)
+    }
+
+    @Test func aWindowOnlyCoversItsOwnRegions() throws {
+        let report = try map([root, node("row")], covers: ["[0,0][200,40]", "[0,300][200,400]"])
+        #expect(report.hit(at: CGPoint(x: 10, y: 8))?.role == "Window")
+        #expect(report.hit(at: middle)?.label == "row")
+        #expect(report.hit(at: CGPoint(x: 90, y: 150))?.role == "Window")
+        #expect(report.hit(at: CGPoint(x: -1, y: 50)) == nil)
+        #expect(report.hit(at: CGPoint(x: 0, y: 200)) == nil)
+    }
+
+    @Test func unclippedFramesRetainTheExactDumpCoordinatesAtFractionalDensity() throws {
+        var geometry = portrait
+        geometry.scale = 2.75
+        let item = node("settings", bounds: "[31,111][117,145]")
+        let report = try map([root, item], geometry: geometry)
+        let expected = geometry.nativePoints(forShownPixels: CGRect(x: 31, y: 111, width: 86, height: 34))
+        let hit = try #require(report.hit(at: CGPoint(x: expected.midX, y: expected.midY)))
+        #expect(hit.frame == expected)
+    }
+
+    @Test func nestedScrollAreasClipTheVisibleTargetWithoutEnablingIt() throws {
+        let report = try map([
+            root,
+            node("list", bounds: "[0,150][200,500]", extra: ["scrollable": "true"]),
+            node("row", parent: 1, bounds: "[-50,120][160,240]", extra: ["scrollable": "true"]),
+            node("child", parent: 2, bounds: "[-10,50][300,400]", extra: ["enabled": "false"]),
+        ])
+        let hit = try #require(report.hit(at: middle))
+        #expect(hit.frame == CGRect(x: 0, y: 75, width: 80, height: 45))
+        #expect(!hit.isEnabled)
+        #expect(report.hit(at: CGPoint(x: 70, y: 72))?.label == "page")
+        #expect(report.hit(at: CGPoint(x: 90, y: 100))?.label == "list")
+    }
+
+    @Test(arguments: DeviceOrientation.allCases)
+    func rotatedPixelsMatchTheDumpInNativePoints(orientation: DeviceOrientation) throws {
+        var geometry = portrait
+        geometry.orientation = orientation
+        let bounds = orientation.isLandscape ? "[0,0][400,200]" : "[0,0][200,400]"
+        let report = try map([
+            node("root", parent: -1, bounds: bounds), node("item", bounds: "[10,20][90,60]")
+        ], rotation: AndroidParsing.rotation(for: orientation), geometry: geometry)
+        let expected = geometry.nativePoints(forShownPixels: CGRect(x: 10, y: 20, width: 80, height: 40))
+        let hit = try #require(report.hit(at: CGPoint(x: expected.midX, y: expected.midY)))
+        #expect(hit.frame == expected)
+        #expect(hit.label == "item")
+    }
+
+    @Test func rejectsRotatedResizedCorruptAndUnboundedMaps() {
+        var resized = portrait
+        resized.nativePixelSize.width = 202
+        #expect(throws: DeviceError.self) { try map([root], rotation: 2) }
+        #expect(throws: DeviceError.self) { try map([root], geometry: resized) }
+        #expect(throws: DeviceError.self) { try map([]) }
+        #expect(throws: DeviceError.self) { try map([root, node("bad", parent: 1)]) }
+        #expect(throws: DeviceError.self) { try map([root, root]) }
+        #expect(throws: DeviceError.self) { try map([root, node("bad", order: -1)]) }
+        #expect(throws: DeviceError.self) { try map([root, node("bad", bounds: "missing")]) }
+        #expect(throws: DeviceError.self) { try map([root, node("bad", bounds: "[0,0][4,8]extra")]) }
+        #expect(throws: DeviceError.self) { try map([root], covers: ["unknown"]) }
+        #expect(throws: DeviceError.self) { try map([root], covers: Array(repeating: "[1,2][3,4]", count: 1025)) }
+        #expect(throws: DeviceError.self) { try map([root] + (0...60).map { node("row", parent: $0) }) }
+        #expect(throws: DeviceError.self) { try AndroidTouchMap(data: Data("bad".utf8), geometry: portrait) }
+    }
+
+    @Test func aTransientMissingRootRereadsIntoADifferentFile() async throws {
+        let xml = "<hierarchy rotation=\"1\"></hierarchy>"
+        let adb = TouchTransport([.noRoot, .init(standardOutput: Data("mCurrentRotation=ROTATION_90\n\(xml)".utf8),
+                                               standardError: Data(), exitStatus: 0)])
+        let dump = try await AndroidAccessibility.dump(over: adb)
+        #expect(dump.xml == Data(xml.utf8))
+        #expect(dump.rotation == 1)
+        let commands = adb.commands
+        try #require(commands.count == 2)
+        #expect(commands[0] != commands[1])
+        #expect(commands.allSatisfy { $0.contains("uiautomator dump") && $0.contains("rm -f") })
+    }
+
+    @Test func aPermanentlyMissingRootIsBoundedAndOtherErrorsAreNotRetried() async {
+        let busy = TouchTransport(Array(repeating: .noRoot, count: 4))
+        await #expect(throws: DeviceError.self) { try await AndroidAccessibility.dump(over: busy) }
+        #expect(busy.commands.count == 3)
+        let broken = TouchTransport([.init(standardOutput: Data("<hierarchy>private".utf8), standardError: Data(), exitStatus: 1)])
+        do {
+            _ = try await AndroidAccessibility.dump(over: broken)
+            Issue.record("Accepted an incomplete hierarchy")
+        } catch {
+            #expect(!error.localizedDescription.contains("private"))
+        }
+        #expect(broken.commands.count == 1)
+    }
+
+    @Test func aCancelledReadDoesNotContactTheEmulator() async {
+        let adb = TouchTransport([.noRoot])
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await AndroidAccessibility.dump(over: adb)
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(adb.commands.isEmpty)
+    }
+
+    @Test func fieldActionsFrameUTF8OnStdinWithoutExposingTextOrUsingKeys() async throws {
+        let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("Ldev/tether/agent/FocusedField;".utf8).write(to: temporary)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        for text in ["", "한글 👩‍💻 '$&\n", String(repeating: "é", count: 32768)] {
+            let adb = TouchTransport([.noRoot], answer: "applied")
+            try await AndroidAgentClient.perform(.replace(text), apiLevel: 33, dexURL: temporary, over: adb)
+            let command = try #require(adb.actions.first)
+            #expect(adb.actions.count == 1)
+            #expect(command.0 == "CLASSPATH=\(AndroidAgentClient.remoteDexPath) app_process / dev.tether.agent.TouchMap --replace-text")
+            let bytes = try #require(command.1)
+            #expect(bytes.prefix(4).reduce(0) { $0 * 256 + Int($1) } == text.utf8.count)
+            #expect(bytes.dropFirst(4) == Data(text.utf8))
+        }
+        let adb = TouchTransport([.noRoot], answer: "applied")
+        try await AndroidAgentClient.perform(.imeAction, apiLevel: 30, dexURL: temporary, over: adb)
+        let command = try #require(adb.actions.first)
+        #expect(command.0.hasSuffix("TouchMap --ime-action"))
+        #expect(command.1 == nil)
+    }
+
+    @Test func fieldActionsFailClosedBeforeDispatchAndNeverRetryAQuestionableReply() async throws {
+        let unused = TouchTransport([])
+        let old = Fixture.url("TetherTestApp.apk")
+        let invalid: [(AndroidAgentClient.FieldAction, Int)] = [
+            (.replace("example"), 32), (.imeAction, 29), (.replace("a\0b"), 33),
+            (.replace(String(repeating: "é", count: 32769)), 33), (.imeAction, 33),
+        ]
+        for (action, level) in invalid {
+            await #expect(throws: DeviceError.self) {
+                try await AndroidAgentClient.perform(action, apiLevel: level, dexURL: old, over: unused)
+            }
+        }
+        #expect(unused.commands.isEmpty && unused.actions.isEmpty)
+        let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("Ldev/tether/agent/FocusedField;".utf8).write(to: temporary)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        for answer in ["", "applied\nprivate", "failed"] {
+            let adb = TouchTransport([.noRoot], answer: answer)
+            await #expect(throws: DeviceError.operationFailed("Android did not confirm the action. Check the focused field before trying again.")) {
+                try await AndroidAgentClient.perform(.replace("private"), apiLevel: 33, dexURL: temporary, over: adb)
+            }
+            #expect(adb.actions.count == 1)
+        }
+    }
+
+    @Test func onlyAMissingHelperCanFallBackToAnUncheckedTap() async throws {
+        let failing = ShellResult(standardOutput: Data(), standardError: Data("private".utf8), exitStatus: 1)
+        let adb = TouchTransport([failing, failing])
+        await #expect(throws: DeviceError.unsupported("accessibility hit testing")) {
+            try await AndroidAgentClient.touchMap(dexURL: Fixture.url("TetherTestApp.apk"), geometry: portrait, over: adb)
+        }
+        #expect(adb.commands.isEmpty)
+        let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try Data("Ldev/tether/agent/TouchMap;".utf8).write(to: temporary)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        await #expect(throws: DeviceError.operationFailed("Could not check the Android touch target.")) {
+            try await AndroidAgentClient.touchMap(dexURL: temporary, geometry: portrait, over: adb)
+        }
+        #expect(adb.commands.last?.hasSuffix("dev.tether.agent.TouchMap") == true)
+    }
+}
+
+private extension ShellResult {
+    static let noRoot = ShellResult(standardOutput: Data(), standardError: Data("ERROR: null root node returned by UiTestAutomationBridge.".utf8), exitStatus: 0)
+}
+
+private final class TouchTransport: AdbTransport {
+    private let replies: [ShellResult]
+    private let answer: String
+    private let calls = Mutex<[(String, Data?)]>([])
+    var actions: [(String, Data?)] { calls.withLock { $0 } }
+    private let history = Mutex<[String]>([])
+    var commands: [String] { history.withLock { $0 } }
+    var isClosed: Bool { false }
+
+    init(_ replies: [ShellResult], answer: String = "") {
+        self.replies = replies
+        self.answer = answer
+    }
+    func close() {}
+
+    func shell(_ command: String, timeout: Duration) async throws -> ShellResult {
+        let index = history.withLock { commands in
+            commands.append(command)
+            return commands.count - 1
+        }
+        return try #require(replies.indices.contains(index) ? replies[index] : nil)
+    }
+
+    func exec(_ command: String, input: Data?, timeout: Duration) async throws -> Data {
+        if command.contains("app_process") { calls.withLock { $0.append((command, input)) } }
+        return Data(answer.utf8)
+    }
+
+    func open(
+        _ service: String, onData: @escaping @Sendable (Data) -> Void,
+        onClose: @escaping @Sendable ((any Error)?) -> Void
+    ) async throws -> any AdbStreamHandle {
+        throw DeviceError.unsupported("streams")
+    }
+}

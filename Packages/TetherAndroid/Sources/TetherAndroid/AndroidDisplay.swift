@@ -6,6 +6,26 @@ import IOSurface
 import Synchronization
 import TetherCore
 
+protocol AndroidDisplayClient: Sendable {
+    var isClosed: Bool { get }
+    func streamScreenshots(
+        _ request: Data,
+        onMessage: @escaping @Sendable (Data) -> Void,
+        onEnd: @escaping @Sendable () -> Void
+    ) throws -> UInt32
+    func cancel(_ streamID: UInt32)
+}
+
+extension GRPCClient: AndroidDisplayClient {
+    func streamScreenshots(
+        _ request: Data,
+        onMessage: @escaping @Sendable (Data) -> Void,
+        onEnd: @escaping @Sendable () -> Void
+    ) throws -> UInt32 {
+        try start("streamScreenshot", request, onMessage: onMessage, onEnd: { _ in onEnd() })
+    }
+}
+
 /// Frame-rate statistics of a display, for measuring a transport.
 public struct FrameStatistics: Sendable {
     public var frames: Int
@@ -30,6 +50,15 @@ public struct FrameStatistics: Sendable {
 ///   metadata or streams a resized framebuffer, the surface pool reallocates dynamically, crops
 ///   any uncropped folded region, updates `info`, and notifies `onGeometryChange`.
 final class AndroidDisplay: DeviceDisplay {
+    typealias RetryScheduler = @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void
+
+    private struct Stream {
+        let token = UUID()
+        var id: UInt32?
+        var receivedFrame = false
+        var ended = false
+    }
+
     struct GeometryUpdate: Sendable, Equatable {
         var pixelSize: CGSize
         /// Offset of the active region within the emulator's full framebuffer, in native pixels.
@@ -44,11 +73,11 @@ final class AndroidDisplay: DeviceDisplay {
         var mmap: MmapFrameBuffer?
         var useMMAP: Bool
         var receivedMMAPFrame = false
-        var receivedAnyFrameOnCurrentStream = false
+        var stream: Stream?
+        var retryDelay: TimeInterval = 0.5
         var latest: DisplayFrame?
         var sequence: UInt64 = 0
         var nextSurface = 0
-        var streamID: UInt32?
         var invalidated = false
         var statisticsStart: ContinuousClock.Instant?
         var statisticsFrames = 0
@@ -59,7 +88,8 @@ final class AndroidDisplay: DeviceDisplay {
     }
 
     let displayID: Int
-    private let controller: EmulatorController
+    private let client: any AndroidDisplayClient
+    private let scheduleRetry: RetryScheduler
     private let scale: Double
     private let state: Mutex<State>
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
@@ -69,13 +99,17 @@ final class AndroidDisplay: DeviceDisplay {
     var isUsingMMAP: Bool { state.withLock { $0.receivedMMAPFrame } }
 
     init(
-        controller: EmulatorController,
+        client: any AndroidDisplayClient,
         pixelSize: CGSize,
         scale: Double,
         displayID: Int = 0,
+        scheduleRetry: @escaping RetryScheduler = { delay, retry in
+            DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: retry)
+        },
         onGeometryChange: (@Sendable (GeometryUpdate) -> Void)? = nil
     ) throws {
-        self.controller = controller
+        self.client = client
+        self.scheduleRetry = scheduleRetry
         self.scale = scale
         self.displayID = displayID
         self.onGeometryChange = onGeometryChange
@@ -108,35 +142,63 @@ final class AndroidDisplay: DeviceDisplay {
     /// Starts streaming; uses zero-copy `ImageTransport.MMAP` when available and automatically
     /// falls back to inline gRPC frames if the emulator rejects the MMAP stream.
     func start() throws {
-        let mmapPath: String? = state.withLock { state in
-            state.receivedAnyFrameOnCurrentStream = false
-            return state.useMMAP ? state.mmap?.resolvedPath : nil
+        try start(replacing: nil)
+    }
+
+    private func start(replacing previous: UUID?) throws {
+        guard !client.isClosed else { throw CancellationError() }
+        let stream = Stream()
+        let request = state.withLock { state -> Data? in
+            guard !state.invalidated, state.stream?.token == previous else { return nil }
+            state.stream = stream
+            let path = state.useMMAP ? state.mmap?.resolvedPath : nil
+            return EmulatorController.imageFormatRequest(.rgba8888, display: displayID, mmapPath: path)
         }
-        let request = EmulatorController.imageFormatRequest(.rgba8888, display: displayID, mmapPath: mmapPath)
-        let streamID = try controller.client.start(
-            "streamScreenshot", request,
-            onMessage: { [weak self] message in self?.receive(message) },
-            onEnd: { [weak self] _ in
-                guard let self else { return }
-                let (shouldRetry, immediateFallback) = self.state.withLock { state -> (Bool, Bool) in
-                    guard !state.invalidated else { return (false, false) }
-                    if state.useMMAP && !state.receivedAnyFrameOnCurrentStream {
-                        // Emulator did not accept MMAP (e.g. older build or path policy): switch to
-                        // standard inline gRPC immediately without delay.
-                        state.useMMAP = false
-                        state.receivedMMAPFrame = false
-                        return (true, true)
-                    }
-                    return (true, false)
+        guard let request else { return }
+        let streamID: UInt32
+        do {
+            streamID = try client.streamScreenshots(
+                request,
+                onMessage: { [weak self] message in self?.receive(message, from: stream.token) },
+                onEnd: { [weak self] in self?.streamEnded(stream.token) })
+        } catch {
+            if previous != nil {
+                streamEnded(stream.token)
+            } else {
+                state.withLock { state in
+                    if state.stream?.token == stream.token { state.stream = nil }
                 }
-                guard shouldRetry else { return }
-                if immediateFallback {
-                    DispatchQueue.global().async { [weak self] in try? self?.start() }
-                } else {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [weak self] in try? self?.start() }
-                }
-            })
-        state.withLock { $0.streamID = streamID }
+            }
+            throw error
+        }
+        let cancelled = state.withLock { state in
+            guard !state.invalidated else { return true }
+            if state.stream?.token == stream.token, state.stream?.ended == false {
+                state.stream?.id = streamID
+            }
+            return false
+        }
+        if cancelled, !client.isClosed { client.cancel(streamID) }
+    }
+
+    private func streamEnded(_ token: UUID) {
+        let delay = state.withLock { state -> TimeInterval? in
+            guard let stream = state.stream, stream.token == token, !stream.ended else { return nil }
+            state.stream?.id = nil
+            state.stream?.ended = true
+            if state.useMMAP && !stream.receivedFrame {
+                state.useMMAP = false
+                state.receivedMMAPFrame = false
+                return 0
+            }
+            let delay = state.retryDelay
+            if !stream.receivedFrame { state.retryDelay = min(4, delay * 2) }
+            return delay
+        }
+        guard let delay, !client.isClosed else { return }
+        scheduleRetry(delay) { [weak self] in
+            try? self?.start(replacing: token)
+        }
     }
 
     func invalidate() {
@@ -144,9 +206,11 @@ final class AndroidDisplay: DeviceDisplay {
             state.invalidated = true
             let buffer = state.mmap
             state.mmap = nil
-            return (state.streamID, buffer)
+            let streamID = state.stream?.id
+            state.stream = nil
+            return (streamID, buffer)
         }
-        if let streamID { controller.client.cancel(streamID) }
+        if let streamID, !client.isClosed { client.cancel(streamID) }
         mmap?.close()
         broadcaster.finish()
     }
@@ -175,12 +239,13 @@ final class AndroidDisplay: DeviceDisplay {
 
     // MARK: Frames
 
-    private func receive(_ message: Data) {
+    private func receive(_ message: Data, from token: UUID) {
+        guard state.withLock({ $0.stream?.token == token && $0.stream?.ended == false }) else { return }
         let image = EmulatorController.Image(message)
-        guard image.width > 0, image.height > 0 else { return }
+        guard image.width > 0, image.height > 0, image.width <= Int.max / 4 / image.height else { return }
         let byteCount = image.width * image.height * 4
         let usesInlinePixels = image.pixels.count >= byteCount
-        let mmapBuffer: MmapFrameBuffer? = usesInlinePixels ? nil : state.withLock { $0.mmap }
+        let mmapBuffer: MmapFrameBuffer? = usesInlinePixels ? nil : state.withLock { $0.useMMAP ? $0.mmap : nil }
         if !usesInlinePixels {
             guard let mmapBuffer, image.pixels.isEmpty, byteCount <= mmapBuffer.byteCount else { return }
         }
@@ -201,7 +266,7 @@ final class AndroidDisplay: DeviceDisplay {
             isFolded = true
             cropOrigin = CGPoint(x: folded.xOffset, y: folded.yOffset)
             if folded.width < uncroppedNativeW || folded.height < uncroppedNativeH {
-                if folded.xOffset + folded.width <= uncroppedNativeW && folded.yOffset + folded.height <= uncroppedNativeH {
+                if folded.xOffset <= uncroppedNativeW - folded.width && folded.yOffset <= uncroppedNativeH - folded.height {
                     targetNativeW = folded.width
                     targetNativeH = folded.height
                     needsCrop = true
@@ -217,9 +282,7 @@ final class AndroidDisplay: DeviceDisplay {
 
         let (surface, scratch, geometryChanged) = state.withLock {
             state -> (IOSurface?, FrameScratch?, Bool) in
-            guard !state.invalidated else { return (nil, nil, false) }
-            state.receivedAnyFrameOnCurrentStream = true
-            if !usesInlinePixels { state.receivedMMAPFrame = true }
+            guard state.stream?.token == token, state.stream?.ended == false else { return (nil, nil, false) }
             let changed = state.lastGeometry != geometryUpdate
             let currentSurfaceW = state.surfaces.first?.width ?? 0
             let currentSurfaceH = state.surfaces.first?.height ?? 0
@@ -291,7 +354,11 @@ final class AndroidDisplay: DeviceDisplay {
         let delay: Double? =
             image.timestampMicroseconds > 0
             ? Date().timeIntervalSince1970 - Double(image.timestampMicroseconds) / 1e6 : nil
-        let frame = state.withLock { state -> DisplayFrame in
+        let frame = state.withLock { state -> DisplayFrame? in
+            guard state.stream?.token == token, state.stream?.ended == false else { return nil }
+            state.stream?.receivedFrame = true
+            state.receivedMMAPFrame = !usesInlinePixels
+            state.retryDelay = 0.5
             state.sequence += 1
             let frame = DisplayFrame(surface: surface, sequence: state.sequence)
             state.latest = frame
@@ -305,6 +372,7 @@ final class AndroidDisplay: DeviceDisplay {
             }
             return frame
         }
+        guard let frame else { return }
         // Notify geometry changes BEFORE broadcasting the frame so `AndroidSession.activeDisplay`
         // swaps to the new DisplayInfo first and `StreamPipeline` never encodes a resized frame
         // under the previous screen's point dimensions.

@@ -50,6 +50,10 @@ public final class AndroidSession: DeviceSession {
     static let airplaneModeOverWiFiReason =
         "This device is connected over Wi-Fi, so airplane mode would cut Tether off from it. Connect it with USB, or change airplane mode on the device."
 
+    private struct SessionReference {
+        weak var session: AndroidSession?
+    }
+
     private struct State {
         var orientation: DeviceOrientation = .portrait
         var pixelSize: CGSize
@@ -79,7 +83,14 @@ public final class AndroidSession: DeviceSession {
         /// Active Android `KeyEvent.META_*` modifier bits tracked across `sendKey` down/up events.
         var modifierMetaState: Int = 0
         var processNames: [Int32: String] = [:]
+        var touchMap: AndroidTouchMap?
+        var touchRevision = 0
         var invalidated = false
+
+        mutating func discardTouchMap() {
+            touchMap = nil
+            touchRevision &+= 1
+        }
     }
 
     let adb: any AdbTransport
@@ -172,13 +183,39 @@ public final class AndroidSession: DeviceSession {
 
     // MARK: Opening sessions
 
+    enum EmulatorBackend: String {
+        case automatic = "auto"
+        case grpc
+        case agent
+
+        init(setting: String?) throws {
+            let value = setting?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            guard let backend = Self(rawValue: value.isEmpty ? "auto" : value) else {
+                throw DeviceError.backendUnavailable("Set TETHER_ANDROID_BACKEND to auto, grpc or agent on the Mac.")
+            }
+            self = backend
+        }
+    }
+
     static func open(
         device: DeviceDescriptor,
         emulator: RunningEmulator,
+        backend: EmulatorBackend,
         foldableSpec: AndroidFoldableSpec? = nil
     ) async throws -> AndroidSession {
+        if backend == .grpc, emulator.grpcPort == nil {
+            throw DeviceError.backendUnavailable("This emulator reports no gRPC port. Start it from Tether or set TETHER_ANDROID_BACKEND to auto.")
+        }
         let adbPort = emulator.adbPort
         let adb = try await AdbConnection.connect(port: adbPort, key: try AdbKey.load())
+        var controller: EmulatorController?
+        var opened = false
+        defer {
+            if !opened {
+                controller?.client.close()
+                adb.close()
+            }
+        }
         let reconnect: @Sendable () async throws -> any AdbTransport = {
             try await AdbConnection.connect(port: adbPort, key: try AdbKey.load())
         }
@@ -187,7 +224,6 @@ public final class AndroidSession: DeviceSession {
             "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk); cmd device_state print-states 2>/dev/null; cmd device_state print-state 2>/dev/null",
             timeout: .seconds(15))
         guard let shownSize = AndroidParsing.screenSize(probe.output), let density = AndroidParsing.density(probe.output) else {
-            adb.close()
             throw DeviceError.operationFailed("Could not read \(device.name)'s screen size: \(probe.failureMessage)")
         }
 
@@ -209,10 +245,9 @@ public final class AndroidSession: DeviceSession {
             )
         }
 
-        var controller: EmulatorController?
         var version = ""
         var injectedKeys: AndroidInjectedKeys?
-        if let port = emulator.grpcPort, let client = try? GRPCClient(port: port, bearerToken: emulator.grpcToken) {
+        if backend != .agent, let port = emulator.grpcPort, let client = try? GRPCClient(port: port, bearerToken: emulator.grpcToken) {
             let candidate = EmulatorController(client: client)
             if let status = try? await candidate.status() {
                 controller = candidate
@@ -221,6 +256,10 @@ public final class AndroidSession: DeviceSession {
             } else {
                 client.close()
             }
+        }
+        try Task.checkCancellation()
+        if backend == .grpc, controller == nil {
+            throw DeviceError.backendUnavailable("The emulator's gRPC service did not answer. Restart it or set TETHER_ANDROID_BACKEND to auto.")
         }
         let console = try? EmulatorConsole(port: emulator.consolePort)
 
@@ -270,40 +309,46 @@ public final class AndroidSession: DeviceSession {
             }
         }
 
-        let sessionBox = Mutex<AndroidSession?>(nil)
+        let sessionBox = Mutex(SessionReference())
         var androidDisplay: AndroidDisplay?
         var agent: AndroidAgentClient?
         var polling: AdbPollingDisplay?
 
         if let controller {
             let display = try AndroidDisplay(
-                controller: controller,
+                client: controller.client,
                 pixelSize: pixelSize,
                 scale: scale,
                 displayID: initialDisplayID,
                 onGeometryChange: { update in
-                    sessionBox.withLock { $0 }?.handleEmulatorGeometryChange(update)
+                    sessionBox.withLock { $0.session }?.handleEmulatorGeometryChange(update)
                 })
             try display.start()
             androidDisplay = display
-        } else if let dexURL = AndroidAgentLibrary.locate(),
-                  let started = try? await AndroidAgentClient.start(
-                      over: adb,
-                      dexURL: dexURL,
-                      initialInfo: DisplayInfo(pixelSize: pixelSize, scale: scale),
-                      displayID: initialDisplayID,
-                      onGeometryChange: { geometry in
-                          sessionBox.withLock { $0 }?.handleAgentGeometryChange(geometry)
-                      })
-        {
-            agent = started
-        } else {
+        } else if let dexURL = AndroidAgentLibrary.locate() {
+            do {
+                agent = try await AndroidAgentClient.start(
+                    over: adb,
+                    dexURL: dexURL,
+                    initialInfo: DisplayInfo(pixelSize: pixelSize, scale: scale),
+                    displayID: initialDisplayID,
+                    onGeometryChange: { geometry in
+                        sessionBox.withLock { $0.session }?.handleAgentGeometryChange(geometry)
+                    })
+            } catch {
+                if backend == .agent { throw error }
+                try Task.checkCancellation()
+            }
+        } else if backend == .agent {
+            throw DeviceError.backendUnavailable("The Android mirror agent is missing. Install TetherAndroidAgent.dex or set TETHER_ANDROID_BACKEND to auto.")
+        }
+        if androidDisplay == nil, agent == nil {
             let display = AdbPollingDisplay(
                 adb: adb,
                 info: DisplayInfo(pixelSize: pixelSize, scale: scale),
-                currentOrientation: { sessionBox.withLock { $0 }?.orientation ?? .portrait },
+                currentOrientation: { sessionBox.withLock { $0.session }?.orientation ?? .portrait },
                 onSizeChange: { newSize in
-                    sessionBox.withLock { $0 }?.handlePollingSizeChange(newSize)
+                    sessionBox.withLock { $0.session }?.handlePollingSizeChange(newSize)
                 })
             display.start()
             polling = display
@@ -334,10 +379,11 @@ public final class AndroidSession: DeviceSession {
             initialIsCover: initialIsCover,
             initialFoldedOrigin: initialFoldedOrigin
         )
-        sessionBox.withLock { $0 = session }
+        sessionBox.withLock { $0.session = session }
         session.startWatchingOrientation()
         session.startWatchingEmulatorNotifications()
         await session.networkRouting.clearIfStale { LoopbackSocket.isListening(port: $0) }
+        opened = true
         return session
     }
 
@@ -386,7 +432,7 @@ public final class AndroidSession: DeviceSession {
             }
         }
 
-        let sessionBox = Mutex<AndroidSession?>(nil)
+        let sessionBox = Mutex(SessionReference())
         var agent: AndroidAgentClient?
         var polling: AdbPollingDisplay?
 
@@ -396,7 +442,7 @@ public final class AndroidSession: DeviceSession {
                dexURL: dexURL,
                initialInfo: DisplayInfo(pixelSize: pixelSize, scale: scale),
                onGeometryChange: { geometry in
-                   sessionBox.withLock { $0 }?.handleAgentGeometryChange(geometry)
+                   sessionBox.withLock { $0.session }?.handleAgentGeometryChange(geometry)
                })
         {
             agent = started
@@ -405,9 +451,9 @@ public final class AndroidSession: DeviceSession {
             let display = AdbPollingDisplay(
                 adb: adb,
                 info: DisplayInfo(pixelSize: pixelSize, scale: scale),
-                currentOrientation: { sessionBox.withLock { $0 }?.orientation ?? .portrait },
+                currentOrientation: { sessionBox.withLock { $0.session }?.orientation ?? .portrait },
                 onSizeChange: { newSize in
-                    sessionBox.withLock { $0 }?.handlePollingSizeChange(newSize)
+                    sessionBox.withLock { $0.session }?.handlePollingSizeChange(newSize)
                 })
             display.start()
             polling = display
@@ -436,7 +482,7 @@ public final class AndroidSession: DeviceSession {
             initialDisplayID: 0,
             initialIsCover: initialIsCover
         )
-        sessionBox.withLock { $0 = session }
+        sessionBox.withLock { $0.session = session }
         session.startWatchingOrientation()
         await session.networkRouting.clearIfStale { LoopbackSocket.isListening(port: $0) }
         return session
@@ -481,9 +527,11 @@ public final class AndroidSession: DeviceSession {
         let (tasks, androidDisplay, notificationID) = state.withLock {
             state -> ([Task<Void, Never>?], AndroidDisplay?, UInt32?) in
             state.invalidated = true
+            state.discardTouchMap()
             let display = state.androidDisplay
             let notif = state.notificationStreamID
             state.androidDisplay = nil
+            state.activeDisplay = nil
             state.notificationStreamID = nil
             return ([state.routeTask, state.orientationTask], display, notif)
         }
@@ -707,7 +755,7 @@ public final class AndroidSession: DeviceSession {
         }
 
         let newDisplay = try AndroidDisplay(
-            controller: controller,
+            client: controller.client,
             pixelSize: pixelSize,
             scale: scale,
             displayID: displayID,
@@ -724,7 +772,7 @@ public final class AndroidSession: DeviceSession {
         }
 
         let oldDisplay = state.withLock { state -> AndroidDisplay? in
-            let old = state.androidDisplay
+            guard !state.invalidated, let old = state.androidDisplay else { return nil }
             state.androidDisplay = newDisplay
             state.activeDisplay = newDisplay
             state.activeDisplayID = displayID
@@ -735,7 +783,11 @@ public final class AndroidSession: DeviceSession {
             state.activeDisplayName = isCover ? "Cover" : "Inner"
             return old
         }
-        oldDisplay?.invalidate()
+        guard let oldDisplay else {
+            newDisplay.invalidate()
+            throw CancellationError()
+        }
+        oldDisplay.invalidate()
 
         activeDisplayChanges.send(
             ActiveDisplay(
@@ -982,8 +1034,11 @@ public final class AndroidSession: DeviceSession {
 
     @discardableResult
     func readOrientation() async throws -> DeviceOrientation {
-        let output = try await adb.shell("dumpsys window displays | grep -m1 mCurrentRotation", timeout: .seconds(10)).output
-        let orientation = AndroidParsing.orientation(rotation: AndroidParsing.displayRotation(output) ?? 0)
+        let report = try await adb.shell("dumpsys window displays | grep -m1 -E 'mCurrentRotation=|mRotation=[0-3]'", timeout: .seconds(10))
+        guard report.succeeded, let rotation = AndroidParsing.displayRotation(report.output) else {
+            throw DeviceError.operationFailed("Android did not report a display rotation.")
+        }
+        let orientation = AndroidParsing.orientation(rotation: rotation)
         let changed = state.withLock { state -> Bool in
             defer { state.orientation = orientation }
             return state.orientation != orientation
@@ -1014,6 +1069,7 @@ public final class AndroidSession: DeviceSession {
     }
 
     public func sendTouches(_ touches: [TouchPoint]) async throws {
+        state.withLock { $0.discardTouchMap() }
         if let controller {
             let activeDisplayID = state.withLock { $0.activeDisplayID }
             let events = state.withLock { state -> [EmulatorController.Touch] in
@@ -1189,6 +1245,27 @@ public final class AndroidSession: DeviceSession {
             hasPasteHelper: AndroidAgentLibrary.locate() != nil, sharesClipboard: emulator?.hasWindow == true)
     }
 
+    public func replaceText(_ text: String) async throws {
+        try await performFieldAction(.replace(text))
+    }
+
+    public func performIMEAction() async throws {
+        try await performFieldAction(.imeAction)
+    }
+
+    private func performFieldAction(_ action: AndroidAgentClient.FieldAction) async throws {
+        guard !isPhysicalDevice, let dexURL = AndroidAgentLibrary.locate() else {
+            throw DeviceError.unsupported("focused field actions without the emulator helper")
+        }
+        try state.withLock { current in
+            guard !current.invalidated, current.activeDisplayID == 0, current.foldedOrigin == .zero else {
+                throw DeviceError.operationFailed("Focused field actions require the emulator's main display.")
+            }
+            current.discardTouchMap()
+        }
+        try await AndroidAgentClient.perform(action, apiLevel: apiLevel, dexURL: dexURL, over: adb)
+    }
+
     public func typeText(_ text: String) async throws {
         switch try typing.route(for: text) {
         case .emulatorKeys:
@@ -1287,18 +1364,37 @@ public final class AndroidSession: DeviceSession {
     // MARK: Accessibility
 
     public func uiTree() async throws -> UIElement {
-        let path = "/data/local/tmp/tether-ui.xml"
-        let result = try await adb.shell(
-            "dumpsys window displays | grep -m1 mCurrentRotation; uiautomator dump \(path) >/dev/null && cat \(path); rm -f \(path)",
-            timeout: .seconds(30))
-        guard let xml = AndroidAccessibility.xml(fromDumpOutput: result.output) else {
-            throw DeviceError.operationFailed("uiautomator could not read the screen: \(result.failureMessage)")
+        state.withLock { $0.discardTouchMap() }
+        let dump = try await AndroidAccessibility.dump(over: adb)
+        let (size, scale) = state.withLock { current in
+            current.discardTouchMap()
+            return (current.pixelSize, current.scale)
         }
-        let rotation = AndroidParsing.displayRotation(result.output) ?? 0
-        let (size, s) = state.withLock { ($0.pixelSize, $0.scale) }
         let geometry = AndroidAccessibility.Geometry(
-            nativePixelSize: size, scale: s, orientation: AndroidParsing.orientation(rotation: rotation))
-        return try AndroidAccessibility.tree(fromDump: xml, geometry: geometry)
+            nativePixelSize: size, scale: scale, orientation: AndroidParsing.orientation(rotation: dump.rotation))
+        return try AndroidAccessibility.tree(fromDump: dump.xml, geometry: geometry)
+    }
+
+    public func accessibilityHit(at point: CGPoint) async throws -> UIElement? {
+        guard !isPhysicalDevice, apiLevel >= 26, let dexURL = AndroidAgentLibrary.locate() else {
+            throw DeviceError.unsupported("accessibility hit testing")
+        }
+        let changed = DeviceError.operationFailed("The Android display changed. Read the UI tree again.")
+        func geometry(_ current: State) throws -> AndroidAccessibility.Geometry {
+            guard !current.invalidated, current.activeDisplayID == 0, current.foldedOrigin == .zero else { throw changed }
+            return AndroidAccessibility.Geometry(nativePixelSize: current.pixelSize, scale: current.scale, orientation: current.orientation)
+        }
+        let (space, revision, cached) = try state.withLock { (try geometry($0), $0.touchRevision, $0.touchMap) }
+        if let cached, cached.geometry == space, ContinuousClock.now - cached.sampled < .milliseconds(500) {
+            return cached.hit(at: point)
+        }
+        let map = try await AndroidAgentClient.touchMap(dexURL: dexURL, geometry: space, over: adb)
+        try Task.checkCancellation()
+        try state.withLock { current in
+            guard current.touchRevision == revision, try geometry(current) == space else { throw changed }
+            current.touchMap = map
+        }
+        return map.hit(at: point)
     }
 
     // MARK: Apps
@@ -1344,6 +1440,7 @@ public final class AndroidSession: DeviceSession {
             throw DeviceError.operationFailed("\(bundleID) is not installed or has no launcher activity.")
         }
         var command = "am start -W -n \(AndroidParsing.shellQuoted(component))"
+        for argument in options.androidExtras { command += " " + AndroidParsing.shellQuoted(argument) }
         let filteredArgs = options.arguments.filter { $0 != "-AppleLanguages" && $0 != "-AppleLocale" }
         if !filteredArgs.isEmpty && AndroidParsing.androidLocaleOverride(from: options) == nil {
             let joined = filteredArgs.map { $0.replacingOccurrences(of: ",", with: "\\,") }.joined(separator: ",")
@@ -1376,6 +1473,11 @@ public final class AndroidSession: DeviceSession {
         guard output.output.contains("Success") else {
             throw DeviceError.operationFailed("Could not remove \(bundleID): \(output.failureMessage)")
         }
+    }
+
+    public func clearAppData(bundleID: String) async throws {
+        guard !state.withLock({ $0.invalidated }) else { throw DeviceError.operationFailed("Session closed.") }
+        try await AndroidAppData.clear(bundleID, kind: device.kind, over: adb)
     }
 
     public func openURL(_ url: URL) async throws {

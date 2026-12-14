@@ -53,9 +53,7 @@ final class AndroidAgentClient: Sendable {
         displayID: Int = 0,
         onGeometryChange: @escaping @Sendable (AndroidVideoDisplay.Geometry) -> Void
     ) async throws -> AndroidAgentClient {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
 
         let socketName = "tether-agent-\(UInt32.random(in: 100_000...999_999))"
         let ready = AsyncResult<Void>()
@@ -114,6 +112,8 @@ final class AndroidAgentClient: Sendable {
             _ = try await firstGeometry.value(timeout: .seconds(8), operation: "reading the Android display geometry") {
                 client.close()
             }
+            try Task.checkCancellation()
+            guard !client.isClosed else { throw DeviceError.operationFailed("The Android mirror agent disconnected during setup.") }
             return client
         } catch {
             client.close()
@@ -125,9 +125,7 @@ final class AndroidAgentClient: Sendable {
     /// `"com.android.shell"`, avoiding the Android 14/15 AOSP bug where `cmd media_session volume`
     /// fails AppOps under UID 2000.
     static func setVolume(stream: Int = 3, index: Int, dexURL: URL, over adb: any AdbTransport) async throws {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
         try await adb.check(
             "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --set-volume \(stream) \(index)",
             timeout: .seconds(10),
@@ -139,9 +137,7 @@ final class AndroidAgentClient: Sendable {
     /// input field via `IClipboard` + `KEYCODE_PASTE`. Used on emulators for non-ASCII text that
     /// gRPC `sendText` and `adb input text` cannot inject.
     static func pasteText(_ text: String, dexURL: URL, over adb: any AdbTransport) async throws {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
         let b64 = Data(text.utf8).base64EncodedString()
         try await adb.check(
             "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --paste-text \(AndroidParsing.shellQuoted(b64))",
@@ -150,7 +146,67 @@ final class AndroidAgentClient: Sendable {
         )
     }
 
-    private static func deployIfNeeded(dexData: Data, sha256: String, over adb: any AdbTransport) async throws {
+    static func touchMap(dexURL: URL, geometry: AndroidAccessibility.Geometry, over adb: any AdbTransport) async throws -> AndroidTouchMap {
+        try await deployIfNeeded(dexURL: dexURL, requireTouchMap: true, over: adb)
+        let result = try await adb.shell("CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.TouchMap", timeout: .seconds(3))
+        guard result.succeeded else { throw DeviceError.operationFailed("Could not check the Android touch target.") }
+        return try AndroidTouchMap(data: result.standardOutput, geometry: geometry)
+    }
+
+    enum FieldAction {
+        case replace(String)
+        case imeAction
+    }
+
+    static func perform(_ action: FieldAction, apiLevel: Int, dexURL: URL, over adb: any AdbTransport) async throws {
+        try Task.checkCancellation()
+        let operation: String
+        var payload: Data?
+        switch action {
+        case let .replace(text):
+            guard apiLevel >= 33 else { throw DeviceError.unsupported("replacing text before Android 13") }
+            guard text.utf8.count <= 65536, !text.utf8.contains(0) else {
+                throw DeviceError.operationFailed("Replacement text must fit in 64 KiB and contain no null bytes.")
+            }
+            operation = "--replace-text"
+            var length = UInt32(text.utf8.count).bigEndian
+            var frame = withUnsafeBytes(of: &length) { Data($0) }
+            frame.append(contentsOf: text.utf8)
+            payload = frame
+        case .imeAction:
+            guard apiLevel >= 30 else { throw DeviceError.unsupported("keyboard actions before Android 11") }
+            operation = "--ime-action"
+        }
+        try await deployIfNeeded(dexURL: dexURL, requireField: true, over: adb)
+        try Task.checkCancellation()
+        let reply = try await adb.exec("CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.TouchMap \(operation)",
+                                       input: payload, timeout: .seconds(5))
+        switch String(data: reply, encoding: .utf8) {
+        case "applied": return
+        case "no-window": throw DeviceError.operationFailed("Focus the app on the emulator's main display.")
+        case "no-focus": throw DeviceError.operationFailed("Tap a visible, editable field before using a keyboard action.")
+        case "stale": throw DeviceError.operationFailed("The focused Android field changed before the action.")
+        case "not-editable": throw DeviceError.operationFailed("The focused Android field is hidden or not editable.")
+        case "unsupported":
+            switch action {
+            case .replace: throw DeviceError.unsupported("replacement in this Android field")
+            case .imeAction: throw DeviceError.unsupported("a keyboard action in this Android field")
+            }
+        case "rejected": throw DeviceError.operationFailed("The Android field declined the requested action.")
+        default:
+            throw DeviceError.operationFailed("Android did not confirm the action. Check the focused field before trying again.")
+        }
+    }
+
+    private static func deployIfNeeded(dexURL: URL, requireTouchMap: Bool = false, requireField: Bool = false, over adb: any AdbTransport) async throws {
+        let dexData = try Data(contentsOf: dexURL)
+        if requireField && dexData.range(of: Data("Ldev/tether/agent/FocusedField;".utf8)) == nil {
+            throw DeviceError.unsupported("focused field actions with this Android helper")
+        }
+        if requireTouchMap && dexData.range(of: Data("Ldev/tether/agent/TouchMap;".utf8)) == nil {
+            throw DeviceError.unsupported("accessibility hit testing")
+        }
+        let sha256 = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
         let existing = try? await adb.shell("cat \(remoteHashPath) 2>/dev/null", timeout: .seconds(5)).output
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if existing == sha256 {
