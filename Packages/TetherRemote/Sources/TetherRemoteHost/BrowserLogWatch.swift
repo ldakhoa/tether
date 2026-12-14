@@ -199,7 +199,8 @@ actor BrowserLogWatch {
         feed?.bytes = 0
         feed?.omitted = 0
         let entries = batch.entries.map { String(decoding: $0, as: UTF8.self) }.joined(separator: ",")
-        return #"{"entries":[\#(entries)],"omitted":\#(batch.omitted),"at_limit":false,"ended":\#(batch.ended)}"#
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        return #"{"entries":[\#(entries)],"omitted":\#(batch.omitted),"at_limit":false,"ended":\#(batch.ended),"host_ms":\#(now)}"#
     }
 }
 #endif

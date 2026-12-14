@@ -3003,6 +3003,7 @@ function RemoteApp() {
           reviewBuildId={reviewEnded ? null : sharedBuild}
           logHold={!fleet ? 'direct' : controlReady && !(reviewEnded && sharedBuild !== null) ? holder?.sinceMs ?? null : null}
           reviewProcess={!reviewEnded && sharedBuild !== null ? buildProcess(build) : null}
+          reviewBundleID={!reviewEnded && sharedBuild === build?.id ? build.bundle_id ?? null : null}
           waitingForBuild={buildId !== null && !build && !buildDetails.error}
           uploadRevision={browserRecording.uploadRevision}
           selectedDevice={selectedDevice}

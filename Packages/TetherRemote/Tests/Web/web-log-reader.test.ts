@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildProcess, isFrameworkLog, processOptions, validProcess } from '../../Web/src/lib/logProcess.ts';
 import { buildLogWindow, LogReader, logWatchMode } from '../../Web/src/lib/logReader.ts';
-import { LOG_LIMIT, LOG_POLL_MS, parseLogLine } from '../../Web/src/lib/tools.ts';
+import { filterLogs, LOG_LIMIT, LOG_POLL_MS, parseLogLine } from '../../Web/src/lib/tools.ts';
 import { RemoteRequestError, type RemoteResult } from '../../Web/src/types.ts';
 
 const note = '… Showing the newest 500 lines, the limit; older ones may exist.';
@@ -16,6 +16,50 @@ function batch(messages: string[], ended = false, time = new Date().toISOString(
     pid: 5, category: null, subsystem: null, message }));
   return reply(JSON.stringify({ entries, omitted: 0, at_limit: false, ended }));
 }
+
+test('silent build transitions survive history, framework filters and a different host clock', async () => {
+  const history = Promise.withResolvers<RemoteResult>();
+  const host = Date.parse('2026-12-06T10:15:03.000Z');
+  const event = (event: string, pid: number, process = 'Notes') => ({ event, pid, process, time: new Date(host).toISOString(),
+    level: 'notice', message: 'ignored', category: null, subsystem: null });
+  const requests: unknown[] = [];
+  const pulls = [[event('running', 42)], [event('exited', 42), event('started', 51), event('running', 33, 'Other')], []];
+  const reader = new LogReader(async (tool, args) => {
+    if (tool === 'read_logs') {
+      assert.equal(args?.bundleID, undefined);
+      return history.promise;
+    }
+    requests.push(args?.bundleID);
+    if (args?.stop) return reply('{}');
+    const entries = pulls.shift();
+    if (!entries) return new Promise<RemoteResult>(() => {});
+    return reply(JSON.stringify({ host_ms: host, entries, omitted: 0, at_limit: false, ended: false }));
+  }, 'error', 60, 'Notes', 'live', 'org.notes');
+  const stop = reader.watch(page(), true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  history.resolve(batch(['App exited'], false, new Date(host - 1000).toISOString()));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const { lines } = reader.getSnapshot();
+  assert.deepEqual(lines.map(line => line.note ? null : line.event), [undefined, 'running', 'exited', 'started']);
+  assert.deepEqual(filterLogs(lines, 'pid 42').map(line => line.message), ['App running', 'App exited']);
+  assert.equal(lines.some(line => isFrameworkLog(line, true) || isFrameworkLog(line, false)), false);
+  stop();
+  assert.deepEqual(requests, Array(5).fill('org.notes'));
+});
+
+test('bad build IDs do not prevent live logs or request a process watch', async () => {
+  for (const identifier of [null, '', '../Notes', 'org.notes\n', 'a'.repeat(256)]) {
+    const argsSeen: unknown[] = [];
+    const reader = new LogReader(async (tool, args) => {
+      if (tool === 'read_logs') return batch([]);
+      argsSeen.push(args?.bundleID);
+      return new Promise<RemoteResult>(() => {});
+    }, 'info', 60, 'Notes', 'live', identifier);
+    const stop = reader.watch(page(), true);
+    stop();
+    assert.deepEqual(argsSeen, [undefined, undefined]);
+  }
+});
 
 test('live batches overlap the initial snapshot once, preserve duplicate events and stop on hide', async () => {
   for (const first of ['history', 'live']) {

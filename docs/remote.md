@@ -454,6 +454,14 @@ Allow Debugging Tools in the Browser controls access to the panel.
   access, and expires abandoned watches after eight idle seconds. Reading logs must already
   be allowed without approval. A watch cannot claim a device.
 
+  When the build identifies its app and the Mac also allows **List Apps** without approval,
+  the Mac checks for its process about once a second. **App running** marks an app already
+  open at the first check. **App started** and **App exited** mark changes, even if the app
+  writes nothing. A replacement PID produces both an exit and a start. The times are when
+  the Mac observed each change, not exact launch or crash times. A run between checks can
+  be missed. An exit alone doesn't tell you whether the app crashed. If the Mac is busy,
+  Follow retries after three seconds. A refusal clears the log and stops the watch.
+
   Older Macs and devices whose log stream ends use three-second snapshots, which can miss
   short runs. Other processes and direct connections only refresh in the Logs panel. Each
   change of process ID (PID) in the visible build logs gets a heading. This can show a

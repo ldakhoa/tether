@@ -71,7 +71,7 @@ export interface InstalledAppEntry {
 export type LogEntry =
   | { note: true; text: string; time?: undefined; level?: undefined; process?: undefined; pid?: undefined; subsystem?: undefined; message?: undefined }
   | { note?: undefined; time: string; level: string; process: string; pid: number | undefined; subsystem: string | undefined; message: string; text: string;
-      source?: { subsystem: string | null; category: string | null } };
+      event?: 'running' | 'started' | 'exited'; source?: { subsystem: string | null; category: string | null } };
 
 export function canReadReports(names: ReadonlySet<string>): boolean {
   return names.has('list_crash_reports') && names.has('read_crash_report');

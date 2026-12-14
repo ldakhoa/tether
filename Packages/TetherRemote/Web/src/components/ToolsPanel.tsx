@@ -158,6 +158,7 @@ interface ToolsPanelProps {
   reviewBuildId: number | null;
   logHold: number | 'direct' | null;
   reviewProcess: string | null;
+  reviewBundleID: string | null;
   waitingForBuild: boolean;
   uploadRevision: number;
   selectedDevice: Device | null;
@@ -204,6 +205,7 @@ export function ToolsPanel({
   reviewBuildId,
   logHold,
   reviewProcess,
+  reviewBundleID,
   waitingForBuild,
   uploadRevision,
   selectedDevice,
@@ -351,8 +353,9 @@ export function ToolsPanel({
   const [showFrameworks, setShowFrameworks] = useState(false);
   const liveLogs = toolNames.has('watch_app_logs') && mirrorView.status === 'live' && mirrorView.deviceId === deviceId;
   const logSource = buildLogs ? (liveLogs ? 'live' : 'session') : false;
-  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, logSource),
-    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, logSource, installRevision]);
+  const logBundle = buildLogs && toolNames.has('list_apps') ? reviewBundleID : null;
+  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, logSource, logBundle),
+    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, logSource, installRevision, logBundle]);
   const { lines: logs, status: logsStatus, busy: logsBusy } = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
   useEffect(() => {
     if (canReadLogs) return reader.watch(document, logsFollow);
@@ -828,6 +831,13 @@ export function ToolsPanel({
                       data-note="true"
                     >
                       {forPeople(line.text)}
+                    </li>
+                  ) : line.event ? (
+                    <li key={`${line.time}-${index}`} data-event={line.event} title={line.text}
+                      className="flex items-center gap-2 py-1.5 px-1 text-secondary tabular-nums">
+                      <span className="text-tertiary">{shortTime(line.time)}</span>
+                      <span className="font-sans font-medium">{line.message} · PID {line.pid}</span>
+                      <span aria-hidden="true" className="h-px flex-1 bg-separator" />
                     </li>
                   ) : (
                     <li

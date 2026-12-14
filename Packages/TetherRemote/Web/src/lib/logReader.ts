@@ -2,7 +2,7 @@ import { errorMessage, RemoteRequestError, type CallTool, type RemoteResult } fr
 import { LiveStore } from './liveStore.ts';
 import { LOG_LIMIT, LOG_POLL_MS, parseJSON, parseLogs, type LogEntry } from './tools.ts';
 
-function structuredLogs(reply: RemoteResult) {
+function structuredLogs(reply: RemoteResult, lifecycle = false) {
   const result = parseJSON(reply, 'log');
   const invalid = new Error('Tether sent log entries the page cannot read.');
   if (!Array.isArray(result?.entries) || !Number.isSafeInteger(result.omitted) || result.omitted < 0
@@ -16,11 +16,18 @@ function structuredLogs(reply: RemoteResult) {
     if (typeof time !== 'string' || typeof level !== 'string' || typeof process !== 'string' || typeof message !== 'string'
       || !(pid === null || Number.isSafeInteger(pid)) || !(subsystem === null || typeof subsystem === 'string')
       || !(category === null || typeof category === 'string')) throw invalid;
+    if (lifecycle && record.event !== undefined) {
+      const event = record.event;
+      if ((event !== 'running' && event !== 'started' && event !== 'exited') || !pid || pid < 1 || !Number.isFinite(Date.parse(time))) throw invalid;
+      const title = `App ${event}`;
+      lines.push({ time, level, process, pid, event, subsystem: undefined, message: title, text: `${time} ${title} · ${process} · PID ${pid}` });
+      continue;
+    }
     const label = [subsystem, category].filter(Boolean).join('/');
     const text = `${time} ${level} ${process}${pid === null ? '' : `[${pid}]`}${label ? ` (${label})` : ''} ${message}`;
     lines.push({ time, level, process, pid: pid ?? undefined, source: { subsystem, category }, subsystem: label || undefined, message, text });
   }
-  return { lines, ended: result.ended };
+  return { lines, ended: result.ended, hostTime: Number.isSafeInteger(result.host_ms) ? result.host_ms : undefined };
 }
 
 interface LogState {
@@ -64,8 +71,7 @@ function boundedWindow(lines: LogEntry[], notes: LogEntry[]) {
   return [...notes, ...entries.slice(start)];
 }
 
-function mergeStream(previous: LogEntry[], incoming: LogEntry[], seconds: number, overlap: boolean) {
-  const now = Date.now();
+function mergeStream(previous: LogEntry[], incoming: LogEntry[], seconds: number, overlap: boolean, now: number) {
   const retained = previous.filter(line => {
     if (line.note) return false;
     const age = now - Date.parse(line.time);
@@ -93,11 +99,14 @@ export class LogReader extends LiveStore<LogState> {
   #structured: boolean;
   #session: boolean;
   #live: boolean;
+  #bundleID: string | null;
+  #clockOffset = 0;
   #retryHistory?: ReturnType<typeof setTimeout>;
   #interruptStream?: () => void;
   #restart?: () => void;
 
-  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured: boolean | 'session' | 'live' = false) {
+  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured: boolean | 'session' | 'live' = false,
+    bundleID: string | null = null) {
     super({ lines: [], status: '', busy: false });
     this.#call = call;
     this.#level = level;
@@ -106,6 +115,7 @@ export class LogReader extends LiveStore<LogState> {
     this.#structured = Boolean(structured);
     this.#session = typeof structured === 'string' && Boolean(process);
     this.#live = this.#session && structured === 'live';
+    this.#bundleID = bundleID && /^[a-zA-Z0-9._-]{1,255}$/.test(bundleID) ? bundleID : null;
   }
 
   watch(page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>, follow: boolean) {
@@ -135,7 +145,8 @@ export class LogReader extends LiveStore<LogState> {
       if (!follow) return;
       const poll = () => { timer = setInterval(() => void this.refresh(), LOG_POLL_MS); };
       if (!this.#live || !globalThis.crypto?.randomUUID) return poll();
-      const args = { process: this.#process, level: this.#level, seconds: this.#seconds, watch: crypto.randomUUID() };
+      const args = { process: this.#process, level: this.#level, seconds: this.#seconds, watch: crypto.randomUUID(),
+        ...(this.#bundleID ? { bundleID: this.#bundleID } : {}) };
       const generation = this.#generation;
       this.#interruptStream = () => {
         pause();
@@ -147,11 +158,12 @@ export class LogReader extends LiveStore<LogState> {
         while (this.#generation === generation) {
           const reply = await this.#call('watch_app_logs', args);
           if (this.#generation !== generation) return;
-          const batch = structuredLogs(reply);
+          const batch = structuredLogs(reply, Boolean(this.#bundleID));
           if (typeof batch.ended !== 'boolean') throw new Error('Invalid app log stream.');
           const incoming = batch.lines.filter(line => line.note || line.process === this.#process);
           const state = this.getSnapshot();
-          const lines = mergeStream(state.lines, incoming, this.#seconds, initial);
+          if (batch.hostTime !== undefined) this.#clockOffset = batch.hostTime - Date.now();
+          const lines = mergeStream(state.lines, incoming, this.#seconds, initial, Date.now() + this.#clockOffset);
           if (incoming.length || lines.length !== state.lines.length || retryStream !== undefined) {
             retryStream = undefined;
             this.set({ ...state, lines, status: lines.length ? '' : 'Waiting for app logs…' });
@@ -212,7 +224,7 @@ export class LogReader extends LiveStore<LogState> {
         ? structuredLogs(reply).lines : parseLogs(reply);
       const matches = this.#process ? parsed.filter((line) => line.process === this.#process
         || (line.note && /^… (?:Showing the newest|\d+ older lines left out)/.test(line.text))) : parsed;
-      const lines = this.#live ? mergeStream(this.getSnapshot().lines, matches, this.#seconds, true)
+      const lines = this.#live ? mergeStream(this.getSnapshot().lines, matches, this.#seconds, true, Date.now() + this.#clockOffset)
         : this.#session && this.#structured ? buildLogWindow(state.lines, matches, this.#seconds) : matches;
       const status = lines.length ? '' : `No log lines in the last ${Math.round(this.#seconds / 60)} min.`;
       this.set({ lines, status, busy: false });
