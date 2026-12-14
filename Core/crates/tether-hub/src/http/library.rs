@@ -1,0 +1,635 @@
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::TryStreamExt;
+use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
+use http_body_util::{BodyExt, Limited, StreamBody};
+use hyper::body::{Frame, Incoming};
+use multer::{Constraints, Multipart, SizeLimit};
+use serde_json::{Value, json};
+use tempfile::{NamedTempFile, TempPath};
+use tokio::io::AsyncWriteExt;
+use tokio_util::io::ReaderStream;
+
+use super::{
+    Body, Shared, attachment, bearer, error, header_text, json_response, member, read_json,
+    same_origin, secure,
+};
+use crate::accounts::Role;
+use crate::library::{self, Actor, Asset, Error, Result, denied, id, invalid, missing, setting};
+use crate::runs;
+
+mod video;
+
+const MIB: u64 = 1024 * 1024;
+const FORM_BYTES: u64 = 64 * 1024;
+
+pub(super) fn authenticate(
+    shared: &Shared,
+    method: &Method,
+    route: &str,
+    headers: &HeaderMap,
+) -> Result<Actor> {
+    shared.refresh();
+    let fleet = shared.fleet();
+    let reading = *method == Method::GET;
+    let webhooks = route.split('/').next() == Some("webhooks");
+    let unauthorized = || {
+        Error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to use the build library.".into(),
+        )
+    };
+    let actor = if headers.contains_key(header::AUTHORIZATION) {
+        let token = bearer(headers).ok_or_else(unauthorized)?;
+        let (key, token_id) = fleet.team.api_key(token, false).ok_or_else(unauthorized)?;
+        if headers.contains_key(header::ORIGIN) && !same_origin(shared, headers) {
+            return Err(denied());
+        }
+        let writable = webhooks
+            || (*method == Method::POST
+                && (matches!(route, "builds" | "comments" | "runs") || route.starts_with("runs/")));
+        if (!reading || webhooks) && (!writable || fleet.team.api_key(token, true).is_none()) {
+            return Err(denied());
+        }
+        fleet.team.actor(key).map(|mut actor| {
+            actor.token_id = Some(token_id.to_owned());
+            actor
+        })
+    } else {
+        if !reading && !same_origin(shared, headers) {
+            return Err(denied());
+        }
+        let user = member(shared, headers).ok_or_else(unauthorized)?;
+        fleet.team.actor(&user.key)
+    }
+    .ok_or_else(unauthorized)?;
+    if route == "settings" && (actor.token_id.is_some() || (!reading && actor.role != Role::Admin))
+    {
+        return Err(denied());
+    }
+    if (!reading || webhooks)
+        && actor.role == Role::Viewer
+        && !matches!(route.split('/').next(), Some("comments" | "recordings"))
+    {
+        return Err(denied());
+    }
+    Ok(actor)
+}
+
+pub(super) async fn handle(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    route: &str,
+) -> Response<Body> {
+    match execute(shared.clone(), request, route).await {
+        Ok(response) => response,
+        Err(Error(status, message)) => error(&shared, status, &message),
+    }
+}
+
+fn unavailable() -> Error {
+    Error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "The hub is busy. Try again in a moment.".into(),
+    )
+}
+
+async fn execute(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    route: &str,
+) -> Result<Response<Body>> {
+    let method = request.method().clone();
+    let headers = request.headers().clone();
+    let actor = authenticate(&shared, &method, route, &headers)?;
+    if route == "settings" {
+        return video::settings(shared, request).await;
+    }
+    if route.starts_with("runs/")
+        && let ["runs", run, "flows", number, "video", tail @ ..] =
+            route.split('/').collect::<Vec<_>>().as_slice()
+    {
+        return video::handle(shared, request, actor, run, number, tail).await;
+    }
+    if method == Method::POST
+        && route.starts_with("runs/")
+        && let ["runs", run, "flows", number, "screenshot"] =
+            route.split('/').collect::<Vec<_>>().as_slice()
+    {
+        let index = number.parse().map_err(|_| missing())?;
+        runs::screenshot_target(&shared.history.database(), &actor, run, index)?;
+        return upload_screenshot(shared, request, (*run).to_owned(), index).await;
+    }
+    let query = Value::Object(
+        form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+            .map(|(key, value)| (key.into_owned(), Value::String(value.into_owned())))
+            .collect(),
+    );
+    let limit = match (method.as_str(), route) {
+        ("POST", "builds") => Some(setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)),
+        ("POST", "comments")
+            if header_text(&headers, &header::CONTENT_TYPE)
+                .is_some_and(|kind| kind.starts_with("multipart/")) =>
+        {
+            Some(setting("TETHER_MAX_COMMENT_BYTES", 5 * MIB))
+        }
+        ("POST", "recordings/upload") => Some(setting("TETHER_MAX_RECORDING_BYTES", 2048 * MIB)),
+        _ => None,
+    };
+    let folder = library::folder(&shared.history);
+    let mut permit = None;
+    let input = if let Some(limit) = limit {
+        permit = Some(
+            shared
+                .uploads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| unavailable())?,
+        );
+        tokio::time::timeout(
+            Duration::from_secs(20 * 60),
+            multipart(request, &folder, limit),
+        )
+        .await
+        .map_err(|_| {
+            Error(
+                StatusCode::REQUEST_TIMEOUT,
+                "The upload took too long.".into(),
+            )
+        })??
+    } else {
+        let fields = if method == "POST"
+            && matches!(
+                route.split('/').collect::<Vec<_>>().as_slice(),
+                ["runs", _, "flows", _]
+            ) {
+            super::read_json_limit(request, 4 * MIB as usize).await
+        } else if route == "runs" || route.starts_with("runs/") {
+            super::read_json_limit(request, MIB as usize).await
+        } else {
+            read_json(request).await
+        }
+        .filter(Value::is_object)
+        .ok_or_else(|| invalid("Send a JSON object."))?;
+        Input {
+            fields,
+            upload: None,
+        }
+    };
+    let worker = shared.clone();
+    let route = route.to_owned();
+    let reply = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let prepared = input
+            .upload
+            .map(|upload| upload.prepare(&route, &folder))
+            .transpose()?;
+        let actor = authenticate(&worker, &method, &route, &headers)?;
+        let mut database = worker.history.database();
+        let transaction = database.transaction()?;
+        let request = Operation {
+            method,
+            route,
+            query,
+            fields: input.fields,
+            actor,
+            now: crate::fleet::now(),
+        };
+        let mut reply = request.apply(&transaction, prepared.as_ref().map(|(_, asset)| asset))?;
+        let mut saved = None;
+        if let Some((file, asset)) = prepared {
+            let path = folder.join(asset.file);
+            file.persist_noclobber(&path)
+                .map_err(|failure| failure.error)?;
+            saved = Some(path);
+        }
+        if let Err(error) = transaction.commit() {
+            if let Some(path) = saved {
+                let _ = std::fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+        if let Some(run) = request.route.strip_prefix("runs/") {
+            if request.method == Method::GET
+                && !run.contains('/')
+                && let Reply::Json(_, detail) = &mut reply
+                && detail["status"] == "running"
+            {
+                worker.watches.describe(run, detail);
+            } else if request.method == Method::POST
+                && let Some(id) = run.strip_suffix("/finish")
+            {
+                worker.watches.finish(id);
+            } else if request.method == Method::POST
+                && let Some(id) = run.strip_suffix("/device")
+                && request.fields.get("watchId").is_some()
+                && let Some(token) = bearer(&headers)
+                && let Reply::Json(_, response) = &mut reply
+            {
+                response["watchLinked"] = json!(
+                    worker
+                        .watches
+                        .link_device(
+                            &worker.fleet().team,
+                            crate::secrets::hash(token),
+                            id,
+                            &request.fields
+                        )
+                        .is_some()
+                );
+            }
+        }
+        if request.method == Method::DELETE
+            || (request.method == Method::POST
+                && request.route.starts_with("runs/")
+                && request.route.contains("/flows/"))
+        {
+            library::discard(&database, &folder)?;
+        }
+        Ok::<_, Error>(reply)
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    match reply {
+        Reply::Json(status, value) => Ok(json_response(&shared, status, value)),
+        Reply::File(asset) => stream(&shared, asset).await,
+    }
+}
+
+enum Reply {
+    Json(StatusCode, Value),
+    File(library::Download),
+}
+
+struct Operation {
+    method: Method,
+    route: String,
+    query: Value,
+    fields: Value,
+    actor: Actor,
+    now: i64,
+}
+
+impl Operation {
+    fn apply(&self, database: &rusqlite::Connection, asset: Option<&Asset>) -> Result<Reply> {
+        let Self {
+            method,
+            route,
+            query,
+            fields,
+            actor,
+            now,
+        } = self;
+        let parts = route.split('/').collect::<Vec<_>>();
+        let item = || id(&json!(parts.get(1)));
+        let file = || asset.ok_or_else(|| invalid("Choose a file to upload."));
+        let mut status = StatusCode::OK;
+        let value = match (method.as_str(), parts.as_slice()) {
+            ("GET", ["webhooks"]) => crate::webhooks::list(database)?,
+            ("POST", ["webhooks"]) => {
+                status = StatusCode::CREATED;
+                crate::webhooks::save(database, None, fields, *now)?
+            }
+            ("PATCH", ["webhooks", _]) => {
+                crate::webhooks::save(database, Some(item()?), fields, *now)?
+            }
+            ("DELETE", ["webhooks", _]) => crate::webhooks::remove(database, item()?)?,
+            ("GET", ["runs"]) => crate::runs::list(database, query)?,
+            ("GET", ["runs", run]) => crate::runs::detail(database, run)?,
+            ("GET", ["runs", run, "flows", index, "screenshot"]) => {
+                return Ok(Reply::File(runs::screenshot(database, run, index)?));
+            }
+            ("POST", ["runs"]) => {
+                status = StatusCode::CREATED;
+                crate::runs::create(database, actor, fields, *now)?
+            }
+            ("POST", ["runs", run, path @ ..]) => {
+                crate::runs::update(database, actor, run, path, fields, *now)?
+            }
+            ("GET", ["apps"]) => library::apps(database)?,
+            ("POST", ["apps"]) => {
+                status = StatusCode::CREATED;
+                library::add_app(database, fields, *now)?
+            }
+            ("PATCH", ["apps", _]) => library::rename(database, item()?, fields)?,
+            ("DELETE", ["apps", _]) => library::remove(database, item()?)?,
+            ("POST", ["apps", _, "merge"]) => library::rearrange(
+                database,
+                id(&fields["fromAppId"])?,
+                Some(item()?),
+                fields,
+                *now,
+            )?,
+            ("POST", ["apps", _, "split"]) => {
+                library::rearrange(database, item()?, None, fields, *now)?
+            }
+            ("GET", ["builds"]) => library::builds(database, query)?,
+            ("GET", ["builds", _]) => library::build(database, item()?)?,
+            ("POST", ["builds"]) => {
+                status = StatusCode::CREATED;
+                library::add_build(database, actor, fields, file()?, *now)?
+            }
+            ("PATCH", ["builds", _]) => library::edit(database, item()?, fields, *now)?,
+            ("POST" | "DELETE", ["builds", _, "schedule-deletion"]) => {
+                library::schedule(database, item()?, method == Method::POST, *now)?
+            }
+            ("GET", ["comments"]) => library::comments(database, actor, id(&query["build_id"])?)?,
+            ("POST", ["comments"]) => {
+                status = StatusCode::CREATED;
+                library::add_comment(
+                    database,
+                    actor,
+                    id(&fields["build_id"])?,
+                    fields["body"].as_str().unwrap_or(""),
+                    asset,
+                    *now,
+                )?
+            }
+            ("DELETE", ["comments", _]) => library::remove_comment(database, actor, item()?)?,
+            ("GET", ["recordings"]) => {
+                library::recordings(database, query.get("buildId").map(id).transpose()?, *now)?
+            }
+            ("POST", ["recordings", "upload"]) => {
+                status = StatusCode::CREATED;
+                library::add_recording(database, actor, id(&query["buildId"])?, file()?, *now)?
+            }
+            ("GET", ["builds", _, "file"] | ["comments", _, "image"] | ["recordings", _]) => {
+                return Ok(Reply::File(library::download(
+                    database,
+                    parts[0],
+                    item()?,
+                    *now,
+                )?));
+            }
+            _ => return Err(missing()),
+        };
+        Ok(Reply::Json(status, value))
+    }
+}
+
+struct Input {
+    fields: Value,
+    upload: Option<Upload>,
+}
+
+struct Upload {
+    path: TempPath,
+    name: String,
+    limit: u64,
+}
+
+fn too_large() -> Error {
+    Error(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "This upload exceeds the hub’s size limit.".into(),
+    )
+}
+
+impl From<multer::Error> for Error {
+    fn from(error: multer::Error) -> Self {
+        match error {
+            multer::Error::FieldSizeExceeded { .. } | multer::Error::StreamSizeExceeded { .. } => {
+                too_large()
+            }
+            _ => invalid("The upload is incomplete or malformed."),
+        }
+    }
+}
+
+fn check_space(folder: &Path, bytes: u64) -> Result<()> {
+    let space = rustix::fs::statvfs(folder).map_err(std::io::Error::from)?;
+    if space.f_bavail.saturating_mul(space.f_frsize) < bytes.saturating_add(64 * MIB) {
+        return Err(Error(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "The hub needs more free space for this upload.".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn prepare_screenshot(folder: &Path, bytes: bytes::Bytes) -> Result<(NamedTempFile, &'static str)> {
+    let Some(mime) = tether_hub_link::agent::screenshot_mime(&bytes) else {
+        return Err(Error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Send a PNG or JPEG screenshot.".into(),
+        ));
+    };
+    std::fs::create_dir_all(folder)?;
+    check_space(folder, bytes.len() as u64)?;
+    let mut file = NamedTempFile::new_in(folder)?;
+    file.write_all(&bytes)?;
+    Ok((file, mime))
+}
+
+async fn upload_screenshot(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    run: String,
+    index: i64,
+) -> Result<Response<Body>> {
+    let permit = shared
+        .uploads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| unavailable())?;
+    let (parts, body) = request.into_parts();
+    let body = tokio::time::timeout(
+        Duration::from_secs(30),
+        Limited::new(body, 5 * MIB as usize).collect(),
+    )
+    .await
+    .map_err(|_| {
+        Error(
+            StatusCode::REQUEST_TIMEOUT,
+            "The upload took too long.".into(),
+        )
+    })?
+    .map_err(|failure| {
+        if failure.is::<http_body_util::LengthLimitError>() {
+            too_large()
+        } else {
+            invalid("Incomplete screenshot.")
+        }
+    });
+    let worker = shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let folder = library::folder(&worker.history);
+        let prepared = body.and_then(|body| prepare_screenshot(&folder, body.to_bytes()));
+        let actor = authenticate(&worker, &parts.method, "runs", &parts.headers)?;
+        let mut database = worker.history.database();
+        let transaction = database.transaction()?;
+        runs::screenshot_target(&transaction, &actor, &run, index)?;
+        let name = crate::secrets::random_secret();
+        let path = folder.join(&name);
+        let saved = prepared.and_then(|(file, mime)| {
+            file.persist_noclobber(&path)
+                .map_err(|failure| failure.error)?;
+            Ok(mime)
+        });
+        let mime = match saved {
+            Ok(mime) => mime,
+            Err(error) => {
+                runs::missed_screenshot(&transaction, &run, index, error.0)?;
+                transaction.commit()?;
+                return Err(error);
+            }
+        };
+        if let Err(error) =
+            runs::store_screenshot(&transaction, &run, index, &name, mime, crate::fleet::now())
+                .and_then(|()| transaction.commit().map_err(Error::from))
+        {
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+        library::discard(&database, &folder)?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| unavailable())??;
+    Ok(json_response(&shared, StatusCode::OK, json!({"ok":true})))
+}
+
+async fn multipart(request: Request<Incoming>, folder: &Path, limit: u64) -> Result<Input> {
+    let boundary = multer::parse_boundary(
+        header_text(request.headers(), &header::CONTENT_TYPE).unwrap_or(""),
+    )?;
+    if boundary.len() > 70 {
+        return Err(invalid("Invalid upload boundary."));
+    }
+    let total = limit.saturating_add(FORM_BYTES);
+    let length = header_text(request.headers(), &header::CONTENT_LENGTH)
+        .and_then(|length| length.parse::<u64>().ok())
+        .unwrap_or(0);
+    if length > total {
+        return Err(too_large());
+    }
+    tokio::fs::create_dir_all(folder).await?;
+    check_space(folder, length)?;
+    let constraints = Constraints::new().size_limit(SizeLimit::new().whole_stream(total));
+    let mut parts = Multipart::with_constraints(
+        request.into_body().into_data_stream(),
+        boundary,
+        constraints,
+    );
+    let mut fields = json!({});
+    let mut remaining = FORM_BYTES as usize;
+    let mut upload = None;
+    while let Some(mut field) = parts.next_field().await? {
+        if field.index() >= 16 {
+            return Err(invalid("Too many upload fields."));
+        }
+        if let Some(name) = field.file_name().map(str::to_owned) {
+            if upload.is_some() || name.len() > 512 {
+                return Err(invalid("Choose a single file with a shorter name."));
+            }
+            let (file, path) = NamedTempFile::new_in(folder)?.into_parts();
+            let mut file = tokio::fs::File::from_std(file);
+            let mut bytes = 0;
+            let mut checkpoint = 0;
+            while let Some(chunk) = field.chunk().await? {
+                bytes += chunk.len() as u64;
+                if bytes > limit {
+                    return Err(too_large());
+                }
+                if bytes >= checkpoint {
+                    check_space(folder, chunk.len() as u64)?;
+                    checkpoint = bytes + 8 * MIB;
+                }
+                file.write_all(&chunk).await?;
+            }
+            file.flush().await?;
+            if bytes == 0 {
+                return Err(invalid("That file is empty."));
+            }
+            upload = Some(Upload { path, name, limit });
+        } else {
+            let key = field
+                .name()
+                .ok_or_else(|| invalid("Missing field name."))?
+                .to_owned();
+            if key.len() > 64 || fields.get(&key).is_some() {
+                return Err(invalid("Invalid or repeated upload field."));
+            }
+            let mut value = Vec::new();
+            while let Some(chunk) = field.chunk().await? {
+                remaining = remaining.checked_sub(chunk.len()).ok_or_else(too_large)?;
+                value.extend_from_slice(&chunk);
+            }
+            fields[key] =
+                Value::String(String::from_utf8(value).map_err(|_| invalid("Use UTF-8 text."))?);
+        }
+    }
+    Ok(Input { fields, upload })
+}
+
+impl Upload {
+    fn prepare(self, route: &str, folder: &Path) -> Result<(TempPath, Asset)> {
+        let mut path = self.path;
+        let mut build = None;
+        let mime = if route == "builds" {
+            check_space(folder, path.metadata()?.len())?;
+            let output = NamedTempFile::new_in(folder)?.into_temp_path();
+            build = Some(
+                crate::archive::prepare(&path, &self.name, &output, self.limit).map_err(invalid)?,
+            );
+            path = output;
+            "application/octet-stream"
+        } else {
+            let mut signature = [0; 12];
+            std::fs::File::open(&path)?
+                .read_exact(&mut signature)
+                .map_err(|_| invalid("The file is incomplete."))?;
+            match route {
+                "comments" if signature.starts_with(b"\x89PNG\r\n\x1a\n") => "image/png",
+                "comments" if signature.starts_with(b"\xff\xd8\xff") => "image/jpeg",
+                "comments" if signature.starts_with(b"RIFF") && &signature[8..] == b"WEBP" => {
+                    "image/webp"
+                }
+                "comments" => return Err(invalid("Attach a PNG, JPEG or WebP image.")),
+                "recordings/upload" if signature.starts_with(b"\x1a\x45\xdf\xa3") => "video/webm",
+                "recordings/upload" if &signature[4..8] == b"ftyp" => "video/mp4",
+                _ => return Err(invalid("Choose an MP4 or WebM recording.")),
+            }
+        };
+        let bytes = path.metadata()?.len();
+        if bytes > self.limit {
+            return Err(too_large());
+        }
+        Ok((
+            path,
+            Asset {
+                file: crate::secrets::random_secret(),
+                bytes: i64::try_from(bytes).map_err(|_| too_large())?,
+                mime,
+                build,
+            },
+        ))
+    }
+}
+
+async fn stream(shared: &Shared, asset: library::Download) -> Result<Response<Body>> {
+    let file = tokio::fs::File::open(library::folder(&shared.history).join(asset.file))
+        .await
+        .map_err(|_| missing())?;
+    let length = file.metadata().await?.len();
+    let stream = ReaderStream::with_capacity(file, 64 * 1024).map_ok(Frame::data);
+    let mut response = Response::new(StreamBody::new(stream).boxed_unsync());
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_LENGTH, length.into());
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&asset.mime).map_err(|_| missing())?,
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(super::DOWNLOAD_POLICY),
+    );
+    if let Some(name) = asset.name {
+        headers.insert(header::CONTENT_DISPOSITION, attachment(Some(&name)));
+    }
+    Ok(secure(shared, response))
+}
