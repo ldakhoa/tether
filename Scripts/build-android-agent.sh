@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AGENT="$ROOT/Packages/TetherAndroid/Agent"
-SOURCE="$AGENT/src/dev/tether/agent/Main.java"
+sources=("$AGENT"/src/dev/tether/agent/*.java)
 OUTPUT_DIR="$AGENT/build"
 OUTPUT="$OUTPUT_DIR/TetherAndroidAgent.dex"
 
@@ -26,7 +26,7 @@ for arg in "$@"; do
     esac
 done
 
-inputs=("$SOURCE" "$0")
+inputs=("${sources[@]}" "$0")
 if [[ "$force" == 0 && -f "$OUTPUT" ]]; then
     stale=0
     for input in "${inputs[@]}"; do
@@ -87,7 +87,7 @@ JAVA_HOME="$java_home" "$java_home/bin/javac" \
     -Xlint:all,-deprecation \
     -cp "$android_jar" \
     -d "$classes" \
-    "$SOURCE"
+    "${sources[@]}"
 
 JAVA_HOME="$java_home" "$d8_bin" \
     --min-api 26 \
