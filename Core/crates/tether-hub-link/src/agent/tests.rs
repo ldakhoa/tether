@@ -1,0 +1,363 @@
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use tokio::io::{DuplexStream, duplex};
+use tokio::sync::Notify;
+use tokio::time::advance;
+
+use super::*;
+
+#[test]
+fn rotation_allows_only_a_bounded_integer_timeout_without_device_override() {
+    for (options, valid) in [
+        (json!({}), true),
+        (json!({"timeout_ms":1}), true),
+        (json!({"timeout_ms":600000}), true),
+        (json!({"timeout_ms":0}), false),
+        (json!({"timeout_ms":600001}), false),
+        (json!({"timeout_ms":2.5}), false),
+        (json!({"timeout_ms":"100"}), false),
+        (json!({"timeout_ms":100,"device":"other"}), false),
+    ] {
+        let mut arguments = options.as_object().unwrap().clone();
+        arguments.insert("orientation".into(), json!("portrait"));
+        let request = Request {
+            tool: "rotate".into(),
+            arguments,
+        };
+        assert_eq!(request.operation().is_some(), valid, "{options}");
+    }
+}
+
+#[test]
+fn immediate_admission_is_stripped_only_from_a_plain_boot() {
+    for (tool, args, valid, immediate) in [
+        ("boot_device", json!({}), true, false),
+        ("boot_device", json!({"admission":"immediate"}), true, true),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":{"name":"slim","keep":["push"]}}),
+            true,
+            true,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":null}),
+            false,
+            false,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":{"name":"slim","keep":["arbitrary"]}}),
+            false,
+            false,
+        ),
+        (
+            "boot_device",
+            json!({"admission":"immediate","serviceTier":{"name":"stock","keep":[]},"device":"other"}),
+            false,
+            false,
+        ),
+        (
+            "boot_device",
+            json!({"serviceTier":{"name":"lean","keep":[]}}),
+            false,
+            false,
+        ),
+        (
+            "restart_device",
+            json!({"admission":"immediate","serviceTier":{"name":"lean","keep":[]}}),
+            false,
+            false,
+        ),
+        ("boot_device", json!({"admission":true}), false, false),
+        ("boot_device", json!({"admission":"force"}), false, false),
+        (
+            "boot_device",
+            json!({"admission":"immediate","device":"other"}),
+            false,
+            false,
+        ),
+        (
+            "shutdown_device",
+            json!({"admission":"immediate"}),
+            false,
+            false,
+        ),
+    ] {
+        let request = Request {
+            tool: tool.into(),
+            arguments: args.as_object().unwrap().clone(),
+        };
+        assert_eq!(request.immediate_start(), immediate, "{tool}: {args}");
+        assert_eq!(
+            request.operation(),
+            valid.then(|| ("boot_device", Map::new()))
+        );
+    }
+}
+
+#[test]
+fn unknown_or_ambiguous_waits_cannot_authorize_a_retry() {
+    for invalid in [
+        json!({"status":"waiting"}),
+        json!({"status":"waiting","reason":"busy"}),
+        json!({"status":"waiting","reason":"load","text":"Done."}),
+        json!({"status":"failed","reason":"load","message":"load"}),
+    ] {
+        assert!(serde_json::from_value::<Reply>(invalid).is_err());
+    }
+    let error = json!({"status":"failed","message":Admission::Load.to_string()});
+    assert!(matches!(
+        serde_json::from_value::<Reply>(error).unwrap(),
+        Reply::Failed { .. }
+    ));
+}
+
+#[test]
+fn fleet_launch_permits_named_arguments_but_no_environment_device_or_positional_flags() {
+    for (overrides, allowed) in [
+        (
+            json!({"arguments":{"language":"en","count":4,"debug":true},"terminate_running":true}),
+            true,
+        ),
+        (json!({"terminate_running":false}), true),
+        (json!({"terminate_running":"true"}), false),
+        (json!({"arguments":["--flag"]}), false),
+        (json!({"arguments":"plain"}), false),
+        (json!({"environment":{"NAME":"value"}}), false),
+        (json!({"device":"other"}), false),
+        (json!({"path":"other.app"}), false),
+        (json!({"buildId":1}), false),
+    ] {
+        let mut arguments = overrides.as_object().unwrap().clone();
+        arguments.insert("bundle_id".into(), json!("com.example.Notes"));
+        let request = Request {
+            tool: "launch_app".into(),
+            arguments,
+        };
+        assert_eq!(request.operation().is_some(), allowed, "{overrides}");
+        assert_eq!(request.build_id(), None);
+    }
+}
+
+#[test]
+fn field_replacement_is_an_explicit_boolean_and_does_not_authorize_submission() {
+    for (arguments, allowed) in [
+        (json!({"text":"","clear":true}), true),
+        (json!({"text":"test","clear":false}), true),
+        (json!({"clear":true}), false),
+        (json!({"text":null,"clear":true}), false),
+        (json!({"text":"test","clear":1}), false),
+        (json!({"text":"test","submit":true}), false),
+        (json!({"text":"test","device":"other"}), false),
+    ] {
+        let request = Request {
+            tool: "type_text".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        assert_eq!(request.operation().is_some(), allowed);
+    }
+}
+
+#[test]
+fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
+    for (arguments, allowed) in [
+        (json!({"bundle_id":"com.example.Notes"}), true),
+        (json!({"bundle_id":"app"}), false),
+        (json!({"bundle_id":"a..b"}), false),
+        (
+            json!({"bundle_id":"com.example.Notes","device":"other"}),
+            false,
+        ),
+        (json!({"bundle_id":"a.b;"}), false),
+        (json!({"bundle_id":"a.b/"}), false),
+        (json!({"buildId":1}), false),
+    ] {
+        let request = Request {
+            tool: "clear_app_data".into(),
+            arguments: arguments.as_object().unwrap().clone(),
+        };
+        assert_eq!(request.operation().is_some(), allowed);
+        assert_eq!(request.build_id(), None);
+    }
+}
+
+#[derive(Default)]
+struct Mac {
+    releases: AtomicUsize,
+    capturing: Notify,
+    revoked: AtomicBool,
+    delayed: AtomicBool,
+    takeover: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl DeviceAgent for Mac {
+    async fn claim(&self) -> Result<(), ClaimError> {
+        Ok(())
+    }
+
+    async fn renew(&self) -> bool {
+        !self.revoked.load(Ordering::SeqCst)
+    }
+
+    async fn frame(&self) -> Option<Vec<u8>> {
+        self.capturing.notify_one();
+        if self.delayed.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.takeover.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+        }
+        Some(b"not a png".to_vec())
+    }
+
+    async fn call(&self, request: Request, _: CancellationToken) -> Reply {
+        assert_eq!(request.tool, "query_ui_tree");
+        if self.takeover.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+        }
+        Reply::Done {
+            text: "tree".into(),
+        }
+    }
+
+    async fn install(&self, _: &build::Staged, _: CancellationToken) -> Reply {
+        panic!("unexpected installation")
+    }
+
+    async fn release(&self) {
+        self.releases.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+async fn connect() -> (DuplexStream, Arc<Mac>) {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    (client, mac)
+}
+
+async fn request(client: &mut DuplexStream, tool: &str) {
+    send(client, &json!({"tool":tool,"arguments":{}}), MAX_REQUEST)
+        .await
+        .unwrap();
+}
+
+async fn reply(client: &mut DuplexStream) -> Reply {
+    receive(client, MAX_REPLY).await.unwrap()
+}
+
+async fn share(client: &mut DuplexStream) {
+    request(client, SHARE).await;
+    assert!(matches!(reply(client).await, Reply::WatchEnabled));
+}
+
+async fn released(mac: &Mac) {
+    tokio::task::yield_now().await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_watch_cannot_keep_an_idle_hold_alive_but_device_actions_can() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+    let last_action = Instant::now();
+    for _ in 0..3 {
+        advance(Duration::from_secs(90)).await;
+        request(&mut client, FRAME).await;
+        assert_eq!(client.read_u32().await.unwrap(), 0);
+    }
+    advance(Duration::from_secs(29)).await;
+    assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+    assert!(
+        timeout(Duration::from_secs(2), client.read_u8())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(last_action.elapsed(), IDLE);
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_capture_does_not_break_the_next_command_or_release_twice() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.delayed.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    mac.capturing.notified().await;
+    let start = Instant::now();
+    assert_eq!(client.read_u32().await.unwrap(), 0);
+    assert_eq!(start.elapsed(), Duration::from_secs(2));
+    request(&mut client, "query_ui_tree").await;
+    assert!(matches!(reply(&mut client).await, Reply::Done { text } if text == "tree"));
+    request(&mut client, "disconnect_device").await;
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_during_capture_cancels_it_without_waiting_for_the_timeout() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.delayed.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    mac.capturing.notified().await;
+    let start = Instant::now();
+    drop(client);
+    tokio::task::yield_now().await;
+    released(&mac).await;
+    assert_eq!(start.elapsed(), Duration::ZERO);
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_hold_during_a_tree_read_withholds_the_response() {
+    let (mut client, mac) = connect().await;
+    mac.takeover.store(true, Ordering::SeqCst);
+    request(&mut client, "query_ui_tree").await;
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn losing_the_hold_during_capture_sends_no_bytes() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    mac.takeover.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reserved_requests_need_an_explicit_handshake_and_never_run_as_tools() {
+    let (mut client, mac) = connect().await;
+    for tool in [FRAME, ACTIVITY] {
+        request(&mut client, tool).await;
+        assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
+    }
+    share(&mut client).await;
+    request(&mut client, SHARE).await;
+    assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
+    send(
+        &mut client,
+        &json!({"tool":FRAME,"arguments":{"device":"other"}}),
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(reply(&mut client).await, Reply::Failed { .. }));
+    assert!(
+        timeout(Duration::from_millis(1), mac.capturing.notified())
+            .await
+            .is_err()
+    );
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0);
+    mac.capturing.notified().await;
+}
