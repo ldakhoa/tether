@@ -1,5 +1,9 @@
 import Foundation
 
+public protocol DeviceLifecycleObserver: AnyObject, Sendable {
+    func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?)
+}
+
 /// The one place the app and the MCP server go for devices. It merges every backend's device
 /// list and hands out one shared `DeviceSession` per booted device.
 public actor DeviceRegistry {
@@ -7,6 +11,10 @@ public actor DeviceRegistry {
     private var snapshots: [String: [DeviceDescriptor]] = [:]
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
     private var observers: [Task<Void, Never>] = []
+    private struct Listener {
+        weak var observer: (any DeviceLifecycleObserver)?
+    }
+    private var listeners: [Listener] = []
     private let updates = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
     private let closings = Broadcaster<DeviceID>(delivery: .everyValue, replaysLatest: false)
 
@@ -55,6 +63,19 @@ public actor DeviceRegistry {
         updates.stream()
     }
 
+    public func observeLifecycle(_ observer: any DeviceLifecycleObserver) {
+        listeners.removeAll { $0.observer == nil || $0.observer === observer }
+        listeners.append(Listener(observer: observer))
+        observer.devicesChanged(devices(), closing: nil)
+    }
+
+    private func notifyListeners(closing: DeviceID? = nil) {
+        listeners.removeAll { $0.observer == nil }
+        guard !listeners.isEmpty else { return }
+        let current = devices()
+        for listener in listeners { listener.observer?.devicesChanged(current, closing: closing) }
+    }
+
     public func availability() async -> [(backend: String, availability: BackendAvailability)] {
         var result: [(backend: String, availability: BackendAvailability)] = []
         for backend in backends {
@@ -89,6 +110,19 @@ public actor DeviceRegistry {
         if bootedByName.count == 1 { return bootedByName[0] }
         if byName.isEmpty { throw DeviceError.deviceNotFound(query) }
         throw DeviceError.ambiguousDevice(query, matches: byName.map { "\($0.name) (\($0.osVersion)) \($0.id)" })
+    }
+
+    public func serviceTierMatches(_ tier: SimulatorServiceTier, on id: DeviceID, running: Bool) async throws -> Bool {
+        let backend = try await backend(owning: id)
+        let current = try await backend.devices().filter { $0.id.rawValue.caseInsensitiveCompare(id.rawValue) == .orderedSame }
+        guard current.count == 1, let device = current.first, device.id == id, device.kind == .simulator,
+              device.state == (running ? .booted : .shutdown),
+              SimulatorServiceTier.supports(platform: device.platform, version: device.osVersion) else {
+            throw DeviceError.operationFailed("The simulator is unavailable or its state changed.")
+        }
+        guard running else { return false }
+        if tier.name == .stock { return !device.isSlim }
+        return device.isSlim && device.serviceTier == tier
     }
 
     public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
@@ -231,6 +265,7 @@ public actor DeviceRegistry {
 
     public func closeSession(for id: DeviceID) async {
         guard let task = sessions.removeValue(forKey: id) else { return }
+        notifyListeners(closing: id)
         if let session = try? await task.value {
             await session.invalidate()
         }
@@ -259,6 +294,7 @@ public actor DeviceRegistry {
     private func apply(_ devices: [DeviceDescriptor], from backendID: String) {
         guard snapshots[backendID] != devices else { return }
         snapshots[backendID] = devices
+        notifyListeners()
 
         // A session is only valid while its device stays booted.
         let known = Set(self.devices().map(\.id))

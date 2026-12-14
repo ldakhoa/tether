@@ -9,16 +9,52 @@ public struct BootOptions: Hashable, Sendable, Codable {
     /// Start an Android emulator without the state it saved when it last shut down, as after a
     /// restart. Other devices have no saved state and ignore it.
     public var coldBoot: Bool
+    public var serviceTier: SimulatorServiceTier?
 
-    public init(slim: Bool = false, coldBoot: Bool = false) {
+    public init(slim: Bool = false, coldBoot: Bool = false, serviceTier: SimulatorServiceTier? = nil) {
         self.slim = slim
         self.coldBoot = coldBoot
+        self.serviceTier = serviceTier
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         slim = try container.decodeIfPresent(Bool.self, forKey: .slim) ?? false
         coldBoot = try container.decodeIfPresent(Bool.self, forKey: .coldBoot) ?? false
+        serviceTier = try container.decodeIfPresent(SimulatorServiceTier.self, forKey: .serviceTier)
+    }
+}
+
+public struct SimulatorServiceTier: Hashable, Sendable, Codable {
+    public enum Name: String, Sendable, Codable, CaseIterable {
+        case stock, lean, slim
+    }
+
+    public enum Feature: String, Sendable, Codable, CaseIterable {
+        case push, storekit, spotlight, siri, icloud, contacts, calendar, reminders, mail, photos, health, homekit
+        case imessage, widgets, wallet, maps, weather, news
+        case appStore = "app-store"
+        case universalLinks = "universal-links"
+        case keychainSync = "keychain-sync"
+        case gameCenter = "game-center"
+        case findMy = "find-my"
+        case screenTime = "screen-time"
+    }
+
+    public let name: Name
+    public let keep: Set<Feature>
+
+    public init(_ name: Name, keep: Set<Feature> = []) {
+        self.name = name
+        self.keep = keep
+    }
+
+    public static func supports(platform: DevicePlatform?, version: String?) -> Bool {
+        guard platform == .iOS || platform == .iPadOS, let version else { return false }
+        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+        guard (2...3).contains(parts.count), parts.allSatisfy({ UInt($0) != nil && !$0.hasPrefix("+") }),
+              let major = UInt(parts[0]), let minor = UInt(parts[1]) else { return false }
+        return major > 18 || (major == 18 && minor >= 5)
     }
 }
 
@@ -144,9 +180,15 @@ extension OSRuntime {
 }
 
 extension DeviceCatalog {
+    #if arch(x86_64)
+        public static let androidSystemImageABI = "x86_64"
+    #else
+        public static let androidSystemImageABI = "arm64-v8a"
+    #endif
+
     /// Why an Android SDK without a system image this Mac runs cannot make an emulator.
     public static let noAndroidSystemImage =
-        "No compatible Android system image is installed. Install an arm64-v8a image in Android Studio’s SDK Manager or with sdkmanager."
+        "No compatible Android system image is installed. Install an \(androidSystemImageABI) image in Android Studio’s SDK Manager or with sdkmanager."
 }
 
 /// What `list_simulator_models` lists, from every backend's catalog: each device type an

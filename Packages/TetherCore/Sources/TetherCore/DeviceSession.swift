@@ -46,12 +46,17 @@ public enum KeyboardDismissal: Hashable, Sendable {
 
 public struct AppLaunchOptions: Hashable, Sendable {
     public var arguments: [String]
+    public var androidExtras: [String]
     public var environment: [String: String]
     /// Quit a running instance first so the app starts fresh.
     public var terminateRunning: Bool
 
-    public init(arguments: [String] = [], environment: [String: String] = [:], terminateRunning: Bool = false) {
+    public init(
+        arguments: [String] = [], androidExtras: [String] = [],
+        environment: [String: String] = [:], terminateRunning: Bool = false
+    ) {
         self.arguments = arguments
+        self.androidExtras = androidExtras
         self.environment = environment
         self.terminateRunning = terminateRunning
     }
@@ -133,6 +138,8 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Types into whatever has keyboard focus on the device. The default covers the US keyboard
     /// layout; a backend that can enter any text (accents, emoji, CJK) overrides it.
     func typeText(_ text: String) async throws
+    func replaceText(_ text: String) async throws
+    func performIMEAction() async throws
     /// Presses and releases a hardware button.
     func pressButton(_ button: HardwareButton) async throws
     /// The system Back: Android's Back key. Devices whose Back is a button inside the app
@@ -144,6 +151,8 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Shows the on-screen keyboard of an iPhone or iPad simulator if it is hidden, and hides it
     /// if it shows.
     func toggleKeyboard() async throws
+    func hasRecentKeyboard() async throws -> Bool
+    func resetRecentKeyboard() async throws
     /// Presses a hardware button, holds it for `duration`, then releases it. A watch's side
     /// button held for about 2 s shows the power-off sheet.
     func holdButton(_ button: HardwareButton, duration: Duration) async throws
@@ -159,6 +168,7 @@ public protocol DeviceSession: AnyObject, Sendable {
 
     /// Accessibility tree of what is on screen. The root covers the whole display.
     func uiTree() async throws -> UIElement
+    func accessibilityHit(at point: CGPoint) async throws -> UIElement?
 
     // MARK: Apps
 
@@ -173,6 +183,7 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Installs the `.app` bundle, `.ipa` or `.apk` at `url`.
     func installApp(at url: URL) async throws
     func uninstallApp(bundleID: String) async throws
+    func clearAppData(bundleID: String) async throws
     func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws
     func simulateMemoryWarning() async throws
     /// Makes a call, a text message or a fingerprint touch reach an Android emulator.
@@ -410,6 +421,14 @@ extension DeviceSession {
         }
     }
 
+    public func replaceText(_ text: String) async throws {
+        throw DeviceError.unsupported("replacing focused text")
+    }
+
+    public func performIMEAction() async throws {
+        throw DeviceError.unsupported("the keyboard action")
+    }
+
     public func pressButton(_ button: HardwareButton) async throws {
         throw DeviceError.unsupported("the \(button.rawValue) button")
     }
@@ -424,6 +443,14 @@ extension DeviceSession {
 
     public func toggleKeyboard() async throws {
         throw DeviceError.unsupported("showing and hiding the keyboard")
+    }
+
+    public func hasRecentKeyboard() async throws -> Bool {
+        throw DeviceError.unsupported("checking the simulator keyboard language")
+    }
+
+    public func resetRecentKeyboard() async throws {
+        throw DeviceError.unsupported("resetting the simulator keyboard language")
     }
 
     public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
@@ -463,6 +490,10 @@ extension DeviceSession {
         throw DeviceError.unsupported("reading the UI tree")
     }
 
+    public func accessibilityHit(at point: CGPoint) async throws -> UIElement? {
+        throw DeviceError.unsupported("accessibility hit testing")
+    }
+
     public func installedApps() async throws -> [AppInfo] {
         throw DeviceError.unsupported("listing apps")
     }
@@ -490,6 +521,10 @@ extension DeviceSession {
 
     public func uninstallApp(bundleID: String) async throws {
         throw DeviceError.unsupported("removing apps")
+    }
+
+    public func clearAppData(bundleID: String) async throws {
+        throw DeviceError.unsupported("clearing app data")
     }
 
     public func openURL(_ url: URL) async throws {

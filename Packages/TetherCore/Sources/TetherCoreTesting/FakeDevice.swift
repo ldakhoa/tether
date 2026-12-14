@@ -114,7 +114,8 @@ public final class FakeBackend: DeviceBackend {
         try update(id) { device in
             device.state = .booted
             device.unavailabilityReason = nil
-            device.isSlim = options.slim
+            device.serviceTier = options.serviceTier
+            device.isSlim = options.serviceTier.map { $0.name != .stock } ?? options.slim
         }
     }
 
@@ -123,6 +124,7 @@ public final class FakeBackend: DeviceBackend {
             device.state = .shutdown
             device.unavailabilityReason = nil
             device.isSlim = false
+            device.serviceTier = nil
         }
         state.withLock { _ = $0.sessions.removeValue(forKey: id) }
     }
@@ -379,7 +381,20 @@ public final class FakeBackend: DeviceBackend {
 }
 
 /// Records everything it is asked to do and draws touches on its fake screen.
-public final class FakeSession: DeviceSession {
+public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
+    private let microphoneFactory = Mutex<(@Sendable () async throws -> any DeviceMicrophone)?>(nil)
+
+    public func setMicrophone(_ factory: @escaping @Sendable () async throws -> any DeviceMicrophone) {
+        microphoneFactory.withLock { $0 = factory }
+    }
+
+    public var supportsMicrophone: Bool { microphoneFactory.withLock { $0 != nil } }
+
+    public func openMicrophone() async throws -> any DeviceMicrophone {
+        guard let factory = microphoneFactory.withLock({ $0 }) else { throw DeviceError.unsupported("microphone") }
+        return try await factory()
+    }
+
     public enum Event: Hashable, Sendable {
         case touch(TouchPhase, CGPoint)
         /// A touch from any finger but the first.
@@ -401,6 +416,7 @@ public final class FakeSession: DeviceSession {
         case systemBack
         case hideKeyboard
         case toggleKeyboard
+        case resetRecentKeyboard
         case setting(DeviceSetting)
         /// Nil clears the simulated location.
         case location(GeoLocation?)
@@ -409,6 +425,7 @@ public final class FakeSession: DeviceSession {
         case terminate(String)
         case install(URL)
         case uninstall(String)
+        case clearAppData(String)
         case openURL(URL)
         /// A push notification's payload, and the app it was for.
         case push(Data, bundleID: String)
@@ -437,6 +454,7 @@ public final class FakeSession: DeviceSession {
         var orientation: DeviceOrientation = .portrait
         /// Whether the keyboard is up, for `hideKeyboard`.
         var keyboardShown = false
+        var recentKeyboard = false
         /// The made-up clipboard of this device: no clipboard of the Mac's is read or written.
         var clipboard = ""
         /// Set by `refuseInput`: what touches, keys and buttons throw instead of arriving.
@@ -612,6 +630,7 @@ public final class FakeSession: DeviceSession {
 
     public func setUITree(_ tree: UIElement) { state.withLock { $0.uiTree = tree } }
     public func setKeyboardShown(_ shown: Bool) { state.withLock { $0.keyboardShown = shown } }
+    public func setRecentKeyboard(_ recent: Bool) { state.withLock { $0.recentKeyboard = recent } }
     /// Makes touches, keys and buttons throw `error` instead of arriving, as a real device
     /// without its input driver does; nil takes them again.
     public func refuseInput(_ error: DeviceError?) { state.withLock { $0.inputRefusal = error } }
@@ -872,6 +891,15 @@ public final class FakeSession: DeviceSession {
         }
     }
 
+    public func hasRecentKeyboard() async throws -> Bool { state.withLock { $0.recentKeyboard } }
+
+    public func resetRecentKeyboard() async throws {
+        state.withLock { state in
+            state.events.append(.resetRecentKeyboard)
+            state.recentKeyboard = false
+        }
+    }
+
     public func toggleKeyboard() async throws {
         state.withLock { state in
             state.events.append(.toggleKeyboard)
@@ -988,6 +1016,17 @@ public final class FakeSession: DeviceSession {
         state.withLock { state in
             state.events.append(.uninstall(bundleID))
             state.apps.removeAll { $0.bundleID == bundleID }
+        }
+    }
+
+    public func clearAppData(bundleID: String) async throws {
+        try state.withLock { state in
+            guard device.kind != .physical, state.apps.contains(where: { $0.bundleID == bundleID && $0.isDeveloperApp && !$0.isSystemApp }) else {
+                throw DeviceError.operationFailed("Not an installed test app.")
+            }
+            state.events.append(.clearAppData(bundleID))
+            state.running?.removeAll { $0 == bundleID }
+            if state.foregroundBundleID == bundleID { state.foregroundBundleID = nil }
         }
     }
 

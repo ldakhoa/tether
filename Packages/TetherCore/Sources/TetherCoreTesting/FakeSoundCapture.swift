@@ -11,6 +11,7 @@ public final class FakeSoundCapture: DeviceSoundCapture {
         var starts = 0
         var stops = 0
         var running = false
+        var beforeStart: (@Sendable () async -> Void)?
         var refusal: SoundCaptureError?
         var deliver: (@Sendable (SoundSamples) -> Void)?
         var ended: (@Sendable ((any Error)?) -> Void)?
@@ -33,12 +34,20 @@ public final class FakeSoundCapture: DeviceSoundCapture {
         state.withLock { $0.refusal = error }
     }
 
+    public func beforeStart(_ action: @escaping @Sendable () async -> Void) {
+        state.withLock { $0.beforeStart = action }
+    }
+
     public func start(
         deliver: @escaping @Sendable (SoundSamples) -> Void,
         ended: @escaping @Sendable ((any Error)?) -> Void
     ) async throws {
-        try state.withLock { state in
+        let beforeStart = state.withLock { state in
             state.starts += 1
+            return state.beforeStart
+        }
+        await beforeStart?()
+        try state.withLock { state in
             if let refusal = state.refusal { throw refusal }
             state.running = true
             state.deliver = deliver

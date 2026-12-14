@@ -73,6 +73,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     public var connection: DeviceConnection?
     /// True while the device runs without its optional background services (`BootOptions.slim`).
     public var isSlim: Bool
+    public var serviceTier: SimulatorServiceTier?
     /// True for a simulator an agent made for its own session (`create_simulator` with
     /// `temporary`), which Tether deletes when that agent disconnects or Tether quits.
     public var isTemporary: Bool
@@ -97,6 +98,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         unavailabilityReason: String? = nil,
         connection: DeviceConnection? = nil,
         isSlim: Bool = false,
+        serviceTier: SimulatorServiceTier? = nil,
         isTemporary: Bool = false,
         serialNumber: String? = nil,
         formFactor: DeviceFormFactor? = nil
@@ -113,6 +115,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.unavailabilityReason = unavailabilityReason
         self.connection = connection
         self.isSlim = isSlim
+        self.serviceTier = serviceTier
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
         self.formFactor = formFactor
