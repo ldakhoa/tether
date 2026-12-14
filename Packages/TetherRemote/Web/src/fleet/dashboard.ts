@@ -285,6 +285,7 @@ export function filterMembers(members: TeamMember[], query: string) {
 
 export interface SettingsView {
   view: 'settings';
+  profile?: import('./profileSettings.ts').ProfileSettings | null;
   tokens?: import('./tokenSettings.ts').TokenSettings | null;
   hooks?: import('./hookSettings.ts').HookSettings | null;
   members?: TeamMember[];

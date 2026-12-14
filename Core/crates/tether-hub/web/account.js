@@ -7,6 +7,8 @@ const linkAction = route === '/accept' || route === '/reset';
 const secret = linkAction ? location.hash.slice(1) : '';
 if (linkAction) history.replaceState(null, '', route);
 let profile;
+let otherSessions = 0;
+let enhancedProfile = false;
 let busy = false;
 let dashboard = null;
 let invitations = [];
@@ -21,6 +23,13 @@ let gracePolicy = null;
 
 function connectSettingsDashboard(draw, features) {
   dashboard = draw;
+  enhancedProfile = Boolean(features?.profile && byId('profile-controls'));
+  if (enhancedProfile) {
+    byId('profile-form').closest('section').hidden = true;
+    byId('password-form').reset();
+    byId('password-form').closest('section').hidden = true;
+    byId('sign-out').hidden = true;
+  }
   enhancedHooks = Boolean(features?.hooks && byId('hook-controls'));
   if (enhancedHooks) {
     hookGeneration++;
@@ -53,6 +62,8 @@ function publishSettings() {
   }
   const tabs = Array.from(byId('tabs').querySelectorAll('a')).filter(tab => !tab.hidden);
   dashboard({ view: 'settings', title, member: profile.name, role: roles[profile.role],
+    profile: enhancedProfile && !byId('profile').hidden ? { id: profile.id, name: profile.name, email: profile.email,
+      role: roles[profile.role], joined: date(profile.joined), otherSessions, save: saveProfile } : null,
     grace: location.hash === '#defaults' && profile.role === 'admin' ? gracePolicy : null,
     invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
     members: enhancedMembers && location.hash === '#team' && profile.role === 'admin' ? teamMembers : [],
@@ -107,6 +118,24 @@ byId('copy').addEventListener('click', async () => {
     byId('copy').textContent = 'Use Copy in the Edit menu';
   }
 });
+
+async function saveProfile(fields) {
+  if (busy) throw new Error('Wait for the previous change to finish.');
+  busy = true;
+  announce('');
+  try {
+    const { action, ...values } = fields;
+    const result = await request(action, values);
+    if (action === 'leave') {
+      location.replace('/');
+      return '';
+    }
+    try { await load(); }
+    catch { return 'Saved. Reload the page to see the latest account details.'; }
+    if (action === 'sign_out_others') return result.ended === 1 ? 'Ended 1 other session.' : `Ended ${result.ended} other sessions.`;
+    return action === 'password' ? 'Password changed.' : 'Display name saved.';
+  } finally { busy = false; }
+}
 
 async function submit(control, action, fields, redirect = false) {
   if (busy) return false;
@@ -476,6 +505,7 @@ function drawGrace(policy) {
 async function load() {
   const data = await request();
   profile = data.profile;
+  otherSessions = data.other_sessions ?? 0;
   if (!profile || linkAction) { entry(data); return; }
   byId('tabs').hidden = false;
   byId('tabs').querySelector('[href="#team"]').hidden = !data.members;
