@@ -238,8 +238,9 @@ export function requestedServices(tier: RunSummary['serviceTier'], expanded: boo
   return `Requested services: ${tier.name}${keep}`;
 }
 
-export function failureCause({ status, failureKind }: Outcome) {
+export function failureCause({ status, failureKind, flaky }: Outcome) {
   if (status !== 'failed' && status !== 'aborted') return null;
+  if (status === 'failed' && failureKind === 'product' && flaky) return 'flaky';
   return failureKind === 'environment' || failureKind === 'product' ? failureKind : null;
 }
 
@@ -266,7 +267,8 @@ export function reviewFailures(flows: RunFlow[]) {
 export function outcomeLabel(result: Outcome): string {
   const cause = failureCause(result);
   if (cause === 'environment') return 'Environment problem';
-  if (cause === 'product') return result.status === 'failed' && result.flaky ? 'Flaky' : 'Product failure';
+  if (cause === 'flaky') return 'Flaky';
+  if (cause === 'product') return 'Product failure';
   const { status } = result;
   if (status === 'not-run') return 'Not run';
   if (status === 'aborted') return 'Cancelled';

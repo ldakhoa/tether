@@ -12,7 +12,7 @@ import type { RunDetails, RunFlow, RunList, RunResults, RunSummary } from './das
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
   const cause = failureCause(result);
   const label = outcomeLabel(result);
-  const state = label === 'Flaky' ? 'flaky' : cause === 'product' ? 'failed' : cause ?? result.status;
+  const state = cause === 'product' ? 'failed' : cause ?? result.status;
   const Symbol = state === 'environment' || state === 'flaky' ? TriangleAlert : state === 'failed' ? CircleX
     : state === 'passed' ? CircleCheck : CircleDashed;
   return (
@@ -172,10 +172,10 @@ function Details({ run }: { run: RunDetails }) {
     <Summary run={run} expanded />
     {failures.length > 0 && <div role="group" aria-label="Jump to first failure by cause" className="flex flex-wrap items-center gap-2">
       <span className="text-xs text-secondary">Jump to</span>
-      {(['product', 'environment', 'unknown'] as const).map(cause => {
+      {(['product', 'flaky', 'environment', 'unknown'] as const).map(cause => {
         const matches = failures.filter(item => item.cause === cause);
         if (!matches.length) return null;
-        const label = { product: 'Product', environment: 'Environment', unknown: 'Unclassified' }[cause];
+        const label = { product: 'Product', flaky: 'Flaky', environment: 'Environment', unknown: 'Unclassified' }[cause];
         return <Button key={cause} variant="outline" size="sm" title={matches[0].label}
           onClick={() => jumpToFailure(matches[0].target)}>{label} <span className="text-secondary tabular-nums">{matches.length}</span></Button>;
       })}

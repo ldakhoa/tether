@@ -273,6 +273,7 @@ function Workspace({ fleet }: { fleet: FleetView }) {
         <Filter field="run-source" label="Source" all="All sources" />
         <Filter field="run-status" label="Run status" all="All statuses" />
         {document.getElementById('run-cause') && <Filter field="run-cause" label="Failure cause" all="All causes" />}
+        {document.getElementById('run-flaky') && <Filter field="run-flaky" label="Flaky flows" all="Any stability" />}
       </> : <>
         <Filter field="release-search" label="Find a build" />
         <Filter field="review-filter" label="Review status" all="All statuses" />

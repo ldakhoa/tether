@@ -1036,10 +1036,12 @@ test('review jumps to the first failed step, preserving sparse flow IDs and mixe
   const step = { name: 'Tap', status: 'failed', durationMs: 1, failureKind: 'product' };
   assert.deepEqual(reviewFailures([
     { idx: 3, name: 'Login', status: 'failed', steps: [{ ...step, status: 'passed' }, step, step] },
-    { idx: 8, name: 'Login', status: 'aborted', failureKind: 'environment', steps: [step] },
+    { idx: 5, name: 'Retry', status: 'failed', failureKind: 'product', flaky: true, steps: [step] },
+    { idx: 8, name: 'Login', status: 'aborted', failureKind: 'environment', flaky: true, steps: [step] },
     { idx: 9, name: 'Checkout', status: 'failed', failureKind: 'future' },
   ]), [
     { flow: 3, cause: 'product', target: 'flow-3-step-1', label: 'Login · Tap' },
+    { flow: 5, cause: 'flaky', target: 'flow-5-step-0', label: 'Retry · Tap' },
     { flow: 8, cause: 'environment', target: 'flow-8-step-0', label: 'Login · Tap' },
     { flow: 9, cause: 'unknown', target: 'flow-9', label: 'Checkout' },
   ]);
@@ -1475,7 +1477,7 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
 test('Runs retains list filters in paging links and discards detail on sign-out', async () => {
   const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
     items: [{ id: 'sample', status: 'failed', failureKind: 'product' }], nextCursor: 10, prevCursor: 23,
-  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&ci=1&flow=Search&before=21');
+  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&before=21');
   await settle();
   loadLibrary(page);
   const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
@@ -1487,8 +1489,9 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
   const results = view.workspace().runs;
   assert.ok(results && 'items' in results);
   assert.equal(outcomeLabel(results.items[0]), 'Product failure');
-  assert.equal(results.older, '/?status=failed&failureKind=product&ci=1&flow=Search&limit=25&before=10#runs');
-  assert.equal(results.newer, '/?status=failed&failureKind=product&ci=1&flow=Search&limit=25&after=23#runs');
+  assert.equal(results.older, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&limit=25&before=10#runs');
+  assert.equal(results.newer, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&limit=25&after=23#runs');
+  assert.equal(page.element('run-flaky').value, '1');
   assert.equal(page.element('run-cause').value, 'product');
   assert.equal(page.element('flow-name').value, 'Search');
   await view.workspace().refresh();

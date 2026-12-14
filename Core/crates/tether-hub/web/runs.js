@@ -5,7 +5,7 @@ runHistory = (() => {
   const content = get('run-content');
   const pages = get('run-pages');
   const message = get('runs-message');
-  const filters = { ci: get('run-source'), status: get('run-status'), failureKind: get('run-cause'), flow: get('flow-name') };
+  const filters = { ci: get('run-source'), status: get('run-status'), failureKind: get('run-cause'), flaky: get('run-flaky'), flow: get('flow-name') };
   const labels = { pending: 'Pending', running: 'Running', passed: 'Passed', failed: 'Failed', skipped: 'Skipped', aborted: 'Cancelled', 'not-run': 'Not run' };
   const endings = new Map([
     ['size-limit', 'Recording stopped at the 100 MiB limit.'],
@@ -312,7 +312,10 @@ runHistory = (() => {
     timer = setTimeout(load, 200);
   }
 
-  filters.ci.onchange = filters.status.onchange = filters.failureKind.onchange = filters.flow.oninput = filter;
+  for (const [key, control] of Object.entries(filters)) {
+    if (key === 'flow') control.oninput = filter;
+    else control.onchange = filter;
+  }
   get('refresh-runs').onclick = load;
 
   function show(visible, fleet) {
