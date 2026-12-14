@@ -32,6 +32,7 @@ actor HostClientSession {
     /// The app being installed, from the question to the person until the installer returns.
     private var appInstall: (deviceID: String, task: Task<Void, Never>)?
     private var toolCalls: [UUID: Task<Void, Never>] = [:]
+    private let logWatch = BrowserLogWatch()
     private var replays: [String: (request: UInt32, call: UUID)] = [:]
 
     private(set) var clientID: String?
@@ -154,6 +155,7 @@ actor HostClientSession {
         appInstall?.task.cancel()
         for call in toolCalls.values { call.cancel() }
         toolCalls.removeAll()
+        await logWatch.stop()
         replays.removeAll()
         input.finish()
         inputTask?.cancel()
@@ -467,6 +469,9 @@ actor HostClientSession {
                 tools.append(RemoteTool(name: BrowserSimulatorNetwork.tool, title: "Simulator Network"))
             }
             if offersAppUpload { tools.append(RemoteTool(name: BrowserAppUpload.capability, title: "Add Apps")) }
+            if member != nil, server.deviceSessions != nil, await runner.allowsAppLogs() {
+                tools.append(RemoteTool(name: BrowserLogWatch.tool, title: "Follow App Logs"))
+            }
             if runner is any RemoteFlowRunner { tools.append(RemoteTool(name: "flow_step", title: "Replay Flow Step")) }
             link.send(.reply(requestId: requestID, result: .tools(tools: tools)))
         }
@@ -513,6 +518,40 @@ actor HostClientSession {
         let server = self.server
         let sessionID = id
         let registry = self.registry
+        if tool == BrowserLogWatch.tool {
+            guard let runner = runner as? any RemoteAppLogRunner,
+                  let clientID, server.sessionPerson(forClient: clientID)?.memberID != nil,
+                  let holds = server.deviceSessions, let permission = server.replayAccess,
+                  let session = sessions[deviceID], session.device.id.rawValue == deviceID,
+                  let request = try? JSONDecoder().decode(BrowserLogWatch.Request.self, from: Data(argumentsJSON.utf8)) else {
+                return refuse(.unsupported, "Follow app logs on a running Fleet device.")
+            }
+            toolCalls[callID] = Task { [self] in
+                do {
+                    try await runner.validateLogDevice(deviceID)
+                    guard await runner.allowsAppLogs(), holds.deviceScope(deviceID) == .full,
+                          let access = await holds.currentAccess(sessionID, deviceID),
+                          !self.closed, self.sessions[deviceID] === session else { throw CancellationError() }
+                    let text = try await logWatch.read(request, session: session, access: access, tools: permission)
+                    guard await holds.currentAccess(sessionID, deviceID) === access, !self.closed,
+                          self.sessions[deviceID] === session, !session.remoteAccessEnded, !Task.isCancelled else { throw CancellationError() }
+                    var sent = false
+                    access.whileValid {
+                        permission.whileValid {
+                            link.send(.reply(requestId: requestID, result: .tool(RemoteToolLimits.reply(RemoteToolOutput(text: text)))))
+                            sent = true
+                        }
+                    }
+                    if !sent { throw CancellationError() }
+                } catch {
+                    if !Task.isCancelled {
+                        link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .failed, message: "App log access ended."))))
+                    }
+                }
+                toolCallEnded(callID)
+            }
+            return
+        }
         if tool == BrowserSimulatorNetwork.tool {
             guard let (network, permission) = server.simulatorNetwork, let sessions = server.deviceSessions,
                   !deviceID.isEmpty else {
@@ -786,6 +825,7 @@ actor HostClientSession {
 
     /// Stops the device's streams and tells the client why.
     func endStreams(of deviceID: String, reason: String) async {
+        await logWatch.stop(deviceID: deviceID)
         if microphone?.deviceID == deviceID { stopMicrophone() }
         if let replay = replays[deviceID] { toolCalls[replay.call]?.cancel() }
         for (streamID, stream) in streams where stream.deviceID == deviceID {

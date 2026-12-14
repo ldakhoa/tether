@@ -7,7 +7,7 @@ import TetherRemoteHost
 /// the list and the arguments each tool may take, and records each call in the activity list under
 /// the browser's name (`TetherAgentServer.callRemoteTool`). Uninstalling an app asks the person,
 /// and so does installing one a browser uploaded (`TetherAgentServer.installUploadedApp`).
-final class AgentToolRunner: RemoteToolRunner {
+final class AgentToolRunner: RemoteAppLogRunner {
     private let server: TetherAgentServer
     private let fleetRegistry: DeviceRegistry?
 
@@ -27,6 +27,11 @@ final class AgentToolRunner: RemoteToolRunner {
               let device = matches.first, device.id.rawValue == id, device.kind == .simulator || device.kind == .emulator else {
             throw RemoteToolRefusal("Only a simulator or emulator on this Mac can be used through the fleet.")
         }
+    }
+
+    func validateLogDevice(_ deviceID: String) async throws {
+        guard let fleetRegistry else { throw CancellationError() }
+        try await Self.checkFleetDevice(deviceID, in: fleetRegistry)
     }
 
     func tools() async -> [RemoteTool] {

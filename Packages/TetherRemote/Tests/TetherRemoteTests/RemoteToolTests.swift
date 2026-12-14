@@ -72,6 +72,19 @@ private final class FakeFlowRunner: RemoteFlowRunner {
     }
 }
 
+private struct LogRunner: RemoteAppLogRunner {
+    var asks = false
+    func tools() async -> [RemoteTool] { [RemoteTool(name: "read_logs", title: "Logs")] }
+    func askingTools() async -> Set<String> { asks ? ["read_logs"] : [] }
+    func validateLogDevice(_ deviceID: String) async throws {
+        guard deviceID == "FAKE-IPHONE" else { throw CancellationError() }
+    }
+    func call(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
+        Issue.record("A watch must not invoke a snapshot tool.")
+        throw CancellationError()
+    }
+}
+
 private func failure(_ body: () async throws -> Void) async -> RemoteError? {
     do {
         try await body()
@@ -85,6 +98,44 @@ private func failure(_ body: () async throws -> Void) async -> RemoteError? {
 
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct RemoteToolTests {
+    @Test func liveAppLogsNeverAcquireAHoldOrDeliverAfterRelease() async throws {
+        let sessions = DeviceSessions { _ in }
+        let loop = try await BrowserLoopback(toolRunner: LogRunner(), deviceSessions: sessions)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession(member: FleetMember(id: "member", name: "Tester"))
+        defer { browser.close() }
+        let phone = "FAKE-IPHONE"
+        let tool = BrowserLogWatch.tool
+        let args = #"{"watch":"\#(UUID().uuidString)","level":"info","seconds":60,"process":"Notes"}"#
+        #expect(try await browser.tools().map(\.name) == ["read_logs", tool])
+        #expect(await failure { _ = try await browser.callTool(tool, on: phone, argumentsJSON: args) } != nil)
+        #expect(await sessions.state(of: phone) == nil)
+        browser.show([phone])
+        let stream = try await browser.startStream(deviceID: phone, maxFPS: 5)
+        defer { browser.stopStream(stream) }
+        let fake = try #require(try await loop.registry.session(for: DeviceID(phone)) as? FakeSession)
+        async let first = browser.callTool(tool, on: phone, argumentsJSON: args)
+        try await Task.sleep(for: .milliseconds(100))
+        fake.appendLog(LogEntry(date: Date(), process: "Notes", processID: 800, message: "live event"))
+        let batch = try await first
+        #expect(batch.text.contains("live event"))
+        let pending = Task { try await browser.callTool(tool, on: phone, argumentsJSON: args) }
+        try await Task.sleep(for: .milliseconds(80))
+        fake.appendLog(LogEntry(date: Date(), process: "Notes", message: "late event"))
+        try await browser.endSession(on: phone)
+        #expect(await failure { _ = try await pending.value } != nil)
+        #expect(await sessions.state(of: phone) == nil)
+    }
+
+    @Test func liveAppLogsAreNotOfferedForDirectPairingOrApprovalTools() async throws {
+        #expect(!(await LogRunner(asks: true).allowsAppLogs()))
+        let loop = try await BrowserLoopback(toolRunner: LogRunner(), deviceSessions: DeviceSessions { _ in })
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+        #expect(try await browser.tools().map(\.name) == ["read_logs"])
+    }
+
     @Test func deviceManagementRequiresLiveFleetAdministratorRightsBeforeClaimingADevice() async throws {
         let runner = FakeToolRunner(hostTools: ["create_simulator"], deviceTools: ["delete_simulator", "duplicate_emulator"])
         let sessions = DeviceSessions { _ in }

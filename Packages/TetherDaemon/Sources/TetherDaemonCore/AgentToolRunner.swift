@@ -7,7 +7,7 @@ import TetherRemoteHost
 /// the browser's name (`TetherAgentServer.callRemoteTool`). Uninstalling an app asks the person,
 /// and so does installing one a browser uploaded (`TetherAgentServer.installUploadedApp`).
 @MainActor
-final class AgentToolRunner: RemoteToolRunner {
+final class AgentToolRunner: RemoteAppLogRunner {
     private weak var server: TetherAgentServer?
 
     /// A little under the host's own limit, so the core stops a slow call and says which.
@@ -17,6 +17,10 @@ final class AgentToolRunner: RemoteToolRunner {
 
     init(server: TetherAgentServer) {
         self.server = server
+    }
+
+    func validateLogDevice(_ deviceID: String) async throws {
+        guard server != nil else { throw CancellationError() }
     }
 
     func tools() async -> [RemoteTool] {
