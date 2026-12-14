@@ -1,22 +1,18 @@
 // Take Offline and Bring Online, without the DOM: who the button can act on and why not, what it
 // says, and how one change is followed until the device has answered.
 //
-// The state shown is the one the device last reported, never one the page assumes. On Android it
-// is airplane mode, the device's own setting, which outlives the page and a restart. An iPhone or
-// iPad, simulated or real, has no way to do it that would be true, so the button is there with the
-// reason and does nothing.
-
 import type { Device } from '../types.ts';
 
 export const SETTINGS_READ_TOOL = 'get_device_settings';
 export const SETTINGS_SET_TOOL = 'set_device_setting';
 export const AIRPLANE_SETTING = 'airplane_mode';
+export const SIMULATOR_NETWORK_TOOL = 'simulator_network';
 
 /** How long a change may go unanswered before the page says it cannot tell that anything changed. */
 export const OFFLINE_LATE_MS = 8_000;
 
 export const SIMULATOR_REASON =
-  'A simulator uses the Mac’s network connection. Cutting it off needs a system network extension, which Tether does not have.';
+  'This Mac does not offer network control for this simulator. iPhone and iPad simulators require the Tether Network filter.';
 export const REAL_APPLE_REASON =
   'Tether cannot switch a real iPhone’s or iPad’s network. Use Airplane Mode in Control Center on the device.';
 const NOT_REPORTED_REASON = 'This host does not report the device’s airplane mode.';
@@ -25,10 +21,13 @@ const NOT_REPORTED_REASON = 'This host does not report the device’s airplane m
 export interface NetworkState {
   /** Airplane mode; null when the device did not say. */
   airplane: boolean | null;
+  filtered?: boolean | null;
+  fleetEmulator?: boolean;
   /** Wi-Fi is on although airplane mode is, so the device is still on the network. */
   wifiOn: boolean;
   /** Why airplane mode cannot be changed; null when it can. */
   reason: string | null;
+  retry?: boolean;
 }
 
 /** The network part of a `get_device_settings` answer in JSON. */
@@ -48,6 +47,9 @@ export function networkFrom(text: string): NetworkState {
   };
   const entry = settings?.[AIRPLANE_SETTING];
   if (!entry) return unreadable;
+  if (typeof entry.value !== 'boolean' && typeof readError === 'string' && readError && !entry.reason) {
+    return { airplane: null, wifiOn: false, reason: readError, retry: true };
+  }
   const reason = entry.supported === true
     ? null
     : typeof entry.reason === 'string' && entry.reason ? entry.reason
@@ -59,15 +61,29 @@ export function networkFrom(text: string): NetworkState {
   };
 }
 
-/** Whether the page asks the host about this device's network at all: only an Android device that
- *  is running can answer, and a read is listed in the activity, so no other device is asked. */
+export function simulatorNetworkFrom(text: string): NetworkState {
+  const offline: unknown = JSON.parse(text)?.offline;
+  if (typeof offline !== 'boolean') throw new Error('The Mac could not confirm the simulator’s network state.');
+  return { filtered: offline, airplane: null, wifiOn: false, reason: null };
+}
+
+export function usesSimulatorFilter(device: Device | null, tools: ReadonlySet<string>): boolean {
+  return device?.kind === 'simulator' && (device.platform === 'ios' || device.platform === 'ipadOs')
+    && tools.has(SIMULATOR_NETWORK_TOOL);
+}
+
+function mode(state: NetworkState): boolean | null {
+  return state.filtered === undefined ? state.airplane : state.filtered;
+}
+
 export function readsNetwork(device: Device, tools: ReadonlySet<string>): boolean {
-  return device.platform === 'android' && device.state === 'booted'
+  return (device.platform === 'android' || usesSimulatorFilter(device, tools)) && device.state === 'booted'
     && tools.has(SETTINGS_READ_TOOL) && tools.has(SETTINGS_SET_TOOL);
 }
 
 export interface OfflineControl {
-  label: 'Take Offline' | 'Bring Online';
+  label: 'Take Offline' | 'Bring Online' | 'Retry Network Check';
+  retry?: boolean;
   /** What a click asks for: true takes the device offline. */
   take: boolean;
   /** Airplane mode is on. */
@@ -86,22 +102,35 @@ export function offlineControl(
   tools: ReadonlySet<string>,
   state: NetworkState | undefined,
   waiting: boolean,
+  held: string | null = null,
 ): OfflineControl | null {
   if (!device || !tools.has(SETTINGS_READ_TOOL) || !tools.has(SETTINGS_SET_TOOL)) return null;
-  const pressed = device.platform === 'android' && state?.airplane === true;
+  const simulator = usesSimulatorFilter(device, tools);
+  const pressed = !held && (simulator ? state?.filtered === true : device.platform === 'android' && state?.airplane === true);
   const label = pressed ? 'Bring Online' : 'Take Offline';
   const control = (unavailable: string | null, tooltip = unavailable ?? label): OfflineControl =>
     ({ label, take: !pressed, pressed, waiting, unavailable, tooltip });
 
-  if (device.platform !== 'android') {
+  if (held) return control(held);
+  if (!simulator && device.platform !== 'android') {
     return control(device.kind === 'physical' ? REAL_APPLE_REASON : SIMULATOR_REASON);
   }
   if (device.state !== 'booted') return control('The device is not running.');
   if (waiting) return control('Waiting for the device to answer.');
   if (!state) return control('Reading the device’s network state…');
+  const confirmed = simulator ? state.filtered : state.airplane;
+  if (typeof confirmed !== 'boolean' && (state.retry || !state.reason)) {
+    const reason = state.reason || 'The device has not said whether it is offline.';
+    return { ...control(reason, `${reason} Click to check again.`), retry: true, label: 'Retry Network Check' };
+  }
   if (state.reason) return control(state.reason);
-  if (state.airplane === null) return control('The device has not said whether it is offline.');
+  if (simulator) return control(null, pressed
+    ? 'Bring Online: allow new connections again. The filter also releases this simulator before replay or when the session ends.'
+    : 'Take Offline: block new external connections from this simulator. Open connections, local servers and UDP DNS still work.');
   if (!pressed) return control(null, 'Take Offline: turns on the device’s airplane mode.');
+  if (state.fleetEmulator && !state.wifiOn) {
+    return control(null, 'Bring Online: turn off airplane mode. Fleet also checks it before replay and when a browser starts or restarts this emulator.');
+  }
   return control(null, state.wifiOn
     ? 'Airplane mode is on but Wi-Fi is too, so the device is still on the network. Click to turn airplane mode off.'
     : 'Bring Online: the device is in airplane mode, and stays so through a restart until turned off.');
@@ -110,9 +139,17 @@ export function offlineControl(
 /** What to say once the device has answered a change: from what it reports now, or, when that
  *  could not be read, from the error the change ended in. */
 export function outcome(name: string, take: boolean, state: NetworkState | null, error: string | null): string {
+  if (typeof state?.filtered === 'boolean') {
+    if (state.filtered !== take) return `The network filter did not confirm the change on “${name}”. ${error ?? 'Try again.'}`;
+    return take ? `“${name}” blocks new external connections. Test with a new request; open connections can still work.`
+      : `“${name}” is back online.`;
+  }
   const airplane = state?.airplane ?? null;
   if (airplane === take) {
     if (!take) return `“${name}” is back online.`;
+    if (state?.fleetEmulator && !state.wifiOn) {
+      return `“${name}” is offline. Leaving the session keeps airplane mode on. Fleet can turn it off at start, restart or flow replay.`;
+    }
     return state?.wifiOn
       ? `“${name}” has airplane mode on, but its Wi-Fi is on too, so it is still on the network.`
       : `“${name}” is offline. It stays offline, through a restart too, until you bring it back online.`;
@@ -139,20 +176,140 @@ export interface NetworkChange {
   /** Shows a line of news. */
   say: (message: string) => void;
   lateMs?: number;
+  signal?: AbortSignal;
 }
 
 /** One change, to its end: says so if the device has not answered in time, and says what the
  *  device reports whenever the answer comes. Returns that report. */
-export async function changeNetwork({ name, take, set, read, say, lateMs = OFFLINE_LATE_MS }: NetworkChange): Promise<NetworkState | null> {
+export async function changeNetwork({ name, take, set, read, say, lateMs = OFFLINE_LATE_MS, signal }: NetworkChange): Promise<NetworkState | null> {
+  if (signal?.aborted) return null;
   const late = setTimeout(() => say(lateNotice(name)), lateMs);
+  const cancel = () => clearTimeout(late);
+  signal?.addEventListener('abort', cancel, { once: true });
   let error: string | null = null;
+  let state: NetworkState | null = null;
   try {
-    await set();
-  } catch (failure) {
-    error = failure instanceof Error ? failure.message : String(failure);
+    try {
+      await set();
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+    }
+    if (signal?.aborted) return null;
+    try {
+      state = await read();
+    } catch (failure) {
+      error ??= failure instanceof Error ? failure.message : String(failure);
+    }
+    if (signal?.aborted) return null;
+    say(outcome(name, take, state, error ?? state?.reason ?? null));
+    return state;
+  } finally {
+    cancel();
+    signal?.removeEventListener('abort', cancel);
   }
-  const state = await read();
-  clearTimeout(late);
-  say(outcome(name, take, state, error));
-  return state;
+}
+
+export class OfflineMonitor {
+  readonly #lifetime = new AbortController();
+  readonly #read: () => Promise<NetworkState>;
+  readonly #report: (state: NetworkState, waiting: boolean) => void;
+  readonly #say: (message: string) => void;
+  readonly #name: string;
+  #current?: NetworkState;
+  #offline = false;
+  #changing = false;
+  #reading?: Promise<NetworkState>;
+  #turn = 0;
+
+  constructor(name: string, read: () => Promise<NetworkState>, report: (state: NetworkState, waiting: boolean) => void,
+    say: (message: string) => void) {
+    this.#name = name;
+    this.#read = read;
+    this.#report = report;
+    this.#say = say;
+  }
+
+  stop(): void {
+    this.#lifetime.abort();
+  }
+
+  async #sample(): Promise<NetworkState> {
+    try {
+      return await this.#read();
+    } catch (failure) {
+      const reason = failure instanceof Error ? failure.message : String(failure);
+      return { airplane: null, wifiOn: false, reason, retry: true };
+    }
+  }
+
+  #accept(state: NetworkState, warn: boolean): void {
+    if (warn && this.#current?.filtered && mode(state) === null) {
+      this.#say(`The Mac can no longer confirm that “${this.#name}” is offline. Recheck tests that relied on it.`);
+    }
+    this.#current = state;
+    const reported = mode(state);
+    if (reported !== null) {
+      const offline = reported && !state.wifiOn;
+      if (warn && this.#offline && !offline) {
+        this.#say(`“${this.#name}” is back online. Recheck any tests that relied on it being offline.`);
+      }
+      this.#offline = offline;
+    }
+    this.#report(state, false);
+  }
+
+  async refresh(retry = false): Promise<void> {
+    if (this.#changing || this.#lifetime.signal.aborted) return;
+    if (this.#reading) {
+      await this.#reading;
+      return;
+    }
+    const turn = ++this.#turn;
+    const reading = this.#sample();
+    this.#reading = reading;
+    const state = await reading;
+    if (this.#reading === reading) this.#reading = undefined;
+    if (this.#turn !== turn || this.#lifetime.signal.aborted) return;
+    if (retry && mode(state) === null) this.#say(state.reason || 'The device did not report its network state.');
+    this.#accept(state, true);
+  }
+
+  async prepareReplay(kind: 'emulator' | 'simulator', prepare: () => Promise<void>): Promise<void> {
+    if (this.#reading) await this.#reading;
+    if (this.#changing || this.#lifetime.signal.aborted) throw new Error('Network control unavailable');
+    this.#changing = true;
+    ++this.#turn;
+    if (this.#current) this.#report(this.#current, true);
+    try {
+      await prepare();
+      if (this.#lifetime.signal.aborted) throw new Error('Network session ended');
+      this.#accept(kind === 'emulator'
+        ? { airplane: false, fleetEmulator: true, wifiOn: false, reason: null }
+        : { airplane: null, filtered: false, wifiOn: false, reason: null }, false);
+    } catch (error) {
+      if (!this.#lifetime.signal.aborted) {
+        this.#accept({ airplane: null, wifiOn: false, reason: 'Check the device network before replay.', retry: true }, false);
+      }
+      throw error;
+    } finally {
+      this.#changing = false;
+    }
+  }
+
+  async change(take: boolean, set: () => Promise<unknown>): Promise<void> {
+    if (this.#current?.filtered !== undefined && this.#reading) await this.#reading;
+    const current = this.#current;
+    if (!current || current.reason || mode(current) === null || mode(current) === take
+      || this.#changing || this.#lifetime.signal.aborted) return;
+    this.#changing = true;
+    this.#reading = undefined;
+    if (!take) this.#offline = false;
+    ++this.#turn;
+    this.#report(current, true);
+    const state = await changeNetwork({
+      name: this.#name, take, set, read: () => this.#sample(), say: this.#say, signal: this.#lifetime.signal,
+    });
+    this.#changing = false;
+    if (state && !this.#lifetime.signal.aborted) this.#accept(state, false);
+  }
 }
