@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import IOSurface
 import TetherCore
@@ -426,13 +427,13 @@ struct AndroidAppActionsAndSettingsTests {
 
 @Suite("Creating an AVD")
 struct AndroidAVDCreationTests {
-    /// A made-up SDK with one arm64 system image, and an empty AVD folder, in a temporary folder.
+    /// A made-up SDK with one native system image, and an empty AVD folder, in a temporary folder.
     private func makeSDK() throws -> (AndroidSDK, URL) {
         let base = FileManager.default.temporaryDirectory.appending(path: "AndroidAVDCreation-\(UUID().uuidString)")
-        let image = base.appending(path: "sdk/system-images/android-35/google_apis/arm64-v8a")
+        let image = base.appending(path: "sdk/system-images/android-35/google_apis/\(DeviceCatalog.androidSystemImageABI)")
         try FileManager.default.createDirectory(at: image, withIntermediateDirectories: true)
         try Data().write(to: image.appending(path: "system.img"))
-        try "AndroidVersion.ApiLevel=35\nSystemImage.TagId=google_apis\nSystemImage.TagDisplay=Google APIs\nSystemImage.Abi=arm64-v8a\n"
+        try "AndroidVersion.ApiLevel=35\nSystemImage.TagId=google_apis\nSystemImage.TagDisplay=Google APIs\nSystemImage.Abi=\(DeviceCatalog.androidSystemImageABI)\n"
             .write(to: image.appending(path: "source.properties"), atomically: true, encoding: .utf8)
         let avdHome = base.appending(path: "avd")
         try FileManager.default.createDirectory(at: avdHome, withIntermediateDirectories: true)
@@ -445,7 +446,7 @@ struct AndroidAVDCreationTests {
         let backend = AndroidBackend(sdk: sdk)
         let catalog = try await backend.catalog()
         let image = try #require(catalog.runtimes.first)
-        #expect(image.id == "system-images/android-35/google_apis/arm64-v8a/")
+        #expect(image.id == "system-images/android-35/google_apis/\(DeviceCatalog.androidSystemImageABI)/")
 
         let created = try await backend.createDevice(name: "TetherTest Pixel", templateID: "pixel-9", runtimeID: image.id)
         #expect(created.id == DeviceID("TetherTest_Pixel"))
@@ -512,6 +513,82 @@ struct AndroidAVDCreationTests {
                 == "AvdId=A\r\n# avd.ini.displayname=old comment\r\navd.ini.displayname=New\r\nhw.lcd.width=1\r\n")
         #expect(AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: "AvdId=A\n") == "AvdId=A\navd.ini.displayname=New\n")
         #expect(AndroidAVDFiles.setting("avd.ini.displayname", to: "New", in: "") == "avd.ini.displayname=New\n")
+    }
+
+    @Test func emulatorPortChecksRefuseAnActiveListenerAndAllowItsClosedPort() throws {
+        for value in [Int.min, -1, 0, 65536, Int.max] {
+            #expect(!LoopbackSocket.canBind(port: value))
+        }
+        let listener = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        try #require(listener >= 0)
+        var closed = false
+        defer { if !closed { Darwin.close(listener) } }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let listening = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
+                Darwin.bind(listener, pointer, length) == 0 && Darwin.listen(listener, 1) == 0
+                    && getsockname(listener, pointer, &length) == 0
+            }
+        }
+        try #require(listening)
+        let port = Int(address.sin_port.bigEndian)
+        #expect(!LoopbackSocket.canBind(port: port))
+        let client = try LoopbackSocket(port: port)
+        let peer = Darwin.accept(listener, nil, nil)
+        try #require(peer >= 0)
+        Darwin.close(peer)
+        client.close()
+        #expect(throws: CancellationError.self) { try client.write(Data([1])) }
+        Darwin.close(listener)
+        closed = true
+        #expect(LoopbackSocket.canBind(port: port))
+    }
+
+    @Test func emulatorLaunchesKeepConsoleAdbAndGrpcPortsApart() throws {
+        let candidates = [5554, 5556, 5558, 5560]
+        let first = try AndroidBackend.LaunchPorts.select(consoles: candidates, grpcBase: nil, occupied: [], available: { _ in true })
+        #expect(first.all == [5554, 5555, 8554])
+        let second = try AndroidBackend.LaunchPorts.select(
+            consoles: candidates, grpcBase: " 8554 ", occupied: Set(first.all), available: { ![5557, 8556].contains($0) })
+        #expect(second.all == [5558, 5559, 8558])
+        let third = try AndroidBackend.LaunchPorts.select(
+            consoles: candidates, grpcBase: "5555", occupied: Set(first.all + second.all), available: { _ in true })
+        #expect(third.all == [5556, 5557, 5563])
+        let odd = try AndroidBackend.LaunchPorts.select(
+            consoles: [5600], grpcBase: "10001", occupied: [10001], available: { $0 != 10003 })
+        #expect(odd.all == [5600, 5601, 10005])
+    }
+
+    @Test func emulatorLaunchRejectsInvalidPortsAndExhaustionInsteadOfReusingABusyPort() throws {
+        for value in ["", "0", "not a port", "1023", "65536", "-1", "99999999999999999999999999"] {
+            #expect(throws: DeviceError.self) {
+                try AndroidBackend.LaunchPorts.select(consoles: [5554], grpcBase: value, occupied: [], available: { _ in true })
+            }
+        }
+        #expect(throws: DeviceError.self) {
+            try AndroidBackend.LaunchPorts.select(consoles: [Int.min, 0, 65535, Int.max], grpcBase: nil, occupied: [], available: { _ in true })
+        }
+        #expect(throws: DeviceError.self) {
+            try AndroidBackend.LaunchPorts.select(consoles: [5554], grpcBase: nil, occupied: [5555], available: { _ in true })
+        }
+        #expect(throws: DeviceError.self) {
+            try AndroidBackend.LaunchPorts.select(consoles: [5554], grpcBase: "65535", occupied: [65535], available: { _ in true })
+        }
+        let last = try AndroidBackend.LaunchPorts.select(consoles: [5554], grpcBase: "65535", occupied: [], available: { _ in true })
+        #expect(last.grpc == 65535)
+        var attempted = [Int]()
+        #expect(throws: DeviceError.self) {
+            try AndroidBackend.LaunchPorts.select(consoles: [5554], grpcBase: "9000", occupied: []) { port in
+                if port < 9000 { return true }
+                attempted.append(port)
+                return false
+            }
+        }
+        #expect(attempted == Array(stride(from: 9000, through: 9100, by: 2)))
     }
 
     @Test func aColdBootPassesNoSnapshotLoadAndAPlainBootDoesNot() {

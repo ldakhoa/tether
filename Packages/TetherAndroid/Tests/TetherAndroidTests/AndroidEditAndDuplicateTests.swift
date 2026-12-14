@@ -7,13 +7,13 @@ import TetherCore
 /// Edit… and Duplicate… on AVD files in a temporary folder. No emulator runs.
 @Suite("Editing and duplicating an AVD")
 struct AndroidEditAndDuplicateTests {
-    /// A made-up SDK with one arm64 system image, and an AVD folder, in a temporary folder.
+    /// A made-up SDK with one native system image, and an AVD folder, in a temporary folder.
     private func makeSDK() throws -> (AndroidSDK, URL) {
         let base = FileManager.default.temporaryDirectory.appending(path: "AndroidAVDEdit-\(UUID().uuidString)")
-        let image = base.appending(path: "sdk/system-images/android-35/google_apis/arm64-v8a")
+        let image = base.appending(path: "sdk/system-images/android-35/google_apis/\(DeviceCatalog.androidSystemImageABI)")
         try FileManager.default.createDirectory(at: image, withIntermediateDirectories: true)
         try Data().write(to: image.appending(path: "system.img"))
-        try "AndroidVersion.ApiLevel=35\nSystemImage.TagId=google_apis\nSystemImage.TagDisplay=Google APIs\nSystemImage.Abi=arm64-v8a\n"
+        try "AndroidVersion.ApiLevel=35\nSystemImage.TagId=google_apis\nSystemImage.TagDisplay=Google APIs\nSystemImage.Abi=\(DeviceCatalog.androidSystemImageABI)\n"
             .write(to: image.appending(path: "source.properties"), atomically: true, encoding: .utf8)
         let avdHome = base.appending(path: "avd")
         try FileManager.default.createDirectory(at: avdHome, withIntermediateDirectories: true)
@@ -196,7 +196,7 @@ struct AndroidEditAndDuplicateTests {
         #expect(copyConfig["AvdId"] == "TetherTest_Pixel_Copy")
         #expect(copyConfig["avd.ini.displayname"] == "TetherTest Pixel Copy")
         #expect(copyConfig["hw.sdCard.path"] == copyFolder.appending(path: "sdcard.img").path(percentEncoded: false))
-        #expect(copyConfig["image.sysdir.1"] == "system-images/android-35/google_apis/arm64-v8a/")
+        #expect(copyConfig["image.sysdir.1"] == "system-images/android-35/google_apis/\(DeviceCatalog.androidSystemImageABI)/")
         let pointer = AndroidParsing.properties(
             try String(contentsOf: sdk.avdHome.appending(path: "TetherTest_Pixel_Copy.ini"), encoding: .utf8))
         #expect(pointer["path.rel"] == "avd/TetherTest_Pixel_Copy.avd")

@@ -26,7 +26,7 @@ public final class AndroidBackend: DeviceBackend {
     private struct State {
         var sdk: Result<AndroidSDK, SetupFailure>?
         var booted: Set<Int32> = []
-        var booting: Set<String> = []
+        var booting: [String: LaunchPorts] = [:]
         /// AVDs being duplicated: not started, edited or duplicated again until the copy ends.
         var copying: Set<String> = []
         var pollTask: Task<Void, Never>?
@@ -87,7 +87,7 @@ public final class AndroidBackend: DeviceBackend {
         let sdk = try sdkOrThrow()
         let avds = sdk.avds()
         let running = AndroidSDK.runningEmulators()
-        let bootingNames = state.withLock { $0.booting }
+        let bootingNames = state.withLock { Set($0.booting.keys) }
 
         // Ask each running emulator that has not finished booting yet whether it has now.
         let unknown = running.filter { emulator in !state.withLock { $0.booted.contains(emulator.processID) } }
@@ -192,7 +192,8 @@ public final class AndroidBackend: DeviceBackend {
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Start it once the copy is done.")
         }
-        if let running = AndroidSDK.runningEmulators().first(where: { $0.avdName == avd.name }) {
+        let emulators = AndroidSDK.runningEmulators()
+        if let running = emulators.first(where: { $0.avdName == avd.name }) {
             if coldBoot {
                 throw DeviceError.operationFailed("\(avd.displayName) is already running. Shut it down first to start it with a cold boot.")
             }
@@ -203,15 +204,23 @@ public final class AndroidBackend: DeviceBackend {
         if descriptor.state == .unavailable {
             throw DeviceError.operationFailed("\(avd.displayName) cannot start: \(descriptor.unavailabilityReason ?? "unavailable").")
         }
-        guard let port = try consolePort ?? freeConsolePort() else {
-            throw DeviceError.operationFailed("Every emulator console port from \(consolePorts.first ?? 0) to \(consolePorts.last ?? 0) is taken.")
+        let base = ProcessInfo.processInfo.environment["TETHER_ANDROID_GRPC_PORT"]
+        let runningPorts = Set(emulators.flatMap { [$0.consolePort, $0.adbPort, $0.grpcPort].compactMap { $0 } })
+        let ports = try state.withLock { state in
+            guard state.booting[avd.name] == nil, !state.copying.contains(avd.name) else {
+                throw DeviceError.operationFailed("\(avd.displayName) is already starting or being duplicated.")
+            }
+            let occupied = runningPorts.union(state.booting.values.flatMap(\.all))
+            let ports = try LaunchPorts.select(
+                consoles: consolePort.map { [$0] } ?? consolePorts, grpcBase: base,
+                occupied: occupied, available: LoopbackSocket.canBind(port:))
+            state.booting[avd.name] = ports
+            return ports
         }
-        let grpcPort = (port + 3000...port + 3100).first { !LoopbackSocket.isListening(port: $0) } ?? port + 3000
+        defer { state.withLock { $0.booting[avd.name] = nil } }
 
-        state.withLock { _ = $0.booting.insert(avd.name) }
-        defer { state.withLock { _ = $0.booting.remove(avd.name) } }
-
-        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: grpcPort, coldBoot: coldBoot)
+        let port = ports.console
+        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: ports.grpc, coldBoot: coldBoot)
         let deadline = ContinuousClock.now + timeout
         // Wait for the emulator to announce itself, then for Android.
         var running: RunningEmulator?
@@ -226,11 +235,33 @@ public final class AndroidBackend: DeviceBackend {
         try await waitUntilBooted(running!, name: avd.displayName, timeout: deadline - ContinuousClock.now)
     }
 
-    private func freeConsolePort() throws -> Int? {
-        let used = Set(AndroidSDK.runningEmulators().flatMap { [$0.consolePort, $0.adbPort] })
-        return consolePorts.first { port in
-            !used.contains(port) && !used.contains(port + 1) && !LoopbackSocket.isListening(port: port)
-                && !LoopbackSocket.isListening(port: port + 1)
+    struct LaunchPorts: Sendable, Equatable {
+        let console: Int
+        let grpc: Int
+
+        var all: [Int] { [console, console + 1, grpc] }
+
+        static func select(consoles: [Int], grpcBase: String?, occupied: Set<Int>, available: (Int) -> Bool) throws -> Self {
+            let candidates = consoles.filter { (1024...65534).contains($0) }
+            func free(_ port: Int) -> Bool { !occupied.contains(port) && available(port) }
+            guard let console = candidates.first(where: { free($0) && free($0 + 1) }) else {
+                throw DeviceError.operationFailed("No emulator console and adb port pair is available.")
+            }
+            let base: Int
+            if let grpcBase {
+                guard let port = Int(grpcBase.trimmingCharacters(in: .whitespacesAndNewlines)), (1024...65535).contains(port) else {
+                    throw DeviceError.operationFailed("Set TETHER_ANDROID_GRPC_PORT to a port from 1024 to 65535.")
+                }
+                base = port
+            } else {
+                base = console + 3000
+            }
+            let reserved = Set(candidates.flatMap { [$0, $0 + 1] })
+            let choices = stride(from: base, through: min(base + 100, 65535), by: 2)
+            guard let grpc = choices.first(where: { !reserved.contains($0) && free($0) }) else {
+                throw DeviceError.operationFailed("No emulator gRPC port is available starting at \(base). Set TETHER_ANDROID_GRPC_PORT to another port.")
+            }
+            return Self(console: console, grpc: grpc)
         }
     }
 
@@ -330,13 +361,14 @@ public final class AndroidBackend: DeviceBackend {
 
     /// Like `openSession(for:)`, typed for callers that want Android specifics.
     public func openAndroidSession(for id: DeviceID) async throws -> AndroidSession {
+        let backend = try AndroidSession.EmulatorBackend(setting: ProcessInfo.processInfo.environment["TETHER_ANDROID_BACKEND"])
         let descriptor = try await devices().first { $0.id == id }
         guard let descriptor else { throw DeviceError.deviceNotFound(id.rawValue) }
         guard descriptor.state == .booted,
             let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue })
         else { throw DeviceError.notBooted(descriptor.name) }
         let avd = try? sdkOrThrow().avd(named: id.rawValue)
-        return try await AndroidSession.open(device: descriptor, emulator: emulator, foldableSpec: avd?.foldableSpec)
+        return try await AndroidSession.open(device: descriptor, emulator: emulator, backend: backend, foldableSpec: avd?.foldableSpec)
     }
 
     // MARK: Creating and removing AVDs
@@ -502,7 +534,7 @@ public final class AndroidBackend: DeviceBackend {
         let sdk = try sdkOrThrow()
         guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name })
-            || state.withLock({ $0.booting.contains(avd.name) })
+            || state.withLock({ $0.booting[avd.name] != nil })
         {
             throw DeviceError.operationFailed("\(avd.displayName) is running. Shut it down before wiping its data.")
         }
@@ -523,7 +555,7 @@ public final class AndroidBackend: DeviceBackend {
     /// Refuses an AVD that is running, starting or being copied: its files are in use.
     private func checkStopped(_ avd: AVD, before action: String, allowingCopy: Bool = false) throws {
         let isRunning = AndroidSDK.runningEmulators().contains { $0.avdName == avd.name }
-        let (isStarting, isCopying) = state.withLock { ($0.booting.contains(avd.name), $0.copying.contains(avd.name)) }
+        let (isStarting, isCopying) = state.withLock { ($0.booting[avd.name] != nil, $0.copying.contains(avd.name)) }
         if let refusal = Self.busyRefusal(
             name: avd.displayName, action: action, isRunning: isRunning || isStarting, isCopying: isCopying && !allowingCopy)
         {
