@@ -123,6 +123,7 @@ export interface BuildRow {
   edit: (() => void) | null;
   test: (() => void) | null;
   schedule: (() => void) | null;
+  remove?: (() => void) | null;
 }
 
 export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean; linkedComment?: number | null } | {

@@ -1511,6 +1511,44 @@ test('the build library groups versions, gates edits and only offers compatible 
   assert.equal(page.element('upload-build').hidden, true);
 });
 
+test('deleting a build needs confirmation, handles a running flow and returns to its app', async () => {
+  const page = fleetPage(address => {
+    if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
+    if (address === '/api/v1/apps') return { status: 200, body: [{ id: 4, name: 'Notes' }] };
+    if (address.startsWith('/api/v1/builds?')) return { status: 200, body: { items: [], total: 0 } };
+    return { status: 401, body: {} };
+  }, '?build=23');
+  await settle();
+  loadLibrary(page);
+  const view = dashboard(page, true);
+  page.render(mixedFleet({ accounts: true, role: 'qa' }));
+  await settle();
+  const library = view.workspace().library;
+  assert.ok(library && 'review' in library && library.review.remove);
+  const calls: string[] = [];
+  const fetch = page.context.fetch;
+  page.context.fetch = async (url: string, options: RequestInit) => {
+    if (options.method !== 'DELETE') return fetch(url, options);
+    calls.push(url);
+    return calls.length === 1 ? Response.json({ error: 'Run in progress' }, { status: 409 }) : Response.json({ ok: true });
+  };
+  library.review.remove();
+  assert.equal(focus.active, page.element('library-cancel'));
+  assert.equal(page.element('library-dialog-title').textContent, 'Delete build #23?');
+  assert.equal(calls.length, 0);
+  const confirm = () => page.context.document.getElementById('library-form').onsubmit({ preventDefault() {} });
+  await confirm();
+  assert.equal(page.element('library-feedback').textContent, 'Run in progress');
+  assert.equal(page.location.search, '?build=23');
+  await Promise.all([confirm(), confirm()]);
+  assert.deepEqual(calls, ['/api/v1/builds/23', '/api/v1/builds/23']);
+  assert.equal(page.location.search, '?app=4');
+  assert.equal(page.element('library-message').textContent, 'Build #23 deleted.');
+  assert.equal(focus.active, page.element('app-title'));
+  const catalog = view.workspace().library;
+  assert.ok(catalog && 'apps' in catalog && catalog.selected === 4);
+});
+
 test('a shared build opens its recordings and comments and sign-out clears the review', async () => {
   const page = fleetPage(address => {
     if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };
@@ -1683,6 +1721,7 @@ test('a Viewer comment link hands one review to the shared inspector without fet
   assert.equal(library.panel, true);
   assert.equal(library.linkedComment, 19);
   assert.equal(library.review.edit, null);
+  assert.equal(library.review.remove, null);
   assert.deepEqual(page.asked.filter(path => path.startsWith('/api/v1/')), ['/api/v1/builds/23']);
   await page.context.refresh();
   assert.equal(view.latest().view, 'welcome');

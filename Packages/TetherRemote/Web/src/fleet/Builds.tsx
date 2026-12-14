@@ -52,6 +52,7 @@ function Build({ build, review = false }: { build: BuildRow; review?: boolean })
       {build.schedule && <Button variant="outline" size="sm" className="ml-auto" onClick={build.schedule}>
         {build.deletion ? 'Keep Build…' : 'Schedule Deletion…'}
       </Button>}
+      {build.remove && <Button variant="ghost" size="sm" className="text-error" onClick={build.remove}>Delete Build…</Button>}
     </div>}
   </article>;
 }

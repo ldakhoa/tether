@@ -95,7 +95,16 @@ buildLibrary = (() => {
       const result = await operation(form);
       if (submit !== operation) return;
       dialog.close();
-      if (result?.build) navigate(result.build);
+      if (result?.removed) {
+        if (current?.id !== result.removed || get('builds').hidden) return;
+        page = 0;
+        history.replaceState(null, '', `/?app=${current.app_id}#builds`);
+        if (await load()) {
+          feedback(`Build #${result.removed} deleted.`);
+          get('app-title').tabIndex = -1;
+          get('app-title').focus();
+        }
+      } else if (result?.build) navigate(result.build);
       else if (result?.review) await load();
       else {
         selected = result?.app ?? selected;
@@ -277,6 +286,18 @@ buildLibrary = (() => {
       : `No matching ${systems[build.platform]} device is available.`), list);
   }
 
+  function deleteBuild(build) {
+    if (!editable || current !== build) return;
+    present(`Delete build #${build.id}?`, 'Delete', async () => {
+      if (!editable || current?.id !== build.id || get('builds').hidden) throw new Error('Open this build again before deleting it.');
+      await api(`builds/${build.id}`, 'DELETE');
+      return { removed: build.id };
+    });
+    fields.append(element('strong', '', `${build.name} · ${title(build)}`),
+      element('p', 'detail', 'This permanently deletes the file, comments, recordings and flow reports for this build only. Other builds are kept. This won’t uninstall the app from devices.'));
+    get('library-cancel').focus();
+  }
+
   function scheduleDeletion(build) {
     const cancel = !!build.delete_after;
     present(cancel ? 'Cancel Scheduled Deletion?' : 'Schedule Deletion?', cancel ? 'Keep Build' : 'Schedule', async () => {
@@ -297,6 +318,7 @@ buildLibrary = (() => {
       open: () => navigate(build), edit: editable ? () => editBuild(build) : null,
       test: !done && lastFleet.page !== false ? () => chooseDevice(build) : null,
       schedule: editable ? () => scheduleDeletion(build) : null,
+      remove: editable && current === build ? () => deleteBuild(build) : null,
     };
   }
 
@@ -322,6 +344,7 @@ buildLibrary = (() => {
       actions.append(runs);
     }
     if (expanded && item.schedule) actions.append(button(item.deletion ? 'Keep Build…' : 'Schedule Deletion…', true, item.schedule));
+    if (expanded && item.remove) actions.append(button('Delete Build…', true, item.remove));
     row.append(text, actions);
     return row;
   }
@@ -527,6 +550,7 @@ buildLibrary = (() => {
         if (serial === generation) {
           feedback('');
           releases(builds);
+          return true;
         }
       }
     } catch (error) {
