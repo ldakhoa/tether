@@ -1,0 +1,125 @@
+# Videos on flow reports
+
+A runner can attach one video to each flow in a [fleet report](fleet.md#play-a-flow-video).
+This is separate from live viewing and recordings attached to a build. Recording is off by
+default.
+
+**Treat the entire clip, including the metadata, as visible to the team.** All signed-in
+members, including Viewers, and API tokens with view access can read it. Do not upload real
+accounts, notifications, credentials, private input or flows using secrets. The hub does not
+edit the recording or remove audio. The dashboard plays it muted.
+
+## Record a fleet flow
+
+Use a device control token in `TETHER_HUB_API_TOKEN` and a separate build-write token in
+`TETHER_HUB_RUN_TOKEN`. After [connecting the Fleet CLI](fleet-cli.md), run:
+
+```sh
+tether-fleet flow run smoke.yml --device 'Test Pixel' --share-video
+```
+
+The same flag works with `tether flow run --hub <origin>`. It requires fleet reporting, not
+`--no-record` or a local MCP run with `--record-hub`. A secret step in **any** input file,
+even one skipped by a filter, disables video for the whole run. `--share-live` does not save a
+movie, and `--share-video` does not start a live view. You can ask for both.
+
+The Mac records the held simulator or emulator screen as a silent H.264 MP4, up to 24 fps.
+It starts after device preparation and installation, and stops at the end of each executed
+flow, including failures. The clip can include notifications, previous app state and anything
+typed on screen. Timing metadata contains step offsets and touch coordinates, not step
+arguments. The offsets are approximate; long flows can run out of room for markers.
+
+The Mac uses a private temporary directory and stops capture if the session closes or the
+hold ends. The CLI sends the flow result before fetching the finished clip, then queues the
+hub upload in the background. Retrieving a large clip from the Mac can delay the next flow
+on that device. The host stops early near the 100 MiB limit. If the Mac cannot record or an
+upload fails, the CLI warns once and keeps the test result. After sending the final report,
+the CLI gives queued uploads the rest of its ten-second finish window. Cancellation can drop
+unfinished clips. To replay a shared clip, open **Runs → Play Video** on the hub.
+
+## Send a clip
+
+Use the run's original build-write token. For a run created in the browser, use the creator's
+session or one of their build-write tokens. Send requests over HTTPS to the same trusted hub.
+Set the base path to `/api/v1/runs/<run-id>/flows/<index>/video`, using the flow's zero-based
+index from the report. Send JSON with `Content-Type: application/json` except for the chunks.
+
+1. `POST <base>/open` with `{"formatVersion":1}` and any timing information. The hub returns
+   `201` and `nextSeq: 0`. Reopening before the clip ends returns `200` and the next sequence
+   number without changing the original metadata.
+2. `POST <base>/chunks/0`, then `/chunks/1`, and so on. Send 1 byte to 8 MiB of the original
+   file per request, not base64 or a multipart form. Set `X-Start-Ms` to the first timestamp in
+   that chunk, in whole milliseconds from the start of the video. The Fleet CLI sends byte
+   slices of one MP4 with `X-Start-Ms: 0` because they are not individually timed segments.
+   Add `X-Keyframe: 1` only
+   if decoding can start there. Use sequence numbers 0 through 10000. The response returns
+   `nextSeq`. A retry below `nextSeq` returns `duplicate: true` without writing any bytes.
+   Send in order: once a number is skipped, it cannot be filled later.
+3. `POST <base>/end` with `{"lastSeq":0,"reason":"done"}` for a one-chunk video. Set
+   `lastSeq` to the last sequence number sent, or `-1` if there were no chunks. Other reasons
+   are `cancelled`, `size-limit`, `storage-full`, `runner-lost` and `truncated`. Repeating the
+   request does not change the first ending.
+
+Each JSON request is limited to 16 KiB. The hub concatenates chunk bytes without transcoding.
+For dashboard playback, send a single browser-compatible MP4 beginning with an `ftyp` box
+or a WebM file, not a series of independent clips or a raw codec stream. A missing chunk
+can make the file unplayable. If capture returned only still images or never delivered a
+keyframe, send `notRecorded: "jpeg"` or `notRecorded: "no-keyframe"` in the opening metadata
+and end without chunks.
+
+If your runner queues the upload, set `videoPending: true` in the flow result. This keeps
+the report updating until the clip arrives, without creating an empty file. The video index
+becomes available once the runner opens the clip.
+
+The runner can finish uploading for 120 seconds after it finishes the report. After that,
+an unclosed video is marked `truncated`. When the hub itself closes a lost run, an unfinished
+video ends immediately with `runner-lost`. Further chunks for ended videos return `409`.
+
+## Align playback with steps
+
+Example opening metadata for two steps and a swipe:
+
+```json
+{
+  "formatVersion": 1,
+  "flowStartMs": 100,
+  "stepStartsMs": [100, 2050],
+  "gestures": [
+    { "startMs": 2050, "durationMs": 600, "paths": [[0.5, 0.8, 0.5, 0.2]] }
+  ]
+}
+```
+
+Times are relative to the first frame, not the wall clock. The player uses reported step
+durations when exact starts are absent. Each path is `[startX, startY, endX, endY]`, measured
+from the top left in fractions of the video width and height. Use the same point twice for a
+tap or hold, and two simultaneous paths for a pinch. A WebM without a declared duration can
+include `durationMs` in the metadata.
+
+`GET <base>/index` returns `meta`, `bytes`, `ended`, `endReason`, `evicted`, `chunks` and
+`gaps` (missing sequence numbers). Each chunk lists `seq`, byte `offset`, `length`, `startMs`
+and `keyframe`. `GET <base>` downloads the bytes, or returns `410` after eviction.
+One `Range: bytes=…` is supported per request (`206` for a valid range, `416` otherwise).
+
+## Manage storage
+
+In **Settings → Defaults**, an Admin can set how many days to keep videos of passed flows
+(0–365, default 3) and the shared limit in MiB (100–10,485,760, default 20,480). Zero days
+removes passed videos at cleanup. Reducing a setting can remove clips immediately. The hub
+never removes videos of active runs to make space.
+
+The hub reserves the larger of 1 GiB and 10% of the volume. When a new chunk needs room,
+the hub removes the oldest finished passed-flow videos first, then the oldest other finished
+videos. Otherwise failed-flow videos last until their report is deleted. Removing a video does
+not remove the steps, screenshot or outcome.
+
+| Upload response | What to do |
+| --- | --- |
+| `413` · `chunk-too-large` | Split the chunk and resume at `nextSeq`. |
+| `413` · `size-limit` | The video reached 100 MiB. Stop uploading it. |
+| `507` · `storage-full` | The hub could not make room. The clip has ended. Check the disk reserve and team limit. |
+
+With a signed-in session, `GET /api/v1/settings` returns the team name, retention settings,
+`video_usage_bytes` and `video_effective_cap_bytes`. An Admin can `PATCH` the same path
+with `video_pass_retention_days`, `video_storage_cap_mb` or both, as JSON or form fields.
+These settings endpoints do not accept API tokens.
