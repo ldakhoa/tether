@@ -190,6 +190,7 @@ export interface Rect extends Size {
 export interface TreeElement {
   path: string;
   children: TreeElement[];
+  secure?: boolean;
   frame?: Rect;
   role?: string;
   label?: string;
@@ -198,6 +199,7 @@ export interface TreeElement {
   hint?: string;
   traits?: string[];
   enabled?: boolean;
+  checked?: boolean;
 }
 
 export interface ElementTree {

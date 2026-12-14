@@ -1,0 +1,675 @@
+import { LiveStore } from './liveStore.ts';
+import { expectation, privateControl, safeIdentifier } from './flowEffects.ts';
+import { FieldInputs, protectedField } from './flowFields.ts';
+import type { Change, Expectation } from './flowEffects.ts';
+import { ReplayChecks, withChecks } from './flowChecks.ts';
+import type { ObservedChecks } from './flowChecks.ts';
+import { PICTURE_BUDGET, PictureChecks } from './flowPictures.ts';
+import type { Picture, StepPicture } from './flowPictures.ts';
+import { TapHistory } from './flowTaps.ts';
+import { labelChecks, labelKey, pickLabels } from './flowLabels.ts';
+import type { TapResult } from './flowLabels.ts';
+import { elementRect } from './tools.ts';
+import type { ElementTree, HardwareButton, Orientation, Posture, Rect, TreeElement } from '../types.ts';
+
+type Position = [number, number];
+type Target = Position | { id: string };
+type Selector = { id: string } | { label: string; exact: true };
+type Touch = { finger: number; phase: 'began' | 'moved' | 'ended' | 'cancelled'; x: number; y: number };
+export type Press = ({ tap: Target } | { long_press: { target: Target; duration_ms: number } })
+  & { viewport?: Position; expect?: Expectation };
+export type Action = 'back' | 'settle' | 'ime_action' | { button: string } | { rotate: string } | { fold: string }
+  | { type: { secret: string; clear?: true } } | Press
+  | { swipe: { from: Position; to: Position; duration_ms: number }; viewport: Position }
+  | { pinch: { target: Target; scale: number }; viewport?: Position } | { visible: Selector } | { absent: Selector };
+
+export type ReplayStep = Action | { launch: string } | { clear_state: string };
+
+export function isPress(action?: ReplayStep): action is Press {
+  return typeof action === 'object' && ('tap' in action || 'long_press' in action);
+}
+
+export type FlowInput =
+  | { deviceId: string; action: Action | 'private' | 'unsupported' }
+  | { deviceId: string; touches: Touch[] }
+  | { streamId: number; displayRevision: number; touches: Touch[] };
+
+export interface CaptureScreen {
+  deviceId: string;
+  streamId: number;
+  displayRevision?: number;
+  orientation: Orientation;
+  pointWidth: number;
+  pointHeight: number;
+}
+
+export function viewport(screen: CaptureScreen): Position {
+  const turned = screen.orientation === 'landscapeLeft' || screen.orientation === 'landscapeRight';
+  return turned ? [screen.pointHeight, screen.pointWidth] : [screen.pointWidth, screen.pointHeight];
+}
+
+const buttons: Record<HardwareButton, string> = {
+  home: 'home', lock: 'lock', volumeUp: 'volume_up', volumeDown: 'volume_down', siri: 'siri', appSwitcher: 'app_switcher',
+};
+export const rotations = {
+  portrait: 'portrait', landscapeLeft: 'landscape_left', landscapeRight: 'landscape_right', portraitUpsideDown: 'portrait_upside_down',
+} as const satisfies Record<Orientation, string>;
+type StartRotation = typeof rotations.landscapeLeft | typeof rotations.landscapeRight;
+const folds: Record<Posture, string> = { closed: 'closed', halfOpen: 'half_open', open: 'open' };
+
+export function flowInput(message: unknown): FlowInput | null {
+  if (!message || typeof message !== 'object') return null;
+  const input = message as {
+    type: string; deviceId: string; streamId: number; displayRevision: number; touches: Touch[];
+    tool: string; button: HardwareButton; orientation: Orientation; target?: { type: string; posture: Posture };
+  };
+  const { deviceId, type } = input;
+  if (type === 'touches' || type === 'foldableTouches') {
+    const touches = input.touches.map(({ finger, phase, x: horizontal, y: vertical }) => ({ finger, phase, x: horizontal, y: vertical }));
+    return type === 'touches' ? { deviceId, touches } : { streamId: input.streamId, displayRevision: input.displayRevision, touches };
+  }
+  if (!deviceId) return null;
+  if (type === 'key' || type === 'text') return { deviceId, action: 'private' };
+  if (type === 'button' && Object.hasOwn(buttons, input.button)) return { deviceId, action: { button: buttons[input.button] } };
+  if (type === 'setOrientation' && Object.hasOwn(rotations, input.orientation)) {
+    return { deviceId, action: { rotate: rotations[input.orientation] } };
+  }
+  if (type === 'setPosture') {
+    return { deviceId, action: input.target?.type === 'posture' && Object.hasOwn(folds, input.target.posture)
+      ? { fold: folds[input.target.posture] } : 'unsupported' };
+  }
+  if (type !== 'callTool') return null;
+  switch (input.tool) {
+    case 'type_text': return { deviceId, action: 'private' };
+    case 'go_back': return { deviceId, action: 'back' };
+    case 'open_url': case 'hide_keyboard': case 'system_action': case 'set_device_setting':
+    case 'press_button': case 'launch_app': case 'terminate_app': case 'rotate_crown':
+      return { deviceId, action: 'unsupported' };
+    default: return null;
+  }
+}
+
+function upright(touch: Touch, orientation: Orientation): Position {
+  const { x: horizontal, y: vertical } = touch;
+  switch (orientation) {
+    case 'portrait': return [horizontal, vertical];
+    case 'portraitUpsideDown': return [1 - horizontal, 1 - vertical];
+    case 'landscapeLeft': return [vertical, 1 - horizontal];
+    case 'landscapeRight': return [1 - vertical, horizontal];
+  }
+}
+
+function round(value: number): number {
+  return Math.round(value * 10000) / 10000;
+}
+
+function center(points: Position[]): Position {
+  return [round(points.reduce((sum, point) => sum + point[0], 0) / points.length),
+    round(points.reduce((sum, point) => sum + point[1], 0) / points.length)];
+}
+
+function distance(first: Position, second: Position): number {
+  return Math.hypot(first[0] - second[0], first[1] - second[1]);
+}
+
+interface Candidate { frame: Rect; id: string | null; focused?: true }
+
+export function matchTargets(tree: ElementTree, screen: CaptureScreen): Candidate[] {
+  if (tree.omitted || !(tree.screen.width > 0 && tree.screen.height > 0)) return [];
+  const [width, height] = viewport(screen);
+  const turns = screen.orientation === 'landscapeLeft' ? 3 : screen.orientation === 'landscapeRight' ? 1 : 0;
+  const counts = new Map<string, number>();
+  const candidates: Candidate[] = [];
+  let focusedCount = 0;
+  let focused: Candidate | undefined;
+  const visit = (element: TreeElement, sensitive: boolean) => {
+    const { frame, identifier, traits = [] } = element;
+    if (identifier) counts.set(identifier, (counts.get(identifier) ?? 0) + 1);
+    const hasFocus = traits.includes('focused');
+    if (hasFocus) focusedCount++;
+    const field = hasFocus && element.role === 'TextField' && traits.includes('nonSecure');
+    const blocked = sensitive || (field ? protectedField(element) : privateControl(element));
+    if (frame && frame.width > 0 && frame.height > 0) {
+      const safe = safeIdentifier(identifier) && element.enabled !== false;
+      if (blocked || safe) {
+        const uprightFrame = elementRect(frame, tree.screen, { x: 0, y: 0, width, height }, turns);
+        const candidate = { id: !blocked && safe ? identifier : null, frame: {
+          x: uprightFrame.x / width, y: uprightFrame.y / height,
+          width: uprightFrame.width / width, height: uprightFrame.height / height,
+        } };
+        candidates.push(candidate);
+        if (field && candidate.id && element.enabled === true && frame.x >= 0 && frame.y >= 0
+          && frame.x + frame.width <= tree.screen.width && frame.y + frame.height <= tree.screen.height) focused = candidate;
+      }
+    }
+    for (const child of element.children) visit(child, blocked);
+  };
+  visit(tree.root, false);
+  if (focused && focusedCount === 1) focused.focused = true;
+  return candidates.filter(({ id }) => id === null || counts.get(id) === 1)
+    .sort((first, second) => first.frame.width * first.frame.height - second.frame.width * second.frame.height);
+}
+
+interface Gesture {
+  picture?: Picture;
+  moving?: Rect;
+  start: number;
+  fingers: number[];
+  points: Position[];
+  moved: boolean;
+  screen: string;
+}
+
+export const STEP_LIMIT = 1000;
+
+export function inputNameError(steps: readonly Action[], index: number, name: string, fields?: FieldInputs): string | null {
+  if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(name)) return 'Use letters, digits and underscores. Don’t start with a digit.';
+  if (name === 'TETHER_HUB_API_TOKEN') return 'This name is reserved for hub reporting.';
+  if (steps.some((step, position) => position !== index && typeof step === 'object' && 'type' in step && step.type.secret === name
+    && !fields?.equal(steps[index], step))) {
+    return 'Only private inputs with the same confirmed field value can share a name.';
+  }
+  return null;
+}
+
+interface CaptureState {
+  steps: readonly Action[];
+  grouping: boolean;
+  omitted: number;
+  refused: boolean;
+  matching: boolean;
+  paused: boolean;
+}
+
+export class FlowCapture extends LiveStore<CaptureState> {
+  readonly checks = new PictureChecks();
+  #taps = new TapHistory();
+  #gesture: Gesture | null = null;
+  #targets: Candidate[] = [];
+  #coordinates: boolean;
+  #typing = false;
+  #matchedAt?: number;
+  #inputs = 0;
+  readonly fields = new FieldInputs();
+  #suggestions = new WeakMap<Press, Change[]>();
+  #observations = new ReplayChecks();
+  #privateInput = false;
+  #orientations: (Orientation | undefined)[] = [];
+  #pictures = new Map<number, StepPicture>();
+  #after = new Map<number, TapResult>();
+  #prepared?: { picture: Picture; names: Set<string> };
+  #pendingTap?: { press: Press; time: number; before?: Set<string> };
+  #pictureBytes = 0;
+
+  constructor(coordinates: boolean) {
+    super({ steps: [], grouping: false, omitted: 0, refused: false, matching: false, paused: false });
+    this.#coordinates = coordinates;
+  }
+
+  groupKeys(grouping: boolean): void {
+    const state = this.getSnapshot();
+    if (state.paused || state.grouping === grouping) return;
+    this.#cancelPicture();
+    this.#taps.interrupt();
+    this.#gesture = null;
+    if (!grouping) {
+      this.#typing = false;
+      this.#targets = [];
+    }
+    this.set({ ...state, grouping, matching: false });
+  }
+
+  setPaused(paused: boolean): void {
+    this.#cancelPicture();
+    this.#taps.interrupt();
+    this.#typing = false;
+    this.#gesture = null;
+    this.#targets = [];
+    const state = this.getSnapshot();
+    this.set({ ...state, paused: paused || state.steps.length >= STEP_LIMIT, matching: false });
+  }
+
+  screenChanged(): void {
+    this.fields.invalidate();
+    this.#cancelPicture();
+    this.#taps.interrupt();
+    if (!this.getSnapshot().grouping) this.#typing = false;
+    this.matchNext([]);
+  }
+
+  matchNext(targets: Candidate[], now?: number): void {
+    if (this.#gesture) this.#finish(null);
+    const state = this.getSnapshot();
+    this.#matchedAt = now;
+    this.#targets = state.paused || state.grouping ? [] : targets;
+    this.set({ ...state, matching: this.#targets.length > 0 });
+  }
+
+  refused(): void {
+    this.#cancelPicture();
+    this.#taps.interrupt();
+    this.matchNext([]);
+    this.set({ ...this.getSnapshot(), refused: true });
+  }
+
+  get canObserve(): boolean {
+    const { refused, grouping } = this.getSnapshot();
+    return !this.#privateInput && !refused && !grouping;
+  }
+
+  get canPhotograph(): boolean {
+    return this.canObserve && !this.getSnapshot().paused && this.#pictureBytes < PICTURE_BUDGET;
+  }
+
+  get pictureCount(): number {
+    return this.#pictures.size;
+  }
+
+  picture(index: number): StepPicture | undefined {
+    return this.#pictures.get(index);
+  }
+
+  #cancelPicture() {
+    this.#prepared = undefined;
+    this.#pendingTap = undefined;
+  }
+
+  preparePicture(tree: ElementTree, size: Position, picture: Picture | null, now: number): void {
+    const pending = this.#pendingTap;
+    this.#cancelPicture();
+    if (!picture || !this.canPhotograph) return;
+    const labels = pickLabels(tree, size, picture);
+    if (!labels) return;
+    this.#prepared = { picture, names: new Set(labels.map(item => labelKey(item.label))) };
+    if (!pending || !(now >= pending.time && now - pending.time <= 2500)
+      || this.#pictureBytes + picture.pixels.byteLength > PICTURE_BUDGET) return;
+    const { steps } = this.getSnapshot();
+    const index = steps.length - 1;
+    if (steps[index] !== pending.press || this.#after.has(index)) return;
+    this.#after.set(index, { picture, checks: [], labels: labels.map(item => ({ ...item, previous: pending.before?.has(labelKey(item.label)) })) });
+    this.#pictureBytes += picture.pixels.byteLength;
+    this.set({ ...this.getSnapshot() });
+  }
+
+  afterTap(index: number) {
+    return this.#after.get(index);
+  }
+
+  setLabelChecks(index: number, selected: readonly string[], startup = 0): boolean {
+    const { paused, steps } = this.getSnapshot();
+    const result = this.#after.get(index);
+    const step = steps[index];
+    if (!paused || !result || !isPress(step) || !('tap' in step) || this.tapDecision(index)?.kept === false) return false;
+    const checks = labelChecks(result, selected, this.canObserve);
+    if (!checks) return false;
+    const added = checks.length - result.checks.length;
+    if (added > 0 && this.selection().steps.length + added + startup > STEP_LIMIT) return false;
+    if (!added && checks.every((check, position) => result.checks[position].visible.label === check.visible.label)) return true;
+    this.#after.set(index, { ...result, checks });
+    this.#update([...steps]);
+    return true;
+  }
+
+  tapDecision(index: number, start?: number, end?: number) {
+    if (this.#after.get(index)?.checks.length) return;
+    return this.#taps.decision(this.getSnapshot().steps, index, start, end);
+  }
+
+  fragile(index: number) {
+    return this.checks.fragile(index) || (this.#taps.quick(index) && this.checks.differed(index));
+  }
+
+  chooseTaps(choices: ReadonlyMap<number, boolean>) {
+    let changed = false;
+    for (const [index, keep] of choices) {
+      if (this.tapDecision(index) && this.#taps.keep(index, keep)) changed = true;
+    }
+    if (!changed) return;
+    this.forgetObservations();
+    this.#update([...this.getSnapshot().steps]);
+  }
+
+  startRotation(start = 0, end = this.getSnapshot().steps.length, choices?: ReadonlyMap<number, boolean>): StartRotation | undefined {
+    const { steps } = this.getSnapshot();
+    for (let index = start; index < end; index++) {
+      const decision = this.tapDecision(index, start, end);
+      if (decision && !(choices?.get(index) ?? decision.kept)) continue;
+      const step = steps[index];
+      if (typeof step === 'object' && 'rotate' in step) return;
+      const orientation = this.#orientations[index];
+      if (orientation) return orientation === 'landscapeLeft' || orientation === 'landscapeRight' ? rotations[orientation] : undefined;
+    }
+  }
+
+  selection() {
+    const positions: number[] = [];
+    const excluded: number[] = [];
+    const steps: Action[] = [];
+    this.getSnapshot().steps.forEach((step, position) => {
+      if (this.tapDecision(position)?.kept === false) {
+        excluded.push(position);
+        return;
+      }
+      positions.push(position);
+      steps.push(step);
+      for (const check of this.#after.get(position)?.checks ?? []) {
+        positions.push(position);
+        steps.push(check);
+      }
+    });
+    return { steps, positions, excluded, rotation: this.startRotation() };
+  }
+
+  forgetObservations(): void {
+    this.checks.clear();
+    this.#suggestions = new WeakMap();
+    this.startMatch();
+  }
+
+  startMatch(): void {
+    this.#observations.resetMatch();
+  }
+
+  suggest(press: Press, rows: Change[]): void {
+    if (this.canObserve) this.#suggestions.set(press, rows);
+  }
+
+  suggestions(press: Press): Change[] {
+    return this.#suggestions.get(press) ?? [];
+  }
+
+  observeMatch(press: Press, rows: Change[] | null): void {
+    if (!this.canObserve) return;
+    this.#observations.record(press, rows);
+    if (rows?.length) this.#taps.confirmed(this.getSnapshot().steps.indexOf(press));
+  }
+
+  candidates(press: Press) {
+    return this.canObserve ? this.#observations.candidates(press) : undefined;
+  }
+
+  removeCandidate(index: number, row?: Change): void {
+    const { steps, paused } = this.getSnapshot();
+    const press = steps[index];
+    if (!paused || !this.canObserve || !isPress(press)) return;
+    if (this.#observations.remove(press, row)) this.#update([...steps]);
+  }
+
+  confirmChanges(press: Press, rows: Change[] | null): Change[] {
+    if (!this.canObserve) return [];
+    const result = this.#observations.confirm(press, rows);
+    if (!result) return [];
+    this.suggest(press, result.suggestions);
+    return result.extra;
+  }
+
+  adoptChecks(additions: ObservedChecks): void {
+    const { steps, paused } = this.getSnapshot();
+    if (!paused || !this.canObserve || !additions.size) return;
+    for (const [press, rows] of additions) {
+      const available = this.candidates(press)?.included;
+      if (!steps.includes(press) || !available || new Set(rows).size !== rows.length || rows.some(row => !available.includes(row))) return;
+    }
+    const next = steps.map(step => {
+      if (!isPress(step)) return step;
+      const revised = withChecks(step, additions);
+      if (revised !== step) this.#observations.transfer(step, revised);
+      return revised;
+    });
+    this.#update(next);
+  }
+
+  editPress(index: number, edit: { id: string; matched?: boolean } | { changes: Change[] }): void {
+    const previous = this.getSnapshot().steps[index];
+    if (!isPress(previous)) return;
+    const press = { ...previous };
+    if ('id' in edit) {
+      delete press.viewport;
+      const target = { id: edit.id };
+      if ('tap' in press) press.tap = target;
+      else press.long_press = { ...press.long_press, target };
+    } else {
+      const expect = expectation(edit.changes);
+      if (expect) press.expect = expect;
+      else delete press.expect;
+    }
+    if ('changes' in edit || edit.matched) this.#observations.transfer(previous, press);
+    this.#suggestions.set(press, this.suggestions(previous));
+    this.replace(index, press);
+  }
+
+  replace(index: number, action: Action): void {
+    const steps = [...this.getSnapshot().steps];
+    if (!steps[index]) return;
+    if (typeof action !== 'object' || !('tap' in action)) {
+      this.#taps.splice(index, 1, 1);
+      const result = this.#after.get(index);
+      if (result) this.#pictureBytes -= result.picture.pixels.byteLength;
+      this.#after.delete(index);
+    }
+    else if (this.#taps.keep(index, true)) this.checks.clear();
+    steps[index] = action;
+    this.#update(steps);
+  }
+
+  splice(index: number, count: number, ...insert: Action[]): void {
+    const steps = [...this.getSnapshot().steps];
+    if (!Number.isInteger(index) || !Number.isInteger(count) || index < 0 || count < 0 || index + count > steps.length
+      || steps.length - count + insert.length > STEP_LIMIT) return;
+    steps.splice(index, count, ...insert);
+    this.#orientations.splice(index, count, ...insert.map(() => undefined));
+    this.#taps.splice(index, count, insert.length);
+    this.checks.clear();
+    const reindex = <Frame extends { picture: Picture }>(frames: Map<number, Frame>) => {
+      const retained = new Map<number, Frame>();
+      for (const [position, frame] of frames) {
+        if (position < index) retained.set(position, frame);
+        else if (position >= index + count) retained.set(position - count + insert.length, frame);
+        else this.#pictureBytes -= frame.picture.pixels.byteLength;
+      }
+      return retained;
+    };
+    this.#pictures = reindex(this.#pictures);
+    this.#after = reindex(this.#after);
+    this.#update(steps);
+  }
+
+  edit(steps: readonly Action[]): void {
+    if (steps.length > STEP_LIMIT) return;
+    this.fields.invalidate();
+    this.#orientations = Array(steps.length).fill(undefined);
+    this.#pictures.clear();
+    this.#after.clear();
+    this.#taps = new TapHistory();
+    this.forgetObservations();
+    this.#pictureBytes = 0;
+    this.#update(steps);
+  }
+
+  #update(steps: readonly Action[]): void {
+    this.#cancelPicture();
+    this.#taps.interrupt();
+    this.#typing = false;
+    this.#gesture = null;
+    this.set({ ...this.getSnapshot(), steps, paused: this.getSnapshot().paused || steps.length >= STEP_LIMIT });
+  }
+
+  renameInput(index: number, name: string): void {
+    const steps = this.getSnapshot().steps;
+    const step = steps[index];
+    if (typeof step !== 'object' || !('type' in step) || inputNameError(steps, index, name, this.fields)) return;
+    const next = { type: { ...step.type, secret: name } };
+    this.fields.transfer(step, next);
+    this.replace(index, next);
+  }
+
+  replaceContents(index: number, clear: boolean): void {
+    const step = this.getSnapshot().steps[index];
+    if (typeof step !== 'object' || !('type' in step) || this.fields.mode(step) || Boolean(step.type.clear) === clear) return;
+    const { secret } = step.type;
+    const next = { type: clear ? { secret, clear: true as const } : { secret } };
+    this.fields.transfer(step, next);
+    this.replace(index, next);
+  }
+
+  readField(draft: readonly Action[], index: number, tree: ElementTree): boolean {
+    const { steps, paused, refused } = this.getSnapshot();
+    if (!paused || refused || draft !== steps || this.tapDecision(index - 1)?.kept === false || !this.fields.read(steps, index, tree)) return false;
+    this.#update([...steps]);
+    return true;
+  }
+
+  changeField(index: number, mode: 'secret' | 'text' | 'forget'): boolean {
+    const { steps, paused } = this.getSnapshot();
+    const step = steps[index];
+    if (!paused || typeof step !== 'object' || !('type' in step) || !this.fields.change(steps, step, mode)) return false;
+    this.#update([...steps]);
+    return true;
+  }
+
+  #finish(action: Action | null, orientation?: Orientation, picture?: Picture, from?: Position, to?: Position, end?: number): void {
+    const snapshot = this.getSnapshot();
+    if (action) this.#orientations[snapshot.steps.length] = orientation;
+    if (action && picture && this.canPhotograph && this.#pictureBytes + picture.pixels.byteLength <= PICTURE_BUDGET) {
+      this.#pictures.set(snapshot.steps.length, { picture, from, to });
+      this.#pictureBytes += picture.pixels.byteLength;
+    }
+    this.#typing = false;
+    const contact = this.#gesture && end !== undefined && this.canObserve ? {
+      screen: this.#gesture.screen, start: this.#gesture.start, end, moving: this.#gesture.moving,
+    } : undefined;
+    if (action && typeof action === 'object' && 'tap' in action && contact) {
+      const before = this.#prepared && picture === this.#prepared.picture ? this.#prepared.names : undefined;
+      this.#pendingTap = { press: action, time: contact.end, before };
+    } else this.#cancelPicture();
+    this.#gesture = null;
+    this.#targets = [];
+    const steps = action ? [...snapshot.steps, action] : snapshot.steps;
+    this.#taps.record(steps, action ? contact : undefined, this.#pictures.get(snapshot.steps.length)?.picture, from);
+    this.set({ ...snapshot, steps, matching: false, paused: steps.length >= STEP_LIMIT, omitted: snapshot.omitted + (action ? 0 : 1) });
+  }
+
+  receive(input: FlowInput, screen: CaptureScreen, now: number, picture?: Picture, movingList?: Rect): void {
+    if ('deviceId' in input ? input.deviceId !== screen.deviceId
+      : input.streamId !== screen.streamId || input.displayRevision !== screen.displayRevision) return;
+    if (this.getSnapshot().grouping && 'touches' in input) {
+      if (!input.touches.some(touch => touch.phase === 'began')) return;
+      input = { deviceId: screen.deviceId, action: 'private' };
+    }
+    this.#pendingTap = undefined;
+    const firstPrivate = 'action' in input && input.action === 'private' && !this.#privateInput;
+    if (firstPrivate) {
+      this.#privateInput = true;
+      this.#cancelPicture();
+      if (this.getSnapshot().paused) this.set({ ...this.getSnapshot() });
+    }
+    if (this.getSnapshot().paused) {
+      this.fields.invalidate();
+      return;
+    }
+    if (!('action' in input && input.action === 'private' && this.#typing)) this.fields.invalidate();
+    if ('action' in input) {
+      if (input.action === 'private') {
+        if (!this.#typing) {
+          const { steps } = this.getSnapshot();
+          if (firstPrivate && steps.length === 0 && !this.#gesture && !this.getSnapshot().refused
+            && this.#matchedAt !== undefined && now >= this.#matchedAt && now - this.#matchedAt < 3000) {
+            const id = this.#targets.find(target => target.focused)?.id;
+            if (id) this.#finish({ tap: { id } }, screen.orientation);
+          }
+          let name = `INPUT_${++this.#inputs}`;
+          while (inputNameError(steps, -1, name)) name = `INPUT_${++this.#inputs}`;
+          const step = { type: { secret: name, clear: true as const } };
+          this.fields.begin(step, this.getSnapshot().steps.at(-1));
+          this.#finish(step, screen.orientation);
+        }
+        this.#typing = true;
+      } else this.#finish(input.action === 'unsupported' ? null : input.action, screen.orientation, picture);
+      return;
+    }
+    const touches = input.touches;
+    const phase = touches[0]?.phase;
+    const points = touches.map((touch) => upright(touch, screen.orientation));
+    const size = viewport(screen);
+    const key = `${screen.streamId}:${screen.orientation}:${screen.displayRevision}:${size}`;
+    if (!phase || touches.length > 2 || touches.some((touch) => touch.phase !== phase)
+      || points.some((point) => point.some((value) => !(value >= 0 && value <= 1)))) return this.#finish(null);
+    if (phase === 'began') {
+      if (this.#gesture) return this.#finish(null);
+      this.#gesture = { start: now, points, fingers: touches.map((touch) => touch.finger), moved: false, screen: key,
+        picture: this.canPhotograph ? picture : undefined, moving: this.canObserve ? movingList : undefined };
+      return;
+    }
+    const gesture = this.#gesture;
+    if (!gesture) return;
+    if (phase === 'cancelled' || key !== gesture.screen || touches.length !== gesture.fingers.length
+      || touches.some((touch, index) => touch.finger !== gesture.fingers[index])) return this.#finish(null);
+    const from = center(gesture.points);
+    const to = center(points);
+    const moved = distance(from, to) > 0.012;
+    gesture.moved ||= moved;
+    if (phase !== 'ended') return;
+    const duration = Math.max(1, Math.round(now - gesture.start));
+    if (duration > 60000) return this.#finish(null);
+    const inside = (point: Position, frame: Rect) => point[0] >= frame.x && point[0] <= frame.x + frame.width
+      && point[1] >= frame.y && point[1] <= frame.y + frame.height;
+    const contacts = [from, to, ...gesture.points, ...points];
+    if (this.#targets.some(({ frame, id }) => !id && contacts.some(point => inside(point, frame)))) return this.#finish(null);
+    const allowPoints = this.#coordinates && size.every(value => Number.isFinite(value) && value > 0);
+    if (points.length === 1 && gesture.moved) {
+      return this.#finish(allowPoints && moved ? { swipe: { from, to, duration_ms: duration }, viewport: size } : null, screen.orientation, gesture.picture, from, to, now);
+    }
+    const id = this.#targets.find(({ frame }) => inside(from, frame))?.id;
+    const target = id ? { id } : allowPoints ? from : null;
+    if (!target) return this.#finish(null);
+    const guard = id ? {} : { viewport: size };
+    if (points.length === 2) {
+      const scale = round(distance(points[0], points[1]) / distance(gesture.points[0], gesture.points[1]));
+      return this.#finish(scale >= 0.1 && scale <= 10 && scale !== 1 ? { pinch: { target, scale }, ...guard } : null, screen.orientation, gesture.picture, from);
+    }
+    this.#finish(duration >= 500 ? { long_press: { target, duration_ms: duration }, ...guard } : { tap: target, ...guard }, screen.orientation, gesture.picture, from, undefined, now);
+  }
+}
+
+function exactAppId(text: string) {
+  return text.length <= 255 && /^[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/.test(text);
+}
+
+export type CaptureBuild = { bundleId: string | null | undefined };
+
+export function canClearApp(launch: string, build: CaptureBuild | null) {
+  const app = launch.trim();
+  return exactAppId(app) && (build === null || app === build.bundleId);
+}
+
+export function flowSteps(steps: readonly Action[], launch: string, clear = false, rotation?: StartRotation): readonly ReplayStep[] {
+  const app = launch.trim();
+  if (clear && !exactAppId(app)) throw new Error('Clearing data requires an exact app identifier');
+  const startup: ReplayStep[] = [];
+  if (clear) startup.push({ clear_state: app });
+  if (app) startup.push({ launch: app });
+  if (rotation) startup.push({ rotate: rotation });
+  return startup.length ? [...startup, ...steps] : steps;
+}
+
+function escapeInvisible(text: string) {
+  const hidden = /(?<=[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}])([\u200c\u200d])(?=[\p{L}\p{N}\p{Extended_Pictographic}])|[\p{Cf}\p{Co}\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu;
+  return text.replace(hidden, (character, joiner) => {
+    if (joiner) return joiner;
+    const code = character.codePointAt(0)!;
+    const hex = code.toString(16).toUpperCase();
+    return code > 0xffff ? `\\U${hex.padStart(8, '0')}` : `\\u${hex.padStart(4, '0')}`;
+  });
+}
+
+export function flowFile(name: string, tags: string, steps: readonly Action[], launch: string, clear = false, rotation?: StartRotation, fields?: FieldInputs) {
+  const title = name.trim() || 'Captured flow';
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'captured-flow';
+  const names = [...new Set(tags.split(',').map((tag) => tag.trim()).filter(Boolean))];
+  const actions = flowSteps(steps, launch, clear, rotation).map(step => fields?.forFile(step) ?? step);
+  const secrets = [...new Set(actions.flatMap(step => typeof step === 'object' && 'type' in step && 'secret' in step.type ? [step.type.secret] : []))];
+  const scope = exactAppId(launch.trim()) ? [`app_id: ${JSON.stringify(launch.trim())}`] : [];
+  const yaml = escapeInvisible([`version: 1`, `name: ${JSON.stringify(title)}`, `tags: ${JSON.stringify(names)}`, ...scope, 'steps:',
+    ...actions.map((action) => `  - ${JSON.stringify(action)}`), ''].join('\n'));
+  return { name: `${slug}.yaml`, yaml, secrets, count: actions.length, tooLarge: new TextEncoder().encode(yaml).length > 1_048_576 };
+}
