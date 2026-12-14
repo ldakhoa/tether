@@ -201,7 +201,12 @@ pub async fn handle(
 ) -> Result<Response<Body>, Infallible> {
     let path = request.uri().path().to_owned();
     if path == "/healthz" {
-        return Ok(secure(&shared, Response::new(full("ok\n"))));
+        let mut response = Response::new(full("ok\n"));
+        response.headers_mut().insert(
+            tether_hub_link::health::HUB_HEADER,
+            HeaderValue::from_static("ok"),
+        );
+        return Ok(secure(&shared, response));
     }
     if path == CONTROL_PATH {
         return Ok(host_endpoint(shared, request, None));

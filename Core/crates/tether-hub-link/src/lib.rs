@@ -16,6 +16,7 @@ pub mod agent;
 pub mod byte_stream;
 pub mod connector;
 pub mod dial;
+pub mod health;
 pub mod load;
 pub mod protocol;
 pub mod sessions;

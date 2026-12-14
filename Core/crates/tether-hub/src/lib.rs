@@ -50,7 +50,7 @@ use origin::{Origin, OriginPolicy};
 use store::StateDir;
 
 /// The port the hub listens on unless told otherwise.
-pub const DEFAULT_PORT: u16 = 48640;
+pub use tether_hub_link::health::DEFAULT_PORT;
 /// The most connections served at once.
 const MAX_CONNECTIONS: usize = 4096;
 /// How long a client has to send a request's head.

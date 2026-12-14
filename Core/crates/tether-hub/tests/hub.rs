@@ -1624,6 +1624,9 @@ async fn measures_a_circuit_on_loopback() {
 #[tokio::test]
 async fn answers_the_health_check_a_container_runs() {
     let mut fleet = Fleet::start("health").await;
+    let response = fleet.get("/healthz", "").await;
+    assert_eq!(response.header("x-tether-hub").as_deref(), Some("ok"));
+    assert_eq!(response.text(), "ok\n");
     let settings = tether_hub::command::Settings {
         listen: Some(fleet.host()),
         ..Default::default()

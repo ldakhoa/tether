@@ -14,11 +14,11 @@
 //! | agents' cap   | `--agent-devices` | `TETHER_HUB_AGENT_DEVICES` | `auto`: each Mac from its memory |
 
 use std::io::{self, IsTerminal, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+pub use tether_hub_link::health::{LISTEN_VARIABLE, listen_address, local_address};
 
 use crate::admin::{self, AdminError};
 use crate::store::StateDir;
@@ -26,7 +26,6 @@ use crate::{DEFAULT_PORT, Hub, HubConfig, default_web_root, log};
 
 /// The environment variable of each setting.
 pub const STATE_DIR_VARIABLE: &str = "TETHER_HUB_STATE_DIR";
-pub const LISTEN_VARIABLE: &str = "TETHER_HUB_LISTEN";
 pub const PUBLIC_ORIGIN_VARIABLE: &str = "TETHER_HUB_PUBLIC_ORIGIN";
 pub const TRUSTED_PROXIES_VARIABLE: &str = "TETHER_HUB_TRUSTED_PROXIES";
 pub const WEB_ROOT_VARIABLE: &str = "TETHER_HUB_WEB_ROOT";
@@ -244,41 +243,6 @@ impl Settings {
             },
         })
     }
-}
-
-/// Reads an address to listen on: an address with a port, a port alone (on 127.0.0.1), or
-/// `localhost:<port>`. None is the default, 127.0.0.1 on [`DEFAULT_PORT`].
-pub fn listen_address(text: Option<&str>) -> Result<SocketAddr, String> {
-    let Some(text) = text else {
-        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)));
-    };
-    let text = text.trim();
-    if let Ok(address) = text.parse() {
-        return Ok(address);
-    }
-    if let Ok(port) = text.parse::<u16>() {
-        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
-    }
-    if let Some(port) = text
-        .strip_prefix("localhost:")
-        .and_then(|port| port.parse().ok())
-    {
-        return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
-    }
-    Err(format!(
-        "“{text}” is not an address to listen on, such as 127.0.0.1:{DEFAULT_PORT} or 0.0.0.0:{DEFAULT_PORT}."
-    ))
-}
-
-/// Where a program on this machine reaches a hub that listens on `listen`: the address itself,
-/// or loopback when it listens on every address.
-pub fn local_address(listen: SocketAddr) -> SocketAddr {
-    let ip = match listen.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ip => ip,
-    };
-    SocketAddr::new(ip, listen.port())
 }
 
 /// Where the fleet is opened, for the links the commands print: what the running hub last
@@ -525,24 +489,15 @@ pub fn grants(mac: &str) -> String {
 /// check runs, with no shell or HTTP client in the image.
 pub async fn health(settings: &Settings) -> Result<(), String> {
     let address = local_address(settings.listen_address()?);
-    let check = async {
-        let mut stream = tokio::net::TcpStream::connect(address).await?;
-        stream
-            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .await?;
-        let mut answer = Vec::new();
-        stream.take(1024).read_to_end(&mut answer).await?;
-        Ok::<_, io::Error>(answer)
-    };
-    let answer = match tokio::time::timeout(HEALTH_TIMEOUT, check).await {
-        Ok(Ok(answer)) => answer,
-        Ok(Err(error)) => return Err(format!("No hub answers on {address}: {error}")),
-        Err(_) => {
+    let answer = match tether_hub_link::health::response(address, HEALTH_TIMEOUT).await {
+        Ok(answer) => answer,
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             return Err(format!(
                 "The hub on {address} did not answer within {} seconds.",
                 HEALTH_TIMEOUT.as_secs()
             ));
         }
+        Err(error) => return Err(format!("No hub answers on {address}: {error}")),
     };
     let status = answer
         .split(|byte| *byte == b'\r')
