@@ -70,6 +70,7 @@ public actor DeviceSessions {
 
     struct Hold {
         var sessionID = UUID()
+        var awaitingHandoff = false
         var installation: String?
         var holder: SessionHolder
         var accessGrant = SessionAccessGrant()
@@ -118,6 +119,7 @@ public actor DeviceSessions {
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
     private var disconnectGrace: TimeInterval?
+    private var fleetMembers: Set<String> = []
     var holds: [String: Hold] = [:]
     var connections: [UUID: Connection] = [:]
     var devices: [String: SessionDevice] = [:]
@@ -286,7 +288,6 @@ public actor DeviceSessions {
         entry.resumed = (deviceID, expected)
         connections[connection] = entry
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
-        holds[deviceID]?.waitingUntil = nil
         entry.shown.insert(deviceID)
         connections[connection] = entry
         settle()
@@ -374,7 +375,7 @@ public actor DeviceSessions {
             break
         case var hold?:
             if case .person(let previous) = hold.holder {
-                guard hold.waitingUntil != nil else { return .holderPresent(hold.state(for: deviceID)) }
+                guard hold.waitingUntil != nil, !hold.awaitingHandoff else { return .holderPresent(hold.state(for: deviceID)) }
                 tell(previous, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: .takenOver(by: me), at: now))
             }
             hold.accessGrant.revoke()
@@ -392,6 +393,36 @@ public actor DeviceSessions {
         entry.touched.insert(deviceID)
         connections[connection] = entry
         settle()
+        return nil
+    }
+
+    public func transferSession(
+        _ deviceID: String, sessionID: String, to administrator: SessionPerson, replacement: UUID
+    ) async -> String? {
+        guard let member = administrator.memberID, fleetMembers.contains(member), acceptsDevice(deviceID),
+              var hold = holds[deviceID], hold.sessionID.uuidString == sessionID, replacement != hold.sessionID,
+              hold.waitingUntil == nil, let previous = hold.holder.person, let owner = previous.memberID,
+              owner != member, fleetMembers.contains(owner) else {
+            return "The session changed. Refresh and choose it again."
+        }
+        let showing = connections.values.filter { $0.person.key == previous.key && $0.shows(deviceID) }
+        for id in connections.keys {
+            connections[id]?.shown.remove(deviceID)
+            connections[id]?.touched.remove(deviceID)
+        }
+        hold.accessGrant.revoke()
+        hold.accessGrant = SessionAccessGrant()
+        hold.holder = .person(administrator)
+        hold.sessionID = replacement
+        hold.installation = nil
+        hold.since = clock.now
+        hold.awaitingHandoff = true
+        hold.waitingUntil = hold.since.addingTimeInterval(disconnectGrace ?? grace)
+        holds[deviceID] = hold
+        let device = name(of: deviceID)
+        tell(previous, SessionNotice(deviceID: deviceID, deviceName: device, reason: .takenOver(by: hold.holder), at: hold.since))
+        settle()
+        await tellLost(deviceID, to: showing, reason: "\(administrator.name) took control of \(device).")
         return nil
     }
 
@@ -462,6 +493,7 @@ public actor DeviceSessions {
 
     /// Ends the sessions of hub members who are no longer in the fleet: their invite was removed.
     public func endSessions(ofMembersNotIn members: Set<String>) async {
+        fleetMembers = members
         await endSessions(where: { holder in
             guard let member = holder.person?.memberID else { return false }
             return !members.contains(member)
@@ -561,6 +593,7 @@ public actor DeviceSessions {
                 $0.person.key == person.key && $0.shows(deviceID) && $0.accepts(deviceID, hold: hold, now: now)
             }
             if shown, hold.waitingUntil != nil {
+                hold.awaitingHandoff = false
                 hold.waitingUntil = nil
             } else if !shown, hold.waitingUntil == nil {
                 hold.accessGrant.revoke()

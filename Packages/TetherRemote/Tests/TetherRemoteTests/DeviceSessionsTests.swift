@@ -344,14 +344,67 @@ struct DeviceSessionsTests {
         #expect(f.heard(ana).notices.map(\.reason) == [.takenOver(by: .person(Self.ben))])
     }
 
+    @Test func activeHandoffRevokesEveryTabAndReservesAnExactResume() async throws {
+        let fixture = Fixture(grace: 10)
+        let sessions = fixture.sessions
+        await fixture.devices(phoneRunning: false)
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"])
+        let first = await fixture.connect(Self.ana)
+        let second = await fixture.connect(Self.ana)
+        await sessions.show(first, devices: [Self.phone, Self.tablet])
+        await sessions.show(second, devices: [Self.phone])
+        await fixture.devices()
+        let grant = try #require(await sessions.currentAccess(first, Self.phone))
+        let old = try #require(await sessions.state(of: Self.phone)).sessionID
+        await sessions.installed("1:hash", deviceID: Self.phone, sessionID: old)
+        let next = UUID()
+        #expect(await sessions.transferSession(Self.phone, sessionID: old.uuidString, to: Self.ben, replacement: next) == nil)
+        #expect(!grant.isValid)
+        for tab in [first, second] {
+            #expect(fixture.heard(tab).lost == [Self.phone])
+            #expect(fixture.heard(tab).notices.map(\.reason) == [.takenOver(by: .person(Self.ben))])
+            #expect(await sessions.takeOver(tab, Self.phone) != nil)
+        }
+        #expect(await sessions.currentAccess(first, Self.tablet) != nil)
+        let waiting = try #require(await sessions.state(of: Self.phone))
+        #expect(waiting.isWaiting && waiting.sessionID == next && waiting.installation == nil)
+        let browser = await fixture.connect(Self.ben)
+        #expect(await sessions.resume(browser, Self.phone, sessionID: next.uuidString) == nil)
+        #expect(await sessions.transferSession(Self.phone, sessionID: old.uuidString, to: Self.ana, replacement: UUID()) != nil)
+        await fixture.advance(11)
+        #expect(await sessions.currentAccess(browser, Self.phone)?.isValid == true)
+        await sessions.disconnect(browser)
+        await fixture.advance(11)
+        await sessions.endAll()
+        #expect(fixture.shutDowns.withLock { $0 } == [Self.phone])
+    }
+
+    @Test func handoffRejectsRevokedSelfAndDisconnectedTargets() async throws {
+        let fixture = Fixture()
+        let sessions = fixture.sessions
+        let tab = await fixture.connect(Self.ana)
+        await sessions.show(tab, devices: [Self.phone])
+        let target = try #require(await sessions.state(of: Self.phone)).sessionID.uuidString
+        await sessions.endSessions(ofMembersNotIn: ["member-a"])
+        for person in [Self.ben, Self.ana, Self.atMac] {
+            #expect(await sessions.transferSession(Self.phone, sessionID: target, to: person, replacement: UUID()) != nil)
+        }
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"])
+        await sessions.disconnect(tab)
+        #expect(await sessions.transferSession(Self.phone, sessionID: target, to: Self.ben, replacement: UUID()) != nil)
+        #expect(fixture.heard(tab).notices.isEmpty)
+    }
+
     @Test func aHubAdministratorCannotEndLocalOrAgentHolds() async throws {
         let fixture = Fixture()
         await fixture.devices()
+        await fixture.sessions.endSessions(ofMembersNotIn: ["member-b"])
         let local = await fixture.connect(Self.atMac)
         await fixture.sessions.show(local, devices: [Self.phone])
         #expect(await fixture.sessions.agentCall(Self.tablet) == nil)
         for device in [Self.phone, Self.tablet] {
             let hold = try #require(await fixture.sessions.state(of: device))
+            #expect(await fixture.sessions.transferSession(device, sessionID: hold.sessionID.uuidString, to: Self.ben, replacement: UUID()) != nil)
             let reason = await fixture.sessions.endSession(
                 ofMember: "admin", device, sessionID: hold.sessionID.uuidString, administrator: true
             )
