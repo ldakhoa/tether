@@ -1,0 +1,815 @@
+use super::*;
+
+const APP: &str = "com.example.Notes";
+const PRIVATE: &str = "hidden-test-value";
+
+fn request(tool: &str, args: Value) -> Request {
+    Request {
+        tool: tool.into(),
+        arguments: args.as_object().unwrap().clone(),
+    }
+}
+
+fn button() -> Value {
+    json!({"ref":"@e1","role":"Button","label":"Continue","identifier":"next","enabled":true,
+        "center":{"x":80,"y":100},"frame":{"x":40,"y":80,"width":80,"height":40}})
+}
+
+fn tree(elements: Value) -> String {
+    json!({"screen":{"width":400,"height":800},"elements":elements}).to_string()
+}
+
+fn screen(elements: Value) -> Snapshot {
+    screen::parse(&tree(elements)).unwrap()
+}
+
+fn data(result: CallToolResult) -> Value {
+    serde_json::from_str(json!(result)["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+fn capture() -> Capture {
+    let mut capture = Capture::new("device".into());
+    let launch = capture
+        .prepare(
+            &request("launch_app", json!({"buildId":7})),
+            None,
+            Some(APP),
+        )
+        .unwrap();
+    capture.record(launch, None, None);
+    capture
+}
+
+fn record(
+    capture: &mut Capture,
+    tool: &str,
+    args: Value,
+    before: Option<&Snapshot>,
+    after: Option<&Snapshot>,
+) {
+    let step = capture.prepare(&request(tool, args), before, None).unwrap();
+    capture.record(step, before, after);
+}
+
+fn verify(
+    capture: &mut Capture,
+    selection: Value,
+    mut call: impl FnMut(Request) -> Result<String, &'static str>,
+) -> Value {
+    let selection = serde_json::from_value(selection).unwrap();
+    data(capture.verify(selection, &CancellationToken::new(), || None, &mut call))
+}
+
+fn success(request: Request) -> Result<String, &'static str> {
+    match request.tool.as_str() {
+        tether_hub_link::agent::PREPARE_CAPTURE => {
+            assert!(request.arguments.is_empty());
+            Ok(tether_hub_link::agent::CAPTURE_READY.into())
+        }
+        tether_hub_link::agent::PREPARE_NETWORK => {
+            assert!(request.arguments.is_empty());
+            Ok(tether_hub_link::agent::NETWORK_READY.into())
+        }
+        "check_flow" => {
+            assert_eq!(
+                json!(request.arguments),
+                json!({"buildId":7,"bundle_id":APP})
+            );
+            Ok("flow-ready".into())
+        }
+        "query_ui_tree" => Ok(tree(json!([button()]))),
+        "launch_app" | "clear_app_data" => {
+            assert_eq!(json!(request.arguments), json!({"bundle_id":APP}));
+            Ok("Done".into())
+        }
+        _ => Ok("Done".into()),
+    }
+}
+
+fn watched(
+    capture: &mut Capture,
+    exports: Option<bool>,
+    mut device: impl FnMut(Request) -> Result<String, &'static str>,
+) -> (Value, Vec<Value>) {
+    use tether_hub_link::watch::capture::{Marker, Session, Update};
+    let mut hub = Session::default();
+    if let Some(exports) = exports {
+        assert!(matches!(
+            hub.accept(Marker::Enable { exports }.request().arguments),
+            Some(Update::Enabled)
+        ));
+    }
+    let mut events = Vec::new();
+    let mut flow = 0;
+    let result = capture.verify(
+        serde_json::from_value(json!({"name":"Demo capture"})).unwrap(),
+        &CancellationToken::new(),
+        || {
+            flow += 1;
+            Some(WatchPass { flow, exports })
+        },
+        &mut |request| {
+            if request.tool != tether_hub_link::agent::ACTIVITY {
+                return device(request);
+            }
+            let Some(Update::Broadcast(event)) = hub.accept(request.arguments) else {
+                panic!("hub rejected activity")
+            };
+            events.push(event);
+            Ok(String::new())
+        },
+    );
+    (data(result), events)
+}
+
+#[test]
+fn watch_exports_require_negotiation_and_never_include_private_input() {
+    for exports in [None, Some(false), Some(true)] {
+        let mut capture = capture();
+        record(
+            &mut capture,
+            "type_text",
+            json!({"text":PRIVATE}),
+            None,
+            None,
+        );
+        let (result, events) = watched(&mut capture, exports, success);
+        assert_eq!(result["verified"], true);
+        let log = json!(events).to_string();
+        assert!(!log.contains(PRIVATE));
+        assert_eq!(log.contains("Demo capture"), exports == Some(true));
+        assert_eq!(log.contains(APP), exports == Some(true));
+        if exports.is_none() {
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.get("verification").is_none())
+            );
+            continue;
+        }
+        assert_eq!(events[0]["verification"]["attempt"], 1);
+        assert_eq!(events[1]["action"], "clear_state");
+        let last = &events.last().unwrap()["result"];
+        assert_eq!(last["status"], "passed");
+        if exports == Some(true) {
+            assert_eq!(last["yaml"], result["yaml"]);
+            assert!(last["yaml"].as_str().unwrap().contains("secret:"));
+        } else {
+            assert!(last.get("yaml").is_none());
+        }
+    }
+}
+
+#[test]
+fn watch_distinguishes_preflight_reset_and_later_failures_without_raw_errors() {
+    let mut capture = capture();
+    record(
+        &mut capture,
+        "press_key",
+        json!({"key":"enter"}),
+        None,
+        None,
+    );
+    for (index, failed) in ["check_flow", "clear_app_data", "launch_app", "press_key"]
+        .iter()
+        .enumerate()
+    {
+        let (result, events) = watched(&mut capture, Some(true), |request| {
+            if request.tool == *failed {
+                Err(PRIVATE)
+            } else {
+                success(request)
+            }
+        });
+        assert_eq!(result["verified"], false);
+        assert_eq!(events[0]["verification"]["attempt"], index + 1);
+        assert!(!json!(events).to_string().contains(PRIVATE));
+        let expected = if index == 0 {
+            json!({"status":"unavailable"})
+        } else {
+            json!({"status":"failed","step":index})
+        };
+        assert_eq!(events.last().unwrap()["result"], expected);
+    }
+}
+
+#[test]
+fn a_build_launch_and_work_are_both_required() {
+    for tool in [
+        "install_app",
+        "query_ui_tree",
+        "screenshot",
+        "boot_device",
+        "clear_app_data",
+    ] {
+        assert!(!Capture::records(tool));
+    }
+    let mut empty = Capture::default();
+    record(
+        &mut empty,
+        "launch_app",
+        json!({"bundle_id":APP}),
+        None,
+        None,
+    );
+    record(&mut empty, "press_key", json!({"key":"return"}), None, None);
+    assert!(
+        verify(&mut empty, json!({}), |_| panic!())["reason"]
+            .as_str()
+            .unwrap()
+            .contains("buildId")
+    );
+    let result = verify(&mut capture(), json!({}), |_| panic!());
+    assert_eq!(result["refused"][0]["code"], "nothing-done");
+    assert!(serde_json::from_value::<Selection>(json!({"yaml":"steps: [back]"})).is_err());
+    assert!(
+        serde_json::from_value::<Selection>(
+            json!({"secrets":[{"step":2,"name":"KEY","text":"value"}]})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn keys_and_written_typing_are_stopped_before_any_input() {
+    let mut capture = capture();
+    for key in ["a", "A", "space", "Space", "1", "!", " ", "\t", "unknown"] {
+        assert!(
+            capture
+                .prepare(&request("press_key", json!({"key":key})), None, None)
+                .is_err()
+        );
+    }
+    for key in ["return", "backspace", "Escape", "left", "tab"] {
+        assert!(
+            capture
+                .prepare(&request("press_key", json!({"key":key})), None, None)
+                .is_ok()
+        );
+    }
+    for yaml in [
+        "steps: [back, {type: input}]",
+        "steps: [back, {key: space}]",
+        "steps: [back, {key: a}]",
+        "steps: [back, {type: {secret: NAME}}]",
+        "variables: {letter: b}\nsteps: [back, {key: '${letter}'}]",
+    ] {
+        let result = capture.run_flow(
+            Source::Inline(yaml.into()),
+            &CancellationToken::new(),
+            None,
+            FleetPolicy::default(),
+            &mut |_| panic!("no calls"),
+        );
+        assert!(result.is_err());
+    }
+    assert_eq!(capture.steps.len(), 1);
+}
+
+#[test]
+fn verification_preserves_native_replacement_and_the_keyboard_action_without_leaking_secrets() {
+    let normal = screen(
+        json!([{"ref":"@e2","center":{"x":10,"y":10},"role":"TextField","focused":true,"secure":false,"enabled":true}]),
+    );
+    let mut capture = capture();
+    for (text, before) in [("guest", Some(&normal)), (PRIVATE, None)] {
+        record(
+            &mut capture,
+            "type_text",
+            json!({"text":text,"clear":true}),
+            before,
+            None,
+        );
+    }
+    record(
+        &mut capture,
+        "press_key",
+        json!({"key":"ime_action"}),
+        None,
+        None,
+    );
+    let listing = data(capture.list(1, 20));
+    assert_eq!(listing["steps"][2]["clear"], true);
+    assert!(!listing.to_string().contains(PRIVATE));
+    let mut sent = Vec::new();
+    let result = verify(&mut capture, json!({}), |request| {
+        if matches!(request.tool.as_str(), "type_text" | "press_key") {
+            sent.push(json!(request.arguments));
+        }
+        success(request)
+    });
+    assert_eq!(result["verified"], true, "{result}");
+    assert_eq!(
+        sent,
+        vec![
+            json!({"text":"guest","clear":true}),
+            json!({"text":PRIVATE,"clear":true}),
+            json!({"key":"ime_action"})
+        ]
+    );
+    assert!(!result.to_string().contains(PRIVATE));
+    let yaml = result["yaml"].as_str().unwrap();
+    assert_eq!(yaml.matches("clear: true").count(), 2);
+    assert!(yaml.contains("ime_action"));
+}
+
+#[test]
+fn only_explicit_unambiguous_nonsecure_focus_can_produce_plain_text() {
+    let plain = json!({"ref":"@e2","center":{"x":10,"y":10},"role":"TextField","focused":true,"secure":false,"enabled":true});
+    for (field, secret) in [
+        ("focused", json!(false)),
+        ("secure", Value::Null),
+        ("enabled", json!(false)),
+        ("role", json!("Button")),
+        ("role", json!("SecureTextField")),
+    ] {
+        let mut modified = plain.clone();
+        modified[field] = secret;
+        assert_ne!(screen::field(Some(&screen(json!([modified])))), Some(false));
+    }
+    assert_eq!(screen::field(Some(&screen(json!([plain, plain])))), None);
+    let normal = screen(json!([plain]));
+    let mut capture = capture();
+    let mut secure = plain.clone();
+    secure["secure"] = json!(true);
+    let password = screen(json!([secure]));
+    for (value, focus) in [
+        ("guest", Some(&normal)),
+        (PRIVATE, Some(&password)),
+        (PRIVATE, Some(&normal)),
+        ("secret2", Some(&password)),
+        ("unknown", None),
+        ("one\ttwo", Some(&normal)),
+        ("one\rtwo", Some(&normal)),
+        ("one\ntwo", Some(&normal)),
+        ("${VAR}", Some(&normal)),
+    ] {
+        record(
+            &mut capture,
+            "type_text",
+            json!({"text":value}),
+            focus,
+            None,
+        );
+    }
+    let listed = data(capture.list(1, 20));
+    assert!(!listed.to_string().contains(PRIVATE));
+    assert_eq!(listed["steps"][1]["secret"], false);
+    assert!(
+        listed["steps"].as_array().unwrap()[2..]
+            .iter()
+            .all(|step| step["secret"] == true)
+    );
+    let mut typed = Vec::new();
+    let mut activity = Vec::new();
+    let result = data(capture.verify(
+        Selection::default(),
+        &CancellationToken::new(),
+        || {
+            Some(WatchPass {
+                flow: 1,
+                exports: Some(false),
+            })
+        },
+        &mut |request| {
+            if request.tool == "type_text" {
+                typed.push(request.arguments["text"].clone());
+            }
+            if request.tool == tether_hub_link::agent::ACTIVITY {
+                activity.push(json!(request.arguments));
+            }
+            success(request)
+        },
+    ));
+    assert_eq!(result["verified"], true, "{result}");
+    assert_eq!(
+        typed,
+        json!([
+            "guest", PRIVATE, PRIVATE, "secret2", "unknown", "one\ttwo", "one\rtwo", "one\ntwo",
+            "${VAR}"
+        ])
+        .as_array()
+        .unwrap()
+        .clone()
+    );
+    for private in [PRIVATE, "secret2", "unknown", "${VAR}"] {
+        assert!(!result.to_string().contains(private));
+        assert!(!json!(activity).to_string().contains(private));
+    }
+    let yaml = result["yaml"].as_str().unwrap();
+    for expected in ["guest", "PASSWORD", "PASSWORD_2", "SECRET", "SECRET_2"] {
+        assert!(yaml.contains(expected));
+    }
+}
+
+#[test]
+fn invalid_ranges_names_and_choices_never_dispatch_a_reset() {
+    let mut capture = capture();
+    for text in [PRIVATE, "another-example", PRIVATE] {
+        record(&mut capture, "type_text", json!({"text":text}), None, None);
+    }
+    for (selection, code) in [
+        (json!({"from":0}), "bad-range"),
+        (json!({"from":3,"to":2}), "bad-range"),
+        (json!({"to":5}), "bad-range"),
+        (json!({"drop":[0]}), "out-of-range"),
+        (json!({"drop":[5]}), "out-of-range"),
+        (json!({"expect":[{"step":2,"candidate":0}]}), "no-candidate"),
+        (json!({"expect":[{"step":5,"candidate":1}]}), "out-of-range"),
+        (json!({"secrets":[{"step":0,"name":"NAME"}]}), "not-secret"),
+        (json!({"secrets":[{"step":1,"name":"NAME"}]}), "not-secret"),
+        (
+            json!({"secrets":[{"step":2,"name":"2NAME"}]}),
+            "bad-secret-name",
+        ),
+        (
+            json!({"secrets":[{"step":2,"name":"NAME-1"}]}),
+            "bad-secret-name",
+        ),
+        (
+            json!({"secrets":[{"step":2,"name":"NAME"},{"step":3,"name":"NAME"}]}),
+            "secret-name-taken",
+        ),
+        (json!({"name":PRIVATE}), "bad-name"),
+    ] {
+        let result = verify(&mut capture, selection, |_| {
+            panic!("refused before device calls")
+        });
+        assert_eq!(result["verified"], false);
+        assert_eq!(result["refused"][0]["code"], code);
+        assert!(result.get("yaml").is_none());
+        assert!(!result.to_string().contains(PRIVATE));
+    }
+    let success = verify(
+        &mut capture,
+        json!({"from":2,"secrets":[{"step":2,"name":"_TEST2"},{"step":4,"name":"_TEST2"}]}),
+        success,
+    );
+    assert_eq!(
+        success["yaml"].as_str().unwrap().matches("_TEST2").count(),
+        2
+    );
+}
+
+#[test]
+fn gestures_prefer_unique_visible_anchors_and_reject_unsafe_fractions() {
+    let capture = capture();
+    let single = screen(json!([button()]));
+    for args in [
+        json!({"ref":"@e1"}),
+        json!({"identifier":"next"}),
+        json!({"x":80,"y":100}),
+    ] {
+        let step = capture
+            .prepare(&request("tap", args), Some(&single), None)
+            .unwrap();
+        assert_eq!(step.value, json!({"tap":{"id":"next"}}));
+    }
+    let duplicate = screen(json!([button(), button()]));
+    let step = capture
+        .prepare(
+            &request("tap", json!({"x":80,"y":100,"holdMs":450})),
+            Some(&duplicate),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        step.value,
+        json!({"long_press":{"target":[0.2,0.125],"duration_ms":450},"viewport":[400.0,800.0]})
+    );
+    for args in [
+        json!({"ref":"@e10"}),
+        json!({"x":-1,"y":1}),
+        json!({"x":10,"y":801}),
+    ] {
+        assert!(
+            capture
+                .prepare(&request("tap", args), Some(&single), None)
+                .is_err()
+        );
+    }
+    assert!(
+        capture
+            .prepare(&request("tap", json!({"x":1,"y":1})), None, None)
+            .is_err()
+    );
+}
+
+#[test]
+fn coordinate_flows_refuse_mismatched_or_unknown_size_before_reset() {
+    let mut capture = capture();
+    record(
+        &mut capture,
+        "swipe",
+        json!({"from_x":10,"from_y":20,"to_x":100,"to_y":300}),
+        Some(&screen(json!([]))),
+        None,
+    );
+    for tree in [
+        "invalid",
+        r#"{"screen":{"width":800,"height":400},"elements":[]}"#,
+    ] {
+        let result = verify(&mut capture, json!({}), |request| {
+            assert_eq!(request.tool, "query_ui_tree");
+            Ok(tree.into())
+        });
+        assert_eq!(result["verified"], false);
+        assert!(result.get("yaml").is_none());
+    }
+    let result = verify(&mut capture, json!({}), success);
+    assert!(result["yaml"].as_str().unwrap().contains("Fragile: #2"));
+}
+
+#[test]
+fn private_values_are_not_anchors_choices_or_feedback() {
+    let mut capture = capture();
+    let mut echo = button();
+    echo["label"] = json!(format!("Copy {PRIVATE}"));
+    let after = screen(json!([echo]));
+    record(
+        &mut capture,
+        "type_text",
+        json!({"text":PRIVATE}),
+        None,
+        Some(&after),
+    );
+    record(
+        &mut capture,
+        "tap",
+        json!({"identifier":"next"}),
+        Some(&after),
+        Some(&after),
+    );
+    let list = data(capture.list(1, 10));
+    assert!(!list.to_string().contains(PRIVATE));
+    assert_eq!(list["steps"][1]["candidates"], json!([]));
+    assert_eq!(list["steps"][2]["target"], "coordinates");
+    let result = verify(&mut capture, json!({}), success);
+    assert_eq!(result["verified"], true);
+    assert!(!result.to_string().contains(PRIVATE));
+    assert!(
+        result["yaml"]
+            .as_str()
+            .unwrap()
+            .contains("Private element name withheld")
+    );
+}
+
+#[test]
+fn appeared_and_preexisting_choices_are_distinct_and_only_selected_checks_are_run() {
+    let mut capture = capture();
+    let empty = screen(json!([]));
+    let next = screen(json!([button()]));
+    record(
+        &mut capture,
+        "press_key",
+        json!({"key":"enter"}),
+        Some(&empty),
+        Some(&next),
+    );
+    record(
+        &mut capture,
+        "press_button",
+        json!({"button":"home"}),
+        Some(&next),
+        Some(&next),
+    );
+    let page = data(capture.list(2, 1));
+    assert_eq!(page["nextFrom"], 3);
+    assert_eq!(page["steps"][0]["candidates"][0]["before"], false);
+    assert_eq!(
+        data(capture.list(3, 1))["steps"][0]["candidates"][0]["before"],
+        true
+    );
+    let choice = json!({"expect":[{"step":2,"candidate":1}]});
+    let result = verify(&mut capture, choice, success);
+    let yaml = result["yaml"].as_str().unwrap();
+    assert!(yaml.contains("visible:") && yaml.contains("exact: true"));
+    assert!(!yaml.contains("Warning: no expectation"));
+    let result = verify(
+        &mut capture,
+        json!({"expect":[{"step":3,"candidate":1}]}),
+        success,
+    );
+    assert!(
+        result["yaml"]
+            .as_str()
+            .unwrap()
+            .contains("Warning: no expectation")
+    );
+    let result = verify(
+        &mut capture,
+        json!({"expect":[{"step":2,"candidate":1}],"drop":[2]}),
+        |_| panic!(),
+    );
+    assert_eq!(result["refused"][0]["code"], "no-candidate");
+}
+
+#[test]
+fn missing_build_approval_cancellation_and_failed_actions_never_export_yaml() {
+    let mut capture = capture();
+    for key in ["enter", "escape"] {
+        record(&mut capture, "press_key", json!({"key":key}), None, None);
+    }
+    for failed in [
+        "check_flow",
+        tether_hub_link::agent::PREPARE_CAPTURE,
+        "clear_app_data",
+        "launch_app",
+        "press_key",
+    ] {
+        let mut stopped = false;
+        let result = verify(&mut capture, json!({}), |request| {
+            assert!(!stopped);
+            if request.tool == failed {
+                stopped = true;
+                return Err(PRIVATE);
+            }
+            success(request)
+        });
+        assert!(stopped);
+        if failed == tether_hub_link::agent::PREPARE_CAPTURE {
+            assert_eq!(result["reason"], super::super::CAPTURE_FAILURE);
+            assert!(result.get("step").is_none());
+        }
+        assert_eq!(result["verified"], false);
+        assert!(result.get("yaml").is_none());
+        assert!(!result.to_string().contains(PRIVATE));
+    }
+    let token = CancellationToken::new();
+    token.cancel();
+    let cancelled = data(capture.verify(Selection::default(), &token, || None, &mut |_| panic!()));
+    assert_eq!(cancelled["verified"], false);
+    let result = verify(&mut capture, json!({"drop":[2]}), success);
+    assert!(
+        result["yaml"]
+            .as_str()
+            .unwrap()
+            .contains("dropped-after-verify-failure: #2")
+    );
+    assert_eq!(capture.steps.len(), 3);
+}
+
+#[test]
+fn successful_written_prefix_keeps_expanded_selectors_not_launch_arguments() {
+    let mut capture = Capture::default();
+    let source = Source::Inline("appId: com.example.Notes\nvariables: {target: Continue}\nsteps:\n- launch: {arguments: {flag: test-only}}\n- tap: {label: '${target}', exact: true}\n- back\n- settle".into());
+    let policy = FleetPolicy {
+        build_id: Some(7),
+        clear_state: false,
+        verify_capture: false,
+    };
+    let result = capture
+        .run_flow(
+            source,
+            &CancellationToken::new(),
+            None,
+            policy,
+            &mut |request| match request.tool.as_str() {
+                "go_back" => Err("not available"),
+                "launch_app" => Ok(String::new()),
+                _ => success(request),
+            },
+        )
+        .unwrap();
+    assert_eq!(result.is_error, Some(true));
+    let list = data(capture.list(1, 10));
+    assert!(list["steps"][0]["note"].is_string());
+    assert!(!list.to_string().contains("test-only"));
+    assert_eq!(list["steps"][2]["failedBlock"], true);
+    assert_eq!(list["steps"][3]["failedBlock"], true);
+    let result = verify(&mut capture, json!({}), |_| panic!());
+    assert_eq!(result["refused"][0]["code"], "failed-block");
+    let result = verify(&mut capture, json!({"to":2}), success);
+    let yaml = result["yaml"].as_str().unwrap();
+    assert!(!yaml.contains("test-only"));
+    assert!(yaml.contains("label: Continue") && yaml.contains("run_flow blocks: 1"));
+}
+
+#[test]
+fn capture_requires_a_distinct_confirmation_even_if_the_network_is_ready() {
+    for reply in ["network-ready", "capture-ready ", "", PRIVATE] {
+        let mut capture = capture();
+        record(
+            &mut capture,
+            "press_key",
+            json!({"key":"enter"}),
+            None,
+            None,
+        );
+        let result = verify(&mut capture, json!({}), |request| {
+            match request.tool.as_str() {
+                "check_flow" => success(request),
+                tether_hub_link::agent::PREPARE_CAPTURE => Ok(reply.into()),
+                _ => panic!("unexpected input before confirmation"),
+            }
+        });
+        assert_eq!(result["verified"], false);
+        assert_eq!(result["reason"], super::super::CAPTURE_FAILURE);
+        assert!(!result.to_string().contains(PRIVATE));
+        assert!(result.get("step").is_none());
+        let retry = verify(&mut capture, json!({}), success);
+        assert_eq!(retry["verified"], true);
+        assert!(retry["resetNote"].as_str().unwrap().contains("keyboard"));
+    }
+}
+
+#[test]
+fn selector_refinement_failure_returns_only_the_first_verified_version() {
+    let mut capture = capture();
+    record(
+        &mut capture,
+        "tap",
+        json!({"label":"Continue"}),
+        Some(&screen(json!([button()]))),
+        None,
+    );
+    let mut resets = 0;
+    let (result, events) = watched(&mut capture, Some(true), |request| {
+        if request.tool == "clear_app_data" {
+            resets += 1;
+        }
+        if resets == 2 && request.tool == "query_ui_tree" {
+            let mut disabled = button();
+            disabled["enabled"] = json!(false);
+            return Ok(tree(json!([disabled])));
+        }
+        success(request)
+    });
+    assert_eq!(resets, 2);
+    assert_eq!(events[events.len() - 2]["result"]["yaml"], result["yaml"]);
+    assert_eq!(
+        events.last().unwrap()["result"],
+        json!({"status":"failed","step":3})
+    );
+    assert_eq!(result["verified"], true);
+    assert!(result["note"].is_string());
+    assert!(result["yaml"].as_str().unwrap().contains("label: Continue"));
+    assert!(!result["yaml"].as_str().unwrap().contains("id: next"));
+}
+
+#[test]
+fn limits_fail_before_running_a_block_or_adding_a_step() {
+    let mut capture = capture();
+    capture.bytes = MAX_BYTES;
+    let key = request("press_key", json!({"key":"tab"}));
+    assert!(capture.prepare(&key, None, None).is_err());
+    capture.bytes = 0;
+    capture.steps.resize(MAX_STEPS, capture.steps[0].clone());
+    assert!(capture.prepare(&key, None, None).is_err());
+    let result = capture.run_flow(
+        Source::Inline("steps: [back]".into()),
+        &CancellationToken::new(),
+        None,
+        FleetPolicy::default(),
+        &mut |_| panic!(),
+    );
+    assert_eq!(result.unwrap_err(), FULL);
+}
+
+#[test]
+fn selector_changes_require_another_approved_reset_and_replay() {
+    for reject_second in [false, true] {
+        let mut capture = capture();
+        record(
+            &mut capture,
+            "tap",
+            json!({"label":"Continue"}),
+            Some(&screen(json!([button()]))),
+            None,
+        );
+        let mut resets = 0;
+        let mut preparations = 0;
+        let (result, events) = watched(&mut capture, Some(true), |request| {
+            if request.tool == tether_hub_link::agent::PREPARE_CAPTURE {
+                preparations += 1;
+            }
+            if request.tool == "clear_app_data" {
+                resets += 1;
+                assert_eq!(preparations, resets);
+                if resets == 2 && reject_second {
+                    return Err("denied");
+                }
+            }
+            success(request)
+        });
+        assert_eq!(resets, 2);
+        let results: Vec<_> = events
+            .iter()
+            .filter(|event| event.get("result").is_some())
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["verification"]["flow"], 1);
+        assert_eq!(results[1]["verification"]["flow"], 2);
+        assert_eq!(results[1]["verification"]["refined"], true);
+        assert_eq!(results[1]["verification"]["attempt"], 1);
+        assert_eq!(results[0]["result"], json!({"status":"passed"}));
+        assert_eq!(results[1]["result"].get("yaml"), result.get("yaml"));
+        assert_eq!(result["verified"], !reject_second);
+        if reject_second {
+            assert!(result.get("yaml").is_none());
+        } else {
+            assert!(result["yaml"].as_str().unwrap().contains("id: next"));
+        }
+    }
+}

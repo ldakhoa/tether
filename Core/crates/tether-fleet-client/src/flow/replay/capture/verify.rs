@@ -1,0 +1,518 @@
+use std::collections::{BTreeMap, HashSet};
+
+use rmcp::model::CallToolResult;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tether_core::flow::format::validate_name;
+use tether_core::tools::call::exact_app_id;
+use tether_hub_link::watch::capture::{Marker, Outcome, Verification};
+use tokio_util::sync::CancellationToken;
+
+use super::super::{Bindings, Exchange, FleetPolicy, Flow, MAX_SOURCE, run_connected};
+use super::{Capture, contains_private, response, screen, sensitive, snapshot};
+
+const RESET: &str = "Before app approval, replay turns off Android emulator airplane mode or forgets the simulator’s last keyboard language for the next launch on iOS and iPadOS. Only the selected app's data is cleared with Mac approval. Other settings, other apps and the iOS keychain are not reset.";
+
+#[derive(Clone, Copy)]
+pub(crate) struct WatchPass {
+    pub flow: usize,
+    pub exports: Option<bool>,
+}
+
+impl WatchPass {
+    fn start(
+        self,
+        call: &mut Exchange<'_>,
+        flow: &Flow,
+        attempt: usize,
+        refined: bool,
+    ) -> Result<(), &'static str> {
+        if let Some(exports) = self.exports {
+            let verification = Verification {
+                flow: self.flow,
+                attempt,
+                refined,
+                steps: flow.steps.len(),
+                name: exports.then(|| flow.name.clone()),
+            };
+            call(Marker::Verify { verification }.request())?;
+        }
+        Ok(())
+    }
+
+    fn finish(self, call: &mut Exchange<'_>, result: Outcome) {
+        if self.exports.is_some() {
+            let _ = call(
+                Marker::Result {
+                    flow: self.flow,
+                    result,
+                }
+                .request(),
+            );
+        }
+    }
+
+    fn passed(self, call: &mut Exchange<'_>, yaml: Option<&str>) {
+        self.finish(
+            call,
+            Outcome::passed(yaml.filter(|_| self.exports == Some(true))),
+        );
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct Selection {
+    name: Option<String>,
+    from: Option<usize>,
+    to: Option<usize>,
+    drop: Vec<usize>,
+    expect: Vec<Expectation>,
+    secrets: Vec<Secret>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Expectation {
+    step: usize,
+    candidate: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Secret {
+    step: usize,
+    name: String,
+}
+
+impl Selection {
+    pub(crate) fn bounded(&self) -> bool {
+        [self.drop.len(), self.expect.len(), self.secrets.len()]
+            .into_iter()
+            .all(|count| count <= super::MAX_STEPS)
+    }
+}
+
+struct Recipe {
+    build: i64,
+    document: Value,
+    origins: Vec<usize>,
+    anchors: HashSet<usize>,
+    viewport: Option<Value>,
+    secrets: Bindings,
+    notes: Vec<String>,
+}
+
+fn refused(code: &str, step: Option<usize>) -> Value {
+    json!({"verified":false,"refused":[{"code":code,"step":step}]})
+}
+
+fn failed(reason: &str) -> Value {
+    json!({"verified":false,"reason":reason,"resetNote":RESET})
+}
+
+fn note(notes: &mut Vec<String>, title: &str, numbers: &[usize]) {
+    if !numbers.is_empty() {
+        let list = numbers
+            .iter()
+            .map(|number| format!("#{number}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        notes.push(format!("{title}: {list}"));
+    }
+}
+
+impl Capture {
+    fn select(&self, selection: Selection) -> Result<Recipe, Value> {
+        let total = self.steps.len();
+        let from = selection.from.unwrap_or(1);
+        let to = selection.to.unwrap_or(total);
+        if total == 0 {
+            return Err(refused("nothing-done", None));
+        }
+        if from == 0 || from > to || to > total {
+            return Err(refused("bad-range", None));
+        }
+        let name = selection.name.as_deref().unwrap_or("captured-flow");
+        if name.trim().is_empty()
+            || name.len() > 128
+            || name.chars().any(char::is_control)
+            || sensitive(name, &self.private)
+        {
+            return Err(refused("bad-name", None));
+        }
+        let drop: HashSet<_> = selection.drop.into_iter().collect();
+        if let Some(number) = drop.iter().find(|number| !(1..=total).contains(*number)) {
+            return Err(refused("out-of-range", Some(*number)));
+        }
+        let keep = |number: usize| (from..=to).contains(&number) && !drop.contains(&number);
+        let mut choices = BTreeMap::<usize, Vec<&Value>>::new();
+        let mut expected = false;
+        for expectation in selection.expect {
+            let number = expectation.step;
+            if !(1..=total).contains(&number) {
+                return Err(refused("out-of-range", Some(number)));
+            }
+            let step = &self.steps[number - 1];
+            if !keep(number) || contains_private(&step.value, &self.private) {
+                return Err(refused("no-candidate", Some(number)));
+            }
+            let candidate = step
+                .candidate(expectation.candidate, &self.private)
+                .ok_or_else(|| refused("no-candidate", Some(number)))?;
+            let list = choices.entry(number).or_default();
+            if !list.contains(&candidate) {
+                list.push(candidate);
+            }
+            expected |= !step.before;
+        }
+        let mut labels = BTreeMap::new();
+        let mut bindings = Bindings::new();
+        for secret in selection.secrets {
+            let number = secret.step;
+            let value = number
+                .checked_sub(1)
+                .and_then(|index| self.steps.get(index))
+                .and_then(|step| step.secret(&self.private))
+                .filter(|_| keep(number))
+                .ok_or_else(|| refused("not-secret", Some(number)))?;
+            if validate_name(&secret.name).is_err()
+                || secret.name.len() > 128
+                || sensitive(&secret.name, &self.private)
+            {
+                return Err(refused("bad-secret-name", Some(number)));
+            }
+            if labels
+                .insert(number, secret.name.clone())
+                .is_some_and(|name| name != secret.name)
+                || bindings
+                    .insert(secret.name, value.to_owned())
+                    .is_some_and(|old| old != value)
+            {
+                return Err(refused("secret-name-taken", Some(number)));
+            }
+        }
+        let mut omitted = Vec::new();
+        let mut dropped = Vec::new();
+        let mut previously_failed = Vec::new();
+        let mut concealed = Vec::new();
+        let mut private_targets = Vec::new();
+        let mut selected = Vec::new();
+        for (index, step) in self.steps.iter().enumerate() {
+            let number = index + 1;
+            if !(from..=to).contains(&number) {
+                omitted.push(number);
+            } else if drop.contains(&number) {
+                dropped.push(number);
+                if self.failures.contains(&number) {
+                    previously_failed.push(number);
+                }
+            } else if step.failed {
+                return Err(refused("failed-block", Some(number)));
+            } else if contains_private(&step.value, &self.private) {
+                concealed.push(number);
+            } else {
+                selected.push((number, step));
+            }
+        }
+        let launched = selected
+            .iter()
+            .find(|(_, step)| step.build.is_some())
+            .copied()
+            .or_else(|| {
+                self.steps
+                    .iter()
+                    .take(from - 1)
+                    .enumerate()
+                    .rev()
+                    .find(|(_, step)| !step.failed && step.build.is_some())
+                    .map(|(index, step)| (index + 1, step))
+            });
+        let Some((launch_number, launch)) = launched else {
+            return Err(failed(
+                "Launch a library build with buildId while capturing. Installing alone is not a launch.",
+            ));
+        };
+        let Some(app) = launch.value["launch"]
+            .as_str()
+            .filter(|app| exact_app_id(app) && !sensitive(app, &self.private))
+        else {
+            return Err(failed("Cannot identify the app for this build."));
+        };
+        let mut steps = vec![json!("clear_state"), json!("launch")];
+        let mut origins = vec![launch_number, launch_number];
+        let mut notes = Vec::new();
+        let mut anchors = HashSet::new();
+        let mut blocks = HashSet::new();
+        let mut viewport = None;
+        let mut first_launch = true;
+        let mut performed = false;
+        for (number, step) in selected {
+            if let Some(block) = step.block {
+                blocks.insert(block);
+            }
+            if step.withheld && step.input.is_none() {
+                private_targets.push(number);
+            }
+            if step.build.is_some() && step.build != launch.build {
+                return Err(refused("different-build", Some(number)));
+            }
+            if matches!(step.action.as_str(), "launch" | "clear_state")
+                && step.value[&step.action] != app
+            {
+                return Err(refused("different-app", Some(number)));
+            }
+            let skip = first_launch
+                && (step.action == "launch"
+                    || (step.action == "clear_state" && !choices.contains_key(&number)));
+            if step.action != "clear_state" {
+                first_launch = false;
+            }
+            if !skip {
+                if let Some(size) = step.value.get("viewport") {
+                    viewport.get_or_insert_with(|| size.clone());
+                    if step.block.is_none() {
+                        notes.push(format!("Fragile: #{number} uses screen coordinates."));
+                    }
+                } else if step.block.is_none()
+                    && matches!(step.action.as_str(), "tap" | "long_press")
+                {
+                    anchors.insert(steps.len());
+                }
+                let mut value = if let Some(text) = step.secret(&self.private) {
+                    let label = labels.get(&number).cloned().unwrap_or_else(|| {
+                        let prefix = if step.password { "PASSWORD" } else { "SECRET" };
+                        let mut name = prefix.to_owned();
+                        let mut suffix = 2;
+                        while bindings.get(&name).is_some_and(|value| value != text) {
+                            name = format!("{prefix}_{suffix}");
+                            suffix += 1;
+                        }
+                        name
+                    });
+                    if sensitive(&label, &self.private) {
+                        return Err(refused("bad-secret-name", Some(number)));
+                    }
+                    bindings.insert(label.clone(), text.to_owned());
+                    json!({"type":{"secret":label}})
+                } else if let Some(text) = &step.input {
+                    json!({"type":text})
+                } else {
+                    step.value.clone()
+                };
+                if step.clear {
+                    if value["type"].is_string() {
+                        value["type"] = json!({"text":value["type"]});
+                    }
+                    value["type"]["clear"] = json!(true);
+                }
+                performed |= !matches!(step.action.as_str(), "launch" | "clear_state");
+                expected |= step.value.get("expect").is_some()
+                    || matches!(step.action.as_str(), "visible" | "absent");
+                steps.push(value);
+                origins.push(number);
+            }
+            if let Some(checks) = choices.get(&number) {
+                for selector in checks {
+                    steps.push(json!({"visible":selector}));
+                    origins.push(number);
+                    performed = true;
+                }
+            }
+        }
+        if !performed {
+            return Err(refused("nothing-done", None));
+        }
+        note(
+            &mut notes,
+            &format!("Outside the range {from}-{to}"),
+            &omitted,
+        );
+        note(&mut notes, "Dropped by the agent", &dropped);
+        note(
+            &mut notes,
+            "dropped-after-verify-failure",
+            &previously_failed,
+        );
+        note(
+            &mut notes,
+            "Excluded because the step contained private input",
+            &concealed,
+        );
+        note(
+            &mut notes,
+            "Private element name withheld",
+            &private_targets,
+        );
+        if !blocks.is_empty() {
+            notes.push(format!("Agent-written run_flow blocks: {}.", blocks.len()));
+        }
+        if !expected {
+            notes.push("Warning: no expectation demonstrates a change on screen.".into());
+        }
+        if dropped.len() >= 3 || dropped.len() * 2 >= total {
+            notes.push(format!(
+                "Warning: {} of {total} steps dropped.",
+                dropped.len()
+            ));
+        }
+        Ok(Recipe {
+            build: launch.build.unwrap(),
+            document: json!({"name":name,"appId":app,"steps":steps}),
+            origins,
+            anchors,
+            viewport,
+            secrets: bindings,
+            notes,
+        })
+    }
+
+    pub(crate) fn verify(
+        &mut self,
+        selection: Selection,
+        cancel: &CancellationToken,
+        mut watch: impl FnMut() -> Option<WatchPass>,
+        call: &mut Exchange<'_>,
+    ) -> CallToolResult {
+        let mut recipe = match self.select(selection) {
+            Ok(recipe) => recipe,
+            Err(reason) => return response(reason),
+        };
+        if let Some(size) = &recipe.viewport
+            && snapshot(call).map(|tree| screen::viewport(&tree))
+                != serde_json::from_value::<[f64; 2]>(size.clone()).ok()
+        {
+            return response(failed(
+                "Viewport mismatch or unknown screen size. No reset attempted.",
+            ));
+        }
+        self.attempts += 1;
+        let mut improved = recipe.document.clone();
+        let mut fallback = None;
+        let mut original: Option<WatchPass> = None;
+        for pass in 0..2 {
+            let header = format!(
+                "# MCP capture verified on try {} ({} recorded steps).\n",
+                self.attempts,
+                self.steps.len()
+            );
+            let comments = recipe
+                .notes
+                .iter()
+                .map(|note| format!("# {note}\n"))
+                .collect::<String>();
+            let prepare = || {
+                let body = serde_yaml_ng::to_string(&recipe.document)
+                    .map_err(|_| "Cannot serialize these steps.")?;
+                let yaml = format!("{header}{comments}{body}");
+                if yaml.len() > MAX_SOURCE {
+                    return Err("Flow exceeds 1 MiB. Choose a smaller range.");
+                }
+                let flow = Flow::parse("capture.yaml", &yaml, &Bindings::new()).map_err(
+                    |_| "Invalid captured step. Choose a shorter range or repeat the action.",
+                )?;
+                Ok((flow, yaml))
+            };
+            let (flow, yaml) = match prepare() {
+                Ok(prepared) => prepared,
+                Err(message) => {
+                    if let Some(first) = original {
+                        first.passed(call, None);
+                    }
+                    return response(failed(message));
+                }
+            };
+            let policy = FleetPolicy {
+                build_id: Some(recipe.build),
+                clear_state: true,
+                verify_capture: true,
+            };
+            let live = watch();
+            if let Some(group) = live
+                && group.start(call, &flow, self.attempts, pass > 0).is_err()
+            {
+                return response(failed(
+                    "Watch connection lost. No reset attempted for this replay.",
+                ));
+            }
+            let result = run_connected(
+                &flow,
+                &recipe.secrets,
+                cancel,
+                live.map(|group| group.flow),
+                policy,
+                call,
+                |index, outcome, call| {
+                    if pass == 0
+                        && outcome.is_none()
+                        && recipe.anchors.contains(&index)
+                        && let Some(tree) = snapshot(call)
+                        && let Some(replacement) =
+                            screen::reanchor(&recipe.document["steps"][index], &tree, &self.private)
+                    {
+                        improved["steps"][index] = replacement;
+                    }
+                    Ok(())
+                },
+            );
+            if let Some(first) = original {
+                let keep = result.as_ref().is_ok_and(|case| {
+                    case.problem
+                        .as_ref()
+                        .is_some_and(|problem| problem.kind == "product")
+                });
+                first.passed(call, fallback.as_deref().filter(|_| keep));
+            }
+            let case = match result {
+                Ok(case) => case,
+                Err(reason) => {
+                    if let Some(group) = live {
+                        group.finish(call, Outcome::Unavailable {});
+                    }
+                    return response(failed(&reason));
+                }
+            };
+            if let Some(problem) = case.problem {
+                if let Some(group) = live {
+                    group.finish(
+                        call,
+                        Outcome::Failed {
+                            step: case.steps.len(),
+                        },
+                    );
+                }
+                if problem.kind == "product"
+                    && let Some(original) = fallback
+                {
+                    return response(
+                        json!({"verified":true,"yaml":original,"resetNote":RESET,"note":"The second replay failed. Kept the originally verified selectors."}),
+                    );
+                }
+                let index = case.steps.len().saturating_sub(1);
+                let number = recipe.origins[index];
+                self.failures.insert(number);
+                let reason = if index == 0 {
+                    "App reset failed. Check Mac approval and the installed app."
+                } else if problem.kind == "product" {
+                    "The target or expected screen state did not match."
+                } else {
+                    "Device operation failed. Check the hold, approval and device state."
+                };
+                let mut data = failed(reason);
+                data["step"] = json!(number);
+                data["flowStep"] = json!(index + 1);
+                return response(data);
+            }
+            if improved == recipe.document {
+                if let Some(group) = live {
+                    group.passed(call, Some(&yaml));
+                }
+                return response(json!({"verified":true,"yaml":yaml,"resetNote":RESET}));
+            }
+            original = live;
+            fallback = Some(yaml);
+            recipe.document = improved.clone();
+        }
+        response(failed("Verification incomplete."))
+    }
+}
