@@ -9,6 +9,30 @@ import TetherCore
 /// which would ask this Mac for the System Audio Recording permission.
 @Suite("Simulator sound")
 struct SimulatorSoundTests {
+    @Test func microphoneBuffersOnlyFreshAudioAndClearsOnStop() {
+        let buffer = MicrophoneBuffer()
+        let now = ContinuousClock.now
+        func packet(_ high: UInt8) -> Data { Data(Array(repeating: [UInt8(0), high], count: MicrophonePCM.frames).joined()) }
+        func render(_ frames: Int, after delay: Duration = .zero) -> [Float] {
+            var result = [Float](repeating: 9, count: frames * 2)
+            result.withUnsafeMutableBufferPointer { buffer.render($0, now: now + delay) }
+            return result
+        }
+        #expect(!buffer.offer(Data(count: 1919), now: now))
+        #expect(render(1) == [0, 0])
+        for high: UInt8 in [32, 64, 128, 192] { #expect(buffer.offer(packet(high), now: now)) }
+        #expect(render(1) == [0.5, 0.5])
+        _ = render(958)
+        #expect(render(2) == [0.5, 0.5, -1, -1])
+        _ = render(959)
+        #expect(render(1) == [-0.5, -0.5])
+        #expect(render(2, after: .milliseconds(120)) == [0, 0, 0, 0])
+        #expect(buffer.offer(packet(64), now: now))
+        buffer.stop()
+        #expect(!buffer.offer(packet(64), now: now))
+        #expect(render(1) == [0, 0])
+    }
+
     static let udid = "00000000-0000-0000-0000-00000000A001"
 
     static func table(apps: [pid_t] = [210], extra: [MacProcess] = []) -> [MacProcess] {
@@ -66,6 +90,24 @@ struct SimulatorSoundTests {
         #expect(!tap.stopped)
         await capture.stop()
         #expect(tap.stopped)
+    }
+
+    @Test func aProcessCanStartPlayingLaterAndAnOldTapCannotDeliverAfterRestart() async throws {
+        let tapping = FakeTapping(), heard = Mutex<[Float]>([])
+        let capture = SimulatorSoundCapture(
+            udid: Self.udid, name: "Test iPhone", tapping: tapping, processes: { Self.table() }, rescan: .milliseconds(10))
+        let deliver: @Sendable (SoundSamples) -> Void = { samples in heard.withLock { $0 += samples.samples } }
+        try await capture.start(deliver: deliver, ended: { _ in })
+        let original = try #require(tapping.last)
+        try await waitFor { original.updates.withLock { $0 } > 0 }
+        try await capture.start(deliver: deliver, ended: { _ in })
+        let replacement = try #require(tapping.last)
+        #expect(original.stopped)
+        original.play([1, 1])
+        replacement.play([0.5, 0.5])
+        await capture.stop()
+        replacement.play([1, 1])
+        #expect(heard.withLock { $0 } == [0.5, 0.5])
     }
 
     @Test func aSimulatorThatIsNotRunningGivesNoSound() async {
@@ -136,6 +178,7 @@ private final class FakeTapping: AudioProcessTapping {
 private final class FakeTap: AudioProcessTap {
     private let state: Mutex<(processes: [pid_t], stopped: Bool)>
     let playing = Mutex(false)
+    let updates = Mutex(0)
     private let deliver: @Sendable (SoundSamples) -> Void
 
     init(processes: [pid_t], deliver: @escaping @Sendable (SoundSamples) -> Void) {
@@ -147,7 +190,10 @@ private final class FakeTap: AudioProcessTap {
     var stopped: Bool { state.withLock { $0.stopped } }
     var isAnyProcessPlaying: Bool { playing.withLock { $0 } }
 
-    func update(processes: [pid_t]) throws { state.withLock { $0.processes = processes } }
+    func update(processes: [pid_t]) throws {
+        state.withLock { $0.processes = processes }
+        updates.withLock { $0 += 1 }
+    }
     func stop() { state.withLock { $0.stopped = true } }
     func play(_ samples: [Float]) { deliver(SoundSamples(sampleRate: 48000, channels: 2, samples: samples)) }
 }

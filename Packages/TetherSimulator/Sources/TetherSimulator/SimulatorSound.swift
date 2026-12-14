@@ -125,6 +125,7 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
     private let silenceLimit: Duration
 
     private struct State {
+        var generation: UUID?
         var tap: (any AudioProcessTap)?
         var watcher: Task<Void, Never>?
         var heardSound = false
@@ -134,7 +135,7 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
     init(
         udid: String, name: String, tapping: any AudioProcessTapping = CoreAudioProcessTapping(),
         processes: @escaping @Sendable () -> [MacProcess] = { SimulatorProcesses.read() },
-        rescan: Duration = .seconds(2), silenceLimit: Duration = .seconds(3)
+        rescan: Duration = .milliseconds(500), silenceLimit: Duration = .seconds(3)
     ) {
         self.udid = udid
         self.name = name
@@ -149,15 +150,18 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
         ended: @escaping @Sendable ((any Error)?) -> Void
     ) async throws {
         await stop()
+        try Task.checkCancellation()
         let pids = SimulatorProcesses.members(ofDevice: udid, in: processes())
         guard !pids.isEmpty else { throw SoundCaptureError.unavailable(SimulatorSoundWording.notRunning(name)) }
+        let generation = UUID()
         let tap: any AudioProcessTap
         do {
             tap = try tapping.tap(processes: pids) { [weak self] samples in
-                if let self, !self.state.withLock({ $0.heardSound }), samples.samples.contains(where: { $0 != 0 }) {
-                    self.state.withLock { $0.heardSound = true }
+                self?.state.withLock { state in
+                    guard state.generation == generation else { return }
+                    if !state.heardSound && samples.samples.contains(where: { $0 != 0 }) { state.heardSound = true }
+                    deliver(samples)
                 }
-                deliver(samples)
             }
         } catch let error as SoundCaptureError {
             throw error
@@ -165,7 +169,6 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
             throw Self.translate(error)
         }
         let watcher = Task { [weak self, rescan, silenceLimit] in
-            var current = pids
             var silentFor: Duration = .zero
             while !Task.isCancelled {
                 try? await Task.sleep(for: rescan)
@@ -175,10 +178,7 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
                     self.finish(SoundCaptureError.unavailable(SimulatorSoundWording.notRunning(self.name)), ended: ended)
                     return
                 }
-                if now != current {
-                    current = now
-                    try? tap.update(processes: now)
-                }
+                try? tap.update(processes: now)
                 // macOS gives a tap it has not allowed silence rather than an error. Silence
                 // while Core Audio says the simulator plays means the permission is missing.
                 let heard = self.state.withLock { $0.heardSound }
@@ -190,6 +190,7 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
             }
         }
         state.withLock {
+            $0.generation = generation
             $0.tap = tap
             $0.watcher = watcher
             $0.heardSound = false
@@ -198,7 +199,7 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
 
     private func finish(_ error: SoundCaptureError, ended: @Sendable ((any Error)?) -> Void) {
         let tap = state.withLock { state -> (any AudioProcessTap)? in
-            defer { state.tap = nil; state.watcher = nil }
+            defer { state = State() }
             return state.tap
         }
         guard let tap else { return }
@@ -208,10 +209,11 @@ final class SimulatorSoundCapture: DeviceSoundCapture {
 
     func stop() async {
         let (tap, watcher) = state.withLock { state in
-            defer { state.tap = nil; state.watcher = nil }
+            defer { state = State() }
             return (state.tap, state.watcher)
         }
         watcher?.cancel()
+        await watcher?.value
         tap?.stop()
     }
 
@@ -253,12 +255,14 @@ private final class CoreAudioTap: AudioProcessTap, @unchecked Sendable {
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private let lock = Mutex<[AudioObjectID]>([])
+    private let tapUUID = UUID()
     private let queue = DispatchQueue(label: "dev.tether.simulator-sound", qos: .userInitiated)
 
     init(pids: [pid_t], deliver: @escaping @Sendable (SoundSamples) -> Void) throws {
         let objects = Self.processObjects(pids)
         lock.withLock { $0 = objects }
         let description = Self.description(of: objects)
+        description.uuid = tapUUID
         var tap = AudioObjectID(kAudioObjectUnknown)
         try Self.check("Creating the tap", AudioHardwareCreateProcessTap(description, &tap))
         tapID = tap
@@ -295,15 +299,18 @@ private final class CoreAudioTap: AudioProcessTap, @unchecked Sendable {
         }
     }
 
+    deinit { stop() }
+
     func update(processes: [pid_t]) throws {
         let objects = Self.processObjects(processes)
         guard objects != lock.withLock({ $0 }) else { return }
-        lock.withLock { $0 = objects }
         var description: CATapDescription? = Self.description(of: objects)
+        description?.uuid = tapUUID
         var address = Self.address(kAudioTapPropertyDescription)
         try Self.check("Updating the tap", withUnsafeMutablePointer(to: &description) { pointer in
             AudioObjectSetPropertyData(tapID, &address, 0, nil, UInt32(MemoryLayout<CATapDescription?>.size), pointer)
         })
+        lock.withLock { $0 = objects }
     }
 
     var isAnyProcessPlaying: Bool {

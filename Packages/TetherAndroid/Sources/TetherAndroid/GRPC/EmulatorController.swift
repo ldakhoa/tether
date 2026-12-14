@@ -45,10 +45,10 @@ struct EmulatorController: Sendable {
             for (field, value) in ProtoReader.fields(data) {
                 switch (field, value) {
                 case (1, .bytes(let b)): formatBytes = b
-                case (2, .varint(let v)): legacyWidth = Int(v)
-                case (3, .varint(let v)): legacyHeight = Int(v)
+                case (2, .varint(let v)): legacyWidth = Int(clamping: v)
+                case (3, .varint(let v)): legacyHeight = Int(clamping: v)
                 case (4, .bytes(let b)): pixels = b
-                case (5, .varint(let v)): sequence = UInt32(v)
+                case (5, .varint(let v)): sequence = UInt32(truncatingIfNeeded: v)
                 case (6, .varint(let v)): timestampMicroseconds = v
                 default: break
                 }
@@ -64,24 +64,24 @@ struct EmulatorController: Sendable {
             for (field, value) in ProtoReader.fields(formatBytes) {
                 switch (field, value) {
                 case (1, .varint(let v)):
-                    parsedFormat = ImageFormat(rawValue: Int(v)) ?? .png
+                    parsedFormat = ImageFormat(rawValue: Int(clamping: v)) ?? .png
                 case (2, .bytes(let rot)):
-                    parsedRotation = Int(ProtoReader.varint(rot, field: 1) ?? 0)
+                    parsedRotation = Int(clamping: ProtoReader.varint(rot, field: 1) ?? 0)
                 case (3, .varint(let v)):
-                    parsedWidth = Int(v)
+                    parsedWidth = Int(clamping: v)
                 case (4, .varint(let v)):
-                    parsedHeight = Int(v)
+                    parsedHeight = Int(clamping: v)
                 case (5, .varint(let v)):
-                    parsedDisplay = Int(v)
+                    parsedDisplay = Int(clamping: v)
                 case (7, .bytes(let folded)):
                     var fw = 0, fh = 0, fx = 0, fy = 0
                     for (fField, fVal) in ProtoReader.fields(folded) {
                         if case .varint(let v) = fVal {
                             switch fField {
-                            case 1: fw = Int(v)
-                            case 2: fh = Int(v)
-                            case 3: fx = Int(v)
-                            case 4: fy = Int(v)
+                            case 1: fw = Int(clamping: v)
+                            case 2: fh = Int(clamping: v)
+                            case 3: fx = Int(clamping: v)
+                            case 4: fy = Int(clamping: v)
                             default: break
                             }
                         }

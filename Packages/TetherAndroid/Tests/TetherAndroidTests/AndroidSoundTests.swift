@@ -8,6 +8,66 @@ import TetherCore
 /// `emulator_controller.proto` lays them out, and a capture over a stand-in stream.
 @Suite("Emulator sound")
 struct AndroidSoundTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TETHER_MICROPHONE_LIVE_TESTS"] == "1"))
+    func sendsATestToneOnADedicatedEmulatorStream() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let name = try #require(environment["TETHER_EMULATOR_AVD"])
+        let port = try #require(environment["TETHER_EMULATOR_GRPC_PORT"].flatMap(Int.init))
+        try #require(name.hasPrefix("TetherTest-") && environment["TETHER_SIM_HELD"] == "1")
+        let running = try #require(AndroidSDK.runningEmulators().first { $0.avdName == name && $0.grpcPort == port })
+        try #require(await AndroidBackend.hasFinishedBooting(running))
+        let backend = AndroidBackend()
+        let session = try await backend.openAndroidSession(for: DeviceID(name))
+        defer { Task { await session.invalidate() } }
+        try #require(session.supportsMicrophone)
+        let sink = try await session.openMicrophone()
+        defer { sink.stop() }
+        var tone = Data()
+        for index in 0..<MicrophonePCM.frames {
+            let value = sin(Double(index) * .pi * 2 / 48) * 16000
+            withUnsafeBytes(of: Int16(value).littleEndian) { tone.append(contentsOf: $0) }
+        }
+        let first = ContinuousClock.now
+        async let screenshot = session.screenshot()
+        for index in 0..<150 {
+            try await Task.sleep(until: first + .milliseconds(index * 20), clock: .continuous)
+            try #require(sink.offer(tone))
+        }
+        _ = try await screenshot
+        sink.stop()
+        #expect(!sink.offer(tone))
+        #expect(session.supportsMicrophone)
+    }
+
+    @Test func microphoneUsesRealtimeMonoPCM() throws {
+        let data = Data(repeating: 127, count: 1920)
+        let message = EmulatorMicrophone.packet(data)
+        let format = try #require(ProtoReader.bytes(message, field: 1))
+        #expect(ProtoReader.varint(format, field: 4) == 1)
+        let decoded = try #require(EmulatorController.audioPacket(message))
+        #expect(decoded.channels == 1)
+        #expect(decoded.sampleRate == 48_000)
+        #expect(decoded.timestamp > 0)
+        #expect(decoded.samples == data)
+    }
+
+    @Test func microphoneHonorsBothWindowsAndResizingInFlight() {
+        var window = GRPCUploadWindow()
+        func consume(_ count: Int) -> Bool { window.consume(count) }
+        #expect(consume(65535))
+        #expect(!consume(1))
+        window.update(streamID: 0, credit: 4000)
+        window.update(streamID: 3, credit: 4000)
+        #expect(!consume(1))
+        window.resize(3000)
+        window.update(streamID: 1, credit: 65535)
+        #expect(!consume(3001))
+        #expect(consume(3000))
+        window.resize(8000)
+        #expect(!consume(1001))
+        #expect(consume(1000))
+    }
+
     @Test func theRequestAsksForStereoSixteenBitSamples() {
         let request = EmulatorController.audioFormatRequest(sampleRate: 48000, stereo: true)
         #expect(ProtoReader.varint(request, field: 1) == 48000)
@@ -54,11 +114,21 @@ struct AndroidSoundTests {
         #expect(delivered.withLock { $0.map(\.samples) } == [[0.5, 0.5]])
         await capture.stop()
         #expect(source.cancelled == [1])
+        let stale = source.callbacks
+        source.send(Data([0x00, 0x40, 0x00, 0x40]))
+        #expect(delivered.withLock { $0.count } == 1)
         source.end(nil)
         #expect(ends.withLock { $0 } == 0)
 
         // The emulator ending the stream by itself is reported, once.
-        try await capture.start(deliver: { _ in }, ended: { _ in ends.withLock { $0 += 1 } })
+        try await capture.start(deliver: { samples in delivered.withLock { $0.append(samples) } },
+                                ended: { _ in ends.withLock { $0 += 1 } })
+        stale.packet?(EmulatorAudioPacket(timestamp: 0, sampleRate: 48000, channels: 2, samples: Data([0, 0, 0, 0])))
+        stale.end?(nil)
+        #expect(ends.withLock { $0 } == 0)
+        #expect(delivered.withLock { $0.count } == 1)
+        source.send(Data([0x00, 0x40, 0x00, 0x40]))
+        #expect(delivered.withLock { $0.count } == 2)
         source.end(DeviceError.operationFailed("gone"))
         source.end(nil)
         #expect(ends.withLock { $0 } == 1)
@@ -79,6 +149,9 @@ private final class FakeAudioStream: EmulatorAudioStreaming {
     private let state = Mutex(State())
     var asked: [Asked] { state.withLock { $0.asked } }
     var cancelled: [UInt32] { state.withLock { $0.cancelled } }
+    var callbacks: (packet: (@Sendable (EmulatorAudioPacket) -> Void)?, end: (@Sendable ((any Error)?) -> Void)?) {
+        state.withLock { ($0.onPacket, $0.onEnd) }
+    }
 
     func streamAudio(
         sampleRate: Int, stereo: Bool,

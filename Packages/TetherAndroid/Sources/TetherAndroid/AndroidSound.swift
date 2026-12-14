@@ -29,62 +29,73 @@ final class EmulatorSoundCapture: DeviceSoundCapture {
     let mutesTheMac = false
     private let source: any EmulatorAudioStreaming
 
-    private enum State {
-        case stopped
-        /// Asked for, before gRPC has given the stream its number.
-        case starting
-        case running(UInt32)
-        /// The emulator ended the stream before its number came back.
-        case endedEarly
+    private struct Stream {
+        let generation: UUID
+        var id: UInt32?
+        var ended = false
     }
-    private let state = Mutex(State.stopped)
+    private let state = Mutex<Stream?>(nil)
 
     init(source: any EmulatorAudioStreaming) {
         self.source = source
+    }
+
+    deinit {
+        if let id = state.withLock({ $0?.id }) { source.cancelAudio(id) }
     }
 
     func start(
         deliver: @escaping @Sendable (SoundSamples) -> Void,
         ended: @escaping @Sendable ((any Error)?) -> Void
     ) async throws {
-        state.withLock { $0 = .starting }
+        try Task.checkCancellation()
+        let generation = UUID()
+        let previous = state.withLock { stream in
+            defer { stream = Stream(generation: generation) }
+            return stream?.id
+        }
+        if let previous { source.cancelAudio(previous) }
         let id: UInt32
         do {
             id = try source.streamAudio(
                 sampleRate: Self.sampleRate, stereo: true,
-                onPacket: { packet in
-                    guard !packet.samples.isEmpty else { return }
-                    deliver(SoundSamples(
-                        int16LittleEndian: packet.samples, sampleRate: packet.sampleRate, channels: packet.channels
-                    ))
+                onPacket: { [weak self] packet in
+                    guard let self, !packet.samples.isEmpty else { return }
+                    self.state.withLock { stream in
+                        guard stream?.generation == generation, stream?.ended == false else { return }
+                        deliver(SoundSamples(
+                            int16LittleEndian: packet.samples, sampleRate: packet.sampleRate, channels: packet.channels
+                        ))
+                    }
                 },
                 onEnd: { [weak self] error in
                     // Ended by `stop`, or by the emulator: only the second is news.
                     guard let self else { return }
-                    let report = self.state.withLock { state -> Bool in
-                        switch state {
-                        case .running: state = .stopped; return true
-                        case .starting: state = .endedEarly; return true
-                        case .stopped, .endedEarly: return false
-                        }
+                    let report = self.state.withLock { stream -> Bool in
+                        guard stream?.generation == generation, stream?.ended == false else { return false }
+                        stream?.ended = true
+                        stream?.id = nil
+                        return true
                     }
                     if report { ended(error) }
                 }
             )
         } catch {
-            state.withLock { $0 = .stopped }
+            state.withLock { if $0?.generation == generation { $0 = nil } }
             throw error
         }
-        state.withLock { state in
-            if case .starting = state { state = .running(id) } else { state = .stopped }
+        let cancelled = state.withLock { stream -> Bool in
+            guard stream?.generation == generation else { return true }
+            if stream?.ended == false { stream?.id = id }
+            return false
         }
+        if cancelled { source.cancelAudio(id) }
     }
 
     func stop() async {
-        let id: UInt32? = state.withLock { state in
-            defer { state = .stopped }
-            if case .running(let id) = state { return id }
-            return nil
+        let id = state.withLock { stream in
+            defer { stream = nil }
+            return stream?.id
         }
         if let id { source.cancelAudio(id) }
     }
@@ -94,8 +105,7 @@ extension AndroidSession {
     public var soundUnavailable: String? {
         if isPhysicalDevice { return "Tether does not capture the sound of a real Android device." }
         if controller == nil {
-            return "This emulator gives Tether no gRPC port, which is how its sound comes. "
-                + "Start it from Tether to hear it."
+            return "Emulator sound needs a gRPC connection. Start the emulator from Tether and use the automatic or gRPC backend."
         }
         return nil
     }

@@ -21,6 +21,7 @@ final class GRPCClient: Sendable {
         var calls: [UInt32: Call] = [:]
         var failure: (any Error)?
         var unacknowledged = 0
+        var upload = GRPCUploadWindow()
     }
 
     private enum FrameType: UInt8 {
@@ -31,11 +32,13 @@ final class GRPCClient: Sendable {
     static let service = "android.emulation.control.EmulatorController"
 
     private let socket: LoopbackSocket
+    private let port: Int
     private let authority: String
     private let state = Mutex(State())
     private let bearerToken: String?
 
     init(port: Int, bearerToken: String? = nil) throws {
+        self.port = port
         socket = try LoopbackSocket(port: port)
         authority = "127.0.0.1:\(port)"
         self.bearerToken = bearerToken
@@ -62,7 +65,41 @@ final class GRPCClient: Sendable {
         socket.close()
     }
 
-    var isClosed: Bool { socket.isClosed }
+    var isClosed: Bool { socket.isClosed || state.withLock { $0.failure != nil } }
+
+    func dedicatedClient() throws -> GRPCClient {
+        guard !isClosed else { throw CancellationError() }
+        return try GRPCClient(port: port, bearerToken: bearerToken)
+    }
+
+    func startUpload(_ method: String, onEnd: @escaping @Sendable () -> Void) throws {
+        try state.withLock { state in
+            guard state.nextStreamID == 1, state.failure == nil else { throw CancellationError() }
+            state.nextStreamID = 3
+            state.calls[1] = Call(onMessage: { _ in }, onEnd: { _ in onEnd() })
+        }
+        let headers = headerBlock(path: "/\(Self.service)/\(method)")
+        try socket.write(Self.frame(.headers, flags: 0x4, stream: 1, payload: headers))
+    }
+
+    func upload(_ request: Data) throws -> Bool {
+        guard request.count <= 16384 - 5 else { throw DeviceError.operationFailed("Audio packet too large.") }
+        let allowed = try state.withLock { state in
+            guard state.calls[1] != nil else { throw CancellationError() }
+            return state.upload.consume(request.count + 5)
+        }
+        guard allowed else { return false }
+        var message = Data([0])
+        message.appendBE(UInt32(request.count))
+        message.append(request)
+        try socket.write(Self.frame(.data, flags: 0, stream: 1, payload: message))
+        return true
+    }
+
+    func finishUpload() {
+        try? socket.write(Self.frame(.data, flags: 0x1, stream: 1, payload: Data()))
+        close()
+    }
 
     // MARK: Calls
 
@@ -241,7 +278,19 @@ final class GRPCClient: Sendable {
         case .resetStream:
             end(streamID, error: DeviceError.operationFailed("The emulator's gRPC service ended the call."))
         case .settings:
-            if flags & 0x1 == 0 { try socket.write(Self.frame(.settings, flags: 0x1, stream: 0, payload: Data())) }
+            if flags & 0x1 == 0 {
+                for offset in stride(from: 0, to: payload.count - 5, by: 6) where payload.readBE(UInt16.self, at: offset) == 4 {
+                    let size = payload.readBE(UInt32.self, at: offset + 2)
+                    guard size <= Int32.max else { throw DeviceError.operationFailed("Invalid gRPC stream window.") }
+                    state.withLock { $0.upload.resize(Int(size)) }
+                }
+                try socket.write(Self.frame(.settings, flags: 0x1, stream: 0, payload: Data()))
+            }
+        case .windowUpdate:
+            if payload.count == 4, streamID <= 1 {
+                let credit = payload.readBE(UInt32.self, at: 0) & 0x7fff_ffff
+                state.withLock { $0.upload.update(streamID: streamID, credit: Int(credit)) }
+            }
         case .ping:
             if flags & 0x1 == 0 { try socket.write(Self.frame(.ping, flags: 0x1, stream: 0, payload: payload)) }
         case .goAway:
