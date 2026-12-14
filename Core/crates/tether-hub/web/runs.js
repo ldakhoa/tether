@@ -1,0 +1,318 @@
+'use strict';
+
+runHistory = (() => {
+  const get = id => document.getElementById(id);
+  const content = get('run-content');
+  const pages = get('run-pages');
+  const message = get('runs-message');
+  const filters = { ci: get('run-source'), status: get('run-status'), failureKind: get('run-cause'), flow: get('flow-name') };
+  const labels = { pending: 'Pending', running: 'Running', passed: 'Passed', failed: 'Failed', skipped: 'Skipped', aborted: 'Cancelled', 'not-run': 'Not run' };
+  const endings = new Map([
+    ['size-limit', 'Recording stopped at the 100 MiB limit.'],
+    ['storage-full', 'Recording stopped because video storage was full.'],
+    ['cancelled', 'Recording stopped when the run was cancelled.'],
+    ['runner-lost', 'Recording stopped when the runner disconnected.'],
+    ['truncated', 'The end of this recording never arrived.'],
+  ]);
+  let generation = 0;
+  let timer;
+  let member;
+  let previous = '';
+  let snapshot = null;
+  let address = '';
+  let closeVideo;
+
+  function assetPath(run, flow) {
+    if (typeof run !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(run)
+        || !Number.isSafeInteger(flow.idx) || flow.idx < 0 || flow.idx >= 500) return null;
+    return `/api/v1/runs/${run}/flows/${flow.idx}`;
+  }
+
+  function link(label, address) {
+    const node = element('a', '', label);
+    node.href = address;
+    return node;
+  }
+
+  function state(result) {
+    if (result.status === 'failed' || result.status === 'aborted') {
+      if (result.failureKind === 'environment') return element('span', 'run-state environment', 'Environment problem');
+      if (result.failureKind === 'product') return element('span', 'run-state failed', 'Product failure');
+    }
+    return element('span', `run-state ${result.status}`, labels[result.status] || result.status);
+  }
+
+  function duration(milliseconds) {
+    if (milliseconds < 1000) return `${milliseconds} ms`;
+    if (milliseconds < 60000) return `${(milliseconds / 1000).toFixed(1)} s`;
+    return span(milliseconds / 1000);
+  }
+
+  function liveDevices(run) {
+    if (run.status !== 'running' || !Array.isArray(run.watchDevices)) return [];
+    return run.watchDevices.filter(device => /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(device.id)
+      && Number.isInteger(device.slot) && device.slot >= 0 && device.slot < 16).map(device => {
+      const matching = run.flows.filter(flow => flow.device?.sessionId === device.sessionId);
+      const current = matching.find(flow => flow.status === 'running');
+      const source = (current || matching.at(-1))?.device;
+      return { href: `/watch#${device.id}`, name: source?.deviceName || source?.deviceId || `Device ${device.slot + 1}`,
+        flow: current?.name || null };
+    });
+  }
+
+  function overview(run, expanded) {
+    const card = element('section');
+    const top = element('div', 'toolbar');
+    const heading = element('h2');
+    const when = new Date(run.createdAt * 1000).toLocaleString();
+    const source = run.isCi ? run.ci.provider || 'CI' : 'Local';
+    const name = `${source} · ${when}`;
+    if (expanded) heading.textContent = name;
+    else heading.append(link(name, `/?run=${run.id}#runs`));
+    top.append(heading, state(run));
+    card.append(top);
+    if (run.errorMessage) card.append(element('p', 'failure', run.errorMessage));
+    const builds = run.build;
+    const build = builds && [builds.appName, builds.versionName, builds.buildNumber && `(${builds.buildNumber})`].filter(Boolean).join(' ');
+    const context = [build, run.createdBy, run.ci?.branch, run.ci?.commit?.slice(0, 10)].filter(Boolean).join(' · ');
+    card.append(element('p', 'detail', context));
+    if (run.serviceTier) {
+      const keep = expanded && run.serviceTier.keep.length ? ` · Keep: ${run.serviceTier.keep.join(', ')}` : '';
+      card.append(element('p', 'detail', `Requested services: ${run.serviceTier.name}${keep}`));
+    }
+    const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, `${run.failed} failed`, `${run.skipped} skipped`];
+    if (run.finishedAt != null) counts.push(duration((run.finishedAt - run.createdAt) * 1000));
+    card.append(element('div', '', counts.join(' · ')));
+    if (expanded) {
+      const links = element('div', 'actions');
+      if (builds) links.append(link('Open Build', `/?build=${builds.id}#builds`), link('Runs for This Build', `/?build=${builds.id}#runs`));
+      if (/^https?:\/\//i.test(run.ci?.jobUrl || '')) {
+        const job = link('Open CI Job', run.ci.jobUrl);
+        job.rel = 'noreferrer noopener';
+        job.target = '_blank';
+        links.append(job);
+      }
+      if (links.children.length) card.append(links);
+      for (const device of run.live) {
+        const row = element('div', 'toolbar');
+        const open = link('Watch', device.href);
+        open.target = '_blank';
+        open.rel = 'noopener noreferrer';
+        row.append(element('span', '', [device.name, device.flow].filter(Boolean).join(' · ')), open);
+        card.append(row);
+      }
+      for (const device of run.deviceReset?.devices || []) {
+        const done = device.runReset.done.join(', ');
+        const failed = device.runReset.failed.join(', ');
+        const summary = [device.deviceName || device.deviceId, device.cold && 'Cold start', done && `Reset: ${done}`, failed && `Failed: ${failed}`];
+        card.append(element('p', 'detail', summary.filter(Boolean).join(' · ')));
+      }
+    }
+    return card;
+  }
+
+  function preview(path, flow) {
+    if (flow.status !== 'passed' && flow.status !== 'failed') return null;
+    if (flow.hasScreenshot === true && path) {
+      return {
+        src: `${path}/screenshot`,
+        label: flow.status === 'passed' ? 'Final screen' : 'Screen at failure',
+      };
+    }
+    switch (flow.screenshotNote) {
+      case 'too-large': return { note: 'The screenshot exceeded 5 MiB.' };
+      case 'not-image': return { note: 'The device did not return a PNG or JPEG image.' };
+      case 'storage-full': return { note: 'The hub had no space for the screenshot.' };
+      case 'not-taken': return { note: 'The device did not return a screenshot.' };
+      default: return null;
+    }
+  }
+
+  function movie(path, flow) {
+    const video = flow.video;
+    if (!path || !video) return null;
+    if (video.notRecorded === 'jpeg') return { note: 'The device sent still images instead of video.' };
+    if (video.notRecorded === 'no-keyframe') return { note: 'The stream had no keyframe to start a video.' };
+    if (video.evicted) return { note: 'This video was removed to free space or meet the retention policy.' };
+    if (video.ended !== true) return { note: 'Recording in progress…' };
+    const note = endings.get(video.endReason);
+    if (!Number.isSafeInteger(video.bytes) || video.bytes <= 0 || video.bytes > 100 * 1024 * 1024) {
+      return { note: note || 'No video frames were recorded.' };
+    }
+    return { note, play: () => {
+      if (!snapshot?.run?.flows.includes(flow)) return;
+      closeVideo?.();
+      closeVideo = flowPlayer.open(get('flow-video'), `${path}/video`, flow, note, () => { closeVideo = null; });
+    } };
+  }
+
+  function prepareFlow(run, flow) {
+    const path = assetPath(run, flow);
+    flow.preview = preview(path, flow);
+    flow.movie = movie(path, flow);
+    if (flow.skipReason === 'tag-filter') flow.skipReason = 'Excluded by tags';
+    if (flow.skipReason === 'app-mismatch') flow.skipReason = 'For another app';
+    for (const step of flow.steps || []) {
+      const reach = step.reach === 'verified' ? 'Target verified' : step.reach === 'delivered' ? 'Gesture delivered'
+        : step.reach === 'unchecked' ? 'Target not verified' : null;
+      const effect = step.effect === 'confirmed' ? 'Expected change confirmed' : step.effect === 'failed' ? 'Expected change failed' : null;
+      step.evidence = [reach, effect].filter(Boolean).join(' · ');
+    }
+  }
+
+  function timeline(flow) {
+    const card = element('section');
+    const top = element('div', 'toolbar');
+    top.append(element('h3', '', `${flow.idx + 1}. ${flow.name}`), state(flow));
+    const subtitle = [flow.file, flow.device?.deviceName || flow.device?.deviceId, flow.device?.platform,
+      flow.durationMs != null && duration(flow.durationMs), flow.skipReason].filter(Boolean).join(' · ');
+    card.append(top, element('p', 'detail', subtitle));
+    if (flow.failureMessage) card.append(element('p', 'failure', flow.failureMessage));
+    if (flow.movie?.play) card.append(button('Play Video', true, flow.movie.play));
+    if (flow.movie?.note) card.append(element('p', 'detail', flow.movie.note));
+    if (flow.preview?.note) card.append(element('p', 'detail', flow.preview.note));
+    if (flow.preview?.src) {
+      const anchor = link('', flow.preview.src);
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      const image = element('img', 'flow-screen');
+      image.loading = 'lazy';
+      image.alt = `${flow.preview.label} for ${flow.name}`;
+      image.src = flow.preview.src;
+      anchor.append(image, element('span', '', flow.preview.label));
+      card.append(anchor);
+    }
+    if (!flow.steps?.length) return card;
+    const details = element('details');
+    details.open = flow.status === 'failed';
+    details.append(element('summary', '', `${flow.steps.length} ${flow.steps.length === 1 ? 'step' : 'steps'}`));
+    const list = element('ol');
+    for (const step of flow.steps) {
+      const row = element('li');
+      const text = element('div', '', step.name);
+      text.append(element('div', 'detail', [duration(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')));
+      if (step.message) text.append(element('p', 'failure', step.message));
+      if (step.suggestions?.length) text.append(element('h3', '', 'Selectors to review'));
+      for (const suggestion of step.suggestions || []) {
+        const copy = button('Copy Selector', true, async () => {
+          try { await navigator.clipboard.writeText(suggestion.yaml); copy.textContent = 'Copied'; }
+          catch { copy.textContent = 'Select the text to copy it'; }
+        });
+        text.append(element('pre', '', suggestion.yaml), copy);
+      }
+      row.append(text, state(step));
+      list.append(row);
+    }
+    details.append(list);
+    details.ontoggle = () => { expanded.set(flow.idx, details.open); };
+    if (expanded.has(flow.idx)) details.open = expanded.get(flow.idx);
+    card.append(details);
+    return card;
+  }
+
+  const expanded = new Map();
+  function listing(result, query) {
+    const pageLink = (direction, cursor) => {
+      if (!cursor) return null;
+      const params = new URLSearchParams(query);
+      params.delete('after');
+      params.delete('before');
+      params.set(direction, cursor);
+      return `/?${params}#runs`;
+    };
+    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor) };
+  }
+
+  function drawList(result) {
+    const cards = result.items.map(run => overview(run, false));
+    if (!cards.length) cards.push(element('p', 'detail', 'No runs found. Change the filters or record a run from the command line.'));
+    content.replaceChildren(...cards);
+    pages.replaceChildren();
+    if (result.newer) pages.append(link('Newer', result.newer));
+    if (result.older) pages.append(link('Older', result.older));
+  }
+
+  async function load() {
+    clearTimeout(timer);
+    const serial = ++generation;
+    const query = new URLSearchParams(location.search);
+    const run = query.get('run');
+    const build = query.get('build');
+    if (address !== location.search) {
+      closeVideo?.();
+      address = location.search;
+      previous = '';
+      snapshot = null;
+      expanded.clear();
+      content.replaceChildren();
+      pages.replaceChildren();
+      publishDashboard();
+    }
+    get('run-filters').hidden = !!run;
+    get('all-runs').hidden = !run && !build;
+    get('runs-title').textContent = run ? 'Run Details' : build ? `Runs for Build ${build}` : 'Flow Runs';
+    query.set('limit', '25');
+    try {
+      const result = await buildLibrary.api(run ? `runs/${encodeURIComponent(run)}` : `runs?${query}`);
+      if (serial !== generation) return;
+      message.textContent = '';
+      const signature = JSON.stringify(result);
+      if (previous !== signature) {
+        if (run) {
+          result.live = liveDevices(result);
+          for (const flow of result.flows) prepareFlow(result.id, flow);
+        }
+        snapshot = run ? { run: result } : listing(result, query);
+        if (dashboard) publishDashboard();
+        else if (run) {
+          pages.replaceChildren();
+          content.replaceChildren(overview(result, true), ...result.flows.map(timeline));
+        } else drawList(snapshot);
+        previous = signature;
+      }
+      const updating = run ? result.status === 'running' || result.flows.some(flow => flow.video?.ended === false)
+        : result.items.some(item => item.status === 'running');
+      if (updating) timer = setTimeout(load, 5000);
+    } catch (error) {
+      if (serial === generation) message.textContent = error.message;
+    }
+  }
+
+  function filter() {
+    generation++;
+    clearTimeout(timer);
+    const query = new URLSearchParams(location.search);
+    for (const key of ['after', 'before']) query.delete(key);
+    for (const [key, control] of Object.entries(filters)) {
+      if (control.value.trim()) query.set(key, control.value.trim());
+      else query.delete(key);
+    }
+    history.replaceState(null, '', `/${query.size ? `?${query}` : ''}#runs`);
+    timer = setTimeout(load, 200);
+  }
+
+  filters.ci.onchange = filters.status.onchange = filters.failureKind.onchange = filters.flow.oninput = filter;
+  get('refresh-runs').onclick = load;
+
+  function show(visible, fleet) {
+    clearTimeout(timer);
+    generation++;
+    if (!visible || member !== fleet?.member_id) {
+      closeVideo?.();
+      member = fleet?.member_id;
+      expanded.clear();
+      previous = '';
+      snapshot = null;
+      content.replaceChildren();
+      pages.replaceChildren();
+      message.textContent = '';
+    }
+    if (!visible) return;
+    const params = new URLSearchParams(location.search);
+    for (const [key, control] of Object.entries(filters)) control.value = params.get(key) || '';
+    load();
+  }
+  return { show, snapshot: () => snapshot };
+})();
+
+if (joined) showSections();
