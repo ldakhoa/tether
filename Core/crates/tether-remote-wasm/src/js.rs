@@ -376,6 +376,11 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
     },
+    /// The one device whose sound the page wants, or none; needs version 11.
+    Listen {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -545,6 +550,7 @@ impl From<ClientMessage> for remote::ClientMessage {
                 request_id,
                 device_id,
             },
+            ClientMessage::Listen { device_id } => R::Listen { device_id },
             ClientMessage::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -726,6 +732,7 @@ impl From<remote::ClientMessage> for ClientMessage {
                 request_id,
                 device_id,
             },
+            R::Listen { device_id } => ClientMessage::Listen { device_id },
             R::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -1107,6 +1114,62 @@ impl From<remote::RemoteDeviceSession> for DeviceSession {
     }
 }
 
+/// What the page may hear of one device: `{ deviceId, status }`, the status being
+/// `{ kind: "available" }`, `{ kind: "playing", codec: "opus", sampleRate, channels }`,
+/// `{ kind: "unavailable", reason }`, `{ kind: "heldByOther" }` or
+/// `{ kind: "permissionMissing", reason }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSound {
+    pub device_id: String,
+    pub status: SoundStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SoundStatus {
+    Available,
+    #[serde(rename_all = "camelCase")]
+    Playing {
+        codec: &'static str,
+        sample_rate: u32,
+        channels: u8,
+    },
+    Unavailable {
+        reason: String,
+    },
+    HeldByOther,
+    PermissionMissing {
+        reason: String,
+    },
+}
+
+impl From<remote::RemoteDeviceSound> for DeviceSound {
+    fn from(sound: remote::RemoteDeviceSound) -> Self {
+        use remote::SoundStatus as R;
+        Self {
+            device_id: sound.device_id,
+            status: match sound.status {
+                R::Available => SoundStatus::Available,
+                R::Playing {
+                    codec,
+                    sample_rate,
+                    channels,
+                } => SoundStatus::Playing {
+                    codec: match codec {
+                        remote::AudioCodec::Opus => "opus",
+                    },
+                    sample_rate,
+                    channels,
+                },
+                R::Unavailable { reason } => SoundStatus::Unavailable { reason },
+                R::HeldByOther => SoundStatus::HeldByOther,
+                R::PermissionMissing { reason } => SoundStatus::PermissionMissing { reason },
+            },
+        }
+    }
+}
+
 /// Why a session ended: `{ kind: "takenOver", by }`, `{ kind: "expired" }`, `{ kind: "revoked" }`
 /// or `{ kind: "stopped" }`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1271,6 +1334,21 @@ pub enum Event {
         reason: SessionEndReason,
         at_ms: f64,
     },
+    /// What the page may hear of each device (version 11); `enabled` is false while the host's
+    /// sound switch is off.
+    DeviceSound {
+        enabled: bool,
+        devices: Vec<DeviceSound>,
+    },
+    /// A piece of the sound of the device the page listens to (version 11): one Opus packet.
+    SoundPacket {
+        device_id: String,
+        sequence: f64,
+        /// Host clock, microseconds, as a video frame's.
+        capture_time_us: f64,
+        frames: u32,
+        data: ByteBuf,
+    },
     StreamEnded {
         stream_id: u32,
         reason: String,
@@ -1410,6 +1488,17 @@ impl From<remote::HostMessage> for Event {
                 device_name: ended.device_name,
                 reason: ended.reason.into(),
                 at_ms: ended.at_ms as f64,
+            },
+            R::DeviceSound { enabled, devices } => Event::DeviceSound {
+                enabled,
+                devices: devices.into_iter().map(Into::into).collect(),
+            },
+            R::SoundPacket(packet) => Event::SoundPacket {
+                device_id: packet.device_id,
+                sequence: packet.sequence as f64,
+                capture_time_us: packet.capture_time_us as f64,
+                frames: packet.frames,
+                data: ByteBuf::from(packet.data),
             },
             R::StreamEnded { stream_id, reason } => Event::StreamEnded { stream_id, reason },
             R::Pong {
@@ -1654,6 +1743,10 @@ mod tests {
                 request_id: 10,
                 device_id: "A".into(),
             },
+            remote::ClientMessage::Listen {
+                device_id: Some("A".into()),
+            },
+            remote::ClientMessage::Listen { device_id: None },
         ];
         for message in messages {
             let page = serde_json::to_value(ClientMessage::from(message.clone())).unwrap();
@@ -1968,6 +2061,82 @@ mod tests {
             serde_json::to_value(event).unwrap(),
             json!({ "type": "sessionEnded", "deviceId": "A", "deviceName": "Test iPhone",
                     "reason": { "kind": "takenOver", "by": "Ben" }, "atMs": 1_800_000_060_000.0 })
+        );
+    }
+
+    #[test]
+    fn sound_messages_take_the_page_shape() {
+        let page: ClientMessage =
+            serde_json::from_value(json!({ "type": "listen", "deviceId": "A" })).unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(page),
+            remote::ClientMessage::Listen {
+                device_id: Some("A".into())
+            }
+        );
+        let page: ClientMessage = serde_json::from_value(json!({ "type": "listen" })).unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(page),
+            remote::ClientMessage::Listen { device_id: None }
+        );
+        let event = Event::from(remote::ClientEvent::Message(
+            remote::HostMessage::DeviceSound {
+                enabled: true,
+                devices: vec![
+                    remote::RemoteDeviceSound {
+                        device_id: "A".into(),
+                        status: remote::SoundStatus::Playing {
+                            codec: remote::AudioCodec::Opus,
+                            sample_rate: 48_000,
+                            channels: 2,
+                        },
+                    },
+                    remote::RemoteDeviceSound {
+                        device_id: "B".into(),
+                        status: remote::SoundStatus::Unavailable {
+                            reason: "No sound.".into(),
+                        },
+                    },
+                    remote::RemoteDeviceSound {
+                        device_id: "C".into(),
+                        status: remote::SoundStatus::HeldByOther,
+                    },
+                    remote::RemoteDeviceSound {
+                        device_id: "D".into(),
+                        status: remote::SoundStatus::PermissionMissing {
+                            reason: "Allow it.".into(),
+                        },
+                    },
+                    remote::RemoteDeviceSound {
+                        device_id: "E".into(),
+                        status: remote::SoundStatus::Available,
+                    },
+                ],
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({ "type": "deviceSound", "enabled": true, "devices": [
+                { "deviceId": "A", "status": { "kind": "playing", "codec": "opus", "sampleRate": 48_000, "channels": 2 } },
+                { "deviceId": "B", "status": { "kind": "unavailable", "reason": "No sound." } },
+                { "deviceId": "C", "status": { "kind": "heldByOther" } },
+                { "deviceId": "D", "status": { "kind": "permissionMissing", "reason": "Allow it." } },
+                { "deviceId": "E", "status": { "kind": "available" } },
+            ] })
+        );
+        let event = Event::from(remote::ClientEvent::Message(
+            remote::HostMessage::SoundPacket(remote::SoundPacket {
+                device_id: "A".into(),
+                sequence: 3,
+                capture_time_us: 5_000_000,
+                frames: 960,
+                data: vec![0xFC, 0xFF],
+            }),
+        ));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({ "type": "soundPacket", "deviceId": "A", "sequence": 3.0,
+                    "captureTimeUs": 5_000_000.0, "frames": 960, "data": [0xFC, 0xFF] })
         );
     }
 

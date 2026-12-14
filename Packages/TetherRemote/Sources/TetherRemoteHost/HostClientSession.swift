@@ -15,7 +15,7 @@ import TetherRemoteKit
 actor HostClientSession {
     nonisolated let id = UUID()
     let link: HostLink
-    private let registry: DeviceRegistry
+    let registry: DeviceRegistry
     let server: RemoteControlServer
     /// The client came through the browser's WebSocket; only browsers are offered tools.
     private let isBrowser: Bool
@@ -54,6 +54,11 @@ actor HostClientSession {
     /// When the client last sent anything.
     private var lastHeard = ContinuousClock.now
     private var stopReading = false
+    /// Set by the client's first `Listen`: from then on it is told about device sound.
+    var soundAsked = false
+    /// The client's sound on its way out (see `SoundGate`).
+    nonisolated let soundGate: SoundGate
+    var isClosed: Bool { closed }
 
     init(link: HostLink, registry: DeviceRegistry, server: RemoteControlServer, isBrowser: Bool = false) {
         self.link = link
@@ -61,6 +66,7 @@ actor HostClientSession {
         self.server = server
         self.isBrowser = isBrowser
         self.liveCounts = server.liveCounts
+        self.soundGate = SoundGate(link: link)
         liveCounts.add(.sessions)
     }
 
@@ -145,6 +151,7 @@ actor HostClientSession {
         inputTask?.cancel()
         runningFold?.task.cancel()
         newestFold.removeAll()
+        await server.deviceSound.unregister(id)
         for stream in streams.values { await stream.stop() }
         streams.removeAll()
         sessions.removeAll()
@@ -182,13 +189,21 @@ actor HostClientSession {
         case .boot(let requestID, let deviceID):
             let registry = self.registry
             let link = self.link
+            let sessions = server.deviceSessions
             Task {
+                // On a Mac that keeps sessions, a start waits for its turn: one device starts at a
+                // time. The device list shows the device starting, with why it waits.
+                if let sessions, case .refused(let sentence) = await sessions.beginStart(deviceID, by: .person) {
+                    link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .busy, message: sentence))))
+                    return
+                }
                 do {
                     try await registry.boot(DeviceID(deviceID))
                     link.send(.reply(requestId: requestID, result: .done))
                 } catch {
                     link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
                 }
+                await sessions?.endStart(deviceID)
             }
         case .shutdown(let requestID, let deviceID):
             let id = DeviceID(deviceID)
@@ -252,6 +267,8 @@ actor HostClientSession {
             cancelAppUpload(deviceID: deviceID)
         case .showDevices, .endSession, .takeOver:
             await handleSessionMessage(message)
+        case .listen(let deviceID):
+            await listen(to: deviceID)
         }
     }
 
@@ -439,6 +456,7 @@ actor HostClientSession {
         let callID = UUID()
         let server = self.server
         let sessionID = id
+        let registry = self.registry
         toolCalls[callID] = Task.detached { [weak self] in
             let result: ReplyResult
             do {
@@ -455,9 +473,22 @@ actor HostClientSession {
                 }
                 let asks = await runner.askingTools().contains(tool)
                 let limit = RemoteToolLimits.limit(for: tool, asks: asks)
-                let output = try await withTimeout(limit, what: tool) {
-                    try await server.runBrowserTool(call, session: sessionID, on: runner)
+                // A restart or an erase turns the device on again: on a Mac that keeps sessions it
+                // waits for its turn to start, as a boot does.
+                let sessions = await Self.startsDevice(tool, deviceID, registry) ? server.deviceSessions : nil
+                if let sessions, case .refused(let sentence) = await sessions.beginStart(deviceID, by: .person) {
+                    throw RemoteToolRefusal(sentence)
                 }
+                let output: RemoteToolOutput
+                do {
+                    output = try await withTimeout(limit, what: tool) {
+                        try await server.runBrowserTool(call, session: sessionID, on: runner)
+                    }
+                } catch {
+                    await sessions?.endStart(deviceID)
+                    throw error
+                }
+                await sessions?.endStart(deviceID)
                 result = .tool(RemoteToolLimits.reply(output))
                 server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
             } catch let refusal as RemoteToolRefusal {
@@ -476,6 +507,15 @@ actor HostClientSession {
 
     private func toolCallEnded(_ id: UUID) {
         toolCalls[id] = nil
+    }
+
+    /// Whether a browser's `tool` call starts the device: booting one that is off, or restarting
+    /// or erasing one that runs.
+    private static func startsDevice(_ tool: String, _ deviceID: String, _ registry: DeviceRegistry) async -> Bool {
+        guard ["boot_device", "restart_device", "erase_device"].contains(tool), !deviceID.isEmpty,
+              let device = await registry.devices().first(where: { $0.id.rawValue == deviceID })
+        else { return false }
+        return tool == "boot_device" ? device.state == .shutdown : device.state == .booted
     }
 
     // MARK: Agents
@@ -524,13 +564,36 @@ actor HostClientSession {
         let registry = self.registry
         let link = self.link
         let server = self.server
+        let sessions = server.deviceSessions
         deviceTask = Task { [weak self] in
             // A registry nobody started yet has an empty list; ask the backends once.
             if await registry.devices().isEmpty { _ = await registry.refresh() }
-            for await devices in updates {
+            // The devices, and on a Mac that keeps sessions the starts waiting for their turn:
+            // the list is sent again when either changes.
+            enum Change { case devices([DeviceDescriptor]), waits([String: StartWait]) }
+            let (changes, continuation) = AsyncStream<Change>.makeStream()
+            let relays = [
+                Task {
+                    for await devices in updates { continuation.yield(.devices(devices)) }
+                    continuation.finish()
+                },
+                Task {
+                    guard let sessions else { return }
+                    for await waits in await sessions.startWaitUpdates() { continuation.yield(.waits(waits)) }
+                },
+            ]
+            defer { relays.forEach { $0.cancel() } }
+            var devices: [DeviceDescriptor]?
+            var waits: [String: StartWait] = [:]
+            for await change in changes {
+                switch change {
+                case .devices(let list): devices = list
+                case .waits(let list): waits = list
+                }
+                guard let devices else { continue }
                 let ordered = await server.ordered(devices)
-                link.send(.devices(devices: ordered.map(RemoteDevice.init)))
-                await self?.devicesChanged(devices)
+                link.send(.devices(devices: ordered.map { RemoteDevice($0, waiting: waits[$0.id.rawValue]) }))
+                if case .devices = change { await self?.devicesChanged(devices) }
             }
         }
     }

@@ -31,7 +31,11 @@ use serde::{Deserialize, Serialize};
 ///   (`ShowDevices`), ending and taking over a session (`EndSession`, `TakeOver`), who holds each
 ///   device (`DeviceSessions`) and why a session ended without its person (`SessionEnded`). An
 ///   older client is refused someone else's device through the replies and `InputRefused`.
-pub const PROTOCOL_VERSION: u16 = 10;
+/// - 11: adds a device's sound: a client names the one device it wants to hear (`Listen`), the
+///   host says what it may hear of each device (`DeviceSound`) and sends Opus packets
+///   (`SoundPacket`). A host sends neither to a client that has not listened, so older clients
+///   and ones that never ask get no sound.
+pub const PROTOCOL_VERSION: u16 = 11;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

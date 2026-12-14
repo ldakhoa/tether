@@ -384,6 +384,43 @@ pub struct RemoteSessionEnded {
 }
 
 #[uniffi::remote(Enum)]
+pub enum AudioCodec {
+    Opus,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SoundStatus {
+    Available,
+    Playing {
+        codec: AudioCodec,
+        sample_rate: u32,
+        channels: u8,
+    },
+    Unavailable {
+        reason: String,
+    },
+    HeldByOther,
+    PermissionMissing {
+        reason: String,
+    },
+}
+
+#[uniffi::remote(Record)]
+pub struct RemoteDeviceSound {
+    pub device_id: String,
+    pub status: SoundStatus,
+}
+
+#[uniffi::remote(Record)]
+pub struct SoundPacket {
+    pub device_id: String,
+    pub sequence: u64,
+    pub capture_time_us: u64,
+    pub frames: u32,
+    pub data: Vec<u8>,
+}
+
+#[uniffi::remote(Enum)]
 pub enum GoodbyeReason {
     ServerStopping,
     Revoked,
@@ -519,6 +556,10 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
     },
+    /// The one device whose sound the client wants, or none (version 11).
+    Listen {
+        device_id: Option<String>,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -573,6 +614,13 @@ pub enum HostMessage {
     },
     /// A session of this client's person ended without them (version 10).
     SessionEnded(RemoteSessionEnded),
+    /// What the client may hear of each device (version 11).
+    DeviceSound {
+        enabled: bool,
+        devices: Vec<RemoteDeviceSound>,
+    },
+    /// A piece of the sound of the device the client listens to (version 11).
+    SoundPacket(SoundPacket),
 }
 
 #[uniffi::remote(Enum)]

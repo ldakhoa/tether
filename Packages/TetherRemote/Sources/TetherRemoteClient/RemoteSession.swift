@@ -64,7 +64,7 @@ public final class RemoteSession: Sendable {
     public let mac: PairedMac
     /// The protocol version both ends agreed on.
     public let protocolVersion: UInt16
-    private let core: SessionCore
+    let core: SessionCore
 
     fileprivate init(mac: PairedMac, protocolVersion: UInt16, core: SessionCore) {
         self.mac = mac
@@ -339,6 +339,12 @@ public struct InputRefusal: Sendable, Equatable {
     }
 }
 
+/// The host's answer about device sound (protocol version 11).
+struct DeviceSoundStatus: Sendable, Equatable {
+    let enabled: Bool
+    let devices: [RemoteDeviceSound]
+}
+
 struct Established: Sendable {
     let hostID: String
     let version: UInt16
@@ -354,6 +360,8 @@ final class SessionCore: Sendable {
     let inputRefusals = Fanout<InputRefusal>(buffering: .unbounded, replaysLatest: false)
     let deviceSessions = Fanout<[RemoteDeviceSession]>()
     let sessionNotices = Fanout<RemoteSessionEnded>(buffering: .unbounded)
+    let deviceSound = Fanout<DeviceSoundStatus>(buffering: .unbounded)
+    let soundPackets = Fanout<SoundPacket>(buffering: .unbounded, replaysLatest: false)
     let states = Fanout<RemoteSessionState>(initial: .connected, buffering: .unbounded)
     let clock = RemoteClockSync()
 
@@ -557,6 +565,12 @@ final class SessionCore: Sendable {
             deviceSessions.send(sessions)
         case .sessionEnded(let notice):
             sessionNotices.send(notice)
+        case .deviceSound(let enabled, let devices):
+            // The app plays no sound yet and never sends `Listen`, so a host sends it neither
+            // this nor packets; tests that listen read them here.
+            deviceSound.send(DeviceSoundStatus(enabled: enabled, devices: devices))
+        case .soundPacket(let packet):
+            soundPackets.send(packet)
         case .streamEnded(let streamID, let reason):
             removeStream(streamID, reason: reason)
         case .pong(let nonce, let clientTime, let hostTime):

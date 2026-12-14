@@ -157,6 +157,9 @@ public final class RemoteControlServer: Sendable {
     let agentFeed: AgentActivityFeed?
     /// One person per device; nil lets every paired client use every device.
     public let deviceSessions: DeviceSessions?
+    /// The device sound sent to clients that ask (protocol version 11); off unless switched on.
+    public let deviceSound: DeviceSoundHub
+    private let soundTasks: [Task<Void, Never>]
     private let browserCapture = BrowserNetworkCapture()
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
@@ -272,6 +275,9 @@ public final class RemoteControlServer: Sendable {
     ///     ask (protocol version 6). Nil (the default) sends none.
     ///   - deviceSessions: keeps one person per device. Nil (the default) lets every paired
     ///     client use every device at once.
+    ///   - deviceSound: whether clients that ask hear the devices' sound (`DeviceSoundHub`);
+    ///     `DeviceSoundHub.defaultEnabled` (off) by default. Change it later with
+    ///     `setDeviceSound(_:)`.
     ///   - log: receives a line for each input a client sends and each input the device refused,
     ///     for diagnosing remote control. Ignored by default.
     ///   - logsStreamStatistics: whether `log` also gets a line per running stream once a second
@@ -295,12 +301,28 @@ public final class RemoteControlServer: Sendable {
         allowsBrowserTools: Bool = true,
         agents: AgentActivityFeed? = nil,
         deviceSessions: DeviceSessions? = nil,
+        deviceSound: Bool = DeviceSoundHub.defaultEnabled,
         log: @escaping @Sendable (String) -> Void = { _ in },
         logsStreamStatistics: Bool = false
     ) throws {
         self.toolRunner = toolRunner
         self.agentFeed = agents
         self.deviceSessions = deviceSessions
+        let sound = DeviceSoundHub(registry: registry, enabled: deviceSound, keepsHeldSimulatorsMuted: deviceSessions != nil)
+        self.deviceSound = sound
+        var soundTasks: [Task<Void, Never>] = []
+        let deviceUpdates = registry.deviceUpdates()
+        soundTasks.append(Task.detached {
+            for await devices in deviceUpdates { await sound.devicesChanged(devices) }
+        })
+        if let deviceSessions {
+            soundTasks.append(Task.detached {
+                for await states in await deviceSessions.updates() {
+                    await sound.hold(Set(states.map(\.deviceID)))
+                }
+            })
+        }
+        self.soundTasks = soundTasks
         self.browserRecordings = BrowserRecordings(downloads: browserDownloads)
         self.browserHosts = BrowserHostPolicy(BrowserHostList(parsing: browserAllowedHosts).names)
         self.requestedNetworkPort = browserNetworkPort
@@ -345,6 +367,7 @@ public final class RemoteControlServer: Sendable {
 
     deinit {
         liveCountsTask?.cancel()
+        for task in soundTasks { task.cancel() }
         stop()
     }
 
@@ -530,6 +553,11 @@ public final class RemoteControlServer: Sendable {
     /// Sets the order clients are sent the devices in; nil (the default) keeps the registry's.
     /// The browser page's Recent order keeps it. It is asked each time a list is sent, so a change
     /// of what it orders by shows with the next device update, not at once.
+    /// Turns device sound on or off for every client (see `DeviceSoundHub`).
+    public func setDeviceSound(_ enabled: Bool) async {
+        await deviceSound.setEnabled(enabled)
+    }
+
     public func setDeviceOrder(_ order: RemoteDeviceOrder?) {
         state.withLock { $0.deviceOrder = order }
     }

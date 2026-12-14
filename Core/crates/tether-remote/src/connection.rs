@@ -1700,6 +1700,98 @@ mod tests {
         }
     }
 
+    /// A page on version 11 and a host on 10, and the other way round: no sound message crosses a
+    /// session below 11. On 11 a listen, the sound states and a packet arrive as they were sent.
+    #[test]
+    fn sound_messages_are_only_sent_on_version_eleven() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for (host_max, client_max) in [(10, 11), (11, 10), (11, 11)] {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = host_max;
+            let mut client_config = client_config(&client_key);
+            client_config.versions.max = client_max;
+            let client = ClientConnection::connect(client_config, paired.clone()).unwrap();
+            let host = HostConnection::new(
+                host_config,
+                vec![trusted.clone()],
+                Arc::new(PairingGate::new()),
+            )
+            .unwrap();
+            let mut pair = Pair {
+                client,
+                host,
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            let version = host_max.min(client_max);
+            assert_eq!(pair.client.version(), Some(version));
+
+            let listen = ClientMessage::Listen {
+                device_id: Some("A".into()),
+            };
+            let sound = [
+                HostMessage::DeviceSound {
+                    enabled: true,
+                    devices: vec![
+                        RemoteDeviceSound {
+                            device_id: "A".into(),
+                            status: SoundStatus::Playing {
+                                codec: AudioCodec::Opus,
+                                sample_rate: 48_000,
+                                channels: 2,
+                            },
+                        },
+                        RemoteDeviceSound {
+                            device_id: "B".into(),
+                            status: SoundStatus::Unavailable {
+                                reason: "No sound here.".into(),
+                            },
+                        },
+                        RemoteDeviceSound {
+                            device_id: "C".into(),
+                            status: SoundStatus::HeldByOther,
+                        },
+                        RemoteDeviceSound {
+                            device_id: "D".into(),
+                            status: SoundStatus::PermissionMissing {
+                                reason: "Allow it.".into(),
+                            },
+                        },
+                    ],
+                },
+                HostMessage::SoundPacket(SoundPacket {
+                    device_id: "A".into(),
+                    sequence: 7,
+                    capture_time_us: 1_234_567,
+                    frames: 960,
+                    data: vec![0xFC, 1, 2, 3],
+                }),
+            ];
+            if version < 11 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 11,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&listen), refused);
+                for message in sound {
+                    assert_eq!(pair.host.send(message), refused);
+                }
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                pair.client.send(&listen).unwrap();
+                for message in sound.clone() {
+                    pair.host.send(message).unwrap();
+                }
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(listen)));
+                let received: Vec<_> = pair.client_events[pair.client_events.len() - 2..].to_vec();
+                assert_eq!(received, sound.map(ClientEvent::Message).to_vec());
+            }
+        }
+    }
+
     #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());

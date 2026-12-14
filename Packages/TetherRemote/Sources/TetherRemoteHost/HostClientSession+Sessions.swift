@@ -16,7 +16,8 @@ extension HostClientSession {
         let version = self.version
         let clock = sessions.clock
         await sessions.connect(id, person: person, listener: SessionListener(
-            changed: { states in
+            changed: { [weak self] states in
+                Task { await self?.soundSessionsChanged() }
                 guard version >= 10 else { return }
                 let now = clock.now
                 link.send(.deviceSessions(sessions: states.map { RemoteDeviceSession($0, for: person, now: now) }))

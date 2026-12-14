@@ -500,6 +500,57 @@ pub struct RemoteSessionEnded {
     pub at_ms: u64,
 }
 
+/// How a device's sound is compressed (version 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AudioCodec {
+    /// Opus packets of 20 ms, as WebCodecs' `opus` decoder takes them.
+    Opus,
+}
+
+/// Whether this client can hear a device, and why not (version 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SoundStatus {
+    /// It can be heard: nothing is captured or sent until the client listens.
+    Available,
+    /// It plays to this client: [`HostMessage::SoundPacket`]s follow while the device makes
+    /// sound, none while it is silent.
+    Playing {
+        codec: AudioCodec,
+        sample_rate: u32,
+        channels: u8,
+    },
+    /// This kind of device gives no sound to Tether, or this one cannot right now; the reason says
+    /// why, for people.
+    Unavailable { reason: String },
+    /// Someone else has the device on a host that keeps one person per device: only they hear it.
+    HeldByOther,
+    /// macOS has not let Tether record the device's sound; the reason says how to allow it.
+    PermissionMissing { reason: String },
+}
+
+/// What one client may hear of one device (version 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteDeviceSound {
+    pub device_id: String,
+    pub status: SoundStatus,
+}
+
+/// A piece of a device's sound (version 11): one compressed packet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundPacket {
+    pub device_id: String,
+    /// Increases by one per packet of this device's sound to this client; a gap is a packet the
+    /// host dropped.
+    pub sequence: u64,
+    /// When the host captured the packet's first sample: host clock, microseconds, the clock of
+    /// [`VideoFrame::capture_time_us`].
+    pub capture_time_us: u64,
+    /// Samples per channel the packet decodes to.
+    pub frames: u32,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GoodbyeReason {
     /// The person turned remote control off on the Mac, or the app quit.
@@ -659,6 +710,12 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
     },
+    /// The one device whose sound this client wants, or none (version 11). The first one also
+    /// asks for [`HostMessage::DeviceSound`] now and after every change; a host sends neither
+    /// that nor sound to a client that never sent it. A new one replaces the last.
+    Listen {
+        device_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -720,6 +777,16 @@ pub enum HostMessage {
     /// A session of this client's person ended without them (version 10). Sent once, to the
     /// connections the person has when it ends, or to the first one after.
     SessionEnded(RemoteSessionEnded),
+    /// What this client may hear of each device (version 11), sent only to a client that has sent
+    /// [`ClientMessage::Listen`], and again after every change. `enabled` is false while the
+    /// host's sound switch is off; `devices` is then empty.
+    DeviceSound {
+        enabled: bool,
+        devices: Vec<RemoteDeviceSound>,
+    },
+    /// A piece of the sound of the device the client listens to (version 11). The host sends it
+    /// only while the connection keeps up: under load it drops sound before it delays a frame.
+    SoundPacket(SoundPacket),
 }
 
 impl ClientMessage {
@@ -731,6 +798,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::Listen { .. } => 11,
             ClientMessage::ShowDevices { .. }
             | ClientMessage::EndSession { .. }
             | ClientMessage::TakeOver { .. } => 10,
@@ -750,6 +818,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::DeviceSound { .. } | HostMessage::SoundPacket(_) => 11,
             HostMessage::DeviceSessions { .. } | HostMessage::SessionEnded(_) => 10,
             HostMessage::InputRefused { .. } => 8,
             HostMessage::Agents(_) => 6,
