@@ -1106,17 +1106,60 @@ impl Shared {
         }
     }
 
-    fn save_sessions(&self) {
-        let sessions = lock(&self.sessions);
+    pub fn other_sessions(&self, key: &str) -> usize {
+        let instant = now();
+        lock(&self.sessions)
+            .values()
+            .filter(|session| session.invite == key && session.expires_at > instant)
+            .count()
+            .saturating_sub(1)
+    }
+
+    pub fn leave_others(&self, key: &str, cookie: &str) -> Result<usize, crate::accounts::Error> {
+        let current = secrets::hash(cookie);
+        let mut sessions = lock(&self.sessions);
+        let instant = now();
+        if !sessions
+            .get(&current)
+            .is_some_and(|session| session.invite == key && session.expires_at > instant)
+        {
+            return Err(crate::accounts::Error::SignedOut);
+        }
+        let keep = |hash: &String, session: &Session| hash == &current || session.invite != key;
+        self.persist_sessions(
+            sessions
+                .iter()
+                .filter(|(hash, session)| keep(hash, session)),
+        )?;
+        let mut ended = 0;
+        sessions.retain(|hash, session| {
+            if keep(hash, session) {
+                return true;
+            }
+            session.cancel.cancel();
+            ended += usize::from(session.expires_at > instant);
+            false
+        });
+        Ok(ended)
+    }
+
+    fn persist_sessions<'a>(
+        &self,
+        sessions: impl Iterator<Item = (&'a String, &'a Session)>,
+    ) -> std::io::Result<()> {
         let records: Vec<SessionRecord> = sessions
-            .iter()
             .map(|(hash, session)| SessionRecord {
                 hash: hash.clone(),
                 invite: session.invite.clone(),
                 expires_at: session.expires_at,
             })
             .collect();
-        if let Err(error) = self.state.save_sessions(records) {
+        self.state.save_sessions(records)
+    }
+
+    fn save_sessions(&self) {
+        let sessions = lock(&self.sessions);
+        if let Err(error) = self.persist_sessions(sessions.iter()) {
             log(&format!("could not save sessions: {error}"));
         }
     }

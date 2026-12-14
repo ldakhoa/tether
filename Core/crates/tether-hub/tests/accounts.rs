@@ -883,6 +883,104 @@ async fn viewers_manage_only_their_own_read_tokens_and_legacy_tokens_have_no_cre
 }
 
 #[tokio::test]
+async fn signing_out_other_browsers_requires_the_current_password_and_preserves_tokens() {
+    let mut fleet = Fleet::start("other-browsers").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let first = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let login =
+        json!({"action":"sign_in", "email":"tester@example.com", "password":"new password"});
+    let current = cookie(action(&fleet, "", login.clone()).await);
+    let last = cookie(action(&fleet, "", login.clone()).await);
+    let create = json!({"action":"token", "name":"Reader", "days":30, "host":false, "write":false});
+    let token = action(&fleet, &first, create).await.json()["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let end = json!({"action":"sign_out_others", "current":"new password"});
+    assert_eq!(
+        action(&fleet, "", end.clone()).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        action(
+            &fleet,
+            &current,
+            json!({"action":"sign_out_others", "current":"incorrect"})
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        action(
+            &fleet,
+            &current,
+            json!({"action":"sign_out_others", "current":"new password", "id":"someone"})
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fleet.get("/api/account", &admin).await.json()["other_sessions"],
+        0
+    );
+    assert_eq!(
+        fleet.get("/api/account", &current).await.json()["other_sessions"],
+        2
+    );
+    assert_eq!(
+        action(&fleet, &current, end.clone()).await.json(),
+        json!({"ended":2})
+    );
+    assert_eq!(
+        action(&fleet, &current, end.clone()).await.json(),
+        json!({"ended":0})
+    );
+    assert_eq!(
+        action(&fleet, &first, end).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    fleet.restart().await;
+    for stale in [&first, &last] {
+        assert_eq!(
+            fleet.get("/api/fleet", stale).await.status,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        fleet.get("/api/account", &current).await.json()["other_sessions"],
+        0
+    );
+    assert_eq!(fleet.get("/api/fleet", &admin).await.status, StatusCode::OK);
+    assert_eq!(api(&fleet, &token).await, StatusCode::OK);
+    assert_ne!(cookie(action(&fleet, "", login).await), current);
+}
+
+#[tokio::test]
+async fn failed_session_save_keeps_other_browsers_signed_in_until_retry() {
+    let fleet = Fleet::start("session-save-error").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let login = json!({"action":"sign_in", "email":"admin@example.com", "password":PASSWORD});
+    let other = cookie(action(&fleet, "", login).await);
+    let end = json!({"action":"sign_out_others", "current":PASSWORD});
+    let file = fleet.state_dir.join("sessions.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(
+        action(&fleet, &admin, end.clone()).await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(fleet.get("/api/fleet", &other).await.status, StatusCode::OK);
+    std::fs::remove_dir(&file).unwrap();
+    assert_eq!(action(&fleet, &admin, end).await.json(), json!({"ended":1}));
+    assert_eq!(
+        fleet.get("/api/fleet", &other).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
 async fn resetting_an_account_revokes_tokens_only_when_the_link_is_used() {
     let fleet = Fleet::start("account-reset").await;
     let admin = cookie(action(&fleet, "", setup()).await);

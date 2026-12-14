@@ -520,6 +520,9 @@ pub enum Action {
         current: String,
         password: String,
     },
+    SignOutOthers {
+        current: String,
+    },
     Profile {
         name: String,
     },
@@ -583,12 +586,24 @@ pub enum Reply {
 pub fn apply(
     shared: &Shared,
     action: Action,
-    actor: Option<&str>,
+    cookie: Option<&str>,
     local: bool,
     peer: IpAddr,
 ) -> Result<Reply, Error> {
     let state = &shared.state;
+    let member = cookie.and_then(|value| shared.member(value));
+    let actor = member.as_ref().map(|member| member.key.as_str());
     let team = shared.fleet().team;
+    let authenticate = |current: &str| {
+        let actor = actor.ok_or(Error::SignedOut)?;
+        let person = team.person(actor)?;
+        shared.sign_ins.attempt(peer, &person.email)?;
+        if !person.password.matches(current) {
+            return Err(Error::Credentials);
+        }
+        shared.sign_ins.clear(peer, &person.email);
+        Ok(actor)
+    };
     let key = match action {
         Action::Setup {
             name,
@@ -650,14 +665,13 @@ pub fn apply(
             shared.sign_ins.clear(peer, &email);
             key
         }
+        Action::SignOutOthers { current } => {
+            let actor = authenticate(&current)?;
+            let ended = shared.leave_others(actor, cookie.ok_or(Error::SignedOut)?)?;
+            return Ok(Reply::Changed(json!({"ended": ended})));
+        }
         Action::Password { current, password } => {
-            let actor = actor.ok_or(Error::SignedOut)?;
-            let person = team.person(actor)?;
-            shared.sign_ins.attempt(peer, &person.email)?;
-            if !person.password.matches(&current) {
-                return Err(Error::Credentials);
-            }
-            shared.sign_ins.clear(peer, &person.email);
+            let actor = authenticate(&current)?;
             let digest = Password::new(&password)?;
             state.update(|fleet| {
                 let person = fleet

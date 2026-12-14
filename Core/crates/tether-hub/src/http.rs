@@ -507,7 +507,11 @@ fn local_setup(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<
 fn account(shared: &Shared, request: &Request<Incoming>, peer: &proxy::Peer<'_>) -> Response<Body> {
     let member = member(shared, request.headers());
     let fleet = shared.fleet();
-    let mut settings = member.and_then(|member| fleet.team.settings(&member.key).ok());
+    let mut settings = member.and_then(|member| {
+        let mut data = fleet.team.settings(&member.key).ok()?;
+        data["other_sessions"] = json!(shared.other_sessions(&member.key));
+        Some(data)
+    });
     if let Some(data) = &mut settings
         && data["profile"]["role"] == "admin"
     {
@@ -561,17 +565,11 @@ async fn change_account(
     let Ok(permit) = shared.sign_ins.slots.clone().try_acquire_owned() else {
         return account_error(shared, accounts::Error::Busy(1));
     };
-    let actor = previous.as_deref().and_then(|cookie| shared.member(cookie));
+    let cookie = previous.clone();
     let worker = shared.clone();
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        accounts::apply(
-            &worker,
-            action,
-            actor.as_ref().map(|member| member.key.as_str()),
-            local,
-            client,
-        )
+        accounts::apply(&worker, action, cookie.as_deref(), local, client)
     })
     .await;
     match result {
