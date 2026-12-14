@@ -25,7 +25,20 @@ pub(super) struct StepResult {
 }
 
 #[derive(Serialize)]
+pub(super) struct Attempt {
+    pub outcome: &'static str,
+    pub duration_ms: u128,
+    pub steps: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    artifacts: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
 pub struct Case {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) attempts: Vec<Attempt>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    flaky: bool,
     file: String,
     name: String,
     pub status: &'static str,
@@ -54,6 +67,8 @@ impl Case {
 
     pub fn skipped(path: &str) -> Self {
         Self {
+            attempts: Vec::new(),
+            flaky: false,
             file: path.into(),
             name: path.into(),
             status: "skipped",
@@ -65,6 +80,38 @@ impl Case {
             problem: None,
             artifacts: None,
         }
+    }
+
+    fn attempt(&self) -> Attempt {
+        Attempt {
+            outcome: self
+                .problem
+                .as_ref()
+                .map_or(self.status, |problem| problem.kind),
+            duration_ms: self.duration_ms,
+            steps: self.steps.len(),
+            artifacts: self.artifacts.clone(),
+        }
+    }
+
+    pub(super) fn last_outcome(&self) -> &'static str {
+        self.attempts.last().map_or_else(
+            || {
+                self.problem
+                    .as_ref()
+                    .map_or(self.status, |problem| problem.kind)
+            },
+            |attempt| attempt.outcome,
+        )
+    }
+
+    pub(super) fn add_retry(&mut self, retry: &Self) {
+        if self.attempts.is_empty() {
+            self.attempts.push(self.attempt());
+        }
+        self.duration_ms += retry.duration_ms;
+        self.flaky = retry.status == "passed";
+        self.attempts.push(retry.attempt());
     }
 
     pub fn record(&mut self, name: &str, duration: Duration, passed: bool, evidence: Evidence) {
@@ -180,9 +227,22 @@ fn suite(xml: &mut String, name: &str, cases: &[&Case]) {
             };
             xml.push_str(&format!(
                 "<{tag} type=\"{}\" message=\"{}\"/>",
-                problem.kind,
+                if case.flaky { "flaky" } else { problem.kind },
                 escape(&problem.message)
             ));
+        }
+        if !case.attempts.is_empty() {
+            xml.push_str("<system-out>");
+            for (index, attempt) in case.attempts.iter().enumerate() {
+                xml.push_str(&format!(
+                    "Attempt {}: {} ({} steps, {} ms)\n",
+                    index + 1,
+                    attempt.outcome,
+                    attempt.steps,
+                    attempt.duration_ms
+                ));
+            }
+            xml.push_str("</system-out>");
         }
         xml.push_str("</testcase>\n");
     }
@@ -263,9 +323,15 @@ fn markdown(cases: &[Case], code: i32, id: Option<&str>, origin: Option<&str>) -
         ) {
             ("passed", _) => "Passed",
             ("skipped", _) => "Skipped",
+            ("failed", _) if case.flaky => "Flaky",
             ("failed", Some("product")) => "Product failure",
             ("failed", _) => "Environment problem",
             _ => "Not run",
+        };
+        let result = if case.attempts.is_empty() {
+            result.into()
+        } else {
+            format!("{result} ({} attempts)", case.attempts.len())
         };
         text.push_str(&format!(
             "| {} | {result} | {} | {} ms |\n",
@@ -335,7 +401,24 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
             if let Some(device) = &case.device {
                 print!("[{device}] ");
             }
-            println!("{}: {}", case.status, case.name);
+            println!(
+                "{}: {}",
+                if case.flaky { "flaky" } else { case.status },
+                case.name
+            );
+            for (index, attempt) in case.attempts.iter().enumerate() {
+                eprintln!(
+                    "  Attempt {}: {} ({} ms)",
+                    index + 1,
+                    attempt.outcome,
+                    attempt.duration_ms
+                );
+                if index > 0
+                    && let Some(folder) = &attempt.artifacts
+                {
+                    eprintln!("  Artifacts: {}", folder.display());
+                }
+            }
             let unchecked = case
                 .steps
                 .iter()

@@ -461,6 +461,11 @@ impl Recording {
             entry
         }).collect();
         let mut body = json!({"status":case.status, "durationMs":case.duration_ms, "steps":steps});
+        if !case.attempts.is_empty() {
+            body["attempts"] = case.attempts.iter().map(|attempt| json!({
+                "outcome":attempt.outcome,"durationMs":attempt.duration_ms,"steps":attempt.steps
+            })).collect();
+        }
         if case.video_pending {
             body["videoPending"] = json!(true);
         }

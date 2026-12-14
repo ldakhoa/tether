@@ -665,6 +665,84 @@ fn only_opted_in_reports_include_checked_selectors_on_the_failed_step() {
 }
 
 #[test]
+fn retry_keeps_the_first_failure_and_marks_a_recovered_flow_flaky() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    let button = |top| UiElement::new("Button", Rect::new(20.0, top, 150.0, 30.0)).label("Open");
+    let page = || UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0));
+    phone.show_ui_trees_first(vec![page().children(vec![button(100.0), button(200.0)])]);
+    phone.set_ui_tree(page().children(vec![button(100.0)]));
+    std::fs::write(
+        world.folder().join("retry.yml"),
+        "steps: [{tap: Open}, {visible: Open}]",
+    )
+    .unwrap();
+    let (ran, posts) = record(
+        &world,
+        &[
+            "retry.yml",
+            "--retries",
+            "3",
+            "--junit",
+            "retry.xml",
+            "--summary",
+            "retry.md",
+        ],
+        &[],
+        |_| None,
+    );
+    assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+    let case = &ran.json()["flows"][0];
+    assert_eq!(case["flaky"], true, "{case}");
+    assert_eq!(case["status"], "failed");
+    assert_eq!(case["steps"][0]["status"], "failed");
+    assert_eq!(phone.touches().len(), 2);
+    assert_eq!(posts.len(), 4);
+    let attempts = &posts[2].1["attempts"];
+    assert_eq!(attempts.as_array().unwrap().len(), 2);
+    assert_eq!(attempts[0]["outcome"], "product");
+    assert_eq!(attempts[1]["outcome"], "passed");
+    assert_eq!(attempts[1]["steps"], 2);
+    assert!(attempts[0].get("artifacts").is_none());
+    assert_eq!(
+        case["duration_ms"],
+        attempts[0]["durationMs"].as_u64().unwrap() + attempts[1]["durationMs"].as_u64().unwrap()
+    );
+    let xml = std::fs::read_to_string(world.folder().join("retry.xml")).unwrap();
+    assert!(xml.contains("<failure type=\"flaky\"") && xml.contains("Attempt 2: passed"));
+    assert!(
+        std::fs::read_to_string(world.folder().join("retry.md"))
+            .unwrap()
+            .contains("Flaky (2 attempts)")
+    );
+}
+
+#[test]
+fn retry_limits_are_checked_before_device_actions() {
+    let world = allow();
+    std::fs::write(
+        world.folder().join("fresh.yml"),
+        "app_id: com.example.Notes\nsteps: [clear_state, launch]",
+    )
+    .unwrap();
+    for args in [
+        vec!["run", "--retries", "4"],
+        vec!["run", "--retries", "-1"],
+        vec!["run", "--retries", "one"],
+        vec!["run", "--retries", "1", "--retries", "2"],
+        vec!["check", "--retries", "1"],
+        vec!["run", "--retries", "1"],
+    ] {
+        let mut command = vec!["flow"];
+        command.extend(args);
+        command.extend(["fresh.yml", "--device", "FAKE-IPHONE"]);
+        let ran = world.tether(&command);
+        assert_eq!(ran.code, 2, "{command:?} {}", ran.stderr);
+        assert!(world.events().is_empty());
+    }
+}
+
+#[test]
 fn private_input_redacts_the_entire_run_including_other_files() {
     let world = World::start(ApprovalDecision::Deny);
     std::fs::write(
@@ -682,6 +760,8 @@ fn private_input_redacts_the_entire_run_including_other_files() {
         &[
             "secret.yml",
             "other.yml",
+            "--retries",
+            "3",
             "--summary",
             "public.md",
             "--share-live",
@@ -702,6 +782,25 @@ fn private_input_redacts_the_entire_run_including_other_files() {
     );
     assert_eq!(posts[2].1["failureKind"], "product");
     assert_eq!(posts[2].1["steps"][1]["status"], "failed");
+    assert_eq!(posts[2].1["attempts"].as_array().unwrap().len(), 4);
+    assert!(posts[4].1.get("attempts").is_none());
+    let attempts = &ran.json()["flows"][0]["attempts"];
+    let folders: std::collections::HashSet<_> = attempts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|attempt| attempt["artifacts"].as_str().unwrap())
+        .collect();
+    assert_eq!(folders.len(), 4);
+    for folder in folders {
+        let directory = world.folder().join(folder);
+        assert!(!directory.join("screen.png").exists());
+        assert!(
+            !std::fs::read_to_string(directory.join("failure.json"))
+                .unwrap()
+                .contains("private-value")
+        );
+    }
     assert_eq!(posts[4].1["failureKind"], "environment");
     assert_eq!(
         posts[5].1,
@@ -710,7 +809,7 @@ fn private_input_redacts_the_entire_run_including_other_files() {
     let payload = serde_json::to_string(&posts).unwrap();
     let summary = std::fs::read_to_string(world.folder().join("public.md")).unwrap();
     assert!(summary.contains(RUN_ID));
-    assert!(summary.contains("| 1 | Product failure | 2 |"));
+    assert!(summary.contains("| 1 | Product failure (4 attempts) | 2 |"));
     assert!(summary.contains("| 2 | Environment problem |"));
     assert!(!summary.contains("http") && !ran.stderr.contains("?run="));
     for private in [

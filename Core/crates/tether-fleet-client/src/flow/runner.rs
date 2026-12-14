@@ -52,7 +52,9 @@ struct Runner<'a, Control = Local> {
     secrets: &'a Bindings,
 }
 
+#[derive(Clone, Copy)]
 pub struct Options<'a> {
+    pub retries: usize,
     pub within: Duration,
     pub private: bool,
     pub secrets: &'a Bindings,
@@ -124,7 +126,7 @@ pub fn execute(
                         report.start(index, slot, &runner.driver.device);
                         report.capture_screen()
                     };
-                    let screenshot = runner.run_flow(index, flow, case, options.artifacts, share);
+                    let screenshot = runner.run_flow(index, flow, case, options, share);
                     recording.lock().unwrap().result(
                         index,
                         case,
@@ -294,6 +296,30 @@ impl<Control: Driver> Runner<'_, Control> {
     }
 
     fn run_flow(
+        &mut self,
+        index: usize,
+        flow: &Flow,
+        case: &mut Case,
+        options: Options<'_>,
+        share: bool,
+    ) -> Option<Value> {
+        let first = self.attempt(index, flow, case, options.artifacts, share);
+        for number in 1..=options.retries {
+            if case.last_outcome() != "product"
+                || self.cancelled.is_some_and(CancellationToken::is_cancelled)
+            {
+                break;
+            }
+            let mut retry = Case::new(flow);
+            retry.device.clone_from(&case.device);
+            let folder = options.artifacts.join(format!("retry-{number}"));
+            self.attempt(index, flow, &mut retry, &folder, false);
+            case.add_retry(&retry);
+        }
+        first
+    }
+
+    fn attempt(
         &mut self,
         index: usize,
         flow: &Flow,

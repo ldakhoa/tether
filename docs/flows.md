@@ -41,11 +41,26 @@ For independent files, repeat `--device` to run on up to six booted devices in p
 tether flow run flows/*.yaml --device 'Test iPhone' --device 'Test iPad' --junit results.xml
 ```
 
-Each selected file runs **once**, not once per device. The first goes to the first device, the
+Each selected file runs **once by default**, not once per device. The first goes to the first device, the
 second to the second, and so on, cycling in argument order. Each device has its own connection and
 runs one file at a time. The report stays in file order. All device names and ids must resolve to
 distinct booted devices before any action starts, even when there are fewer files than devices.
 The usual holds and approval prompts still apply. There is no automatic retry on another device.
+
+## Retry product failures
+
+`tether flow run smoke.yaml --retries 2 --junit results.xml` allows up to two extra attempts.
+Both CLIs accept `0` (default) through `3`. Each retry starts at step one on the same device
+without reinstalling or resetting the app. **Actions can repeat.** Use only with replay-safe
+test data. Nonzero retries are rejected before execution if any selected flow uses `clear_state`.
+An environment failure, denied approval, cancellation or successful attempt stops retries.
+
+A pass after failure is **Flaky**, still a product failure (exit 1), not a green CI result.
+The first failure remains the reported step timeline and screenshot. JSON `attempts` lists
+outcomes, step counts, timings and local failure folders. Total duration sums attempt times.
+JUnit keeps one case with `failure type="flaky"` for a recovery and lists attempts in `system-out`.
+An updated hub shows the attempt history and counts flaky flows within failures. A shared video
+covers the attempts in order; step links refer to the first attempt.
 
 ## Run on a fleet
 
@@ -181,7 +196,7 @@ path pinned to a reviewed full commit SHA. Do not use a local action checked out
 untrusted PR. Keep the origin and both credentials in protected environment secrets and
 pass them only to this step. Never let untrusted code, flows or artifacts use this runner.
 
-```yaml
+```yaml title="GitHub Actions step"
 - name: Test simulator build
   id: fleet
   uses: ./.github/actions/fleet-flow
@@ -221,7 +236,7 @@ isolated runner and test accounts. The Mac must already allow agent access. The 
 must be different; `FLEET_WRITER` needs build-write access and `FLEET_CONTROL` needs device
 control. Do not turn on shell tracing.
 
-```yaml
+```yaml title="GitHub Actions job"
 steps:
   - name: Upload simulator build
     id: upload

@@ -452,7 +452,7 @@ pub(in crate::flow) fn run_fleet(
                     if let Some(publisher) = &video {
                         runner.driver.start_video(publisher, index);
                     }
-                    let screenshot = runner.run_flow(index, flow, case, options.artifacts, share);
+                    let screenshot = runner.run_flow(index, flow, case, options, share);
                     let stopped = video
                         .as_ref()
                         .and_then(|publisher| runner.driver.stop_video(publisher));
@@ -472,12 +472,7 @@ pub(in crate::flow) fn run_fleet(
                     {
                         publisher.failed();
                     }
-                    if runner.driver.connection.is_none()
-                        || case
-                            .problem
-                            .as_ref()
-                            .is_some_and(|problem| problem.kind == "environment")
-                    {
+                    if runner.driver.connection.is_none() || case.last_outcome() == "environment" {
                         break;
                     }
                 }

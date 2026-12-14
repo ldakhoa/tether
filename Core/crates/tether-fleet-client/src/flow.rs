@@ -66,6 +66,11 @@ pub const OPTIONS: &[Opt] = &[
         "Skip files with any of these tags, even if included.",
     ),
     Opt::value(
+        "retries",
+        "0..3",
+        "Replay product failures from step one. Flaky passes still fail CI. Default 0.",
+    ),
+    Opt::value(
         "artifacts",
         "folder",
         "Failure details and screenshots. Default .tether/artifacts.",
@@ -180,6 +185,13 @@ pub const OPTIONS: &[Opt] = &[
 pub fn validate(parsed: &Parsed) -> Result<(), String> {
     let mode = parsed.positionals.first().map(String::as_str);
     report::validate_summary(parsed)?;
+    if let Some(count) = parsed.value("retries")
+        && (mode != Some("run")
+            || parsed.values("retries").len() != 1
+            || !matches!(count, "0" | "1" | "2" | "3"))
+    {
+        return Err("use --retries once with flow run and a number from 0 to 3".into());
+    }
     if parsed.has("share-video") && (mode != Some("run") || parsed.has("no-record")) {
         return Err("--share-video requires flow run with fleet reporting".into());
     }
@@ -319,6 +331,12 @@ pub fn run(
         return setup_error(None, error);
     }
     for (index, flow) in flows.iter().enumerate() {
+        if !flow.skip
+            && parsed.value("retries").is_some_and(|value| value != "0")
+            && flow.clear_targets().next().is_some()
+        {
+            return setup_error(Some(index), "--retries cannot replay clear_state".into());
+        }
         if let Err(error) = read_secrets(flow, parsed, &mut secrets) {
             return setup_error(Some(index), error);
         }
@@ -365,6 +383,10 @@ pub fn run(
         }
     } else if parsed.positionals[0] == "run" {
         let options = runner::Options {
+            retries: parsed
+                .value("retries")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0),
             within,
             private,
             secrets: &secrets,

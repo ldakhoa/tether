@@ -403,6 +403,8 @@ fn cancellation_during_setup_or_input_closes_all_holds_and_aborts_the_record() {
                 "7",
                 "--junit",
                 "cancelled.xml",
+                "--retries",
+                "3",
             ],
             &[("TETHER_HUB_RUN_TOKEN", REPORT)],
         );
@@ -1482,6 +1484,8 @@ fn product_failure_wins_over_later_device_and_reporting_errors() {
             "missing.yml",
             "next.yml",
             "next.yml",
+            "--retries",
+            "2",
             "--timeout",
             "0.001",
             "--share-screenshots",
@@ -1492,6 +1496,14 @@ fn product_failure_wins_over_later_device_and_reporting_errors() {
     assert_eq!(trace.payload("/finish")["failureKind"], "product");
     let cases = &ran.json()["flows"];
     assert_eq!(cases[0]["problem"]["kind"], "product");
+    assert_eq!(
+        trace.payload("/flows/0")["attempts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(cases[1].get("attempts").is_none());
     let folder = world.folder().join(cases[0]["artifacts"].as_str().unwrap());
     assert_eq!(std::fs::read(folder.join("screen.png")).unwrap(), TINY_PNG);
     assert_eq!(cases[1]["problem"]["kind"], "environment");
