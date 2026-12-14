@@ -63,7 +63,7 @@ import {
   volumeFrom,
 } from './lib/deviceActions.ts';
 import type { EraseKind, RowAction, SystemActionName } from './lib/deviceActions.ts';
-import { deviceWindowURL, fleetRoute, linkedBuild, reviewWindowURL, takeLinkedDevice, windowFeatures } from './lib/deviceLink.ts';
+import { deviceWindowURL, fleetRoute, linkedBuild, linkedSession, reviewWindowURL, sessionWindowURL, takeLinkedDevice, windowFeatures } from './lib/deviceLink.ts';
 import { appInstallRefusal } from './lib/appUpload.ts';
 import { buildMatches, buildRefusal } from './lib/fleetBuild.ts';
 import { FleetBuildBar, useFleetBuild } from './components/FleetBuild.tsx';
@@ -210,6 +210,7 @@ const COMPACT_LAYOUT = '(max-width: 699px)';
 const MEDIUM_LAYOUT = '(max-width: 959px)';
 
 const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
+const initialSession = globalThis.location ? linkedSession(location) : null;
 /** The device this window was opened for with Open in New Window, read once as the page loads. */
 const linkedDevice = takeLinkedDevice();
 
@@ -384,7 +385,8 @@ export function App() {
   const [agentStore, setAgentStore] = useState<AgentStore | null>(null);
   const [toolsTabRequest, setToolsTabRequest] = useState<{ id: string } | null>(null);
   const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
-  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame, linkedBuildId !== null);
+  const [sessionLinks, setSessionLinks] = useState<ReadonlyMap<string, string> | null>(null);
+  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame, linkedBuildId !== null || initialSession !== null);
   const canvasActive = canvas.active && !gridActive;
   // Shown when the page opens, as it was left.
   if (canvasActive && !canvasActiveRef.current && !gridActiveRef.current) canvasActiveRef.current = true;
@@ -837,6 +839,7 @@ export function App() {
 
       const credentials = new Credentials(protocol.generateIdentity);
       const connection = new Connection(protocol, credentials);
+      connection.resumeTarget = initialSession;
       connectionRef.current = connection;
       const agents = new AgentStore(connection);
       setAgentStore(agents);
@@ -978,7 +981,7 @@ export function App() {
           let chosen = selectedIdRef.current;
           if (!devicesArrived) {
             devicesArrived = true;
-            if (!(linkedBuildId && chosen === linkedDevice) && !list.some((d) => d.id === chosen)) {
+            if (!((linkedBuildId || initialSession) && chosen === linkedDevice) && !list.some((d) => d.id === chosen)) {
               chosen = list.find((d) => d.state === 'booted')?.id ?? null;
               selectedIdRef.current = chosen;
               setSelectedId(chosen);
@@ -992,9 +995,11 @@ export function App() {
           showToast(inputRefusedNotice(device?.name, message));
         }),
         pageSessions.attach(connection, showToast),
+        connection.on('sessionLinks', ({ links }: { links: [string, string][] }) => setSessionLinks(new Map(links))),
         pageSound.attach(connection),
         pageMicrophone.attach(connection, showToast),
         connection.on('disconnected', () => {
+          setSessionLinks(null);
           toolsSession += 1;
           setCaptureSession(null);
           input.cancelAll();
@@ -1124,12 +1129,25 @@ export function App() {
     if (sharedBuild !== null) setReviewEnded(false);
   }, [sharedBuild]);
   useLayoutEffect(() => {
-    if (!fleet || !connected || !devicesReady || !linkedDevice || !linkedBuildId) return;
-    const address = reviewWindowURL(location.href, linkedDevice, reviewEnded ? null : sharedBuild);
-    if (address) {
+    const connection = connectionRef.current;
+    if (!fleet || !connected || !devicesReady || !connection) return;
+    let address = location.href;
+    if (linkedDevice && linkedBuildId) address = reviewWindowURL(address, linkedDevice, reviewEnded ? null : sharedBuild) ?? address;
+    if (sessionLinks && !gridActive && !canvasActive && selectedId) {
+      const previous = connection.resumeTarget;
+      const sessionId = sessionLinks.get(selectedId);
+      const target = previous && previous !== 'invalid' && previous.deviceId === selectedId ? previous
+        : sessionId ? { deviceId: selectedId, sessionId } : null;
+      connection.resumeTarget = target;
+      address = sessionWindowURL(address, target) ?? address;
+    } else if (gridActive || canvasActive || !selectedId) {
+      connection.resumeTarget = null;
+      address = sessionWindowURL(address, null) ?? address;
+    }
+    if (address !== location.href) {
       try { history.replaceState(history.state, '', address); } catch {}
     }
-  }, [fleet, connected, devicesReady, sharedBuild, reviewEnded]);
+  }, [fleet, connected, devicesReady, sharedBuild, reviewEnded, sessionLinks, gridActive, canvasActive, selectedId]);
   const installRefusal = build && selectedDevice ? buildRefusal(build, selectedDevice) ?? selectedHeld
     ?? appInstallRefusal(connectionRef.current?.protocolVersion ?? 0, toolNameSet) : null;
   const fleetTarget = build && !installRefusal ? liveDevice : null;
@@ -1586,6 +1604,9 @@ export function App() {
       }
       if (connectionState.name === 'waiting') {
         button = { label: 'Try Now', action: () => connectionRef.current?.retryNow() };
+      }
+      if (connectionState.name === 'failed' && connectionRef.current?.resumeTarget) {
+        button = { label: 'Open Sessions', action: () => location.assign('/#sessions') };
       }
     } else if (showsConnectDevice(devices.length, Boolean(selectedDevice))) {
       title = CONNECT_DEVICE.title;

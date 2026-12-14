@@ -33,6 +33,7 @@ let busy = false;
 let joined = false;
 /** The last fleet the hub listed, drawn again when what to find changes. */
 let lastFleet = null;
+let initialSessionLink = location.hash.startsWith('#sessions/') ? location.hash : null;
 let buildLibrary = null;
 let runHistory = null;
 let dashboard = null;
@@ -104,7 +105,7 @@ function browserName() {
   return system ? `${browser} on ${system}` : browser;
 }
 
-async function open(host, device, buildId) {
+async function open(host, device, buildId, sessionId, automatic = false) {
   busy = true;
   try {
     const base = `/h/${encodeURIComponent(host.id)}/`;
@@ -113,7 +114,13 @@ async function open(host, device, buildId) {
       say(await errorText(config, `${host.name} did not answer.`));
       return;
     }
-    const { hostId, fleetMember } = await config.json();
+    const { hostId, fleetMember, versions } = await config.json();
+    if (sessionId && !(versions?.max >= 13)) {
+      say('Update the Mac to resume this session safely.');
+      return;
+    }
+    const stillHere = () => !automatic || location.hash === automatic;
+    if (!stillHere()) return;
     let fragment = '';
     if (!pairedWith(fleetMember ? `${base}${fleetMember}/` : base, hostId, fleetMember)) {
       say(`Asking ${host.name} for a pairing code…`);
@@ -128,8 +135,11 @@ async function open(host, device, buildId) {
       fragment = `#pair=${encodeURIComponent(code)}`;
     }
     const build = buildId ? `&build=${encodeURIComponent(buildId)}` : '';
-    const query = device ? `?device=${encodeURIComponent(device.id)}${build}` : '';
-    location.assign(`${base}${query}${fragment}`);
+    const resume = sessionId ? `&session=${encodeURIComponent(sessionId)}` : '';
+    const query = device ? `?device=${encodeURIComponent(device.id)}${build}${resume}` : '';
+    if (!stillHere()) return;
+    if (automatic) location.replace(`${base}${query}${fragment}`);
+    else location.assign(`${base}${query}${fragment}`);
   } catch {
     say('The hub did not answer.');
   } finally {
@@ -654,8 +664,8 @@ function sessionPanel(fleet, now, reported) {
       return left <= 0 ? 'Expiry pending' : `Disconnected · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
     };
     const live = () => expires === null || expires > Date.now();
-    const visit = live() && fleet.page !== false ? async () => {
-      if (lastFleet === fleet && !busy && live()) await open(host, device);
+    const visit = live() && fleet.page !== false ? async automatic => {
+      if (lastFleet === fleet && !busy && live()) await open(host, device, null, mine ? session.id : null, automatic === href ? href : false);
     } : null;
     const review = !mine && fleet.role === 'admin' && (session.holder === 'agent' || waiting && session.holder === 'member');
     return {
@@ -740,7 +750,7 @@ function renderWaiting(fleet, canOpen, now) {
     const left = Number.isFinite(until) ? `, ${span(until - now)} left` : '';
     label.append(element('div', 'detail', `${host.name} · ${systemText(device)}${left}`));
     const actions = element('div', 'actions');
-    actions.append(button('Resume', canOpen, () => open(host, device), `resume:${host.id}:${device.id}`));
+    actions.append(button('Resume', canOpen, () => open(host, device, null, device.session.id), `resume:${host.id}:${device.id}`));
     if (host.ends_sessions === true) {
       const end = button('End', true, () => endSession(host, device, end), `end:${host.id}:${device.id}`);
       end.setAttribute('aria-label', `End your session on ${device.name}`);
@@ -892,7 +902,7 @@ function publishDashboard() {
     waiting: overview || view === 'builds' ? waitingSessions(reported).map(({ host, device, until }) => ({
       key: `${host.id}\n${device.id}`, name: device.name,
       detail: [host.name, systemText(device), Number.isFinite(until) ? `${span(until - now)} left` : ''].filter(Boolean).join(' · '),
-      resume: () => open(host, device), end: host.ends_sessions ? control => endSession(host, device, control) : null,
+      resume: () => open(host, device, null, device.session.id), end: host.ends_sessions ? control => endSession(host, device, control) : null,
     })) : [],
     hosts: overview ? fleet.hosts.map(host => ({
       ...cardModel(host, now), id: host.id, name: host.name, connected: host.connected, open: () => open(host, null),
@@ -915,6 +925,14 @@ function render(fleet) {
   }
   lastFleet = fleet;
   sessionReportTime = Date.now();
+  if (initialSessionLink) {
+    const requested = initialSessionLink;
+    initialSessionLink = null;
+    if (location.hash === requested && requested.split('/')[3]?.startsWith('id-')) {
+      const panel = sessionPanel(fleet, fleet.now ?? Date.now() / 1000, reportedSessions(fleet));
+      void panel.rows.find(row => row.href === requested)?.resume?.(requested);
+    }
+  }
   document.getElementById('account-link').hidden = true;
   document.getElementById('settings-link').hidden = !fleet.accounts;
   document.getElementById('tab-builds').hidden = !fleet.accounts;

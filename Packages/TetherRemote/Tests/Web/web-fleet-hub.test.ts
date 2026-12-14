@@ -12,6 +12,60 @@ import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
 
+test('a resumed connection does not publish or subscribe before the encrypted host confirms the exact session', async context => {
+  const sent: unknown[] = [];
+  const reports: string[] = [];
+  let events: unknown[] = [];
+  let socket: Socket | undefined;
+  class Socket {
+    static OPEN = 1;
+    readyState = Socket.OPEN;
+    onmessage?: (event: { data: ArrayBuffer }) => void;
+    constructor() { socket = this; }
+    close() {}
+  }
+  for (const [key, value] of Object.entries({ WebSocket: Socket, location: new URL('https://hub.test/h/studio/') })) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+    context.after(() => {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ hostId: 'studio', fleetHub: true, versions: { min: 1, max: 13 } }));
+  const client = { send: (message: unknown) => sent.push(message), receive: () => events.splice(0),
+    takeOutgoing: () => new Uint8Array(), free() {}, ping() {} };
+  const connection = new Connection({ protocolVersion: () => 13, Client: { connect: () => client } } as never,
+    { host: () => ({ hostId: 'studio' }), renameHost() {} } as never);
+  context.after(() => connection.leave());
+  const target = { deviceId: 'A', sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' };
+  connection.resumeTarget = target;
+  for (const type of ['established', 'deviceSessions', 'sessionLinks']) connection.on(type, () => reports.push(type));
+  const deliver = (...batch: unknown[]) => {
+    events = batch;
+    socket?.onmessage?.({ data: new ArrayBuffer(0) });
+  };
+  for (const result of ['older', 'failed', 'done']) {
+    sent.length = 0;
+    connection.start();
+    await settle();
+    deliver({ type: 'established', version: result === 'older' ? 12 : 13 }, { type: 'deviceSessions' }, { type: 'sessionLinks' });
+    assert.equal(connection.isConnected, false);
+    assert.equal(connection.send({ type: 'showDevices', deviceIds: ['A'] }), false);
+    assert.deepEqual(reports, []);
+    if (result === 'older') {
+      assert.equal(connection.state.name, 'failed');
+      assert.deepEqual(sent, []);
+      continue;
+    }
+    assert.deepEqual(sent, [{ type: 'resumeSession', requestId: 0, ...target }]);
+    deliver({ type: 'reply', requestId: 0, result: { type: result } });
+    assert.equal(connection.isConnected, result === 'done');
+    assert.deepEqual(reports, result === 'done' ? ['established', 'deviceSessions', 'sessionLinks'] : []);
+    assert.equal(sent.length, result === 'done' ? 2 : 1);
+  }
+});
+
 test('the sidebar and quick switcher offer the same pages without exposing account-only views', () => {
   const shared = destinations({ view: 'resources', accounts: false, total: 0 });
   assert.deepEqual(shared.map(item => item.href), ['#macs', '#resources']);
@@ -407,11 +461,12 @@ function fakeNode(tag: string): FakeNode {
 function fleetPage(
   answer: (address: string, body?: unknown) => { status: number; body: unknown } = () => ({ status: 401, body: {} }),
   search = '',
+  hash = '',
 ) {
   const byId = new Map<string, FakeNode>();
   const asked: string[] = [];
   const posted: Array<{ address: string; body: unknown }> = [];
-  const location = { pathname: '/', hash: '', search, assign() {} };
+  const location = { pathname: '/', hash, search, assign() {}, replace(_address: string) {} };
   const history = {
     replaceState(_state: unknown, _title: string, address: string) {
       const [path, query = ''] = address.split('#')[0].split('?');
@@ -2192,7 +2247,30 @@ test('reviewing an interrupted session opens the device for confirmation without
   assert.equal(view.workspace().sessions.rows[0].review, null);
 });
 
-test('standalone session links never open a device automatically or select a replacement hold', async () => {
+test('only an initial live exact session link owned by the visitor resumes, once and with the hold ID', async () => {
+  const identity = 'D49108EF-FEA6-4373-B131-ACC54B45E469';
+  const hash = `#sessions/Studio/A/id-${identity}`;
+  for (const variant of ['held', 'waiting', 'expired', 'replaced', 'other', 'legacy', 'oldMac', 'noPage']) {
+    const session = { id: variant === 'replaced' ? 'different' : identity, holder: 'member', since: NOW,
+      state: variant === 'held' ? 'held' : 'waiting', until: variant === 'expired' ? NOW : NOW + 60,
+      member: { id: variant === 'other' ? 'm_other' : 'm_me' } };
+    const hosts = [mac('Studio', { sessions: true, devices: [model('A', { name: 'Phone', session })] })];
+    const current = mixedFleet({ hosts, page: variant !== 'noPage', accounts: true, role: 'admin' });
+    const page = fleetPage(address => ({ status: 200, body: address.endsWith('/config.json')
+      ? { hostId: 'studio', versions: { max: variant === 'oldMac' ? 12 : 13 } }
+      : address.endsWith('/pairing') ? { code: '123456' } : current }), '', variant === 'legacy' ? `#sessions/Studio/A/${NOW}` : hash);
+    const went: string[] = [];
+    page.location.replace = address => went.push(address);
+    await settle();
+    page.render(current);
+    await settle();
+    const resume = variant === 'held' || variant === 'waiting';
+    assert.deepEqual(went, resume ? [`/h/Studio/?device=A&session=${identity}#pair=123456`] : [], variant);
+    assert.equal(page.posted.length, resume ? 1 : 0, variant);
+  }
+});
+
+test('legacy session links never open a device automatically or select a replacement hold', async () => {
   const page = fleetPage();
   await settle();
   page.location.hash = `#sessions/Studio%20Mac/A/${NOW}`;

@@ -4,9 +4,29 @@ import {
   DEVICE_PARAMETER,
   deviceWindowURL,
   linkedDevice,
+  linkedSession,
+  sessionWindowURL,
   windowFeatures,
   withoutDeviceLink,
 } from '../../Web/src/lib/deviceLink.ts';
+
+test('fleet session addresses survive refresh and never follow another device or standalone window', () => {
+  const target = { deviceId: 'A /?#', sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' };
+  const base = 'https://hub.test/h/studio/?codec=h264';
+  const address = sessionWindowURL(base, target)!;
+  assert.deepEqual(linkedSession(new URL(address)), target);
+  assert.equal(sessionWindowURL(address, target), null);
+  assert.equal(sessionWindowURL(address, null), base);
+  assert.equal(sessionWindowURL(`${base}#pair=secret`, target), null);
+  assert.equal(sessionWindowURL('https://mac.test/', target), null);
+  assert.equal(linkedSession(new URL(address.replace('/h/studio/', '/'))), null);
+  assert.equal(deviceWindowURL(address, 'B'), `${base}&device=B`);
+  assert.equal(sessionWindowURL(`${base}&device=B&build=1`, target), address);
+  assert.equal(sessionWindowURL(`${address}&build=1`, target), null);
+  for (const invalid of [`${address}&device=B`, `${address}&session=`, `${base}&session=${target.sessionId}`, `${base}&device=A&session=bad`]) {
+    assert.equal(linkedSession(new URL(invalid)), 'invalid');
+  }
+});
 
 test('a device link names the device in the query and never carries a pairing code', () => {
   const link = deviceWindowURL('https://example.com:8443/?codec=h264#pair=123456', '00000000-0000-0000-0000-00000000A001');

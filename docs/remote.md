@@ -312,8 +312,14 @@ person at a time. Without either, nothing here shows and every browser can use e
   the holder, start time and time left to reconnect. Your interrupted sessions appear first.
   Filter by holder, Mac, device, system or connection state. Open a session name to bookmark
   its detail link. On Macs reporting individual session IDs, **Copy session link** shares
-  that exact session with teammates. A link does not pair a browser or grant control. **Resume** opens your
-  device; **End…** disconnects your browsers from it. On Macs reporting individual session
+  that exact session with teammates. Opening a bookmark for your own active session or
+  selecting **Resume** reconnects you, pairing the browser if needed. Teammates see the
+  details, not your controls. A link does not grant access to Fleet.
+  With protocol 13 or later on the Mac and browser, the single-device view keeps the
+  session in its address. Reloading asks the Mac to verify your membership and the exact
+  device and session before showing it. An expired or replaced session cannot start a
+  new one. Older Macs without session IDs only support manual device selection.
+  **End…** disconnects your browsers from the device. On Macs reporting individual session
   IDs, admins can also end another fleet member's connected or waiting session. The Mac
   checks the session ID again, notifies connected browsers, and shuts down only devices
   started by that session. This does not apply to agents or local pairings.

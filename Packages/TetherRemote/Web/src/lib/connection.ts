@@ -3,6 +3,7 @@
 
 import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, loadConfig, openSocket, writeBytes } from './transport.ts';
 import type { HostConfig } from './transport.ts';
+import type { SessionTarget } from './deviceLink.ts';
 import { nowUs } from './protocol.ts';
 import { bench } from './bench.ts';
 import { streamLatency } from './streamLatency.ts';
@@ -81,6 +82,8 @@ export class Connection {
   #retryTimer: ReturnType<typeof setTimeout> | undefined = undefined;
   #retries = 0;
   #established = false;
+  resumeTarget: SessionTarget | 'invalid' | null = null;
+  #resuming: { ready: () => void; reports: Map<string, unknown> } | null = null;
   #counters: ConnectionCounters = { messages: 0, bytes: 0, receiveUs: 0, receiveMaxUs: 0 };
 
   config: HostConfig | null = null;
@@ -190,6 +193,11 @@ export class Connection {
     if (!this.config && config.fleetMember) this.#credentials = this.#credentials.forMember(config.fleetMember);
     this.config = config;
     const version = this.#protocol.protocolVersion();
+    if (this.resumeTarget && (this.resumeTarget === 'invalid' || !config.fleetHub || Math.min(version, config.versions.max) < 13)) {
+      this.#setState('failed', { message: this.resumeTarget === 'invalid' ? 'Invalid session link. Open Sessions in Fleet.'
+        : 'Update the Mac and Fleet to resume this session safely.' });
+      return;
+    }
     if (version < config.versions.min) {
       this.#setState('failed', { message: versionsMessage(version, config.versions, config.fleetHub) });
       return;
@@ -289,26 +297,55 @@ export class Connection {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   #handle(event: any): void {
+    if (this.#resuming && (event.type === 'deviceSessions' || event.type === 'sessionLinks')) {
+      this.#resuming.reports.set(event.type, event);
+      return;
+    }
     switch (event.type) {
       case 'paired':
         this.#credentials.rememberHost(event, this.config?.storageKey);
         break;
-      case 'established':
-        clearTimeout(this.#handshakeTimer);
-        this.#established = true;
-        this.protocolVersion = event.version ?? 1;
-        this.#retries = 0;
+      case 'established': {
         this.#fallbackCode = null;
         this.#credentials.renameHost(this.config?.storageKey ?? event.hostId, event.hostName);
-        this.#setState('connected', { message: `Connected to ${event.hostName}`, hostName: event.hostName });
-        this.send({ type: 'subscribeDevices' });
-        this.#startTicking();
-        this.#emit('established', { ...event, storageKey: this.config?.storageKey ?? event.hostId });
+        const ready = () => {
+          clearTimeout(this.#handshakeTimer);
+          this.#established = true;
+          this.protocolVersion = event.version ?? 1;
+          this.#retries = 0;
+          this.#setState('connected', { message: `Connected to ${event.hostName}`, hostName: event.hostName });
+          this.send({ type: 'subscribeDevices' });
+          this.#startTicking();
+          this.#emit('established', { ...event, storageKey: this.config?.storageKey ?? event.hostId });
+        };
+        if (!this.resumeTarget) ready();
+        else if (this.resumeTarget === 'invalid' || !(event.version >= 13)) {
+          this.#teardown();
+          this.#setState('failed', { message: 'This Mac cannot resume this session safely. Return to Fleet.' });
+        } else {
+          this.#mode = null;
+          this.#resuming = { ready, reports: new Map() };
+          this.#client?.send({ type: 'resumeSession', requestId: 0, ...this.resumeTarget });
+          this.#flush();
+        }
         break;
+      }
       case 'rejected':
         this.#rejected(event);
         break;
       case 'reply': {
+        if (this.#resuming && event.requestId === 0) {
+          const pending = this.#resuming;
+          this.#resuming = null;
+          if (event.result?.type !== 'done') {
+            this.#teardown();
+            this.#setState('failed', { message: 'This session has ended or is not yours. Open Sessions in Fleet.' });
+            break;
+          }
+          pending.ready();
+          for (const [type, report] of pending.reports) this.#emit(type, report);
+          break;
+        }
         const request = this.#requests.get(event.requestId);
         this.#requests.delete(event.requestId);
         const result = event.result as RemoteResult;
@@ -439,6 +476,7 @@ export class Connection {
     }
     this.#client?.free();
     this.#client = null;
+    this.#resuming = null;
     this.#mode = null;
     const requests = [...this.#requests.values()];
     this.#requests.clear();

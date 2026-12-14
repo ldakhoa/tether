@@ -13,6 +13,28 @@ export function fleetRoute(pathname: string): boolean {
   return /^\/h\/[^/]+\/$/.test(pathname);
 }
 
+export type SessionTarget = { deviceId: string; sessionId: string };
+
+export function linkedSession({ pathname, search }: Pick<Location, 'pathname' | 'search'>): SessionTarget | 'invalid' | null {
+  const params = new URLSearchParams(search);
+  if (!fleetRoute(pathname) || !params.has('session')) return null;
+  const deviceId = linkedDevice(search);
+  const sessions = params.getAll('session');
+  if (!deviceId || params.getAll(DEVICE_PARAMETER).length !== 1 || deviceId !== params.get(DEVICE_PARAMETER)
+    || sessions.length !== 1 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessions[0])) return 'invalid';
+  return { deviceId, sessionId: sessions[0] };
+}
+
+export function sessionWindowURL(pageAddress: string, target: SessionTarget | null): string | null {
+  const url = new URL(pageAddress);
+  if (!fleetRoute(url.pathname) || url.hash) return null;
+  if (!target) return url.searchParams.has('session') ? withoutDeviceLink(pageAddress) : null;
+  if (linkedDevice(url.search) !== target.deviceId) url.searchParams.delete('build');
+  url.searchParams.set(DEVICE_PARAMETER, target.deviceId);
+  url.searchParams.set('session', target.sessionId);
+  return url.href === pageAddress || linkedSession(url) === 'invalid' ? null : url.href;
+}
+
 export function linkedBuild({ pathname, search }: Pick<Location, 'pathname' | 'search'>): number | null {
   const params = new URLSearchParams(search);
   if (!fleetRoute(pathname) || params.getAll(DEVICE_PARAMETER).length !== 1 || !linkedDevice(search)) return null;
@@ -30,6 +52,7 @@ const MAX_DEVICE_ID = 256;
 export function deviceWindowURL(pageAddress: string, deviceId: string): string {
   const url = new URL(pageAddress);
   url.hash = '';
+  if (fleetRoute(url.pathname)) url.searchParams.delete('session');
   if (fleetRoute(url.pathname)) url.searchParams.delete('build');
   url.searchParams.set(DEVICE_PARAMETER, deviceId);
   return url.toString();
@@ -46,6 +69,7 @@ export function withoutDeviceLink(pageAddress: string): string | null {
   const url = new URL(pageAddress);
   if (!url.searchParams.has(DEVICE_PARAMETER)) return null;
   url.searchParams.delete(DEVICE_PARAMETER);
+  if (fleetRoute(url.pathname)) url.searchParams.delete('session');
   if (fleetRoute(url.pathname)) url.searchParams.delete('build');
   return url.toString();
 }
@@ -64,6 +88,7 @@ export function reviewWindowURL(pageAddress: string, deviceId: string, buildId: 
 export function takeLinkedDevice(): string | null {
   if (typeof location !== 'object') return null;
   const id = linkedDevice(location.search);
+  if (linkedSession(location)) return id;
   const cleaned = withoutDeviceLink(location.href);
   if (cleaned !== null) {
     try {
