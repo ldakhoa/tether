@@ -236,9 +236,13 @@ struct DeviceSessionsTests {
         let present = try #require(await f.sessions.state(of: Self.phone))
         #expect(await f.sessions.takeOver(ben, Self.phone) == Optional(.holderPresent(present)))
         await f.sessions.disconnect(ana)
+        #expect(await f.sessions.state(of: Self.phone)?.sessionID == present.sessionID)
         await f.advance(60)
         #expect(await f.sessions.takeOver(ben, Self.phone) == nil)
         let taken = try #require(await f.sessions.state(of: Self.phone))
+        #expect(taken.sessionID != present.sessionID)
+        #expect(await f.sessions.endSession(ofMember: "admin", Self.phone, sessionID: present.sessionID.uuidString, administrator: true) != nil)
+        #expect(await f.sessions.state(of: Self.phone) == taken)
         #expect(taken.holder == .person(Self.ben))
         #expect(taken.since == f.clock.now)
         #expect(!taken.isWaiting)
@@ -257,6 +261,22 @@ struct DeviceSessionsTests {
         #expect(await f.sessions.takeOver(ben, Self.phone) == nil)
         // Ana is connected, so she is told at once.
         #expect(f.heard(ana).notices.map(\.reason) == [.takenOver(by: .person(Self.ben))])
+    }
+
+    @Test func aHubAdministratorCannotEndLocalOrAgentHolds() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let local = await fixture.connect(Self.atMac)
+        await fixture.sessions.show(local, devices: [Self.phone])
+        #expect(await fixture.sessions.agentCall(Self.tablet) == nil)
+        for device in [Self.phone, Self.tablet] {
+            let hold = try #require(await fixture.sessions.state(of: device))
+            let reason = await fixture.sessions.endSession(
+                ofMember: "admin", device, sessionID: hold.sessionID.uuidString, administrator: true
+            )
+            #expect(reason != nil)
+            #expect(await fixture.sessions.state(of: device) == hold)
+        }
     }
 
     @Test func anAgentsCallStartsItsSessionAndAPersonsDeviceRefusesIt() async throws {

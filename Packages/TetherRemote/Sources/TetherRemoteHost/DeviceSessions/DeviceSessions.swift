@@ -69,6 +69,7 @@ public actor DeviceSessions {
     public static let defaultGrace: TimeInterval = 300
 
     struct Hold {
+        var sessionID = UUID()
         var holder: SessionHolder
         var accessGrant = SessionAccessGrant()
         var since: Date
@@ -85,7 +86,7 @@ public actor DeviceSessions {
         var lastCall: Date?
 
         func state(for deviceID: String) -> DeviceSessionState {
-            DeviceSessionState(deviceID: deviceID, holder: holder, since: since, waitingUntil: waitingUntil)
+            DeviceSessionState(sessionID: sessionID, deviceID: deviceID, holder: holder, since: since, waitingUntil: waitingUntil)
         }
     }
 
@@ -334,6 +335,7 @@ public actor DeviceSessions {
             hold.accessGrant.revoke()
             hold.accessGrant = SessionAccessGrant()
             hold.holder = me
+            hold.sessionID = UUID()
             hold.since = now
             hold.waitingUntil = nil
             hold.agentDeadline = nil
@@ -371,9 +373,15 @@ public actor DeviceSessions {
     /// A member asked, through the fleet hub, to end their session on a device: it is freed at
     /// once, and shut down if the session started it. Returns the sentence the member is refused
     /// with when the session is not theirs (or there is none).
-    public func endSession(ofMember memberID: String, _ deviceID: String) async -> String? {
-        guard let hold = holds[deviceID], let person = hold.holder.person, person.memberID == memberID else {
+    public func endSession(
+        ofMember memberID: String, _ deviceID: String, sessionID: String? = nil, administrator: Bool = false
+    ) async -> String? {
+        guard let hold = holds[deviceID], let person = hold.holder.person, let owner = person.memberID,
+              owner == memberID || (administrator && sessionID != nil) else {
             return "You have no session on \(name(of: deviceID)) to end."
+        }
+        if let sessionID, hold.sessionID.uuidString != sessionID {
+            return "The session changed. Refresh and choose it again."
         }
         let showing = connections.values.filter { $0.person.key == person.key && $0.shows(deviceID) }
         for (id, var other) in connections where other.person.key == person.key {
@@ -382,7 +390,10 @@ public actor DeviceSessions {
             connections[id] = other
         }
         end(deviceID, reason: nil)
-        await tellLost(deviceID, to: showing, reason: "You ended your session on \(name(of: deviceID)) from the fleet page.")
+        let reason = owner == memberID
+            ? "You ended your session on \(name(of: deviceID)) from the fleet page."
+            : "A fleet administrator ended your session on \(name(of: deviceID))."
+        await tellLost(deviceID, to: showing, reason: reason)
         settle()
         return nil
     }

@@ -587,6 +587,27 @@ struct DeviceSessionsAdmissionTests {
         #expect(await f.sessions.endSession(ofMember: "member-a", Self.tablet) == "You have no session on Test iPad to end.")
     }
 
+    @Test func administratorEndsOnlyTheReportedMemberHold() async throws {
+        let fixture = Fixture(loadLimit: nil)
+        await fixture.devices()
+        let tab = await fixture.connect(Self.ana)
+        let sessions = fixture.sessions
+        #expect(await sessions.open(tab, Self.phone, for: .control) == nil)
+        let first = try #require(await sessions.state(of: Self.phone))
+        let target = first.sessionID.uuidString
+        #expect(await sessions.endSession(ofMember: "other", Self.phone, administrator: true) != nil)
+        #expect(await sessions.endSession(ofMember: "other", Self.phone, sessionID: target) != nil)
+        #expect(await sessions.endSession(ofMember: "other", Self.phone, sessionID: target, administrator: true) == nil)
+        #expect(fixture.lost.withLock { $0 } == ["\(Self.phone): A fleet administrator ended your session on Test iPhone."])
+        #expect(await sessions.open(tab, Self.phone, for: .control) == nil)
+        let second = try #require(await sessions.state(of: Self.phone))
+        #expect(first.since == second.since)
+        #expect(first.sessionID != second.sessionID)
+        #expect(await sessions.endSession(ofMember: "other", Self.phone, sessionID: target, administrator: true) != nil)
+        #expect(await sessions.endSession(ofMember: "member-a", Self.phone, sessionID: target) != nil)
+        #expect(await sessions.state(of: Self.phone) == second)
+    }
+
     @Test func endingFromTheFleetPageTellsTheMembersOpenTabs() async throws {
         let f = Fixture(loadLimit: nil)
         await f.devices()
