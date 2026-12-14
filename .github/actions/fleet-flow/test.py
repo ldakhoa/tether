@@ -54,6 +54,7 @@ class Hub(BaseHTTPRequestHandler):
             else:
                 self.reply(400, dict(error='private server response'))
         elif self.path == '/api/v1/runs':
+            self.server.run = json.loads(data)
             self.reply(201, dict(id=RUN))
         else:
             self.reply(200, dict(ok=True))
@@ -80,6 +81,8 @@ class Action(unittest.TestCase):
         summary.write_text('')
         env = dict(PATH=os.environ['PATH'], CLIENT=CLIENT, HOME=self.root, RUNNER_TEMP=self.root,
                    GITHUB_OUTPUT=output, GITHUB_STEP_SUMMARY=summary, GITHUB_SHA='abc123',
+                   GITHUB_SERVER_URL='https://github.example.com', GITHUB_RUN_ID='98765',
+                   GITHUB_REPOSITORY='example/private-repo', LINK_WORKFLOW='false',
                    FLEET_ORIGIN=origin, WRITER_TOKEN=WRITER, CONTROL_TOKEN=CONTROL,
                    BUILD='', LABEL='', PLATFORM='', APP_ID='', UPLOAD='', FLOWS='-suite.yml',
                    PARALLEL='1', RETRIES='0', DASHBOARD_ORIGIN='')
@@ -87,7 +90,7 @@ class Action(unittest.TestCase):
         result = subprocess.run(['bash', SCRIPT], cwd=self.root, env=env, capture_output=True,
                                 text=True, timeout=15)
         public = result.stdout + result.stderr + summary.read_text() + output.read_text()
-        for private in [origin, WRITER, CONTROL, '-suite.yml', 'private server response']:
+        for private in [origin, WRITER, CONTROL, '-suite.yml', 'private server response', 'private-repo']:
             self.assertNotIn(private, public)
         self.assertEqual(result.returncode, expected, public)
         for route, auth in self.server.calls:
@@ -106,11 +109,66 @@ class Action(unittest.TestCase):
                 outputs = self.invoke(**inputs, DASHBOARD_ORIGIN='https://review.example.com')
                 self.assertEqual(outputs['build-id'], '42')
                 self.assertEqual(outputs['run-id'], RUN)
+                self.assertEqual(outputs['run-url'], f'https://review.example.com/?run={RUN}#runs')
+                self.assertNotIn('first-failure-url', outputs)
+                self.assertNotIn('jobUrl', self.server.run['ci'])
                 self.assertEqual(outputs['exit-code'], '2')
                 self.assertIn('<skipped', Path(outputs['junit']).read_text())
                 self.assertEqual(json.loads(Path(outputs['results']).read_text())['exit_code'], 2)
                 self.assertIn('https://review.example.com/?run=' + RUN, (self.root / 'summary').read_text())
                 self.assertEqual(sum(route == '/api/v1/builds' for route, _ in self.server.calls), requests)
+
+    def test_workflow_link_and_public_dashboard_are_independent(self):
+        outputs = self.invoke(BUILD='42', LINK_WORKFLOW='true', GITHUB_SERVER_URL='https://github.example.com:8443/')
+        self.assertEqual(self.server.run['ci']['jobUrl'],
+                         'https://github.example.com:8443/example/private-repo/actions/runs/98765')
+        self.assertNotIn('run-url', outputs)
+        self.assertNotIn('first-failure-url', outputs)
+        self.assertNotIn('https://', (self.root / 'summary').read_text())
+        self.assertNotIn('run_url', json.loads(Path(outputs['results']).read_text()))
+        outputs = self.invoke(BUILD='42', DASHBOARD_ORIGIN='https://Review.example.com:443/')
+        self.assertEqual(outputs['run-url'], f'https://review.example.com/?run={RUN}#runs')
+        self.assertNotIn('jobUrl', self.server.run['ci'])
+
+    def test_link_outputs_only_accept_the_configured_origin_and_current_run(self):
+        client = self.root / 'fixture'
+        client.write_text('''#!/usr/bin/env bash
+printf '%s' "$REPORT"
+exit 1
+''')
+        client.chmod(0o700)
+        base = f'https://review.example.com:8443/?run={RUN}'
+        report = dict(exit_code=1, flows=[dict(status='failed')], run_id=RUN, run_url=base + '#runs')
+        def invoke(**fields):
+            return self.invoke(expected=1, CLIENT=client, BUILD='42', DASHBOARD_ORIGIN='https://REVIEW.example.com:08443/',
+                               REPORT=json.dumps({**report, **fields}))
+        for suffix in ['&case=2#runs', '&case=2&step=1#runs']:
+            outputs = invoke(first_failure_url=base + suffix)
+            self.assertEqual(outputs['first-failure-url'], base + suffix)
+            self.assertEqual(outputs['run-url'], base + '#runs')
+        for suffix in ['&case=0#runs', '&case=2&step=0#runs', '&case=1#runs\nother=1',
+                       '&case=1#runs\n', '&case=2&token=secret#runs', 'x&case=1#runs']:
+            outputs = invoke(first_failure_url=base + suffix)
+            self.assertNotIn('first-failure-url', outputs)
+            self.assertNotIn('other', outputs)
+        for fields in [dict(run_url='https://internal.example.com/?run=' + RUN + '#runs'),
+                       dict(run_url=base + '#runs\nother=1'), dict(run_id=RUN + '\n'), dict(run_url=None)]:
+            outputs = invoke(**fields, first_failure_url=base + '&case=1#runs')
+            self.assertNotIn('run-url', outputs)
+            self.assertNotIn('first-failure-url', outputs)
+            self.assertNotIn('other', outputs)
+        outputs = self.invoke(expected=1, CLIENT=client, BUILD='42', REPORT=json.dumps(report))
+        self.assertNotIn('run-url', outputs)
+
+    def test_invalid_links_stop_before_upload(self):
+        for inputs in [dict(LINK_WORKFLOW='yes'), dict(GITHUB_RUN_ID='0'), dict(GITHUB_REPOSITORY='a/..'),
+                       dict(GITHUB_REPOSITORY='a/b\nother=1'), dict(GITHUB_SERVER_URL='http://example.org'),
+                       dict(GITHUB_SERVER_URL='https://user@example.org'), dict(GITHUB_SERVER_URL='https://example.org/path'),
+                       dict(DASHBOARD_ORIGIN='https://example.org?private'), dict(DASHBOARD_ORIGIN='https://example.org:0'),
+                       dict(DASHBOARD_ORIGIN='https://example.org:65536'), dict(DASHBOARD_ORIGIN='https://example.org\nx=1')]:
+            with self.subTest(inputs=inputs):
+                self.assertEqual(self.invoke(UPLOAD='App.app.zip', **{'LINK_WORKFLOW': 'true', **inputs}), {})
+                self.assertEqual(self.server.calls, [])
 
     def test_bad_combinations_stop_before_any_request(self):
         for inputs in [dict(BUILD='latest'), dict(BUILD='42', LABEL='branch'),

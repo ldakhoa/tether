@@ -6,13 +6,29 @@ unset TETHER_HUB_API_TOKEN TETHER_HUB_RUN_TOKEN TETHER_HUB_URL
 
 fail() { printf 'Fleet: %s\n' "$1" >&2; exit 2; }
 positive() { [[ $1 =~ ^[1-9][0-9]{0,17}$ ]]; }
+https_origin() {
+  local pattern='^https://([a-zA-Z0-9.-]+|\[[a-fA-F0-9:.]+\])(:([0-9]{1,5}))?/?$'
+  [[ $1 =~ $pattern ]] || return 1
+  local port=${BASH_REMATCH[3]:-443}
+  (( 10#$port > 0 && 10#$port <= 65535 ))
+}
 
 [[ -n $CONTROL_TOKEN && -n $WRITER_TOKEN && $CONTROL_TOKEN != "$WRITER_TOKEN" && -n $FLEET_ORIGIN ]] || fail 'Supply a hub and separate control and writer tokens.'
 [[ $PARALLEL =~ ^([1-9]|1[0-6])$ ]] || fail 'parallel must be 1 through 16.'
 [[ $RETRIES =~ ^[0-3]$ ]] || fail 'retries must be 0 through 3.'
 [[ -z $APP_ID ]] || positive "$APP_ID" || fail 'Invalid app-id.'
 [[ -n $FLOWS && -e $FLOWS && ! -L $FLOWS ]] || fail 'Choose a flow file or directory.'
-[[ -z $DASHBOARD_ORIGIN || $DASHBOARD_ORIGIN == https://* ]] || fail 'dashboard-origin requires HTTPS.'
+[[ -z $DASHBOARD_ORIGIN ]] || https_origin "$DASHBOARD_ORIGIN" || fail 'dashboard-origin requires an HTTPS origin.'
+workflow_url=''
+case "${LINK_WORKFLOW-false}" in
+  true)
+    https_origin "${GITHUB_SERVER_URL-}" && positive "${GITHUB_RUN_ID-}" &&
+      [[ ${GITHUB_REPOSITORY-} =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ && $GITHUB_REPOSITORY != */. && $GITHUB_REPOSITORY != */.. ]] ||
+      fail 'Cannot link the workflow. Check the GitHub server, repository and run ID.'
+    workflow_url="${GITHUB_SERVER_URL%/}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" ;;
+  false) ;;
+  *) fail 'link-workflow must be true or false.' ;;
+esac
 
 folder=$(mktemp -d "$RUNNER_TEMP/fleet-results.XXXXXXXX")
 report="$folder/results.json"
@@ -47,15 +63,26 @@ args=(flow run "$FLOWS" --build "$id" --parallel "$PARALLEL" --ci-provider githu
       --summary "$GITHUB_STEP_SUMMARY" --junit "$xml" --json)
 if [[ $RETRIES != 0 ]]; then args+=(--retries "$RETRIES"); fi
 if [[ -n $DASHBOARD_ORIGIN ]]; then args+=(--dashboard-origin "$DASHBOARD_ORIGIN"); fi
+if [[ -n $workflow_url ]]; then args+=(--ci-job-url "$workflow_url"); fi
 status=0
 TETHER_HUB_URL="$FLEET_ORIGIN" TETHER_HUB_API_TOKEN="$CONTROL_TOKEN" TETHER_HUB_RUN_TOKEN="$WRITER_TOKEN" \
   "$CLIENT" "${args[@]}" >"$report" 2>"$folder/run.log" || status=$?
 printf 'exit-code=%s\n' "$status" >> "$GITHUB_OUTPUT"
 if [[ -s $xml ]]; then printf 'junit=%s\n' "$xml" >> "$GITHUB_OUTPUT"; fi
-if jq -e --argjson code "$status" '.exit_code == $code and (.flows | type == "array")' "$report" >/dev/null 2>&1; then
+if jq -se --argjson code "$status" 'length == 1 and (.[0] | .exit_code == $code and (.flows | type == "array"))' "$report" >/dev/null 2>&1; then
   printf 'results=%s\n' "$report" >> "$GITHUB_OUTPUT"
-  if run_id=$(jq -er '.run_id | strings | select(test("^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"))' "$report"); then
+  if run_id=$(jq -er '.run_id | strings | select(length == 36 and test("^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"))' "$report"); then
     printf 'run-id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+    if [[ -n $DASHBOARD_ORIGIN ]]; then
+      jq -r --arg origin "$DASHBOARD_ORIGIN" '
+        ($origin | ascii_downcase | rtrimstr("/") | sub(":0*443$"; "") | sub(":0+(?<port>[1-9][0-9]*)$"; ":\(.port)")) as $base
+        | ($base + "/?run=" + .run_id) as $run
+        | select(.run_url == ($run + "#runs"))
+        | "run-url=" + .run_url,
+          (.first_failure_url | strings | select(startswith($run) and
+            (ltrimstr($run) | test("\\A&case=[1-9][0-9]*(&step=[1-9][0-9]*)?#runs\\z"))) | "first-failure-url=" + .)
+      ' "$report" >> "$GITHUB_OUTPUT"
+    fi
   else
     echo 'Fleet: no hub run was created. Check the writer token and reporting permissions.' >&2
   fi

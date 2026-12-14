@@ -230,6 +230,31 @@ stay beside the reports in the runner's temporary folder. Clean up private files
 runners. An upload failure stops the action; check the library before retrying. A failed
 optional report upload does not turn a passing local test into a failure.
 
+#### Link the two reports
+
+The two directions are separate and off by default:
+
+- **GitHub → Fleet:** `dashboard-origin` also enables `run-url` and `first-failure-url`
+  outputs. Only a recorded run has a link. The failure link points to the first failed flow
+  in report order, including a flaky recovery, and its first failed step if available.
+  If the CLI predates link outputs or the run was not recorded, the outputs are empty.
+- **Fleet → GitHub:** `link-workflow: 'true'` shares the workflow run URL with Fleet,
+  including the GitHub server, repository name and run ID. Choose **Open CI Job** in
+  the run details to return to GitHub. Use this only if Fleet readers may see those
+  identifiers. Neither link grants access.
+
+For example, add `dashboard-origin: https://review.example.com` to the action's `with:`
+block, then add this step to highlight the first failure even when the test step failed:
+
+```yaml title="GitHub Actions failure link"
+- name: Highlight the first failed flow
+  if: failure() && steps.fleet.outputs.first-failure-url != ''
+  env:
+    FAILURE_URL: ${{ steps.fleet.outputs.first-failure-url }}
+  run: |
+    printf 'First failure: [Open in Fleet](%s)\n' "$FAILURE_URL" >> "$GITHUB_STEP_SUMMARY"
+```
+
 ### Explicit shell steps
 
 For example, put these GitHub Actions steps **after** building `Notes.app.zip` and checking
@@ -293,7 +318,8 @@ changes where the CLI sends credentials. It grants no access. Without a validate
 there is no link or JSON `run_id`. A run ID means the hub created a record, not that every
 subsequent update succeeded.
 
-With that origin set, each failed result in the summary links to its first failed step, or
+With that origin set, `--json` includes `run_url` for a recorded run and `first_failure_url`
+if a flow failed. Each failed result in the summary links to its first failed step, or
 to the flow for failures without a step. A flaky result links to the original failure, not
 the successful retry. Links contain only the origin, run ID and one-based flow and step
 numbers. If step details never reached the hub, the link opens the flow instead. In Fleet,
