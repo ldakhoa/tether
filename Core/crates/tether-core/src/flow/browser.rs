@@ -261,6 +261,9 @@ pub async fn replay(
                 report["status"] = json!("failed");
                 report["kind"] = json!(problem.kind);
                 report["message"] = json!(problem.message);
+                if mode == Mode::Verify && !problem.unmet_indices.is_empty() {
+                    report["unmet_indices"] = json!(problem.unmet_indices);
+                }
             }
             Ok(ToolOutput::text(report.to_string()))
         }).await.map_err(|_| ToolFailure::Failed("Replay stopped unexpectedly.".into()))?

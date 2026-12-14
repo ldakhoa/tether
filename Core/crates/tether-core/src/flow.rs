@@ -20,6 +20,8 @@ pub struct Problem {
     pub before_touch: bool,
     pub message: String,
     pub suggestions: Vec<Value>,
+    #[serde(skip)]
+    unmet_indices: Vec<usize>,
 }
 
 impl Problem {
@@ -29,6 +31,7 @@ impl Problem {
             before_touch: false,
             message: message.into(),
             suggestions: Vec::new(),
+            unmet_indices: Vec::new(),
         }
     }
 

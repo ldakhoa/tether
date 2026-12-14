@@ -242,6 +242,25 @@ async fn multiple_effects_are_verified_on_the_new_screen() {
     let result = report(&harness,json!({"mode":"verify","step":{"tap":{"id":"go"},"expect":{"appear":[{"text":"Done"}],"gone":[{"id":"go"}]}}})).await;
     assert_eq!(result["status"], "passed", "{result}");
     assert_eq!(result["evidence"]["effect"], "confirmed");
+    assert!(result.get("unmet_indices").is_none());
+    assert_eq!(harness.phone().touches().len(), 2);
+}
+
+#[tokio::test]
+async fn verify_reports_only_unmet_positions_in_appear_then_gone_order() {
+    let harness = setup();
+    let step = json!({"tap":{"id":"go"},"expect":{
+        "gone":[{"id":"missing"},{"text":"Private label"}],
+        "appear":[{"id":"go"},{"text":"Private page 123"},{"id":"private-id"}]
+    }});
+    let result = report(&harness, json!({"mode":"verify","step":step})).await;
+    assert_eq!(result["evidence"]["effect"], "failed", "{result}");
+    assert_eq!(result["unmet_indices"], json!([1, 2, 4]));
+    assert_eq!(
+        result["message"],
+        "unmet expectations: appear #2, appear #3, gone #2"
+    );
+    assert!(!result.to_string().to_lowercase().contains("private"));
     assert_eq!(harness.phone().touches().len(), 2);
 }
 
@@ -283,6 +302,7 @@ async fn wrong_viewport_missing_target_and_preexisting_effect_do_not_touch() {
         let result = report(&harness, json!({"mode":"verify","step":step})).await;
         assert_eq!(result["status"], "failed");
         assert_eq!(result["kind"], kind);
+        assert!(result.get("unmet_indices").is_none());
         assert!(result.get("suggestions").is_none());
     }
     assert!(harness.phone().touches().is_empty());

@@ -172,21 +172,25 @@ impl Changes {
     fn check(&self, snapshot: &Snapshot) -> Result<(), Problem> {
         let mut unknown = None;
         let mut unmet = Vec::new();
+        let mut unmet_indices = Vec::new();
         for (name, group, visible) in [("appear", &self.appear, true), ("gone", &self.gone, false)]
         {
+            let offset = if visible { 0 } else { self.appear.len() };
             for (index, item) in group.iter().enumerate() {
                 match item.present(&snapshot.elements) {
                     Some(shown) if shown == visible => (),
-                    Some(_) => unmet.push(format!("{name} #{}", index + 1)),
+                    Some(_) => {
+                        unmet.push(format!("{name} #{}", index + 1));
+                        unmet_indices.push(offset + index);
+                    }
                     None => unknown = Some((name, index + 1)),
                 }
             }
         }
         if !unmet.is_empty() {
-            return Err(Problem::product(format!(
-                "unmet expectations: {}",
-                unmet.join(", ")
-            )));
+            let mut problem = Problem::product(format!("unmet expectations: {}", unmet.join(", ")));
+            problem.unmet_indices = unmet_indices;
+            return Err(problem);
         }
         if let Some((name, number)) = unknown {
             return Err(Problem::environment(format!(
