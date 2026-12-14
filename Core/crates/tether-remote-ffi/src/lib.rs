@@ -560,6 +560,15 @@ pub enum ClientMessage {
     Listen {
         device_id: Option<String>,
     },
+    Microphone {
+        stream_id: u32,
+        microphone_id: u32,
+        active: bool,
+    },
+    MicrophonePacket {
+        microphone_id: u32,
+        data: Vec<u8>,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -621,6 +630,15 @@ pub enum HostMessage {
     },
     /// A piece of the sound of the device the client listens to (version 11).
     SoundPacket(SoundPacket),
+    MicrophoneAvailable {
+        stream_id: u32,
+        available: bool,
+    },
+    MicrophoneState {
+        microphone_id: u32,
+        active: bool,
+        reason: String,
+    },
 }
 
 #[uniffi::remote(Enum)]
@@ -983,6 +1001,10 @@ impl RemoteBitrateController {
 
     pub fn bitrate_bps(&self) -> u32 {
         locked(&self.inner).bitrate_bps()
+    }
+
+    pub fn set_ceiling(&self, bitrate_bps: u32) {
+        locked(&self.inner).set_ceiling(bitrate_bps);
     }
 
     /// Starts from `bitrate_bps` instead of the guess from the picture size: what another

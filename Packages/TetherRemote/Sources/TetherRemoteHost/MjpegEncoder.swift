@@ -10,9 +10,12 @@ final class MjpegEncoder {
     let width: Int32
     let height: Int32
     private let context = CIContext(options: [.cacheIntermediates: false])
-    private var quality = 0.72
+    private let maximumQuality: Double
+    private var quality: Double
 
-    init(size: CGSize, maxLongSide: Int) {
+    init(size: CGSize, maxLongSide: Int, quality: Double = 0.72) {
+        self.maximumQuality = quality
+        self.quality = quality
         let longSide = max(size.width, size.height, 1)
         let scale = maxLongSide > 0 ? min(1, CGFloat(maxLongSide) / longSide) : 1
         width = max(1, Int32((size.width * scale).rounded()))
@@ -20,7 +23,7 @@ final class MjpegEncoder {
     }
 
     func adjustQuality(congested: Bool) {
-        quality = min(0.72, max(0.42, quality + (congested ? -0.04 : 0.02)))
+        quality = min(maximumQuality, max(0.42, quality + (congested ? -0.04 : 0.02)))
     }
 
     func encode(_ surface: IOSurface, colorSpace: CGColorSpace?) throws -> Data {

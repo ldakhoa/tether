@@ -10,6 +10,7 @@ import TetherRemoteKit
 /// another person's device is told so, and a listener who loses the device stops hearing it.
 extension HostClientSession {
     func listen(to deviceID: String?) async {
+        guard !isClosed else { return }
         let hub = server.deviceSound
         if !soundAsked {
             soundAsked = true
@@ -17,29 +18,30 @@ extension HostClientSession {
                 Task { await self?.sendSoundStatus() }
             })
         }
-        var target = deviceID
-        if let deviceID, !(await mayHear(deviceID)) { target = nil }
-        let refusal = await hub.listen(id, to: target)
+        var target: String?
+        var access: SessionAccessGrant?
+        if let deviceID, await hub.isEnabled,
+           await registry.devices().contains(where: { $0.id.rawValue == deviceID && $0.isBooted && $0.kind != .physical }), !isClosed {
+            if let sessions = server.deviceSessions {
+                access = await sessions.openSound(id, deviceID)
+                if access != nil { target = deviceID }
+            } else {
+                target = deviceID
+            }
+        }
+        let refusal = await hub.listen(id, to: target, access: access)
         if let refusal, let target { server.log("sound: \(target) gives none: \(refusal)") }
         await sendSoundStatus()
-    }
-
-    /// Whether this client may hear the device: always without sessions; under them, only when
-    /// its person holds it. Listening counts as looking: a free device becomes theirs, as a
-    /// stream makes it.
-    private func mayHear(_ deviceID: String) async -> Bool {
-        guard let sessions = server.deviceSessions else { return true }
-        guard let clientID, let person = server.sessionPerson(forClient: clientID) else { return false }
-        guard await sessions.open(id, deviceID, for: .view) == nil else { return false }
-        guard case .person(let holder)? = await sessions.state(of: deviceID)?.holder else { return false }
-        return holder.key == person.key
     }
 
     /// Tells the client the sound of every booted device, if it asked.
     func sendSoundStatus() async {
         guard soundAsked, !isClosed else { return }
+        soundReportNumber &+= 1
+        let reportNumber = soundReportNumber
         let hub = server.deviceSound
         guard await hub.isEnabled else {
+            guard !isClosed, reportNumber == soundReportNumber else { return }
             link.send(.deviceSound(enabled: false, devices: []))
             return
         }
@@ -57,25 +59,8 @@ extension HostClientSession {
             }
             statuses.append(RemoteDeviceSound(deviceId: device.id.rawValue, status: status))
         }
+        guard !isClosed, reportNumber == soundReportNumber else { return }
         link.send(.deviceSound(enabled: true, devices: statuses))
-    }
-
-    /// The device sessions changed: a listener who no longer holds their device stops hearing it.
-    func soundSessionsChanged() async {
-        guard soundAsked else { return }
-        let hub = server.deviceSound
-        if let deviceID = await hub.listening(id), !(await stillHolds(deviceID)) {
-            await hub.listen(id, to: nil)
-        }
-        await sendSoundStatus()
-    }
-
-    private func stillHolds(_ deviceID: String) async -> Bool {
-        guard let sessions = server.deviceSessions else { return true }
-        guard let clientID, let person = server.sessionPerson(forClient: clientID),
-              case .person(let holder)? = await sessions.state(of: deviceID)?.holder
-        else { return false }
-        return holder.key == person.key
     }
 
     private static func isUnavailable(_ status: SoundStatus) -> Bool {

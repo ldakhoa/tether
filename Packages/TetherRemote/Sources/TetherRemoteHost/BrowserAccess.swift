@@ -257,5 +257,6 @@ struct BrowserConfig: Codable, Equatable {
     var hostName: String
     /// The remote protocol versions the host speaks.
     var versions: Versions
+    var streamSizes: BrowserVideoSettings.Sizes?
 }
 #endif

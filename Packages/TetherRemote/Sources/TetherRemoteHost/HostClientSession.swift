@@ -18,7 +18,11 @@ actor HostClientSession {
     let registry: DeviceRegistry
     let server: RemoteControlServer
     /// The client came through the browser's WebSocket; only browsers are offered tools.
-    private let isBrowser: Bool
+    let isBrowser: Bool
+    var microphone: BrowserMicrophone?
+    var microphoneStart: Task<Void, Never>?
+    var microphoneWatch: Task<Void, Never>?
+    var lastMicrophoneID: UInt32 = 0
     private let liveCounts: HostLiveCounts
     /// The protocol version the session settled on.
     private(set) var version: UInt16 = 1
@@ -28,6 +32,7 @@ actor HostClientSession {
     /// The app being installed, from the question to the person until the installer returns.
     private var appInstall: (deviceID: String, task: Task<Void, Never>)?
     private var toolCalls: [UUID: Task<Void, Never>] = [:]
+    private var replays: [String: (request: UInt32, call: UUID)] = [:]
 
     private(set) var clientID: String?
     private(set) var clientName: String?
@@ -56,6 +61,7 @@ actor HostClientSession {
     private var stopReading = false
     /// Set by the client's first `Listen`: from then on it is told about device sound.
     var soundAsked = false
+    var soundReportNumber: UInt64 = 0
     /// The client's sound on its way out (see `SoundGate`).
     nonisolated let soundGate: SoundGate
     var isClosed: Bool { closed }
@@ -138,6 +144,7 @@ actor HostClientSession {
     private func shutDown() async {
         guard !closed else { return }
         closed = true
+        stopMicrophone()
         deviceTask?.cancel()
         agentTask?.cancel()
         closingTask?.cancel()
@@ -147,6 +154,7 @@ actor HostClientSession {
         appInstall?.task.cancel()
         for call in toolCalls.values { call.cancel() }
         toolCalls.removeAll()
+        replays.removeAll()
         input.finish()
         inputTask?.cancel()
         runningFold?.task.cancel()
@@ -190,7 +198,10 @@ actor HostClientSession {
             let registry = self.registry
             let link = self.link
             let sessions = server.deviceSessions
+            let call = RemoteToolCall(clientID: clientID ?? "", clientName: clientName ?? "Browser", deviceID: deviceID,
+                                      tool: "boot_device", argumentsJSON: "{}")
             Task {
+                let recovery = isBrowser ? await EmulatorNetworkRecovery.prepare(call, connection: id, server: server, registry: registry) : nil
                 // On a Mac that keeps sessions, a start waits for its turn: one device starts at a
                 // time. The device list shows the device starting, with why it waits.
                 if let sessions, case .refused(let sentence) = await sessions.beginStart(deviceID, by: .person) {
@@ -199,6 +210,7 @@ actor HostClientSession {
                 }
                 do {
                     try await registry.boot(DeviceID(deviceID))
+                    try await recovery?.restore()
                     link.send(.reply(requestId: requestID, result: .done))
                 } catch {
                     link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
@@ -206,6 +218,7 @@ actor HostClientSession {
                 await sessions?.endStart(deviceID)
             }
         case .shutdown(let requestID, let deviceID):
+            if microphone?.deviceID == deviceID { stopMicrophone() }
             let id = DeviceID(deviceID)
             for (streamID, stream) in streams where stream.deviceID == deviceID {
                 await stream.stop()
@@ -225,6 +238,8 @@ actor HostClientSession {
         case .startStream(let requestID, let request):
             await startStream(requestID: requestID, request: request)
         case .stopStream(let streamID):
+            if microphone?.streamID == streamID { stopMicrophone() }
+            if let deviceID = streams[streamID]?.deviceID, let replay = replays[deviceID] { toolCalls[replay.call]?.cancel() }
             await streams[streamID]?.stop(allowQueuedTouches: true)
             // Keep the touch coordinates until all earlier input has been handled.
             input.send(message)
@@ -265,10 +280,18 @@ actor HostClientSession {
                                   offset: Int(offset), totalBytes: Int(totalBytes), data: data)
         case .cancelAppUpload(let deviceID):
             cancelAppUpload(deviceID: deviceID)
-        case .showDevices, .endSession, .takeOver:
+        case .showDevices(let devices):
+            if let microphone, !devices.contains(microphone.deviceID) { stopMicrophone() }
+            for (device, replay) in replays where !devices.contains(device) { toolCalls[replay.call]?.cancel() }
+            await handleSessionMessage(message)
+        case .endSession, .takeOver:
             await handleSessionMessage(message)
         case .listen(let deviceID):
             await listen(to: deviceID)
+        case .microphone(let streamID, let microphoneID, let active):
+            await setMicrophone(streamID: streamID, microphoneID: microphoneID, active: active)
+        case .microphonePacket(let microphoneID, let data):
+            receiveMicrophonePacket(microphoneID, data: data)
         }
     }
 
@@ -422,7 +445,12 @@ actor HostClientSession {
         let offersAppUpload = version >= 9 && runner is any RemoteAppInstaller
         Task {
             var tools = await runner.tools().filter { server.offersToBrowser($0.name) }
+            if server.simulatorNetwork != nil, tools.contains(where: { $0.name == "set_device_setting" }),
+               !(await runner.askingTools()).contains("set_device_setting") {
+                tools.append(RemoteTool(name: BrowserSimulatorNetwork.tool, title: "Simulator Network"))
+            }
             if offersAppUpload { tools.append(RemoteTool(name: BrowserAppUpload.capability, title: "Add Apps")) }
+            if runner is any RemoteFlowRunner { tools.append(RemoteTool(name: "flow_step", title: "Replay Flow Step")) }
             link.send(.reply(requestId: requestID, result: .tools(tools: tools)))
         }
     }
@@ -435,9 +463,6 @@ actor HostClientSession {
         guard version >= 2, isBrowser else {
             return refuse(.unsupported, "Debugging tools are offered to a browser only.")
         }
-        guard let runner = server.browserToolRunner else {
-            return refuse(.unsupported, "Debugging tools in the browser are turned off on the Mac.")
-        }
         guard tool.utf8.count <= RemoteToolLimits.maxToolName,
               deviceID.utf8.count <= RemoteToolLimits.maxDeviceID
         else {
@@ -445,6 +470,18 @@ actor HostClientSession {
         }
         guard argumentsJSON.utf8.count <= RemoteToolLimits.maxArgumentsBytes else {
             return refuse(.failed, "The arguments are larger than \(RemoteToolLimits.maxArgumentsBytes / 1024) KB.")
+        }
+        if tool == "flow_cancel" {
+            struct Stop: Decodable { let requestId: UInt32 }
+            guard let stop = try? JSONDecoder().decode(Stop.self, from: Data(argumentsJSON.utf8)) else {
+                return refuse(.failed, "Specify the step to stop.")
+            }
+            if let replay = replays[deviceID], replay.request == stop.requestId { toolCalls[replay.call]?.cancel() }
+            link.send(.reply(requestId: requestID, result: .tool(RemoteToolLimits.reply(RemoteToolOutput(text: "{}")))))
+            return
+        }
+        guard let runner = server.browserToolRunner else {
+            return refuse(.unsupported, "Debugging tools in the browser are turned off on the Mac.")
         }
         guard toolCalls.count < RemoteToolLimits.maxConcurrentCalls else {
             return refuse(.busy, "Too many tool calls are running; wait for one to finish.")
@@ -457,6 +494,86 @@ actor HostClientSession {
         let server = self.server
         let sessionID = id
         let registry = self.registry
+        if tool == BrowserSimulatorNetwork.tool {
+            guard let (network, permission) = server.simulatorNetwork, let sessions = server.deviceSessions,
+                  !deviceID.isEmpty else {
+                return refuse(.unsupported, "Simulator network control is not enabled on this Mac.")
+            }
+            toolCalls[callID] = Task { [weak self] in
+                let result: ReplyResult
+                do {
+                    guard await runner.tools().contains(where: { $0.name == "set_device_setting" }),
+                          !(await runner.askingTools()).contains("set_device_setting"),
+                          sessions.deviceScope(deviceID) == .full,
+                          let access = await sessions.currentAccess(sessionID, deviceID),
+                          let session = await self?.sessions[deviceID], !Task.isCancelled else {
+                        throw RemoteToolRefusal("Only the holder of a live simulator can change its network.")
+                    }
+                    let output = try await network.run(call, session: session, access: access, tools: permission)
+                    result = .tool(RemoteToolLimits.reply(output))
+                } catch let refusal as RemoteToolRefusal {
+                    result = .failed(RemoteError(code: refusal.code, message: refusal.message))
+                } catch {
+                    result = .failed(RemoteError(code: .failed, message: error.localizedDescription))
+                }
+                if !Task.isCancelled { link.send(.reply(requestId: requestID, result: result)) }
+                await self?.toolCallEnded(callID)
+            }
+            return
+        }
+        if tool == "flow_step" {
+            guard !deviceID.isEmpty, let replay = runner as? any RemoteFlowRunner, let permission = server.replayAccess else {
+                return refuse(.unsupported, "Flow replay needs a supported device.")
+            }
+            guard replays[deviceID] == nil else { return refuse(.busy, "A step is already running on this device.") }
+            let preparing = argumentsJSON.wholeMatch(of: /[ \t\r\n]*\{[ \t\r\n]*"mode"[ \t\r\n]*:[ \t\r\n]*"prepare_network"[ \t\r\n]*\}[ \t\r\n]*/) != nil
+            let keyboard = argumentsJSON.wholeMatch(of: /[ \t\r\n]*\{[ \t\r\n]*"mode"[ \t\r\n]*:[ \t\r\n]*"prepare_keyboard"[ \t\r\n]*\}[ \t\r\n]*/) != nil
+            let session = sessions[deviceID]
+            replays[deviceID] = (requestID, callID)
+            toolCalls[callID] = Task { [weak self] in
+                let access = await server.deviceSessions?.currentAccess(sessionID, deviceID)
+                let permitted: @Sendable () -> Bool = {
+                    permission.isValid && (access?.isValid ?? (server.deviceSessions == nil))
+                }
+                let result: ReplyResult
+                do {
+                    let text = try await withTimeout(RemoteToolLimits.askingTimeout, what: "Replay") {
+                        try Task.checkCancellation()
+                        guard permitted() else { throw CancellationError() }
+                        if keyboard {
+                            guard access != nil, server.deviceSessions?.deviceScope(deviceID) == .full,
+                                  let session, session.device.id.rawValue == deviceID,
+                                  session.device.kind == .simulator, session.device.state == .booted,
+                                  session.device.platform == .iOS || session.device.platform == .iPadOS,
+                                  await runner.allowsReplaySettings() else { throw CancellationError() }
+                            try await Self.prepareKeyboard(session, permitted: permitted)
+                            return #"{"status":"keyboard-ready"}"#
+                        }
+                        if preparing {
+                            guard let access, server.deviceSessions?.deviceScope(deviceID) == .full else { throw CancellationError() }
+                            if let recovery = await EmulatorNetworkRecovery.prepare(call, connection: sessionID, server: server, registry: registry) {
+                                guard permitted() else { throw CancellationError() }
+                                try await recovery.restore()
+                            } else if let session, let (network, tools) = server.simulatorNetwork,
+                                      await runner.tools().contains(where: { $0.name == "set_device_setting" }),
+                                      !(await runner.askingTools()).contains("set_device_setting") {
+                                try await network.prepareReplay(call, session: session, access: access, tools: tools)
+                            } else {
+                                throw RemoteToolRefusal("Network recovery is unavailable.")
+                            }
+                            return #"{"status":"network-ready"}"#
+                        }
+                        return try await replay.replay(call, permitted: permitted)
+                    }
+                    guard !Task.isCancelled, permitted() else { throw CancellationError() }
+                    result = .tool(RemoteToolLimits.reply(RemoteToolOutput(text: text)))
+                } catch {
+                    result = .failed(RemoteError(code: .failed, message: "Replay stopped or the step was refused."))
+                }
+                await self?.finishReplay(deviceID, result)
+            }
+            return
+        }
         toolCalls[callID] = Task.detached { [weak self] in
             let result: ReplyResult
             do {
@@ -476,6 +593,9 @@ actor HostClientSession {
                 // A restart or an erase turns the device on again: on a Mac that keeps sessions it
                 // waits for its turn to start, as a boot does.
                 let sessions = await Self.startsDevice(tool, deviceID, registry) ? server.deviceSessions : nil
+                let recovery = sessions == nil ? nil : await EmulatorNetworkRecovery.prepare(
+                    call, connection: sessionID, server: server, registry: registry
+                )
                 if let sessions, case .refused(let sentence) = await sessions.beginStart(deviceID, by: .person) {
                     throw RemoteToolRefusal(sentence)
                 }
@@ -484,6 +604,7 @@ actor HostClientSession {
                     output = try await withTimeout(limit, what: tool) {
                         try await server.runBrowserTool(call, session: sessionID, on: runner)
                     }
+                    if !output.isError { try await recovery?.restore() }
                 } catch {
                     await sessions?.endStart(deviceID)
                     throw error
@@ -505,8 +626,29 @@ actor HostClientSession {
         }
     }
 
+    private static func prepareKeyboard(_ session: any DeviceSession, permitted: @Sendable () -> Bool) async throws {
+        func check() throws {
+            try Task.checkCancellation()
+            guard permitted(), !session.remoteAccessEnded else { throw CancellationError() }
+        }
+        try check()
+        if try await session.hasRecentKeyboard() {
+            try check()
+            try await session.resetRecentKeyboard()
+            try check()
+            guard try await !session.hasRecentKeyboard() else { throw RemoteToolRefusal("Check the simulator keyboard language.") }
+        }
+        try check()
+    }
+
     private func toolCallEnded(_ id: UUID) {
         toolCalls[id] = nil
+    }
+
+    private func finishReplay(_ deviceID: String, _ result: ReplyResult) {
+        guard let replay = replays.removeValue(forKey: deviceID), !closed else { return }
+        toolCallEnded(replay.call)
+        link.send(.reply(requestId: replay.request, result: result))
     }
 
     /// Whether a browser's `tool` call starts the device: booting one that is off, or restarting
@@ -625,6 +767,8 @@ actor HostClientSession {
 
     /// Stops the device's streams and tells the client why.
     func endStreams(of deviceID: String, reason: String) async {
+        if microphone?.deviceID == deviceID { stopMicrophone() }
+        if let replay = replays[deviceID] { toolCalls[replay.call]?.cancel() }
         for (streamID, stream) in streams where stream.deviceID == deviceID {
             await stream.stop()
             streams[streamID] = nil
@@ -652,6 +796,8 @@ actor HostClientSession {
                 startBitrate = await running.currentBitrate
             }
             let reportsFoldableModel = version >= 4 && isBrowser && StreamPipeline.isAppleFoldable(session.device)
+            let fleetMember = clientID.flatMap { server.sessionPerson(forClient: $0)?.memberID }
+            let videoSettings = fleetMember == nil ? server.browserVideo : server.browserVideo.forFleet()
             let pipeline = StreamPipeline(
                 streamID: streamID, deviceID: request.deviceId, session: session, display: display, link: link,
                 maxFPS: Int(request.maxFps), maxLongSide: Int(request.maxLongSide),
@@ -659,10 +805,15 @@ actor HostClientSession {
                 reportsPosture: version >= 3,
                 reportsFoldableModel: reportsFoldableModel,
                 startBitrate: startBitrate,
+                videoSettings: isBrowser ? videoSettings : nil,
                 statisticsLog: server.logsStreamStatistics ? server.log : nil,
                 liveCounts: liveCounts
             )
             let info = try await pipeline.prepare()
+            guard !session.remoteAccessEnded else {
+                await pipeline.stop()
+                throw DeviceError.operationFailed("The Mac stopped sharing this device.")
+            }
             if reportsFoldableModel {
                 for stream in streams.values where stream.deviceID == request.deviceId {
                     await stream.retireFoldableModel()
@@ -671,6 +822,7 @@ actor HostClientSession {
             streams[streamID] = pipeline
             link.send(.reply(requestId: requestID, result: .streamStarted(info)))
             await pipeline.run()
+            if server.microphones.enabled { await reportMicrophone(pipeline) }
         } catch {
             link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
         }
@@ -681,6 +833,7 @@ actor HostClientSession {
     /// the old one no longer shows or controls anything. Streams of a replaced session end.
     private func deviceSession(_ deviceID: String) async throws -> any DeviceSession {
         let session = try await registry.session(for: DeviceID(deviceID))
+        guard !session.remoteAccessEnded else { throw DeviceError.operationFailed("The Mac stopped sharing this device.") }
         if let previous = sessions[deviceID], previous !== session {
             await endStreams(of: deviceID, reason: "The device's connection was replaced.")
         }
@@ -732,6 +885,7 @@ actor HostClientSession {
                 let session = try await deviceSession(deviceID)
                 let orientation = session.orientation
                 let png = try ScreenshotEncoding.uprightPNG(try await session.screenshot(), orientation: orientation)
+                guard !session.remoteAccessEnded else { throw DeviceError.operationFailed("The Mac stopped sharing this device.") }
                 link.send(.reply(requestId: requestID, result: .screenshot(png: png, orientation: RemoteOrientation(orientation))))
             } catch {
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))

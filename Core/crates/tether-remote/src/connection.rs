@@ -1793,6 +1793,81 @@ mod tests {
     }
 
     #[test]
+    fn microphone_needs_version_twelve_in_both_directions() {
+        let (host_key, client_key, paired, trusted) = paired_once();
+        for (host_max, client_max) in [(11, 12), (12, 11), (12, 12)] {
+            let mut host_config = host_config(&host_key);
+            host_config.versions.max = host_max;
+            let mut client_config = client_config(&client_key);
+            client_config.versions.max = client_max;
+            let mut pair = Pair {
+                client: ClientConnection::connect(client_config, paired.clone()).unwrap(),
+                host: HostConnection::new(
+                    host_config,
+                    vec![trusted.clone()],
+                    Arc::new(PairingGate::new()),
+                )
+                .unwrap(),
+                client_events: vec![],
+                host_events: vec![],
+            };
+            pair.pump().unwrap();
+            let incoming = [
+                ClientMessage::Microphone {
+                    stream_id: 7,
+                    microphone_id: 3,
+                    active: true,
+                },
+                ClientMessage::MicrophonePacket {
+                    microphone_id: 3,
+                    data: vec![123; 1920],
+                },
+            ];
+            let outgoing = [
+                HostMessage::MicrophoneAvailable {
+                    stream_id: 7,
+                    available: true,
+                },
+                HostMessage::MicrophoneState {
+                    microphone_id: 3,
+                    active: true,
+                    reason: String::new(),
+                },
+            ];
+            if host_max.min(client_max) == 11 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 12,
+                    session: 11,
+                });
+                for message in incoming {
+                    assert_eq!(pair.client.send(&message), refused);
+                }
+                for message in outgoing {
+                    assert_eq!(pair.host.send(message), refused);
+                }
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                for message in &incoming {
+                    pair.client.send(message).unwrap();
+                }
+                for message in outgoing.clone() {
+                    pair.host.send(message).unwrap();
+                }
+                pair.pump().unwrap();
+                assert!(
+                    pair.host_events
+                        .ends_with(&incoming.map(HostEvent::Message))
+                );
+                assert!(
+                    pair.client_events
+                        .ends_with(&outgoing.map(ClientEvent::Message))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn versions_that_do_not_overlap_are_refused_with_the_hosts_range() {
         let mut config = client_config(&generate_keypair());
         // A range wholly above what the host speaks.

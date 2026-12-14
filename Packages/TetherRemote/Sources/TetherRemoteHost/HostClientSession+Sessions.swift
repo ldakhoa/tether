@@ -16,8 +16,7 @@ extension HostClientSession {
         let version = self.version
         let clock = sessions.clock
         await sessions.connect(id, person: person, listener: SessionListener(
-            changed: { [weak self] states in
-                Task { await self?.soundSessionsChanged() }
+            changed: { states in
                 guard version >= 10 else { return }
                 let now = clock.now
                 link.send(.deviceSessions(sessions: states.map { RemoteDeviceSession($0, for: person, now: now) }))
@@ -36,6 +35,18 @@ extension HostClientSession {
     /// request gets a `Failed` reply, input an `InputRefused` (once for its reason).
     func admitsUnderSessions(_ message: ClientMessage) async -> Bool {
         guard let sessions = server.deviceSessions else { return true }
+        switch message {
+        case .boot(let requestID, let deviceID), .shutdown(let requestID, let deviceID),
+             .setPosture(let requestID, let deviceID, _), .callTool(let requestID, let deviceID, _, _),
+             .mediaUploadChunk(let requestID, let deviceID, _, _, _, _), .appUploadChunk(let requestID, let deviceID, _, _, _, _):
+            if !deviceID.isEmpty, sessions.deviceScope(deviceID) != .full {
+                link.send(.reply(requestId: requestID, result: .failed(RemoteError(
+                    code: .unsupported, message: "The Mac does not allow this action on this device."
+                ))))
+                return false
+            }
+        default: break
+        }
         guard let target = sessionTarget(of: message) else {
             if case .stopStream(let streamID) = message, let deviceID = streams[streamID]?.deviceID {
                 await sessions.release(id, deviceID)
@@ -99,6 +110,8 @@ extension HostClientSession {
         case .boot(let requestID, let deviceID), .shutdown(let requestID, let deviceID),
              .setOrientation(let requestID, let deviceID, _), .setPosture(let requestID, let deviceID, _):
             (deviceID, .control, requestID)
+        case .callTool(_, _, "flow_cancel", _), .callTool(_, _, "flow_step", _): nil
+        case .callTool(_, _, BrowserSimulatorNetwork.tool, _): nil
         case .callTool(let requestID, let deviceID, _, _):
             // A tool that acts on the Mac rather than a device (making a simulator) names none.
             deviceID.isEmpty ? nil : (deviceID, .control, requestID)

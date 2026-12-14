@@ -716,6 +716,16 @@ pub enum ClientMessage {
     Listen {
         device_id: Option<String>,
     },
+    Microphone {
+        stream_id: u32,
+        microphone_id: u32,
+        active: bool,
+    },
+    MicrophonePacket {
+        microphone_id: u32,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -787,6 +797,15 @@ pub enum HostMessage {
     /// A piece of the sound of the device the client listens to (version 11). The host sends it
     /// only while the connection keeps up: under load it drops sound before it delays a frame.
     SoundPacket(SoundPacket),
+    MicrophoneAvailable {
+        stream_id: u32,
+        available: bool,
+    },
+    MicrophoneState {
+        microphone_id: u32,
+        active: bool,
+        reason: String,
+    },
 }
 
 impl ClientMessage {
@@ -798,6 +817,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::Microphone { .. } | ClientMessage::MicrophonePacket { .. } => 12,
             ClientMessage::Listen { .. } => 11,
             ClientMessage::ShowDevices { .. }
             | ClientMessage::EndSession { .. }
@@ -818,6 +838,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::MicrophoneAvailable { .. } | HostMessage::MicrophoneState { .. } => 12,
             HostMessage::DeviceSound { .. } | HostMessage::SoundPacket(_) => 11,
             HostMessage::DeviceSessions { .. } | HostMessage::SessionEnded(_) => 10,
             HostMessage::InputRefused { .. } => 8,

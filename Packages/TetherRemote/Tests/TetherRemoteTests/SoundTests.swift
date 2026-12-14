@@ -210,6 +210,35 @@ struct HostSoundTests {
         #expect(loop.backend.fakeSession(for: DeviceID("FAKE-IPHONE"))?.sound.starts ?? 0 == 0)
     }
 
+    @Test func disabledSoundNeitherTakesADeviceNorRestoresAPreviousListener() async throws {
+        let fleet = try await HostSessionsTests.Fleet()
+        defer { fleet.loop.server.stop() }
+        let (owner, _) = try await fleet.pair("Owner")
+        defer { owner.close() }
+        let heard = Heard(owner.core)
+        owner.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        try await eventually("the host switch") { heard.enabled == false }
+        #expect(await fleet.sessions.state(of: "FAKE-IPHONE") == nil)
+        owner.show(["FAKE-IPHONE"])
+        try await HostSessionsTests.eventuallyAsync("a hold") { await fleet.sessions.state(of: "FAKE-IPHONE") != nil }
+        #expect(fleet.loop.backend.fakeSession(for: DeviceID("FAKE-IPHONE")) == nil)
+        await fleet.loop.server.setDeviceSound(true)
+        try await eventually("sound available") { heard.of("FAKE-IPHONE") == .available }
+        owner.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        try await eventually("sound on") { heard.of("FAKE-IPHONE") == Self.playing }
+        let capture = try fleet.loop.session().sound
+        await fleet.loop.server.setDeviceSound(false)
+        try await eventually("the switch to turn off") { heard.enabled == false }
+        #expect(!capture.isRunning)
+        await fleet.loop.server.setDeviceSound(true)
+        try await eventually("a muted simulator with no listener") { heard.of("FAKE-IPHONE") == .available }
+        #expect(capture.isMutedOnTheMac)
+        capture.play(FakeSoundCapture.tone(frequency: 400, seconds: 0.1))
+        try await owner.endSession(on: "FAKE-IPHONE")
+        try await eventually("a released simulator") { !capture.isRunning }
+        #expect(heard.count == 0)
+    }
+
     @Test func aListenerHearsTheDeviceAndTheCaptureStopsWhenTheyLeave() async throws {
         let loop = try await Loopback(deviceSound: true)
         defer { loop.server.stop() }
@@ -238,7 +267,7 @@ struct HostSoundTests {
 
         // Listening to nothing stops the capture; the simulator plays on the Mac again.
         client.send(.listen(deviceId: nil))
-        try await eventually("the capture to stop") { !capture.isRunning }
+        try await eventually("the capture to stop") { !capture.isRunning && heard.of("FAKE-IPHONE") == .available }
         #expect(!capture.isMutedOnTheMac)
         #expect(heard.of("FAKE-IPHONE") == .available)
 
@@ -334,5 +363,129 @@ struct HostSoundTests {
         await hub.hold([])
         #expect(await hub.capturing.isEmpty)
         #expect(!capture.isRunning)
+    }
+
+    @Test(arguments: [DeviceKind.simulator, .emulator])
+    func aHeldDeviceStartsReopensAndIsErasedWhileListening(_ kind: DeviceKind) async throws {
+        let device = DeviceDescriptor(
+            id: "HELD", name: "Held Device", kind: kind, platform: kind == .simulator ? .iOS : .android,
+            osVersion: "1", modelName: "Test", state: .shutdown, backendID: "fake"
+        )
+        let fleet = try await HostSessionsTests.Fleet(deviceSound: true, devices: [device])
+        let registry = fleet.loop.registry
+        defer { fleet.loop.server.stop() }
+        let (owner, _) = try await fleet.pair("Owner")
+        defer { owner.close() }
+        let heard = Heard(owner.core)
+        owner.show(["HELD"])
+        owner.core.send(.listen(deviceId: nil))
+        try await HostSessionsTests.eventuallyAsync("a hold while off") { await fleet.sessions.state(of: "HELD") != nil }
+        #expect(fleet.loop.backend.fakeSession(for: device.id) == nil)
+        try await registry.boot(device.id)
+        try await eventually("the booted device status") { heard.of("HELD") == .available }
+        if kind == .simulator {
+            try await eventually("a muted simulator before listening") {
+                fleet.loop.backend.fakeSession(for: device.id)?.sound.isMutedOnTheMac == true
+            }
+        } else {
+            #expect(fleet.loop.backend.fakeSession(for: device.id) == nil)
+        }
+        owner.core.send(.listen(deviceId: "HELD"))
+        try await eventually("the owner to hear it") { heard.of("HELD") == Self.playing }
+        let original = try fleet.loop.session("HELD").sound
+        await registry.closeSession(for: device.id)
+        try await eventually("a fresh capture without a change of device state") {
+            !original.isRunning && fleet.loop.backend.fakeSession(for: device.id)?.sound.isRunning == true
+        }
+        let reopened = try fleet.loop.session("HELD").sound
+        #expect(reopened !== original)
+        try await registry.shutdown(device.id)
+        try await eventually("no sound while off") { !reopened.isRunning && heard.of("HELD") == nil }
+        try await registry.wipeDeviceData(device.id)
+        try await registry.boot(device.id)
+        try await eventually("the same listener after erase") { heard.of("HELD") == Self.playing }
+        let restarted = try fleet.loop.session("HELD").sound
+        #expect(restarted !== reopened)
+        #expect(restarted.isMutedOnTheMac == (kind == .simulator))
+        restarted.play(FakeSoundCapture.tone(frequency: 400, seconds: 0.1))
+        try await eventually("packets after boot") { heard.count > 0 }
+        try await registry.shutdown(device.id)
+        try await registry.boot(device.id)
+        try await eventually("a rapid restart with no pause between device updates") {
+            !restarted.isRunning && fleet.loop.backend.fakeSession(for: device.id)?.sound.isRunning == true
+                && heard.of("HELD") == Self.playing
+        }
+        let latest = try fleet.loop.session("HELD").sound
+        owner.close()
+        try await HostSessionsTests.eventuallyAsync("a disconnected listener") {
+            await fleet.sessions.state(of: "HELD")?.isWaiting == true
+        }
+        try await eventually("only the held simulator to keep its capture") { latest.isRunning == (kind == .simulator) }
+        fleet.loop.server.stop()
+        try await eventually("server stop to remove the tap even in the grace period") { !latest.isRunning }
+    }
+
+    @Test func aTakeoverDropsQueuedAndPartialSoundBeforeTheNextHolderListens() async throws {
+        let fleet = try await HostSessionsTests.Fleet(deviceSound: true)
+        defer { fleet.loop.server.stop() }
+        let (first, _) = try await fleet.pair("First")
+        let (second, _) = try await fleet.pair("Second")
+        defer { first.close(); second.close() }
+        let before = Heard(first.core), after = Heard(second.core)
+        first.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        try await eventually("the first listener") { before.of("FAKE-IPHONE") == Self.playing }
+        let capture = try fleet.loop.session().sound
+        capture.play(FakeSoundCapture.tone(frequency: 400, seconds: 0.01))
+        first.show([])
+        try await HostSessionsTests.eventuallyAsync("the device to wait") {
+            await fleet.sessions.state(of: "FAKE-IPHONE")?.isWaiting == true
+        }
+        try await second.takeOver("FAKE-IPHONE")
+        capture.play(FakeSoundCapture.tone(frequency: 400, seconds: 0.1))
+        second.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        try await eventually("only the new holder to hear it") {
+            before.of("FAKE-IPHONE") == .heldByOther && after.of("FAKE-IPHONE") == Self.playing
+        }
+        capture.play(FakeSoundCapture.tone(frequency: 800, seconds: 0.01))
+        second.core.send(.listen(deviceId: nil))
+        try await eventually("the partial packet to be discarded") { after.of("FAKE-IPHONE") == .available }
+        #expect(after.count == 0)
+        second.core.send(.listen(deviceId: "FAKE-IPHONE"))
+        try await eventually("the second listener to resume") { after.of("FAKE-IPHONE") == Self.playing }
+        capture.play(FakeSoundCapture.tone(frequency: 800, seconds: 0.1))
+        try await eventually("the new holder's packets") { after.count > 0 }
+        #expect(before.count == 0)
+        #expect(capture.starts == 1 && capture.isMutedOnTheMac)
+        try await second.endSession(on: "FAKE-IPHONE")
+        try await eventually("an active listener to lose the capture with the hold") { !capture.isRunning }
+    }
+
+    @Test(arguments: ["leave", "disconnect", "disable"])
+    func aLateStartCannotRestoreAnOldSubscription(_ action: String) async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let hub = DeviceSoundHub(registry: registry, enabled: true, keepsHeldSimulatorsMuted: false)
+        await hub.devicesChanged(await registry.refresh())
+        let device = DeviceID("FAKE-IPHONE")
+        _ = try await registry.session(for: device)
+        let capture = try #require(backend.fakeSession(for: device)).sound
+        let pause = AsyncStream<Void>.makeStream()
+        defer { pause.continuation.finish() }
+        capture.beforeStart { for await _ in pause.stream { break } }
+        let client = UUID(), link = TestLink()
+        await hub.register(client, gate: SoundGate(link: link), changed: {})
+        let start = Task { await hub.listen(client, to: device.rawValue) }
+        try await eventually("the delayed start") { capture.starts == 1 }
+        switch action {
+        case "leave": await hub.listen(client, to: nil)
+        case "disconnect": await hub.unregister(client)
+        default: await hub.setEnabled(false)
+        }
+        _ = await start.value
+        #expect(await hub.listening(client) == nil)
+        #expect(await hub.capturing.isEmpty)
+        #expect(!capture.isRunning && capture.stops == 1)
+        capture.play(FakeSoundCapture.tone(frequency: 400, seconds: 0.1))
+        #expect(link.sequences.isEmpty)
     }
 }

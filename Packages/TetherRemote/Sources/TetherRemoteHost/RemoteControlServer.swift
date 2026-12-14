@@ -159,7 +159,11 @@ public final class RemoteControlServer: Sendable {
     public let deviceSessions: DeviceSessions?
     /// The device sound sent to clients that ask (protocol version 11); off unless switched on.
     public let deviceSound: DeviceSoundHub
+    let microphones: BrowserMicrophones
+    let browserVideo = BrowserVideoSettings(environment: ProcessInfo.processInfo.environment)
+    private let networkController = BrowserSimulatorNetwork()
     private let soundTasks: [Task<Void, Never>]
+    private let soundStop = Mutex<Task<Void, Never>?>(nil)
     private let browserCapture = BrowserNetworkCapture()
     /// Movies browsers recorded, and the files offered to browser connections to download.
     let browserDownloads = BrowserDownloads()
@@ -228,6 +232,8 @@ public final class RemoteControlServer: Sendable {
         var networkRefresh: Task<Void, Never>?
         /// Whether paired browsers may call the tool runner's tools.
         var toolsAllowed: Bool
+        var replayAccess = SessionAccessGrant()
+        var simulatorAccess: SessionAccessGrant?
         var deviceOrder: RemoteDeviceOrder?
         /// The last removal of the upload folders earlier hosts left behind.
         var uploadSweep: Task<Void, Never>?
@@ -301,7 +307,9 @@ public final class RemoteControlServer: Sendable {
         allowsBrowserTools: Bool = true,
         agents: AgentActivityFeed? = nil,
         deviceSessions: DeviceSessions? = nil,
+        allowsSimulatorNetwork: Bool = false,
         deviceSound: Bool = DeviceSoundHub.defaultEnabled,
+        browserMicrophone: Bool = false,
         log: @escaping @Sendable (String) -> Void = { _ in },
         logsStreamStatistics: Bool = false
     ) throws {
@@ -310,19 +318,7 @@ public final class RemoteControlServer: Sendable {
         self.deviceSessions = deviceSessions
         let sound = DeviceSoundHub(registry: registry, enabled: deviceSound, keepsHeldSimulatorsMuted: deviceSessions != nil)
         self.deviceSound = sound
-        var soundTasks: [Task<Void, Never>] = []
-        let deviceUpdates = registry.deviceUpdates()
-        soundTasks.append(Task.detached {
-            for await devices in deviceUpdates { await sound.devicesChanged(devices) }
-        })
-        if let deviceSessions {
-            soundTasks.append(Task.detached {
-                for await states in await deviceSessions.updates() {
-                    await sound.hold(Set(states.map(\.deviceID)))
-                }
-            })
-        }
-        self.soundTasks = soundTasks
+        microphones = BrowserMicrophones(enabled: browserMicrophone)
         self.browserRecordings = BrowserRecordings(downloads: browserDownloads)
         self.browserHosts = BrowserHostPolicy(BrowserHostList(parsing: browserAllowedHosts).names)
         self.requestedNetworkPort = browserNetworkPort
@@ -355,7 +351,8 @@ public final class RemoteControlServer: Sendable {
         self.requestedPort = port
         let clients = try credentials.loadClients()
         self.state = Mutex(State(
-            tailscaleAllowed: allowsTailscale, clients: clients, networkAllowed: allowsBrowserNetwork, toolsAllowed: allowsBrowserTools
+            tailscaleAllowed: allowsTailscale, clients: clients, networkAllowed: allowsBrowserNetwork, toolsAllowed: allowsBrowserTools,
+            simulatorAccess: deviceSessions != nil && allowsSimulatorNetwork && allowsBrowserTools ? SessionAccessGrant() : nil
         ))
         self.statusBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .stopped)
         self.pairingBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .closed)
@@ -363,6 +360,24 @@ public final class RemoteControlServer: Sendable {
         self.browserBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .off)
         self.networkBroadcaster = Broadcaster(delivery: .everyValue, replaysLatest: true, initial: .off)
         self.tailnetBroadcaster = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: TailnetNames())
+        let deviceUpdates = registry.deviceUpdates()
+        let closings = registry.sessionClosings()
+        var soundTasks = [
+            Task.detached {
+                for await devices in deviceUpdates { await sound.devicesChanged(devices) }
+            },
+            Task.detached {
+                for await id in closings { await sound.sessionClosed(id.rawValue) }
+            },
+        ]
+        if let deviceSessions {
+            soundTasks.append(Task.detached {
+                for await states in await deviceSessions.updates() {
+                    await sound.hold(Set(states.map(\.deviceID)))
+                }
+            })
+        }
+        self.soundTasks = soundTasks
     }
 
     deinit {
@@ -383,6 +398,8 @@ public final class RemoteControlServer: Sendable {
     /// Browser access failing does not make this throw; it shows in `browserStatus`.
     public func start() async throws {
         try await startNetworkListener()
+        await soundStop.withLock { $0 }?.value
+        await deviceSound.setServing(true)
         // Read before anything is reported while the tailnet may connect, so the first page
         // addresses and pairing links have its names.
         if allowsTailscale { await refreshTailnet() }
@@ -520,7 +537,17 @@ public final class RemoteControlServer: Sendable {
 
     /// Stops listening, browser access too, disconnects every client and closes pairing.
     public func stop() {
+        microphones.stopAll()
+        soundStop.withLock { task in
+            let previous = task
+            task = Task { [deviceSound] in
+                await previous?.value
+                await deviceSound.setServing(false)
+            }
+        }
         let (listener, sessions, pairingTask, monitor) = state.withLock { state in
+            state.simulatorAccess?.revoke()
+            state.simulatorAccess = nil
             defer {
                 state.listener = nil
                 state.sessions = [:]
@@ -548,16 +575,23 @@ public final class RemoteControlServer: Sendable {
         setStatus(.stopped)
     }
 
-    // MARK: Device list
-
-    /// Sets the order clients are sent the devices in; nil (the default) keeps the registry's.
-    /// The browser page's Recent order keeps it. It is asked each time a list is sent, so a change
-    /// of what it orders by shows with the next device update, not at once.
     /// Turns device sound on or off for every client (see `DeviceSoundHub`).
     public func setDeviceSound(_ enabled: Bool) async {
         await deviceSound.setEnabled(enabled)
     }
 
+    public func setAllowsBrowserMicrophone(_ allowed: Bool) {
+        guard microphones.setEnabled(allowed) else { return }
+        for session in state.withLock({ Array($0.sessions.values) }) {
+            Task { await session.microphonePermissionChanged() }
+        }
+    }
+
+    // MARK: Device list
+
+    /// Sets the order clients are sent the devices in; nil (the default) keeps the registry's.
+    /// The browser page's Recent order keeps it. It is asked each time a list is sent, so a change
+    /// of what it orders by shows with the next device update, not at once.
     public func setDeviceOrder(_ order: RemoteDeviceOrder?) {
         state.withLock { $0.deviceOrder = order }
     }
@@ -974,7 +1008,8 @@ public final class RemoteControlServer: Sendable {
         let versions = remoteProtocolVersions()
         let config = BrowserConfig(
             hostId: hostID, hostName: hostName,
-            versions: .init(min: Int(versions.min), max: Int(versions.max))
+            versions: .init(min: Int(versions.min), max: Int(versions.max)),
+            streamSizes: browserVideo.sizes == .init() ? nil : browserVideo.sizes
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -1107,8 +1142,35 @@ public final class RemoteControlServer: Sendable {
     /// tools there are when it connects and again when a call is refused, so it hides its panel
     /// once they are off; a call already running finishes.
     public func setAllowsBrowserTools(_ allowed: Bool) {
-        state.withLock { $0.toolsAllowed = allowed }
+        state.withLock { state in
+            state.toolsAllowed = allowed
+            if !allowed {
+                state.replayAccess.revoke()
+                state.replayAccess = SessionAccessGrant()
+                state.simulatorAccess?.revoke()
+                state.simulatorAccess = nil
+            }
+        }
         if !allowed { stopBrowserCaptures() }
+    }
+
+    var replayAccess: SessionAccessGrant? {
+        state.withLock { $0.toolsAllowed ? $0.replayAccess : nil }
+    }
+
+    var simulatorNetwork: (BrowserSimulatorNetwork, SessionAccessGrant)? {
+        state.withLock { $0.simulatorAccess.map { (networkController, $0) } }
+    }
+
+    public func setAllowsSimulatorNetwork(_ allowed: Bool) {
+        state.withLock { state in
+            if allowed, deviceSessions != nil, state.toolsAllowed {
+                if state.simulatorAccess == nil { state.simulatorAccess = SessionAccessGrant() }
+            } else {
+                state.simulatorAccess?.revoke()
+                state.simulatorAccess = nil
+            }
+        }
     }
 
     // MARK: Network capture in the browser

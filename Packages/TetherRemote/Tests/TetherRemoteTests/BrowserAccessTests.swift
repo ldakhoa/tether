@@ -22,7 +22,7 @@ struct BrowserLoopback {
         browserNetworkPort: NWEndpoint.Port = .any, localHostName: (@Sendable () -> String?)? = nil,
         store: any RemoteSecureStore = MemorySecureStore(), toolRunner: (any RemoteToolRunner)? = nil,
         agents: AgentActivityFeed? = nil, allowsTailscale: Bool = false, tailnet: TailnetNameResolver? = nil,
-        devices: [DeviceDescriptor]? = nil
+        devices: [DeviceDescriptor]? = nil, deviceSessions: DeviceSessions? = nil, allowsSimulatorNetwork: Bool = false
     ) async throws {
         registry = DeviceRegistry(backends: [FakeBackend(devices: devices)])
         await registry.start()
@@ -56,7 +56,7 @@ struct BrowserLoopback {
             registry: registry, store: store, hostName: "Test Mac", advertises: false, browserPort: browserPort, webRoot: webRoot,
             browserAllowedHosts: allowedHosts, allowsBrowserNetwork: allowsBrowserNetwork, browserNetworkPort: browserNetworkPort,
             allowsTailscale: allowsTailscale, localHostName: localHostName ?? { "test-mac.local" }, toolRunner: toolRunner,
-            agents: agents
+            agents: agents, deviceSessions: deviceSessions, allowsSimulatorNetwork: allowsSimulatorNetwork
         )
         server.useTailnetResolver(tailnet ?? .fake(addresses: []))
         try await server.start()

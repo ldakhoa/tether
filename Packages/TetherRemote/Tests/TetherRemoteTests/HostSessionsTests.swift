@@ -15,11 +15,11 @@ struct HostSessionsTests {
         let clock = ManualSessionClock()
         var sessions: DeviceSessions { loop.server.deviceSessions! }
 
-        init(grace: TimeInterval = 300, deviceSound: Bool = false) async throws {
+        init(grace: TimeInterval = 300, deviceSound: Bool = false, devices: [DeviceDescriptor]? = nil) async throws {
             let clock = self.clock
             loop = try await Loopback(deviceSessions: { registry in
                 await DeviceSessions.serving(registry, grace: grace, clock: clock)
-            }, deviceSound: deviceSound)
+            }, deviceSound: deviceSound, devices: devices)
         }
 
         /// Pairs a client of its own: someone at the Mac, or a fleet member.

@@ -65,7 +65,7 @@ check('makes identities with fresh 32-byte keys', () => {
 check('reads typed pairing codes', () => {
   assert.equal(protocol.normalizeCode(' 123 456 '), '123456');
   assert.equal(protocol.normalizeCode('123-456'), '123456');
-  assert.equal(protocol.protocolVersion(), 11);
+  assert.equal(protocol.protocolVersion(), 12);
 });
 
 /**
@@ -80,7 +80,7 @@ function assertClientHello(bytes) {
   const body = bytes.subarray(5);
   assert.deepEqual([...body.subarray(0, 4)], [...Buffer.from('TTHR')]);
   // Big-endian minimum and maximum versions: older hosts still pair without newer features.
-  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 11]);
+  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 12]);
 }
 
 check('a pairing client opens with the Tether hello', () => {
@@ -162,6 +162,9 @@ check('accepts every message the page sends, and refuses malformed ones', () => 
     { type: 'foldableModelAck', streamId: 1, sequence: 12 },
     { type: 'listen' },
     { type: 'listen', deviceId },
+    { type: 'microphone', streamId: 1, microphoneId: 4, active: true },
+    { type: 'microphonePacket', microphoneId: 4, data: new Uint8Array(1920) },
+    { type: 'microphone', streamId: 1, microphoneId: 4, active: false },
     { type: 'goodbye', reason: 'clientLeaving' },
   ];
   const readError = (message) => {

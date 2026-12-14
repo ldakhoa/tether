@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 ///   host says what it may hear of each device (`DeviceSound`) and sends Opus packets
 ///   (`SoundPacket`). A host sends neither to a client that has not listened, so older clients
 ///   and ones that never ask get no sound.
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

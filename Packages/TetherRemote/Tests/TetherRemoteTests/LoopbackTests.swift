@@ -21,9 +21,9 @@ struct Loopback {
     init(
         toolRunner: (any RemoteToolRunner)? = nil, agents: AgentActivityFeed? = nil,
         deviceSessions: ((DeviceRegistry) async -> DeviceSessions)? = nil,
-        deviceSound: Bool = false
+        deviceSound: Bool = false, devices: [DeviceDescriptor]? = nil
     ) async throws {
-        backend = FakeBackend()
+        backend = FakeBackend(devices: devices)
         registry = DeviceRegistry(backends: [backend])
         await registry.start()
         await registry.refresh()

@@ -53,6 +53,7 @@ final class SoundFeed: Sendable {
 
     private struct State {
         var listeners: [UUID: SoundGate] = [:]
+        var access: SessionAccessGrant?
         var encoder: (any SoundEncoding)?
         var clock = SoundClock()
         var sequence: UInt64 = 0
@@ -72,15 +73,29 @@ final class SoundFeed: Sendable {
         self.makeEncoder = makeEncoder
     }
 
-    var listenerCount: Int { state.withLock { $0.listeners.count } }
-
-    func add(_ client: UUID, gate: SoundGate) {
-        state.withLock { $0.listeners[client] = gate }
+    func add(_ client: UUID, gate: SoundGate, access: SessionAccessGrant?) {
+        state.withLock { state in
+            guard access?.isValid != false else { return }
+            if state.access !== access {
+                for gate in state.listeners.values { gate.clear() }
+                state = State(access: access, sequence: state.sequence)
+            }
+            state.listeners[client] = gate
+        }
     }
 
-    @discardableResult
-    func remove(_ client: UUID) -> Bool {
-        state.withLock { $0.listeners.removeValue(forKey: client) != nil }
+    func remove(_ client: UUID) {
+        state.withLock { state in
+            state.listeners.removeValue(forKey: client)?.clear()
+            if state.listeners.isEmpty { state = State(sequence: state.sequence) }
+        }
+    }
+
+    func disconnect() {
+        state.withLock { state in
+            for gate in state.listeners.values { gate.clear() }
+            state = State()
+        }
     }
 
     func has(_ client: UUID) -> Bool {
@@ -90,13 +105,8 @@ final class SoundFeed: Sendable {
     /// Samples from the capture. Nobody listening (a simulator kept muted): nothing is encoded.
     func deliver(_ samples: SoundSamples) {
         let arrived = now()
-        let (packets, gates): ([SoundPacket], [SoundGate]) = state.withLock { state in
-            guard !state.listeners.isEmpty else {
-                // Started again from the clock when someone listens.
-                state.encoder = nil
-                state.clock = SoundClock()
-                return ([], [])
-            }
+        state.withLock { state in
+            guard !state.listeners.isEmpty, state.access?.isValid != false else { return }
             if state.encoder == nil, !state.encoderFailed {
                 do {
                     state.encoder = try makeEncoder()
@@ -104,7 +114,7 @@ final class SoundFeed: Sendable {
                     state.encoderFailed = true
                 }
             }
-            guard let encoder = state.encoder else { return ([], []) }
+            guard let encoder = state.encoder else { return }
             state.clock.arrived(frames: samples.frames, rate: samples.sampleRate, at: arrived)
             let encoded = (try? encoder.encode(samples)) ?? []
             let packets = encoded.map { sound in
@@ -114,10 +124,15 @@ final class SoundFeed: Sendable {
                     frames: UInt32(sound.frames), data: sound.data
                 )
             }
-            return (packets, Array(state.listeners.values))
-        }
-        for packet in packets {
-            for gate in gates { gate.offer(packet) }
+            for packet in packets {
+                for gate in state.listeners.values {
+                    if let access = state.access {
+                        access.whileValid { gate.offer(packet) }
+                    } else {
+                        gate.offer(packet)
+                    }
+                }
+            }
         }
     }
 }

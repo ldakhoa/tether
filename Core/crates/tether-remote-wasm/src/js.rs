@@ -381,6 +381,15 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_id: Option<String>,
     },
+    Microphone {
+        stream_id: u32,
+        microphone_id: u32,
+        active: bool,
+    },
+    MicrophonePacket {
+        microphone_id: u32,
+        data: ByteBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -551,6 +560,22 @@ impl From<ClientMessage> for remote::ClientMessage {
                 device_id,
             },
             ClientMessage::Listen { device_id } => R::Listen { device_id },
+            ClientMessage::Microphone {
+                stream_id,
+                microphone_id,
+                active,
+            } => R::Microphone {
+                stream_id,
+                microphone_id,
+                active,
+            },
+            ClientMessage::MicrophonePacket {
+                microphone_id,
+                data,
+            } => R::MicrophonePacket {
+                microphone_id,
+                data: data.into_vec(),
+            },
             ClientMessage::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -733,6 +758,22 @@ impl From<remote::ClientMessage> for ClientMessage {
                 device_id,
             },
             R::Listen { device_id } => ClientMessage::Listen { device_id },
+            R::Microphone {
+                stream_id,
+                microphone_id,
+                active,
+            } => ClientMessage::Microphone {
+                stream_id,
+                microphone_id,
+                active,
+            },
+            R::MicrophonePacket {
+                microphone_id,
+                data,
+            } => ClientMessage::MicrophonePacket {
+                microphone_id,
+                data: data.into(),
+            },
             R::MediaUploadChunk {
                 request_id,
                 device_id,
@@ -1349,6 +1390,15 @@ pub enum Event {
         frames: u32,
         data: ByteBuf,
     },
+    MicrophoneAvailable {
+        stream_id: u32,
+        available: bool,
+    },
+    MicrophoneState {
+        microphone_id: u32,
+        active: bool,
+        reason: String,
+    },
     StreamEnded {
         stream_id: u32,
         reason: String,
@@ -1499,6 +1549,22 @@ impl From<remote::HostMessage> for Event {
                 capture_time_us: packet.capture_time_us as f64,
                 frames: packet.frames,
                 data: ByteBuf::from(packet.data),
+            },
+            R::MicrophoneAvailable {
+                stream_id,
+                available,
+            } => Event::MicrophoneAvailable {
+                stream_id,
+                available,
+            },
+            R::MicrophoneState {
+                microphone_id,
+                active,
+                reason,
+            } => Event::MicrophoneState {
+                microphone_id,
+                active,
+                reason,
             },
             R::StreamEnded { stream_id, reason } => Event::StreamEnded { stream_id, reason },
             R::Pong {
@@ -1747,6 +1813,15 @@ mod tests {
                 device_id: Some("A".into()),
             },
             remote::ClientMessage::Listen { device_id: None },
+            remote::ClientMessage::Microphone {
+                stream_id: 5,
+                microphone_id: 12,
+                active: true,
+            },
+            remote::ClientMessage::MicrophonePacket {
+                microphone_id: 12,
+                data: vec![0, 128, 255, 127],
+            },
         ];
         for message in messages {
             let page = serde_json::to_value(ClientMessage::from(message.clone())).unwrap();
