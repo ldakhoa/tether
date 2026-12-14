@@ -13,6 +13,7 @@ import { Input } from './components/ui/input.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
+import { navigateList, recoverListFocus } from './listKeys.ts';
 import { commands, destinations, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
@@ -215,6 +216,27 @@ function Filter({ field, label, all }: { field: string; label: string; all?: str
 }
 
 function Workspace({ fleet }: { fleet: FleetView }) {
+  const lastControl = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const remember = (event: FocusEvent) => {
+      const target = event.target;
+      lastControl.current = target instanceof HTMLElement && target.dataset.listKey && !target.closest('dialog') ? target : null;
+    };
+    document.addEventListener('focusin', remember);
+    document.addEventListener('keydown', navigateList);
+    return () => {
+      lastControl.current = null;
+      document.removeEventListener('focusin', remember);
+      document.removeEventListener('keydown', navigateList);
+    };
+  }, [fleet.view]);
+  useLayoutEffect(() => {
+    const previous = lastControl.current;
+    if (previous && !previous.isConnected) {
+      lastControl.current = null;
+      recoverListFocus(previous);
+    }
+  });
   if (fleet.view === 'sessions') return createPortal(<Sessions fleet={fleet} />, document.getElementById('fleet-sessions')!);
   if (fleet.view === 'macs') return createPortal(<Overview fleet={fleet} />, document.getElementById('fleet-overview')!);
   if (fleet.view === 'resources') {

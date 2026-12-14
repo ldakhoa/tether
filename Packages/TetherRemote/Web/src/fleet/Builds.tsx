@@ -22,8 +22,8 @@ function Apps({ catalog }: { catalog: Catalog }) {
         onValueChange={value => selectApp(Number(value))} />
     </div>
     <div className="fleet-app-list">
-      {filterable && <div className="mb-2 flex"><SearchField value={search} placeholder="Find an app" ariaLabel="Find an app" onChange={setSearch} /></div>}
-      {visible.map(app => <button type="button" key={app.id} aria-pressed={selected === app.id} onClick={() => selectApp(app.id)}
+      {filterable && <div className="mb-2 flex"><SearchField group="apps" value={search} placeholder="Find an app" ariaLabel="Find an app" onChange={setSearch} /></div>}
+      {visible.map(app => <button type="button" key={app.id} data-list-item="apps" data-list-key={`app:${app.id}`} aria-pressed={selected === app.id} onClick={() => selectApp(app.id)}
         className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-[13px] hover:bg-hover aria-pressed:bg-selection aria-pressed:font-medium aria-pressed:text-accent-text">
         <Box size={15} className="shrink-0" aria-hidden /><span className="min-w-0 wrap-anywhere">{app.name}</span>
       </button>)}
@@ -36,7 +36,7 @@ function Build({ build, review = false }: { build: BuildRow; review?: boolean })
   return <article className="flex flex-wrap items-center gap-3 px-4 py-3">
     <div className="min-w-0 flex-1 basis-44 wrap-anywhere">
       {review ? <h2 className="text-base font-semibold">{build.title}</h2> :
-        <button type="button" onClick={build.open} className="text-left font-medium text-accent-text hover:underline">{build.title}</button>}
+        <button type="button" data-list-item="main" data-list-key={`build:${build.id}`} onClick={build.open} className="text-left font-medium text-accent-text hover:underline">{build.title}</button>}
       <div className="mt-1 text-xs text-secondary">{build.detail}</div>
       {build.original && <div className="mt-1 text-xs text-secondary">{build.original}</div>}
       {build.deletion && <div className="countdown mt-1 flex items-center gap-1 text-xs"><Timer size={13} aria-hidden />{build.deletion}</div>}

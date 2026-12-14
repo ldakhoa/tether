@@ -69,7 +69,7 @@ function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; no
   const visit = row.expires !== null && now >= row.expires ? null : row.resume ?? row.review;
   return <div role="listitem" className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 sm:px-4">
     <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
-      <div className="font-medium">{row.href && !detail ? <a className="hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
+      <div className="font-medium">{row.href && !detail ? <a data-list-item="main" data-list-key={`session:${row.key}`} className="hover:underline" href={row.href}>{row.name}</a> : row.name}</div>
       <div className="text-xs text-secondary">{row.detail}</div>
       {row.build && <div className="mt-1 text-xs text-secondary">Installed:{' '}
         <a className="text-accent-text hover:underline" href={row.build.href}>{row.build.label}</a>

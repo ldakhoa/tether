@@ -5,20 +5,23 @@ import { NativeSelect } from './components/ui/native-select.tsx';
 import { cn } from './lib/utils.ts';
 import type { SelectOption } from './dashboard.ts';
 
-export function SearchField({ value, ariaLabel, placeholder, className, onChange }: {
+export function SearchField({ value, ariaLabel, placeholder, className, onChange, group = 'main' }: {
+  group?: 'main' | 'apps';
   value: string; ariaLabel: string; placeholder: string; className?: string; onChange: (words: string) => void;
 }) {
   return <div className={cn('relative min-w-0 flex-1', className)}>
     <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-    <Input type="search" value={value} aria-label={ariaLabel} placeholder={placeholder} autoComplete="off" spellCheck={false}
+    <Input type="search" data-list-search={group} aria-keyshortcuts={group === 'main' ? '/' : undefined}
+      value={value} aria-label={ariaLabel} placeholder={placeholder} autoComplete="off" spellCheck={false}
       className="px-8 [&::-webkit-search-cancel-button]:hidden" onChange={event => onChange(event.target.value)}
       onKeyDown={event => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing || !value) return;
         event.preventDefault();
         onChange('');
       }} />
+    {!value && group === 'main' && <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 hidden -translate-y-1/2 rounded border border-border px-1.5 text-[11px] text-muted-foreground md:block">/</kbd>}
     {value && <Button variant="ghost" size="icon-sm" aria-label="Clear Filter" className="absolute top-0.5 right-0.5"
-      onClick={() => onChange('')}><X size={13} aria-hidden /></Button>}
+      onClick={event => { event.currentTarget.parentElement?.querySelector('input')?.focus(); onChange(''); }}><X size={13} aria-hidden /></Button>}
   </div>;
 }
 

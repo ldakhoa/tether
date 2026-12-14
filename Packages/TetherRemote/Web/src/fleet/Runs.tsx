@@ -32,7 +32,7 @@ function Summary({ run, expanded = false }: { run: RunSummary; expanded?: boolea
     <article className="fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Outcome result={run} />
-        <h3 className="text-[13px] font-medium">{expanded ? name : <a className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}>{name}</a>}</h3>
+        <h3 className="text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`} className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}>{name}</a>}</h3>
       </div>
       {run.errorMessage && <p className="whitespace-pre-wrap font-medium">{run.errorMessage}</p>}
       {context && <p className="text-xs text-secondary">{context}</p>}

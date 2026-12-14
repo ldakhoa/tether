@@ -33,7 +33,7 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
       </div>
       <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {device.toggleFavorite && <Tooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
-          <Button variant="ghost" size="icon-sm" className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
+          <Button variant="ghost" size="icon-sm" data-list-key={`favorite:${device.key}`} className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
         </Tooltip>}
         {device.edit && device.remove ? <DropdownMenu modal={false}>
@@ -48,7 +48,7 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
           <Button variant="ghost" size="icon-sm" aria-label={`Edit details for ${device.name} on ${device.host}`}
             onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
         </Tooltip>}
-        <Button variant="outline" size="sm" className="ml-1" onClick={device.open} disabled={!canOpen}
+        <Button variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen}
           aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
       </div>
     </div>

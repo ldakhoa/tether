@@ -75,6 +75,7 @@ button:enabled, select:enabled, summary { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
 input, progress { accent-color: var(--primary); }
 :where(a, summary, button, input, select, textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+:where(article, [role="listitem"]):has([data-list-item]:focus-visible) { background: var(--selection); }
 .thin-scroll { scrollbar-width: thin; }
 
 body[data-dashboard] { padding: 0; }

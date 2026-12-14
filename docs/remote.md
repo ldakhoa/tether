@@ -41,6 +41,11 @@ even outside the current filters. **Open device** starts the usual pairing flow;
 result shows its details instead. On Builds and Runs you can also search the current list.
 Use the arrow keys and Enter to choose a result, or Escape to dismiss the menu.
 
+On Devices, Sessions, Builds and Flow Runs, press **/** outside a text field to focus the
+list filter. **↓** and **↑** from the filter jump to the first and last available result.
+Use the arrows to move, **Home** or **End** to jump, **Enter** to open, or **Escape** to
+return to the filter. Closed groups are skipped. Tab still reaches the other row actions.
+
 The dashboard estimates form factor from the model and platform, not the display name.
 Unrecognized devices appear under **Other**. An admin can choose **Edit Device Details**
 on a device to override its form factor for the team, or select **Automatic** to reset it.
