@@ -1,9 +1,9 @@
-import { ArrowLeft, Clock3, Radio, RefreshCw } from 'lucide-react';
+import { ArrowLeft, Check, Clock3, Link2, Radio, RefreshCw } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
-import type { ActiveSession, FleetView } from './dashboard.ts';
+import { shareSessionURL, type ActiveSession, type FleetView } from './dashboard.ts';
 
 const filters = [
   { value: '', label: 'All sessions' }, { value: 'mine', label: 'My sessions' },
@@ -29,11 +29,41 @@ function ConfirmEnd({ row, close, end }: { row: ActiveSession; close: () => void
   </dialog>;
 }
 
+function CopySessionLink({ url, name }: { url: string; name: string }) {
+  const [status, setStatus] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle');
+  useEffect(() => {
+    if (status !== 'copied') return;
+    const timer = window.setTimeout(() => setStatus('idle'), 2000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+  const copied = status === 'copied';
+  return <>
+    <Tooltip label={copied ? 'Link copied' : 'Copy session link'}>
+      <Button variant="outline" size="icon" aria-label={`Copy session link for ${name}`} disabled={status === 'copying'} onClick={async () => {
+        setStatus('copying');
+        try {
+          await navigator.clipboard.writeText(url);
+          setStatus('copied');
+        } catch {
+          setStatus('manual');
+        }
+      }}>
+        {copied ? <Check size={14} aria-hidden /> : <Link2 size={14} aria-hidden />}
+      </Button>
+    </Tooltip>
+    <span role="status" className="sr-only">{copied ? 'Link copied' : status === 'manual' ? 'Select the session link to copy it' : ''}</span>
+    {status === 'manual' && <label className="basis-full text-xs text-secondary">Copy link manually
+      <input readOnly value={url} onFocus={event => event.currentTarget.select()} className="mt-1 w-full rounded border p-1 text-foreground" />
+    </label>}
+  </>;
+}
+
 function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; now: number }) {
   const [pending, setPending] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const Symbol = row.waiting ? Clock3 : Radio;
+  const share = shareSessionURL(row.href, location.href);
   const visit = row.expires !== null && now >= row.expires ? null : row.resume ?? row.review;
   return <div role="listitem" className="flex flex-wrap items-center gap-3 px-3 py-3 hover:bg-muted/60 sm:px-4">
     <div className="min-w-0 flex-1 basis-52 wrap-anywhere">
@@ -46,7 +76,8 @@ function Session({ row, detail, now }: { row: ActiveSession; detail: boolean; no
       </div>
       <div className="mt-0.5 text-secondary">{row.holder}{row.started && ` · Started ${row.started}`}</div>
     </div>
-    {(row.end || visit) && <div className="flex gap-2">
+    {(share || row.end || visit) && <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {share && <CopySessionLink url={share} name={row.name} />}
       {row.end && <Button ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
         aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={() => setConfirming(true)}>End…</Button>}
       {row.end && confirming && <ConfirmEnd row={row} close={() => setConfirming(false)} end={async () => {

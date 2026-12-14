@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { commands, destinations, elapsed, outcomeLabel, requestedServices, reviewFailures } from '../../Web/src/fleet/dashboard.ts';
+import { commands, destinations, elapsed, outcomeLabel, requestedServices, reviewFailures, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
@@ -2110,6 +2110,15 @@ test('disconnect grace reports mixed Mac versions without shortening existing wa
   assert.equal(view.workspace().sessions.grace, '10 s');
   page.render(mixedFleet({ ...policy, session_grace_seconds: 300, hosts: [current, legacy] }));
   assert.equal(view.workspace().sessions.grace, '5 min');
+});
+
+test('share only exact session links without carrying credentials, invites or prior navigation', () => {
+  const current = 'https://user:password@fleet.example:8443/account?invite=private&build=2#pair=secret';
+  const href = '#sessions/My%20Mac/F%23%2F%3F/id-hold%2F%231';
+  assert.equal(shareSessionURL(href, current), `https://fleet.example:8443/${href}`);
+  for (const invalid of [null, '#sessions', '#sessions/a/b/123', '#sessions/a/b/id-', '#sessions/a/b/id-x?invite=private', '//other.example']) {
+    assert.equal(shareSessionURL(invalid, current), null);
+  }
 });
 
 test('admin confirmation targets a single member hold even when its replacement starts in the same second', async () => {

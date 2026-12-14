@@ -311,7 +311,8 @@ person at a time. Without either, nothing here shows and every browser can use e
 - **Sessions** in Fleet lists connected and interrupted sessions on reporting Macs, including
   the holder, start time and time left to reconnect. Your interrupted sessions appear first.
   Filter by holder, Mac, device, system or connection state. Open a session name to bookmark
-  its detail link. A link does not pair a browser or grant control. **Resume** opens your
+  its detail link. On Macs reporting individual session IDs, **Copy session link** shares
+  that exact session with teammates. A link does not pair a browser or grant control. **Resume** opens your
   device; **End…** disconnects your browsers from it. On Macs reporting individual session
   IDs, admins can also end another fleet member's connected or waiting session. The Mac
   checks the session ID again, notifies connected browsers, and shuts down only devices

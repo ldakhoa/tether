@@ -39,6 +39,11 @@ export interface ActiveSession extends Omit<SessionRow, 'resume'> {
   review: SessionRow['resume'] | null;
 }
 
+export function shareSessionURL(href: string | null, current: string): string | null {
+  if (!href || !/^#sessions\/[^/?#\s]+\/[^/?#\s]+\/id-[^/?#\s]+$/.test(href)) return null;
+  return new URL(`/${href}`, new URL(current).origin).href;
+}
+
 export interface MacRow {
   inventory?: { label: string; available: string[]; missing: string[] } | null;
   id: string;
