@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { FlowCapture, flowFile, flowSteps } from '../../Web/src/lib/flowCapture.ts';
 import type { CaptureScreen, FlowInput } from '../../Web/src/lib/flowCapture.ts';
 import type { Picture } from '../../Web/src/lib/flowPictures.ts';
-import { movingList, scrollSample, watchScroll } from '../../Web/src/lib/flowTaps.ts';
+import { movingList, scrollCandidate, scrollSample, watchScroll } from '../../Web/src/lib/flowTaps.ts';
 import type { ElementTree, Rect } from '../../Web/src/types.ts';
 
 const screen: CaptureScreen = { deviceId: 'phone', streamId: 1, orientation: 'portrait', pointWidth: 400, pointHeight: 800 };
@@ -179,6 +179,63 @@ function listTree(offset: number): ElementTree {
 }
 const scrollGesture = { ...swipe, from: [...swipe.from] as [number, number], to: [...swipe.to] as [number, number] };
 const sample = (tree: ElementTree) => scrollSample(tree, [400, 800], scrollGesture.from);
+
+test('only a newly visible row in the same moving list can replace a vertical swipe', () => {
+  const size: [number, number] = [400, 800];
+  const source = listTree(0);
+  const after = listTree(-35);
+  const list = after.root.children[0];
+  const target = { path: '0.1.4', role: 'Cell', identifier: 'next', children: [],
+    frame: { x: 20, y: 540, width: 350, height: 50 } };
+  list.children.push(target);
+  const candidate = scrollCandidate(scrollGesture, size, source)!;
+  assert.deepEqual(candidate(after, 'next'), { scroll: { direction: 'down', until: { id: 'next', within: 10 } } });
+  assert.equal(candidate(after, 'row1'), undefined);
+  assert.equal(candidate(after, 'other'), undefined);
+  assert.equal(candidate({ ...after, omitted: 1 }, 'next'), undefined);
+  assert.equal(scrollCandidate({ ...scrollGesture, to: [0.95, 0.6] }, size, source), undefined);
+  assert.equal(scrollCandidate({ ...scrollGesture, to: [0.5, 0.67] }, size, source), undefined);
+  assert.equal(scrollCandidate(scrollGesture, [200, 400], source), undefined);
+  const unnamed = listTree(0);
+  for (const cell of unnamed.root.children[0].children) delete cell.identifier;
+  assert.equal(scrollCandidate(scrollGesture, size, unnamed), undefined);
+  const repeated = listTree(0);
+  repeated.root.children[0].children.push(target, { ...target, path: '0.1.5' });
+  assert.equal(scrollCandidate(scrollGesture, size, repeated)!(after, 'next'), undefined);
+  assert.equal(scrollCandidate(scrollGesture, size, listTree(-35))!(after, 'next'), undefined);
+  const reverse = { ...scrollGesture, from: scrollGesture.to, to: scrollGesture.from };
+  assert.equal(scrollCandidate(reverse, size, source)!(after, 'next'), undefined);
+  assert.equal(scrollCandidate(reverse, size, listTree(-85))!(after, 'next')?.scroll.direction, 'up');
+  target.frame.y = 699;
+  assert.equal(candidate(after, 'next'), undefined);
+  target.frame.y = 540;
+  list.children.push({ ...target, path: '0.1.5' });
+  assert.equal(candidate(after, 'next'), undefined);
+  source.root.children[0].frame!.height = 400;
+  assert.equal(scrollCandidate(scrollGesture, size, source), undefined);
+});
+
+test('accepted list scrolls keep their picture and revert if the destination changes or leaves the range', () => {
+  for (const change of ['restore', 'delete', 'retarget', 'insert']) {
+    const draft = new FlowCapture(true);
+    scroll(draft);
+    tap(draft, 750, { id: 'next' });
+    draft.setPaused(true);
+    const before = draft.selection();
+    const proposed = { scroll: { direction: 'down', until: { id: 'next', within: 10 } } } as const;
+    draft.setListScroll(0, proposed);
+    assert.deepEqual(draft.selection().steps, [proposed, before.steps[1]]);
+    assert.ok(draft.picture(0));
+    const { yaml } = flowFile('List', '', draft.selection().steps, '');
+    assert.match(yaml, /"scroll":/);
+    assert.doesNotMatch(yaml, /viewport|swipe|duration_ms/);
+    if (change === 'restore') draft.setListScroll(0);
+    if (change === 'delete') draft.splice(1, 1);
+    if (change === 'retarget') draft.editPress(1, { id: 'other' });
+    if (change === 'insert') draft.splice(1, 0, 'settle');
+    assert.equal(draft.selection().steps[0], before.steps[0]);
+  }
+});
 
 test('scroll evidence needs matching list geometry and at least two separated rows moving together in the swipe direction', () => {
   const first = sample(listTree(0))!;

@@ -23,6 +23,7 @@ export function stepTitle(step: Action) {
   if ('tap' in step) return `Tap · ${target(step.tap)}`;
   if ('long_press' in step) return `Hold · ${target(step.long_press.target)} · ${step.long_press.duration_ms} ms`;
   if ('swipe' in step) return `Swipe · ${target(step.swipe.from)} → ${target(step.swipe.to)}`;
+  if ('scroll' in step) return `Scroll ${step.scroll.direction} to ${step.scroll.until.id}`;
   if ('pinch' in step) return `Pinch · ${target(step.pinch.target)} · ${step.pinch.scale}×`;
   const selector = 'visible' in step ? step.visible : step.absent;
   return `${'visible' in step ? 'Visible' : 'Absent'} · ${'id' in selector ? selector.id : `“${selector.label}”`}`;

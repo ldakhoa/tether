@@ -15,11 +15,12 @@ import type { ElementTree, HardwareButton, Orientation, Posture, Rect, TreeEleme
 type Position = [number, number];
 type Target = Position | { id: string };
 type Selector = { id: string } | { label: string; exact: true };
+export type ListScroll = { scroll: { direction: 'up' | 'down'; until: { id: string; within: 10 } } };
 type Touch = { finger: number; phase: 'began' | 'moved' | 'ended' | 'cancelled'; x: number; y: number };
 export type Press = ({ tap: Target } | { long_press: { target: Target; duration_ms: number } })
   & { viewport?: Position; expect?: Expectation };
 export type Action = 'back' | 'settle' | 'ime_action' | { button: string } | { rotate: string } | { fold: string }
-  | { type: { secret: string; clear?: true } } | Press
+  | { type: { secret: string; clear?: true } } | Press | ListScroll
   | { swipe: { from: Position; to: Position; duration_ms: number }; viewport: Position }
   | { pinch: { target: Target; scale: number }; viewport?: Position } | { visible: Selector } | { absent: Selector };
 
@@ -184,6 +185,7 @@ interface CaptureState {
 export class FlowCapture extends LiveStore<CaptureState> {
   readonly checks = new PictureChecks();
   #taps = new TapHistory();
+  #swipes = new WeakMap<ListScroll, Extract<Action, { swipe: unknown }>>();
   #gesture: Gesture | null = null;
   #targets: Candidate[] = [];
   #coordinates: boolean;
@@ -438,6 +440,23 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.replace(index, press);
   }
 
+  setListScroll(index: number, replacement?: ListScroll) {
+    const { paused, steps } = this.getSnapshot();
+    const previous = steps[index];
+    if (!paused || typeof previous !== 'object') return;
+    const revised = [...steps];
+    if (replacement && 'swipe' in previous && this.canObserve && safeIdentifier(replacement.scroll.until.id)) {
+      this.#swipes.set(replacement, previous);
+      revised[index] = replacement;
+    } else if (!replacement && 'scroll' in previous) {
+      const original = this.#swipes.get(previous);
+      if (!original) return;
+      revised[index] = original;
+    } else return;
+    this.checks.clear();
+    this.#update(revised);
+  }
+
   replace(index: number, action: Action): void {
     const steps = [...this.getSnapshot().steps];
     if (!steps[index]) return;
@@ -491,7 +510,14 @@ export class FlowCapture extends LiveStore<CaptureState> {
     this.#taps.interrupt();
     this.#typing = false;
     this.#gesture = null;
-    this.set({ ...this.getSnapshot(), steps, paused: this.getSnapshot().paused || steps.length >= STEP_LIMIT });
+    const linked = steps.map((step, index) => {
+      if (typeof step !== 'object' || !('scroll' in step)) return step;
+      const next = steps[index + 1];
+      if (isPress(next) && 'tap' in next && !Array.isArray(next.tap) && next.tap.id === step.scroll.until.id
+        && this.#taps.decision(steps, index + 1)?.kept !== false) return step;
+      return this.#swipes.get(step) ?? step;
+    });
+    this.set({ ...this.getSnapshot(), steps: linked, paused: this.getSnapshot().paused || linked.length >= STEP_LIMIT });
   }
 
   renameInput(index: number, name: string): void {

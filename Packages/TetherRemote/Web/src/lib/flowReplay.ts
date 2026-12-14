@@ -1,12 +1,13 @@
 import type { Connection } from './connection.ts';
 import { STEP_LIMIT, isPress, matchTargets, rotations, viewport } from './flowCapture.ts';
-import type { CaptureScreen, FlowCapture, Press, ReplayStep } from './flowCapture.ts';
+import type { CaptureScreen, FlowCapture, ListScroll, Press, ReplayStep } from './flowCapture.ts';
 import type { ObservedChecks } from './flowChecks.ts';
 import { effectSample, readChanges } from './flowEffects.ts';
 import type { Change } from './flowEffects.ts';
 import { canTakePicture, skipPicture, takePicture } from './flowPictures.ts';
 import type { FrameSource, Mismatch } from './flowPictures.ts';
 import { repairIds } from './flowRepairs.ts';
+import { scrollCandidate } from './flowTaps.ts';
 import type { OfflineMonitor } from './offline.ts';
 import { callToolMessage, parseJSON, parseTree } from './tools.ts';
 import type { ElementTree } from '../types.ts';
@@ -21,6 +22,7 @@ export interface StepResult {
   evidence: { reach?: 'delivered' | 'verified' | 'unchecked'; effect?: 'confirmed' | 'failed' };
   message?: string;
   id?: string;
+  listScroll?: ListScroll;
   repairs?: string[];
   observed?: Change[] | null;
 }
@@ -220,6 +222,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       }
     }
     checking = false;
+    let previousSwipe: ReturnType<typeof scrollCandidate>;
     for (const step of steps) {
       if (!active()) return 'stopped';
       if (mode === 'match' && pictures && selection && draft && index >= startup && !privateFlow && pictures.capture.canObserve) {
@@ -244,12 +247,28 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       const find = mode === 'match' && press?.viewport && !privateFlow;
       const sample = observe && press && !privateFlow;
       let id: string | undefined;
+      let listScroll: ListScroll | undefined;
       let before: ReturnType<typeof effectSample> = null;
       if (press && (find || sample)) {
         const tree = await readTree(connection, deviceId);
         if (!active()) return 'stopped';
         if (find) id = matchPress(press, tree, screen());
+        if (previousSwipe && 'tap' in press) {
+          const target = Array.isArray(press.tap) ? id : press.tap.id;
+          if (target && matchTargets(tree, screen()).some(candidate => candidate.id === target)) {
+            listScroll = previousSwipe(tree, target);
+          }
+        }
         if (sample) before = effectSample(tree);
+      }
+      previousSwipe = undefined;
+      const next = steps[index + 1];
+      const position = index - startup;
+      if (mode === 'match' && observe && !privateFlow && typeof step === 'object' && 'swipe' in step
+        && isPress(next) && 'tap' in next && (!selection || selection.positions[position + 1] === selection.positions[position] + 1)) {
+        const tree = await timedTree(connection, deviceId, signal, 1500).catch(() => null);
+        if (!active()) return 'stopped';
+        if (tree) previousSwipe = scrollCandidate(step.swipe, step.viewport, tree);
       }
       const response = await call(payload(step));
       if (response.status !== 'passed' && response.status !== 'failed') throw new Error('No step result');
@@ -271,6 +290,7 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
       }
       if (result.status === 'passed') {
         if (id) result.id = id;
+        if (listScroll) result.listScroll = listScroll;
         if (sample && !before) result.observed = null;
         if (before) {
           progress({ index, phase: 'observing' });

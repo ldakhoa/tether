@@ -56,6 +56,36 @@ function turnedDraft() {
   return capture;
 }
 
+test('Match keeps the recorded swipe and proposes a scroll only for a successful following tap', async () => {
+  const swipe: ReplayStep = { swipe: { from: [0.5, 0.7], to: [0.5, 0.3], duration_ms: 400 }, viewport: [100, 200] };
+  const row: Press = { tap: [0.5, 0.75], viewport: [100, 200] };
+  const destination = { ...button, frame: { x: 10, y: 140, width: 80, height: 20 } };
+  const list = (scrolled: boolean) => tree({ role: 'List', path: '0.0', frame: { x: 0, y: 20, width: 100, height: 160 },
+    children: [0, 1].map(index => ({ ...destination, identifier: `row${index}`,
+      frame: { ...destination.frame, y: 60 + 35 * index - (scrolled ? 25 : 0) } })).concat(scrolled ? [destination] : []) });
+  for (const variant of ['position', 'id', 'failed', 'unavailable', 'private', 'verify', 'disabled']) {
+    const steps = [swipe, variant === 'id' ? { tap: { id: 'save' } } : row, ...(variant === 'private' ? [typed] : [])];
+    let moved = false;
+    const trial = run(steps, call => {
+      if (call.tool === 'describe_ui') {
+        if (!moved && variant === 'unavailable') throw new Error('unavailable');
+        return reply(list(moved));
+      }
+      const args = JSON.parse(call.argumentsJson);
+      if (args.mode === 'check') return reply(ready);
+      if (args.step.swipe) moved = true;
+      return reply(variant === 'failed' && args.step.tap ? failed : passed);
+    }, 'value');
+    const outcome = await replayFlow({ ...trial.options, mode: variant === 'verify' ? 'verify' : 'match', observe: variant !== 'disabled' });
+    assert.equal(outcome, variant === 'failed' ? 'failed' : 'passed');
+    const result = trial.events.find(event => event.index === 1 && event.result)?.result;
+    assert.deepEqual(result?.listScroll, ['position', 'id'].includes(variant)
+      ? { scroll: { direction: 'down', until: { id: 'save', within: 10 } } } : undefined, variant);
+    assert.ok(!trial.messages().some(message => message.step?.scroll));
+    if (variant === 'private') assert.ok(trial.calls.every(call => call.tool !== 'describe_ui'));
+  }
+});
+
 test('Match and Verify wait for the correct side before the first recorded action and keep its original result index', async () => {
   const capture = turnedDraft();
   const selection = capture.selection();

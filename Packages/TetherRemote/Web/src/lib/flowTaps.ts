@@ -1,4 +1,4 @@
-import type { Action, Press } from './flowCapture.ts';
+import type { Action, ListScroll, Press } from './flowCapture.ts';
 import { safeIdentifier, scrollControl } from './flowEffects.ts';
 import { canTakePicture, samePicture } from './flowPictures.ts';
 import type { Picture } from './flowPictures.ts';
@@ -115,6 +115,7 @@ export class TapHistory {
 export interface ScrollSample {
   bounds: Rect;
   rows: Map<string, Rect>;
+  seen: Set<string>;
 }
 
 export function scrollSample(tree: ElementTree, size: Point, from: Point): ScrollSample | null {
@@ -144,7 +145,7 @@ export function scrollSample(tree: ElementTree, size: Point, from: Point): Scrol
   };
   for (const child of list.children) visit(child);
   if (rows.size < 2) return null;
-  return { bounds: { x: bounds.x / width, y: bounds.y / height, width: bounds.width / width, height: bounds.height / height }, rows };
+  return { bounds: { x: bounds.x / width, y: bounds.y / height, width: bounds.width / width, height: bounds.height / height }, rows, seen };
 }
 
 export function movingList(previous: ScrollSample, current: ScrollSample, swipe: Swipe): Rect | undefined {
@@ -168,6 +169,28 @@ export function movingList(previous: ScrollSample, current: ScrollSample, swipe:
     }
     shifts.set(shift, frame[axis]);
   }
+}
+
+export function scrollCandidate(swipe: Swipe, size: Point, tree: ElementTree) {
+  const delta = swipe.to[1] - swipe.from[1];
+  if (Math.abs(delta) < 0.1 || Math.abs(swipe.to[0] - swipe.from[0]) * 3 > Math.abs(delta)) return;
+  const before = scrollSample(tree, size, swipe.from);
+  if (!before || !contains(before.bounds, swipe.to) || !contains(before.bounds, [0.5, 0.3])
+    || !contains(before.bounds, [0.5, 0.7])) return;
+  for (const key of before.rows.keys()) if (!key.startsWith('id:')) before.rows.delete(key);
+  if (before.rows.size < 2) return;
+  return (after: ElementTree, id: string): ListScroll | undefined => {
+    const key = `id:${id}`;
+    if (!safeIdentifier(id) || before.seen.has(key)) return;
+    const current = scrollSample(after, size, swipe.from);
+    const row = current?.rows.get(key);
+    if (!current || !row || !movingList(before, current, swipe)) return;
+    const { bounds } = current;
+    if (row.x < bounds.x * size[0] || row.y < bounds.y * size[1]
+      || row.x + row.width > (bounds.x + bounds.width) * size[0]
+      || row.y + row.height > (bounds.y + bounds.height) * size[1]) return;
+    return { scroll: { direction: delta < 0 ? 'down' : 'up', until: { id, within: 10 } } };
+  };
 }
 
 export async function watchScroll(swipe: Swipe, size: Point, read: () => Promise<ElementTree>, active: () => boolean,
