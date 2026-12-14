@@ -30,11 +30,11 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
   flow import <paths>…     Convert local files offline with --from maestro
   mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
+
+Local host tools, without --hub:
   doctor [ios|android]     Check local host tools without starting devices (--json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
-
-On the simulator Mac only, without --hub or --json:
-  setup ios                Guide local Xcode, runtime and network setup
+  setup [ios|android]      Guide Xcode or Android SDK setup in a local terminal
   migrate net-filter       Upgrade the network filter from that app
 
 Hub: --hub overrides TETHER_HUB_URL and the saved origin. HTTPS only except loopback.

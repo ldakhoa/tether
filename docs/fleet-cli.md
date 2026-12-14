@@ -53,14 +53,26 @@ Node.js 22.18+ is only needed to build the web client from source, so this is ad
 are `null`. Each check has `id`, `status` (`ok`, `warning`, `fail`) and `message`. Both forms
 exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 
-## Prepare a simulator Mac
+## Prepare host tools
+
+`tether-fleet setup` selects iOS on macOS, and Android where the SDK already contains `adb`.
+In a local terminal it asks whether to add Android if `adb` is missing. Use an explicit
+platform to skip detection. With no target there is nothing to do and setup exits 0.
+
+`tether-fleet setup android` checks `ANDROID_HOME`, `ANDROID_SDK_ROOT` and the default SDK
+location (`~/Library/Android/sdk` on macOS, `~/Android/Sdk` on Linux). It prefers an SDK
+with the emulator. Set `JAVA_HOME` if it does not find a JDK. On a Mac with Homebrew, it can
+offer to install a JDK and the SDK command-line tools. Otherwise install them first. Only
+approve tools from a trusted SDK and JDK. Setup offers to run `sdkmanager` for missing
+components, including an API 35 Google APIs image if no native image is installed. Review
+licenses in the SDK manager. Create an AVD with Device Manager if none exists.
 
 `tether-fleet setup ios` offers to open the App Store for Xcode, select Xcode in Applications
 (an administrator change), open Xcode for license review and first launch, and download an
 iOS runtime if missing. It rechecks the tools after each change and never boots a simulator.
 For audio, grant permission when using sound in a session, not to the setup command.
 
-Use a local terminal. Redirecting either stdin or stdout lists missing steps without installing
+Use a local terminal. Setting `CI` or redirecting either stdin or stdout lists missing steps without installing
 anything. SSH is refused. The last line says `SETUP COMPLETE` or `SETUP INCOMPLETE`. A missing
 network filter counts as incomplete for setup, even though normal sessions do not need it.
 

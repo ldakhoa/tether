@@ -60,7 +60,10 @@ fn install(flags: &[&str]) -> Result<i32, String> {
 }
 
 pub fn local_terminal() -> bool {
-    std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !remote_shell()
+    std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && !remote_shell()
+        && std::env::var_os("CI").is_none()
 }
 
 pub fn remote_shell() -> bool {

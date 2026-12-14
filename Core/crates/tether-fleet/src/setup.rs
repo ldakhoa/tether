@@ -1,14 +1,18 @@
+mod android;
+
 use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::process::Command;
 
 use tether_fleet_client::session::exit;
 
+use crate::android::Sdk;
 use crate::doctor::{Check, Status};
 use crate::{ios, network, probe};
 
-const HELP: &str = "Usage: tether-fleet setup ios
+const HELP: &str = "Usage: tether-fleet setup [ios|android]
 Prepare local host tools without booting devices. Review each step at a local terminal.
+Default: iOS on a Mac, plus Android if adb is installed or you request it.
 Redirected input or output only lists outstanding steps. Use doctor for a JSON report.
 Network setup can interrupt connections and requires local macOS approval.";
 
@@ -139,21 +143,33 @@ fn setup_ios() -> Result<i32, String> {
 
 pub fn run(args: &[String]) -> Result<i32, String> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
-    match words.as_slice() {
-        ["setup", "--help" | "-h"] | ["setup", "ios", "--help" | "-h"] => {
+    let target = match words.as_slice() {
+        ["setup", "--help" | "-h"] | ["setup", "ios" | "android", "--help" | "-h"] => {
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        ["setup", "ios"] => (),
+        ["setup"] => None,
+        ["setup", platform @ ("ios" | "android")] => Some(*platform),
         _ => return Err(HELP.into()),
-    }
+    };
     if network::remote_shell() {
         return Err("setup requires a local terminal, not SSH".into());
     }
     if !network::local_terminal() {
         println!("Read-only setup: use a local terminal to make changes.");
     }
-    let code = setup_ios()?;
+    let ios = target.map_or(cfg!(target_os = "macos"), |name| name == "ios");
+    let android = target.map_or_else(
+        || Sdk::locate().has("platform-tools/adb") || confirm("No SDK adb found. Set up Android?"),
+        |name| name == "android",
+    );
+    let mut code = if ios { setup_ios()? } else { exit::OK };
+    if android && !android::setup() && code == exit::OK {
+        code = exit::FAILED;
+    }
+    if !ios && !android {
+        println!("No target detected. Use setup android to prepare the SDK.");
+    }
     if code == exit::OK {
         println!("SETUP COMPLETE");
     } else {

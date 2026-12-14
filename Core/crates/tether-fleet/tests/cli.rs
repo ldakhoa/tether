@@ -80,6 +80,35 @@ fn android_doctor_reports_locally_without_running_sdk_tools_or_reading_profiles(
 }
 
 #[test]
+fn piped_setup_lists_missing_packages_but_cannot_run_a_local_installer() {
+    let home = tempdir().unwrap();
+    let sdk = home.path().join("private-response");
+    let manager = sdk.join("cmdline-tools/latest/bin/sdkmanager");
+    fs::create_dir_all(manager.parent().unwrap()).unwrap();
+    fs::write(&manager, "#!/bin/sh\necho leak > ran-sdkmanager").unwrap();
+    fs::set_permissions(&manager, Permissions::from_mode(0o700)).unwrap();
+    let output = invoke(
+        cli(home.path())
+            .env("ANDROID_HOME", &sdk)
+            .args(["setup", "android"]),
+        1,
+    );
+    assert!(output.contains("Read-only setup"));
+    assert!(output.contains("sdkmanager --sdk_root=") && output.contains("'platform-tools'"));
+    assert!(output.contains("SETUP INCOMPLETE"));
+    assert!(!home.path().join("ran-sdkmanager").exists());
+    assert!(!home.path().join(".zshrc").exists());
+    for args in [
+        &["setup", "android", "--json"][..],
+        &["--hub", "http://localhost", "setup", "android"],
+        &["setup", "android", "--ignore-running-devices"],
+        &["setup", "ios", "android"],
+    ] {
+        assert!(invoke(cli(home.path()).args(args), 2).contains("Usage:"));
+    }
+}
+
+#[test]
 fn network_setup_never_runs_unattended_or_targets_the_hub() {
     let home = tempdir().unwrap();
     for args in [
