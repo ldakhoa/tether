@@ -27,7 +27,21 @@ function hostPort(): number {
   }
 }
 
-export default defineConfig(({ command }) => {
+export default defineConfig(({ command, mode }) => {
+  if (mode === 'fleet') {
+    return {
+      plugins: [tailwindcss(), react()],
+      publicDir: false,
+      define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+      build: {
+        outDir: fileURLToPath(new URL('../Sources/TetherRemoteHost/Web/dashboard', import.meta.url)),
+        emptyOutDir: true,
+        lib: { entry: 'src/fleet/main.tsx', formats: ['es'], fileName: () => 'ui.js', cssFileName: 'ui' },
+        license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
+        reportCompressedSize: false,
+      },
+    };
+  }
   const target = `http://localhost:${command === 'serve' ? hostPort() : 0}`;
   return {
     plugins: [tailwindcss(), react()],

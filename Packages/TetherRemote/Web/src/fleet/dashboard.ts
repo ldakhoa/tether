@@ -1,0 +1,203 @@
+import type { SelectOption } from '../ui/MacSelect.tsx';
+
+export interface DeviceRow {
+  key: string;
+  name: string;
+  host: string;
+  platform?: string;
+  detail: string;
+  status: { tone: string; text: string };
+  waiting: string;
+  favorite: boolean;
+  open: () => Promise<void>;
+  toggleFavorite: (() => Promise<void>) | null;
+  edit: (() => void) | null;
+}
+
+export interface SessionRow {
+  key: string;
+  name: string;
+  detail: string;
+  resume: () => Promise<void>;
+  end: ((control: HTMLButtonElement) => Promise<void>) | null;
+}
+
+export interface MacRow {
+  id: string;
+  name: string;
+  connected: boolean;
+  state: string;
+  level: string;
+  levelText: string;
+  cpu: string;
+  memory: string;
+  free: string;
+  note: string;
+  over: boolean;
+  open: () => Promise<void>;
+}
+
+export type BuildPicker = {
+  id: number;
+  title: string;
+  close: () => void;
+  select: (hostId: string | null) => void;
+} & ({
+  hosts: Array<Omit<MacRow, 'open'> & { blocked: boolean }>;
+} | {
+  host: string | null;
+  words: string;
+  version: string;
+  versions: SelectOption[];
+  find: (words: string, version: string) => void;
+  groups: Array<{ key: string; label: string; entries: Array<DeviceRow & { available: boolean }> }>;
+});
+
+export interface FleetView {
+  view: 'macs' | 'builds' | 'runs' | 'resources';
+  runs: RunResults | null;
+  library: BuildLibrary | null;
+  picker?: BuildPicker | null;
+  title: string;
+  member: string;
+  memberId: string;
+  role?: string;
+  accounts: boolean;
+  canOpen: boolean;
+  finding: { words: string; version: string };
+  found: string;
+  total: number;
+  hidden: boolean;
+  versions: SelectOption[];
+  find: (next: FleetView['finding'], hidden: boolean) => void;
+  groups: { key: string; label: string; entries: DeviceRow[] }[];
+  waiting: SessionRow[];
+  hosts: MacRow[];
+  range: string;
+  ranges: SelectOption[];
+  setRange: (next: string) => void;
+  refresh: () => Promise<void>;
+  leave: () => void;
+}
+
+export interface BuildRow {
+  id: number;
+  title: string;
+  version: string;
+  detail: string;
+  status: string;
+  original: string | null;
+  deletion: string | null;
+  open: () => void;
+  edit: (() => void) | null;
+  test: (() => void) | null;
+  schedule: (() => void) | null;
+}
+
+export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean; linkedComment?: number | null } | {
+  apps: { id: number; name: string }[];
+  selected: number | null;
+  selectApp: (id: number) => void;
+} & ({ items: null } | {
+  items: BuildRow[];
+  empty: string;
+  page: number;
+  pages: number;
+  previous: (() => void) | null;
+  next: (() => void) | null;
+});
+
+interface Outcome {
+  status: string;
+  failureKind?: string | null;
+}
+
+interface Device {
+  deviceId?: string;
+  deviceName?: string;
+  platform?: string;
+}
+
+export interface RunSummary extends Outcome {
+  id: string;
+  createdAt: number;
+  finishedAt: number | null;
+  createdBy: string;
+  isCi: boolean;
+  serviceTier?: { name: 'stock' | 'lean' | 'slim'; keep: string[] } | null;
+  ci?: { provider?: string; branch?: string; commit?: string; jobUrl?: string } | null;
+  build?: { id: number; appName: string; versionName?: string; buildNumber?: string } | null;
+  errorMessage?: string;
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+}
+
+export interface RunFlow extends Outcome {
+  idx: number;
+  name: string;
+  file?: string;
+  device?: Device;
+  durationMs?: number;
+  skipReason?: string;
+  failureMessage?: string;
+  preview?: { src: string; label: string } | { note: string } | null;
+  movie?: { note?: string; play?: () => void } | null;
+  steps?: Array<Outcome & {
+    name: string; durationMs: number; evidence?: string; reachNote?: string;
+    message?: string; suggestions?: { yaml: string }[];
+  }>;
+}
+
+export interface RunDetails extends RunSummary {
+  live?: Array<{ href: string; name: string; flow: string | null }>;
+  deviceReset?: { devices: Array<Device & { cold: boolean; runReset: { done: string[]; failed: string[] } }> };
+  flows: RunFlow[];
+}
+
+export type RunResults = { run: RunDetails } | { items: RunSummary[]; newer: string | null; older: string | null };
+
+export function requestedServices(tier: RunSummary['serviceTier'], expanded: boolean) {
+  if (!tier) return null;
+  const keep = expanded && tier.keep.length ? ` · Keep: ${tier.keep.join(', ')}` : '';
+  return `Requested services: ${tier.name}${keep}`;
+}
+
+export function failureCause({ status, failureKind }: Outcome) {
+  if (status !== 'failed' && status !== 'aborted') return null;
+  return failureKind === 'environment' || failureKind === 'product' ? failureKind : null;
+}
+
+export function outcomeLabel(result: Outcome): string {
+  const cause = failureCause(result);
+  if (cause === 'environment') return 'Environment problem';
+  if (cause === 'product') return 'Product failure';
+  const { status } = result;
+  if (status === 'not-run') return 'Not run';
+  if (status === 'aborted') return 'Cancelled';
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+export function elapsed(milliseconds: number): string {
+  if (milliseconds < 1000) return `${milliseconds} ms`;
+  if (milliseconds < 60000) return `${(milliseconds / 1000).toFixed(1)} s`;
+  const minutes = Math.floor(milliseconds / 60000);
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+export interface SettingsView {
+  view: 'settings';
+  title: string;
+  member: string;
+  role: string;
+  tabs: { label: string; href: string; active: boolean }[];
+}
+
+export type Dashboard = FleetView | SettingsView | { view: 'welcome'; title: string } | { view: 'access'; title: string };
+
+export function roleName(role?: string): string {
+  if (!role) return 'Shared invitation';
+  return role === 'qa' ? 'QA' : role.charAt(0).toUpperCase() + role.slice(1);
+}

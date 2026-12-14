@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "npm run typecheck && vite build && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
+    "build": "npm run typecheck && vite build && vite build --mode fleet && node scripts/compress.ts ../Sources/TetherRemoteHost/Web",
     "typecheck": "tsc --noEmit",
     "test": "node --test ../Tests/Web/"
   },
