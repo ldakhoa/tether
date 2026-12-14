@@ -120,7 +120,7 @@ async fn disconnect_grace_updates_connected_macs_survives_restart_and_resets_to_
 }
 
 #[tokio::test]
-async fn only_admins_can_end_another_members_exact_session() {
+async fn only_admins_can_end_or_transfer_another_members_exact_session() {
     let fleet = Fleet::start("account-session-end").await;
     let admin = cookie(action(&fleet, "", setup()).await);
     let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
@@ -137,16 +137,17 @@ async fn only_admins_can_end_another_members_exact_session() {
         (1, "local", ""),
         (2, "agent", ""),
         (3, "member", admin_id.as_str()),
+        (4, "member", "other"),
     ] {
         let mut device = devices[0].clone();
         device.id = format!("device-{index}");
         device.session = Some(tether_hub_link::SessionSummary {
             installation: None,
             id: Some(format!("hold-{index}")),
-            state: "held".into(),
+            state: if index == 4 { "waiting" } else { "held" }.into(),
             holder: holder.into(),
             since: 1,
-            until: None,
+            until: (index == 4).then_some(9999999999),
             member: (holder == "member").then(|| tether_hub_link::MemberRef {
                 id: owner.into(),
                 name: "Member".into(),
@@ -162,6 +163,51 @@ async fn only_admins_can_end_another_members_exact_session() {
             == "hold-0"
     })
     .await;
+    let transfer = async |cookie: &str, device: &str, session: Option<&str>| {
+        let mut body =
+            json!({"device":device,"administrator":true,"member":"spoof","replacement":"fake"});
+        if let Some(session) = session {
+            body["session"] = json!(session);
+        }
+        fleet
+            .send(
+                "POST",
+                "/api/hosts/studio-mac/take-over",
+                &[("cookie", cookie), ("origin", &fleet.origin())],
+                body.to_string(),
+            )
+            .await
+    };
+    assert_eq!(
+        transfer(&viewer, "device-0", Some("hold-0")).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        transfer(&admin, "device-0", None).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    for (device, session) in [
+        ("device-0", "stale"),
+        ("device-1", "hold-1"),
+        ("device-2", "hold-2"),
+        ("device-3", "hold-3"),
+        ("device-4", "hold-4"),
+    ] {
+        assert_eq!(
+            transfer(&admin, device, Some(session)).await.status,
+            StatusCode::CONFLICT
+        );
+    }
+    assert!(mac.requesters.lock().unwrap().is_empty());
+    let answer = transfer(&admin, "device-0", Some("hold-0")).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let body = answer.json();
+    let replacement = body["session"].as_str().unwrap();
+    assert!(uuid::Uuid::parse_str(replacement).is_ok());
+    assert_eq!(
+        mac.requesters.lock().unwrap().pop(),
+        Some(format!("{admin_id}:Admin:device-0:hold-0:{replacement}"))
+    );
     let end = async |cookie: &str, device: &str, session: Value| {
         fleet
             .send(

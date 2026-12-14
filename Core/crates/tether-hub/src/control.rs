@@ -7,8 +7,8 @@ use futures_util::{SinkExt, StreamExt};
 use tether_hub_link::protocol::{
     CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_ADMISSION,
     FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
-    FEATURE_RUNTIMES, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage,
-    HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
+    FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
@@ -70,6 +70,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     sessions: lists(FEATURE_SESSIONS),
                     admission: lists(FEATURE_ADMISSION),
                     end_session: lists(FEATURE_END_SESSION),
+                    transfer_session: lists(FEATURE_TRANSFER_SESSION),
                     device_agent: lists(FEATURE_DEVICE_AGENT),
                 },
             )

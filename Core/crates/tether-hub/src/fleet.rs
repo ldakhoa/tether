@@ -80,6 +80,7 @@ pub struct HostFeatures {
     pub admission: bool,
     /// It ends a member's session when the hub asks on the member's behalf.
     pub end_session: bool,
+    pub transfer_session: bool,
 }
 
 /// What the hub tells every Mac of the fleet that keeps sessions.
@@ -121,6 +122,7 @@ pub struct LiveHost {
     pub admission: bool,
     /// Whether the Mac ends a member's session when the hub asks.
     pub end_session: bool,
+    pub transfer_session: bool,
     /// The latest load report, if the Mac sends them (a Mac from before load reports does not).
     pub load: Option<LiveLoad>,
     /// Cancelled when the Mac goes: ends its control channel and everything proxied to it.
@@ -488,6 +490,7 @@ impl Shared {
             sessions: features.sessions,
             admission: features.sessions && features.admission,
             end_session: features.sessions && features.end_session,
+            transfer_session: features.sessions && features.transfer_session,
             device_agent: features.sessions && features.admission && features.device_agent,
             load: None,
             cancel,
@@ -686,6 +689,7 @@ impl Shared {
                     "overload": overload,
                     // Whether a member may end their own session on this Mac from the fleet page.
                     "ends_sessions": live.is_some_and(|host| host.end_session),
+                    "transfers_sessions": live.is_some_and(|host| host.transfer_session),
                     "device_agent": live.is_some_and(|host| host.device_agent),
                     "devices": devices,
                 })
@@ -772,24 +776,23 @@ impl Shared {
 
     // MARK: Ending a session
 
-    /// Asks Mac `id` to end the session `member` has on `device`, and waits for its answer. The
-    /// Mac ends it only when the member holds the device.
-    pub async fn request_end(
+    pub async fn change_session(
         &self,
         id: &str,
-        member: &str,
+        member: &Member,
         device: &str,
         session: Option<&str>,
         admin: bool,
+        replacement: Option<&str>,
     ) -> Result<(), String> {
         let request = self.next_number();
         let (reply, answer) = oneshot::channel();
-        let (sender, target) = {
+        let (sender, message) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts
                 .get_mut(id)
                 .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
-            if !host.end_session {
+            if replacement.is_none() && !host.end_session {
                 return Err(
                     "This Mac runs an older Tether that cannot end a session from here; open the device and end it there.".to_owned(),
                 );
@@ -809,28 +812,47 @@ impl Shared {
                     })
                     .and_then(|hold| hold.member.as_ref())
                     .ok_or("Only fleet member sessions can be ended here.")?;
-                if owner.id != member && !admin {
+                if owner.id != member.id && !admin {
                     return Err("Only an administrator can end another member's session.".into());
                 }
                 Some(tether_hub_link::protocol::SessionTarget {
                     id: session.to_owned(),
-                    administrator: owner.id != member,
+                    administrator: owner.id != member.id,
                 })
             } else {
                 None
             };
+            let message = if let Some(replacement) = replacement {
+                if !host.transfer_session || !admin || member.cancel.is_cancelled() {
+                    return Err("Session takeover is unavailable.".into());
+                }
+                let target = target
+                    .filter(|target| {
+                        target.administrator && reported.is_some_and(|hold| hold.state == "held")
+                    })
+                    .ok_or("Choose another member's connected session.")?;
+                HubMessage::TransferSession {
+                    request,
+                    administrator: tether_hub_link::MemberRef {
+                        id: member.id.clone(),
+                        name: member.name.clone(),
+                    },
+                    device: device.to_owned(),
+                    session: target.id,
+                    replacement: replacement.to_owned(),
+                }
+            } else {
+                HubMessage::EndSession {
+                    target,
+                    request,
+                    member: member.id.clone(),
+                    device: device.to_owned(),
+                }
+            };
             host.ends.insert(request, reply);
-            (host.sender.clone(), target)
+            (host.sender.clone(), message)
         };
-        let asked = sender
-            .send(HubMessage::EndSession {
-                target,
-                request,
-                member: member.to_owned(),
-                device: device.to_owned(),
-            })
-            .await;
-        let result = if asked.is_err() {
+        let result = if sender.send(message).await.is_err() {
             Err("This Mac is not connected to the hub.".to_owned())
         } else {
             match tokio::time::timeout(END_TIMEOUT, answer).await {

@@ -317,7 +317,10 @@ pub async fn handle(
                 pairing(&shared, request, &id).await
             } else if let Some(id) = rest.strip_suffix("/end-session") {
                 let id = id.to_owned();
-                end_session(&shared, request, &id).await
+                change_session(&shared, request, &id, false).await
+            } else if let Some(id) = rest.strip_suffix("/take-over") {
+                let id = id.to_owned();
+                change_session(&shared, request, &id, true).await
             } else {
                 error(&shared, StatusCode::NOT_FOUND, "Nothing here.")
             }
@@ -785,7 +788,12 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
 /// `POST /api/hosts/<id>/end-session` with `{"device": "<id>"}`: ends the signed-in member's
 /// own session on a device of Mac `id`, which frees the device (and shuts it down if the session
 /// started it). The Mac checks that the member holds the device; the hub only passes on who asks.
-async fn end_session(shared: &Shared, request: Request<Incoming>, id: &str) -> Response<Body> {
+async fn change_session(
+    shared: &Shared,
+    request: Request<Incoming>,
+    id: &str,
+    transfer: bool,
+) -> Response<Body> {
     let cookie = session_cookie(shared, request.headers());
     let body = read_json(request).await.unwrap_or_default();
     let Some(member) = cookie.as_deref().and_then(|cookie| shared.member(cookie)) else {
@@ -796,11 +804,7 @@ async fn end_session(shared: &Shared, request: Request<Incoming>, id: &str) -> R
         .and_then(|value| value.as_str())
         .filter(|device| !device.is_empty() && device.len() <= 200)
     else {
-        return error(
-            shared,
-            StatusCode::BAD_REQUEST,
-            "Say which device's session to end.",
-        );
+        return error(shared, StatusCode::BAD_REQUEST, "Choose a device.");
     };
     let session = match body.get("session") {
         None => None,
@@ -814,10 +818,24 @@ async fn end_session(shared: &Shared, request: Request<Incoming>, id: &str) -> R
         .team
         .actor(&member.key)
         .is_some_and(|actor| actor.role == crate::accounts::Role::Admin);
+    if transfer && !admin {
+        return error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "Only administrators can take over a connected session.",
+        );
+    }
+    if transfer && session.is_none() {
+        return error(shared, StatusCode::BAD_REQUEST, "Choose a valid session.");
+    }
+    let replacement = transfer.then(|| uuid::Uuid::new_v4().to_string().to_ascii_uppercase());
     match shared
-        .request_end(id, &member.id, device, session, admin)
+        .change_session(id, &member, device, session, admin, replacement.as_deref())
         .await
     {
+        Ok(()) if transfer => {
+            json_response(shared, StatusCode::OK, json!({ "session": replacement }))
+        }
         Ok(()) => json_response(shared, StatusCode::OK, json!({ "ended": true })),
         Err(reason) => error(shared, StatusCode::CONFLICT, &reason),
     }

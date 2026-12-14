@@ -387,6 +387,24 @@ impl StandIn {
 
 #[async_trait]
 impl HostActions for StandIn {
+    fn supports_transfer(&self) -> bool {
+        true
+    }
+
+    async fn transfer_session(
+        &self,
+        administrator: MemberRef,
+        device: String,
+        session: String,
+        replacement: String,
+    ) -> Result<(), String> {
+        self.requesters.lock().unwrap().push(format!(
+            "{}:{}:{device}:{session}:{replacement}",
+            administrator.id, administrator.name
+        ));
+        Ok(())
+    }
+
     async fn end_reported_session(
         &self,
         member: &str,
