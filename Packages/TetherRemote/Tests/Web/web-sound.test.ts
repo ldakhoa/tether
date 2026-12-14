@@ -19,6 +19,8 @@ import {
   writeSoundPreference,
 } from '../../Web/src/lib/sound.ts';
 import type { SoundStatus, SpeakerInput } from '../../Web/src/lib/sound.ts';
+import { SessionBook } from '../../Web/src/lib/sessions.ts';
+import { SoundPlayer } from '../../Web/src/lib/soundPlayer.ts';
 
 const ID = '00000000-0000-0000-0000-00000000A001';
 const device = { id: ID, name: 'Test Pixel', state: 'booted' as const };
@@ -101,7 +103,8 @@ test('the page asks to hear a device only once sound is on and the browser lets 
   assert.equal(listenTarget({ ...base, report: report({ kind: 'heldByOther' }) }), null);
   assert.equal(listenTarget({ ...base, report: report({ kind: 'unavailable', reason: 'x' }) }), null);
   assert.equal(listenTarget({ ...base, report: report({ kind: 'permissionMissing', reason: 'x' }) }), null);
-  assert.equal(listenTarget({ ...base, report: null }), ID);
+  assert.equal(listenTarget({ ...base, report: null }), null);
+  assert.equal(listenTarget({ ...base, report: report() }), null);
   assert.equal(listenTarget({ ...base, report: report(playing) }), ID);
 });
 
@@ -115,18 +118,93 @@ test('listen is sent once per change, again after a reconnection, and never to a
 
   version = 11;
   sender.established();
-  assert.deepEqual(sent, [{ type: 'listen', deviceId: ID }]);
+  assert.deepEqual(sent, [{ type: 'listen' }]);
   sender.set(ID);
-  assert.equal(sent.length, 1);
+  sender.set(ID);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent.at(-1), { type: 'listen', deviceId: ID });
   sender.set(null);
   assert.deepEqual(sent.at(-1), { type: 'listen' });
   sender.set(null);
-  assert.equal(sent.length, 2);
-  sender.retry(ID);
-  sender.retry(ID);
-  assert.deepEqual(sent.slice(2), [{ type: 'listen', deviceId: ID }, { type: 'listen', deviceId: ID }]);
+  assert.equal(sent.length, 3);
+  sender.set(ID);
   sender.established();
-  assert.equal(sent.length, 5, 'a new connection is told again');
+  assert.deepEqual(sent.at(-1), { type: 'listen' });
+  assert.equal(sender.target, null);
+});
+
+test('a lost hold silences the device without reclaiming it from stale sound reports', () => {
+  const book = new SessionBook();
+  const target = () => listenTarget({ device, report: report(playing), sessions: book.getSnapshot(), wanted: true, unlocked: true });
+  book.apply([{ deviceId: ID, holder: { kind: 'you' }, sinceMs: 1 }], 1);
+  assert.equal(target(), ID);
+  book.apply([], 2);
+  assert.equal(target(), null);
+  book.apply([{ deviceId: ID, holder: { kind: 'agent' }, sinceMs: 3 }], 3);
+  assert.equal(target(), null);
+  book.apply([{ deviceId: ID, holder: { kind: 'you' }, sinceMs: 4 }], 4);
+  assert.equal(target(), ID);
+});
+
+test('a permission retry still requires an unlocked browser and the current hold', () => {
+  const book = new SessionBook();
+  const retry = { device, report: report({ kind: 'permissionMissing', reason: 'Allow sound.' }), wanted: true, unlocked: true, retryPermission: true };
+  assert.equal(listenTarget(retry), ID);
+  assert.equal(listenTarget({ ...retry, unlocked: false }), null);
+  book.apply([], 0);
+  assert.equal(listenTarget({ ...retry, sessions: book.getSnapshot() }), null);
+});
+
+test('a capture lost across a restart is requested once, even if the page missed shutdown', () => {
+  const sent: object[] = [];
+  const sender = new ListenSender((message) => { sent.push(message); return true; }, () => 11);
+  const ready = report({ kind: 'available' });
+  sender.set(ID);
+  sender.reported(report(playing), ready);
+  sender.set(ID);
+  sender.reported(ready, ready);
+  sender.set(ID);
+  assert.deepEqual(sent, [{ type: 'listen', deviceId: ID }, { type: 'listen', deviceId: ID }]);
+});
+
+test('a decoder finishing after stop cannot play or close its replacement', () => {
+  const outputs: AudioDecoderInit[] = [];
+  let closed = 0;
+  let scheduled = 0;
+  const original = { AudioDecoder: globalThis.AudioDecoder, AudioContext: globalThis.AudioContext, EncodedAudioChunk: globalThis.EncodedAudioChunk };
+  Object.assign(globalThis, {
+    AudioDecoder: class {
+      state = 'configured';
+      constructor(callbacks: AudioDecoderInit) { outputs.push(callbacks); }
+      configure() {}
+      decode() {}
+      close() { this.state = 'closed'; }
+    },
+    EncodedAudioChunk: class {},
+    AudioContext: class {
+      state = 'running';
+      addEventListener() {}
+      createBuffer() { scheduled++; throw new Error('unexpected output'); }
+      async close() {}
+    },
+  });
+  const player = new SoundPlayer(() => {});
+  try {
+    const packet = { deviceId: ID, sequence: 1, captureTimeUs: 10, frames: 960, data: new Uint8Array(1) };
+    player.unlock();
+    player.play(packet, 0);
+    player.stop();
+    player.play(packet, 0);
+    outputs[0].output({ timestamp: 10, close: () => { closed++; } } as AudioData);
+    outputs[0].error(new DOMException('stale decoder'));
+    player.play(packet, 0);
+    assert.equal(outputs.length, 2);
+    assert.equal(closed, 1);
+    assert.equal(scheduled, 0);
+  } finally {
+    player.close();
+    Object.assign(globalThis, original);
+  }
 });
 
 test('a fresh connection is told to report sound even before anything is wanted', () => {

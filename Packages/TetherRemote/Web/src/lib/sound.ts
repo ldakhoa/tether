@@ -16,6 +16,7 @@
 // packet starts the buffer again.
 
 import type { Device } from '../types.ts';
+import type { SessionsSnapshot } from './sessions.ts';
 
 export const SOUND_PROTOCOL_VERSION = 11;
 export const SOUND_STORAGE_KEY = 'tether.sound';
@@ -222,6 +223,8 @@ export function speakerAction(control: SpeakerControl): SpeakerAction {
 export interface ListenInput {
   device: Pick<Device, 'id' | 'state'> | null;
   report: SoundReport | null;
+  sessions?: SessionsSnapshot;
+  retryPermission?: boolean;
   wanted: boolean;
   unlocked: boolean;
 }
@@ -231,14 +234,12 @@ export interface ListenInput {
  * hidden and plays nothing then: were it to stop, a simulator would start playing on the host's
  * speakers each time the person switched tabs.
  */
-export function listenTarget({ device, report, wanted, unlocked }: ListenInput): string | null {
-  if (!wanted || !unlocked || !device || device.state !== 'booted') return null;
-  if (report && !report.enabled) return null;
-  const status = report?.byDevice.get(device.id);
-  if (status?.kind === 'unavailable' || status?.kind === 'heldByOther' || status?.kind === 'permissionMissing') {
-    return null;
-  }
-  return device.id;
+export function listenTarget({ device, report, sessions, retryPermission, wanted, unlocked }: ListenInput): string | null {
+  if (!wanted || !unlocked || !device || device.state !== 'booted' || !report?.enabled) return null;
+  if (sessions?.kept && sessions.byDevice.get(device.id)?.holder.kind !== 'you') return null;
+  const status = report.byDevice.get(device.id);
+  if (retryPermission && status?.kind === 'permissionMissing') return device.id;
+  return status?.kind === 'available' || status?.kind === 'playing' ? device.id : null;
 }
 
 type ListenMessage = { type: 'listen'; deviceId?: string };
@@ -261,29 +262,32 @@ export class ListenSender {
 
   set(deviceId: string | null): void {
     this.#wanted = deviceId;
-    this.#flush(false);
-  }
-
-  /** Asks again for `deviceId`, which the host refused before (its permission was missing). */
-  retry(deviceId: string): void {
-    this.#wanted = deviceId;
-    this.#flush(true);
+    this.#flush();
   }
 
   /** The connection was established again: the host knows nothing of this page yet. */
   established(): void {
+    this.#wanted = null;
     this.#sent = undefined;
-    this.#flush(false);
+    this.#flush();
+  }
+
+  reported(previous: SoundReport | null, next: SoundReport): void {
+    if (this.#wanted && previous?.byDevice.get(this.#wanted)?.kind === 'playing'
+      && next.byDevice.get(this.#wanted)?.kind === 'available') {
+      this.#wanted = null;
+      this.#sent = undefined;
+    }
   }
 
   get target(): string | null {
     return this.#wanted;
   }
 
-  #flush(force: boolean): void {
+  #flush(): void {
     if (this.#version() < SOUND_PROTOCOL_VERSION) return;
     const deviceId = this.#wanted;
-    if (!force && this.#sent !== undefined && this.#sent === deviceId) return;
+    if (this.#sent === deviceId) return;
     const message: ListenMessage = deviceId ? { type: 'listen', deviceId } : { type: 'listen' };
     if (this.#send(message)) this.#sent = deviceId;
   }

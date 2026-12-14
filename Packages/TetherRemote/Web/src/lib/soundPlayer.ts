@@ -111,8 +111,13 @@ export class SoundPlayer {
     if (this.#decoder && this.#decoder.state === 'configured') return this.#decoder;
     try {
       const decoder = new AudioDecoder({
-        output: (data) => this.#output(data),
-        error: () => this.#resetDecoder(),
+        output: (data) => {
+          if (decoder === this.#decoder) this.#output(data);
+          else data.close();
+        },
+        error: () => {
+          if (decoder === this.#decoder) this.#resetDecoder();
+        },
       });
       decoder.configure({ codec: 'opus', sampleRate: SAMPLE_RATE, numberOfChannels: CHANNELS });
       this.#decoder = decoder;

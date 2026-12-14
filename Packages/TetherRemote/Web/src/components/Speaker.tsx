@@ -19,6 +19,7 @@ import { SoundPlayer, hasOpusDecoder } from '../lib/soundPlayer.ts';
 import type { Device } from '../types.ts';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { Icon } from './Icon.tsx';
+import { pageSessions } from './Sessions.tsx';
 
 class PageSound {
   readonly report = new LiveStore<SoundReport | null>(null);
@@ -31,16 +32,19 @@ class PageSound {
   });
   #sender: ListenSender | null = null;
   #device: Pick<Device, 'id' | 'state'> | null = null;
+  #retryDevice: string | null = null;
 
   /** Follows the connection's sound messages; returns what stops following them. */
   attach(connection: Connection): () => void {
     const sender = new ListenSender((message) => connection.send(message), () => connection.protocolVersion);
     this.#sender = sender;
     const forget = () => {
+      this.#retryDevice = null;
       this.report.set(null);
       this.player.stop();
     };
     const offs = [
+      pageSessions.book.subscribe(() => this.#retarget()),
       connection.on('established', () => {
         forget();
         this.version.set(connection.protocolVersion);
@@ -48,24 +52,29 @@ class PageSound {
         this.#retarget();
       }),
       connection.on('deviceSound', (message: DeviceSoundMessage) => {
-        this.report.set(soundReport(message));
+        this.#retryDevice = null;
+        const report = soundReport(message);
+        sender.reported(this.report.getSnapshot(), report);
+        this.report.set(report);
         this.#retarget();
       }),
       connection.on('soundPacket', (packet: SoundPacketMessage) => {
-        if (packet.deviceId !== sender.target) return;
+        const report = this.report.getSnapshot();
+        if (packet.deviceId !== sender.target || !report?.enabled || report.byDevice.get(packet.deviceId)?.kind !== 'playing') return;
         const capturedAt = connection.hostTimeToPageMs(packet.captureTimeUs);
         this.player.play(packet, capturedAt === undefined ? undefined : performance.now() - capturedAt);
       }),
       connection.on('disconnected', () => {
         forget();
         this.version.set(0);
+        sender.set(null);
       }),
     ];
     const visibility = () => this.player.setHidden(document.hidden);
     // Browsers start no sound before a click: the first click or key press anywhere on the page
     // starts sound that was left on.
     const gesture = () => {
-      if (this.wanted.getSnapshot() && !this.player.unlocked) this.player.unlock();
+      if (this.report.getSnapshot()?.enabled && this.wanted.getSnapshot() && !this.player.unlocked) this.player.unlock();
     };
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pointerdown', gesture, true);
@@ -76,13 +85,20 @@ class PageSound {
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pointerdown', gesture, true);
       window.removeEventListener('keydown', gesture, true);
-      if (this.#sender === sender) this.#sender = null;
-      this.player.stop();
+      sender.set(null);
+      if (this.#sender === sender) {
+        this.#sender = null;
+        this.report.set(null);
+        this.version.set(0);
+        this.player.close();
+        this.unlocked.set(false);
+      }
     };
   }
 
   /** The device the page would play: the selected one. */
   setDevice(device: Pick<Device, 'id' | 'state'> | null): void {
+    if (device?.id !== this.#device?.id || device?.state !== 'booted') this.#retryDevice = null;
     this.#device = device;
     this.#retarget();
   }
@@ -99,9 +115,9 @@ class PageSound {
         this.#setWanted(false);
         break;
       case 'retry':
+        this.#retryDevice = this.#device?.id ?? null;
         this.#setWanted(true);
         this.player.unlock();
-        if (this.#device) this.#sender?.retry(this.#device.id);
         break;
       case 'explain':
         say(control.description);
@@ -121,6 +137,8 @@ class PageSound {
     const target = listenTarget({
       device: this.#device,
       report: this.report.getSnapshot(),
+      sessions: pageSessions.book.getSnapshot(),
+      retryPermission: this.#retryDevice === this.#device?.id,
       wanted: this.wanted.getSnapshot(),
       unlocked: this.unlocked.getSnapshot(),
     });
