@@ -1,6 +1,6 @@
 import { LiveStore } from './liveStore.ts';
 import { expectation, privateControl, safeIdentifier } from './flowEffects.ts';
-import { FieldInputs, protectedField } from './flowFields.ts';
+import { FieldInputs, protectedField, validFieldTree } from './flowFields.ts';
 import type { Change, Expectation } from './flowEffects.ts';
 import { ReplayChecks, withChecks } from './flowChecks.ts';
 import type { ObservedChecks } from './flowChecks.ts';
@@ -116,20 +116,21 @@ function distance(first: Position, second: Position): number {
 interface Candidate { frame: Rect; id: string | null; focused?: true }
 
 export function matchTargets(tree: ElementTree, screen: CaptureScreen): Candidate[] {
-  if (tree.omitted || !(tree.screen.width > 0 && tree.screen.height > 0)) return [];
+  if (!validFieldTree(tree)) return [];
   const [width, height] = viewport(screen);
   const turns = screen.orientation === 'landscapeLeft' ? 3 : screen.orientation === 'landscapeRight' ? 1 : 0;
   const counts = new Map<string, number>();
   const candidates: Candidate[] = [];
   let focusedCount = 0;
   let focused: Candidate | undefined;
-  const visit = (element: TreeElement, sensitive: boolean) => {
+  const visit = (element: TreeElement, sensitive: boolean, protectedParent: boolean) => {
     const { frame, identifier, traits = [] } = element;
     if (identifier) counts.set(identifier, (counts.get(identifier) ?? 0) + 1);
     const hasFocus = traits.includes('focused');
     if (hasFocus) focusedCount++;
     const field = hasFocus && element.role === 'TextField' && traits.includes('nonSecure');
-    const blocked = sensitive || (field ? protectedField(element) : privateControl(element));
+    const protectedContext = protectedParent || protectedField(element);
+    const blocked = sensitive || (field ? protectedContext : privateControl(element));
     if (frame && frame.width > 0 && frame.height > 0) {
       const safe = safeIdentifier(identifier) && element.enabled !== false;
       if (blocked || safe) {
@@ -143,9 +144,9 @@ export function matchTargets(tree: ElementTree, screen: CaptureScreen): Candidat
           && frame.x + frame.width <= tree.screen.width && frame.y + frame.height <= tree.screen.height) focused = candidate;
       }
     }
-    for (const child of element.children) visit(child, blocked);
+    for (const child of element.children) visit(child, blocked, protectedContext);
   };
-  visit(tree.root, false);
+  visit(tree.root, false, false);
   if (focused && focusedCount === 1) focused.focused = true;
   return candidates.filter(({ id }) => id === null || counts.get(id) === 1)
     .sort((first, second) => first.frame.width * first.frame.height - second.frame.width * second.frame.height);

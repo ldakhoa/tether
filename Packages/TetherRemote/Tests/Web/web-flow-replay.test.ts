@@ -428,9 +428,18 @@ test('reading a field rejects secure, ambiguous, clipped, masked, sensitive and 
     tree({ ...inputField, traits: ['nonSecure'] }), tree({ ...inputField, enabled: false }), tree({ ...inputField, identifier: 'wrong' }),
     tree({ ...inputField, frame: { ...button.frame!, x: -1 } }), tree({ ...inputField, frame: { ...button.frame!, height: 200 } }),
     tree({ ...inputField, value: '•●•' }), tree({ ...inputField, value: 'secret\0' }), tree({ ...inputField, value: '한'.repeat(500) }),
+    tree({ ...inputField, value: '••••a' }), tree({ ...inputField, value: '***1234' }),
+    tree({ ...inputField, traits: ['secureTextField', 'focused', 'secure'] }),
+    tree({ ...inputField, traits: ['focused', 'nonSecure', 'secureTextField'] }),
+    tree({ ...inputField, traits: 'focused nonSecure' as unknown as string[] }),
+    tree({ ...inputField, value: undefined }), tree({ ...inputField, value: '' }),
+    tree({ ...inputField, secure: 'false' as unknown as boolean }), tree({ ...inputField, identifier: {} as string }),
+    tree(inputField, { ...button, traits: 'focused' as unknown as string[] }),
+    tree({ ...inputField, frame: { ...button.frame!, width: '1' as unknown as number } }),
     tree({ ...inputField, value: 'SEARCH' }), tree({ ...inputField, label: 'Credit card' }), tree({ ...inputField, hint: inputField.value }),
     tree({ ...button, role: 'SecureTextField', children: [inputField] }), tree({ ...button, role: 'WebView', children: [inputField] }),
-    tree({ ...button, identifier: 'otp', children: [inputField] })]) {
+    tree({ ...button, identifier: 'otp', children: [inputField] }),
+    ...['Sheet', 'Dialog', 'Alert', 'WebArea', 'FlutterView'].map(role => tree({ ...button, role, children: [inputField] }))]) {
     assert.equal(capture.readField(draft, 1, sample), false);
     assert.equal(capture.fields.forReplay(draft).size, 0);
   }

@@ -9,15 +9,31 @@ function typing(step?: ReplayStep): step is Typing {
   return typeof step === 'object' && 'type' in step;
 }
 
+export function validFieldTree(tree: ElementTree) {
+  const { width, height } = tree.screen;
+  function valid(element: TreeElement): boolean {
+    const { role, label, hint, identifier, value, traits = [], secure, frame } = element;
+    return [role, identifier, label, hint, value].every(item => item === undefined || typeof item === 'string')
+      && Array.isArray(traits) && traits.every(trait => typeof trait === 'string')
+      && (secure === undefined || typeof secure === 'boolean')
+      && (!frame || [frame.x, frame.y, frame.width, frame.height].every(Number.isFinite))
+      && element.children.every(valid);
+  }
+  return tree.omitted === 0 && Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 && valid(tree.root);
+}
+
 export function protectedField(element: TreeElement) {
-  const { traits = [], identifier, value } = element;
-  return privateControl({ ...element, traits: traits.filter(trait => trait !== 'nonSecure') })
-    || sensitiveIdentifier(identifier) || Boolean(value && (typeof value !== 'string' || identifier?.toLowerCase().includes(value.toLowerCase())));
+  const { traits = [], identifier, value, role } = element;
+  return privateControl(traits.includes('nonSecure') ? { ...element, traits: traits.filter(trait => trait !== 'nonSecure') } : element)
+    || /web(view|area)|flutter|sheet|dialog|alert/i.test(role ?? '')
+    || [identifier, element.label, element.hint].some(name => sensitiveIdentifier(name)
+      || /passphrase|credential|credit.?card|card.?number|cvv|one.?time|verification.?code/i.test(name ?? ''))
+    || Boolean(role === 'TextField' && value && (/[•●]|\*{3}|^\*+$/.test(value) || identifier?.toLowerCase().includes(value.toLowerCase())));
 }
 
 function focusedValue(tree: ElementTree, id: string) {
   const { width, height } = tree.screen;
-  if (tree.omitted || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
+  if (!validFieldTree(tree)) return;
   let matches = 0, focused = 0;
   let result: string | undefined;
   function visit(element: TreeElement, inherited: boolean) {
@@ -25,14 +41,12 @@ function focusedValue(tree: ElementTree, id: string) {
     const hasFocus = traits.includes('focused');
     if (hasFocus) focused++;
     if (identifier === id) matches++;
-    const blocked = inherited || protectedField(element) || /web(view|area)|flutter/i.test(role ?? '')
-      || [identifier, element.label, element.hint].some(name => sensitiveIdentifier(name)
-        || /passphrase|credential|credit.?card|card.?number|cvv|one.?time|verification.?code/i.test(name ?? ''));
+    const blocked = inherited || protectedField(element);
     if (!blocked && hasFocus && identifier === id && role === 'TextField' && traits.includes('nonSecure')
       && element.enabled === true && frame && frame.width > 0 && frame.height > 0 && frame.x >= 0 && frame.y >= 0
       && frame.x + frame.width <= width && frame.y + frame.height <= height
       && typeof value === 'string' && value && value !== element.hint && value !== element.label && !value.includes('\0')
-      && !/^[•●*]+$/.test(value) && Array.from(value).length < 500) result = value;
+      && Array.from(value).length < 500) result = value;
     for (const child of element.children) visit(child, blocked);
   }
   visit(tree.root, false);

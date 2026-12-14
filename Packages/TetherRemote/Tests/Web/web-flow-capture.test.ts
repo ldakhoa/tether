@@ -261,11 +261,20 @@ test('typing first adds a focus tap only for a fresh unique nonsecure field, nev
   capture.receive(type, screen, 3001);
   assert.deepEqual(capture.selection().steps, [{ tap: { id: field.identifier } }, typed]);
   assert.ok(!JSON.stringify(capture.getSnapshot()).includes(field.value));
+  const empty = new FlowCapture(false);
+  empty.matchNext(matchTargets(tree({ ...field, value: undefined }), screen), 0);
+  empty.receive(type, screen, 1);
+  assert.deepEqual(empty.selection().steps, [{ tap: { id: field.identifier } }, typed]);
   for (const sample of [tree(field, { ...field, identifier: 'another' }), tree(field, { ...button, identifier: field.identifier }),
     tree({ ...field, enabled: false }), tree({ ...field, secure: true }), tree({ ...field, traits: ['focused'] }),
     tree({ ...field, identifier: 'password' }), tree({ ...field, traits: ['focused', 'nonSecure', 'secure'] }),
     tree({ ...field, frame: { ...frame, x: -1 } }), tree({ ...field, identifier: field.value }),
-    tree({ ...button, role: 'Keyboard', children: [field] }), { ...tree(field), omitted: 1 }]) {
+    tree({ ...button, role: 'Keyboard', children: [field] }), tree({ ...button, role: 'Sheet', children: [field] }),
+    tree({ ...button, role: 'WebArea', children: [field] }), tree({ ...field, label: 'Verification code' }),
+    tree({ ...field, value: '•••a' }), tree({ ...field, traits: 3 as unknown as string[] }),
+    tree({ ...field, identifier: {} as string }), tree({ ...field, secure: 'true' as unknown as boolean }),
+    tree(field, { ...button, traits: ['focused', 1] as string[] }), tree({ ...field, frame: { ...frame, x: NaN } }),
+    { ...tree(field), omitted: 1 }]) {
     const draft = new FlowCapture(true);
     draft.matchNext(matchTargets(sample, screen), 100);
     draft.receive(type, screen, 110);
