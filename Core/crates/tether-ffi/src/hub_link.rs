@@ -339,6 +339,15 @@ pub trait FfiHubLinkHost: Send + Sync {
         administrator: bool,
     ) -> Option<String>;
 
+    async fn transfer_session(
+        &self,
+        member_id: String,
+        name: String,
+        device_id: String,
+        session_id: String,
+        replacement: String,
+    ) -> Option<String>;
+
     /// The link's state changed. Called on a Rust thread, in order; must return quickly.
     fn status_changed(&self, status: FfiHubLinkStatus);
 }
@@ -442,6 +451,33 @@ impl HostActions for Actions {
             .end_session(member.to_owned(), device.to_owned(), None, false)
             .await
             .map_or(Ok(()), Err)
+    }
+
+    fn supports_transfer(&self) -> bool {
+        true
+    }
+
+    async fn transfer_session(
+        &self,
+        administrator: MemberRef,
+        device: String,
+        session: String,
+        replacement: String,
+    ) -> Result<(), String> {
+        match self
+            .0
+            .transfer_session(
+                administrator.id,
+                administrator.name,
+                device,
+                session,
+                replacement,
+            )
+            .await
+        {
+            Some(reason) => Err(reason),
+            None => Ok(()),
+        }
     }
 
     async fn end_reported_session(
@@ -670,6 +706,17 @@ mod tests {
             _: bool,
         ) -> Option<String> {
             (member_id != "m_1").then(|| "That session is not yours to end.".to_owned())
+        }
+
+        async fn transfer_session(
+            &self,
+            _: String,
+            _: String,
+            _: String,
+            _: String,
+            _: String,
+        ) -> Option<String> {
+            None
         }
 
         fn status_changed(&self, status: FfiHubLinkStatus) {

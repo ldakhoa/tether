@@ -24,9 +24,9 @@ use crate::protocol::{
     CIRCUIT_PATH_PREFIX, CLOSE_PROTOCOL_ERROR, CLOSE_REPLACED, CLOSE_TOKEN_REVOKED,
     CLOSE_UNSUPPORTED_PROTOCOL, CONTROL_PATH, DeviceSummary, FEATURE_ADMISSION,
     FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
-    FEATURE_RUNTIMES, FEATURE_SESSIONS, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage,
-    HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES, MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef,
-    PROTOCOL_VERSION, RuntimeInventory,
+    FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES,
+    MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION, RuntimeInventory,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
@@ -96,6 +96,20 @@ pub trait HostActions: Send + Sync + 'static {
     /// [`ConnectorConfig::sessions`] is on.
     async fn end_session(&self, _member: &str, _device: &str) -> Result<(), String> {
         Err("This Mac does not end sessions for the hub.".into())
+    }
+
+    fn supports_transfer(&self) -> bool {
+        false
+    }
+
+    async fn transfer_session(
+        &self,
+        _administrator: MemberRef,
+        _device: String,
+        _session: String,
+        _replacement: String,
+    ) -> Result<(), String> {
+        Err("This Mac cannot transfer a session.".into())
     }
 
     async fn end_reported_session(
@@ -408,6 +422,9 @@ impl Link {
             capabilities.extend(
                 [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION].map(str::to_owned),
             );
+            if self.actions.supports_transfer() {
+                capabilities.push(FEATURE_TRANSFER_SESSION.to_owned());
+            }
             if self.actions.allows_agents() {
                 capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
             }
@@ -593,6 +610,19 @@ impl Link {
                                     members_tx.send_replace(Some(members));
                                 }
                             }
+                            Ok(HubMessage::TransferSession { request, administrator, device, session, replacement })
+                                if self.sessions && self.actions.supports_transfer() => {
+                                let actions = self.actions.clone();
+                                let outgoing = outgoing.clone();
+                                tokio::spawn(async move {
+                                    let result = timeout(ACTION_TIMEOUT, actions.transfer_session(administrator, device, session, replacement))
+                                        .await.unwrap_or_else(|_| Err("The Mac did not confirm the transfer in time.".into()));
+                                    let _ = outgoing.send(HostMessage::SessionEndAnswer {
+                                        request, ended: result.is_ok(), reason: result.err(),
+                                    }).await;
+                                });
+                            }
+                            Ok(HubMessage::TransferSession { .. }) => {}
                             Ok(HubMessage::EndSession { request, member, device, target }) => {
                                 let actions = self.actions.clone();
                                 let outgoing = outgoing.clone();

@@ -76,6 +76,7 @@ pub const FEATURE_ADMISSION: &str = "admission";
 /// [`HostMessage::Hello`] when it does; a hub sends [`HubMessage::EndSession`] only to a Mac that
 /// lists it, and offers End on its page only for such a Mac.
 pub const FEATURE_END_SESSION: &str = "end_session";
+pub const FEATURE_TRANSFER_SESSION: &str = "transfer_session";
 pub const FEATURE_DISCONNECT_GRACE: &str = "disconnect_grace";
 
 /// The load limit when nobody sets one: a Mac whose processor or memory use is over 80% takes no
@@ -278,6 +279,13 @@ pub enum HubMessage {
         device: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<SessionTarget>,
+    },
+    TransferSession {
+        request: u64,
+        administrator: MemberRef,
+        device: String,
+        session: String,
+        replacement: String,
     },
 }
 

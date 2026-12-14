@@ -213,6 +213,10 @@ public final class HubLink: Sendable {
         join(allowingAgents: allowed)
     }
 
+    fileprivate func isCurrent(generation: Int) -> Bool {
+        state.withLock { $0.generation == generation && !$0.stopped }
+    }
+
     fileprivate func permitsAgent(generation: Int) -> Bool {
         state.withLock { $0.allowsAgents && $0.generation == generation && !$0.stopped }
     }
@@ -440,6 +444,12 @@ private final class LinkHost: FfiHubLinkHost {
         guard let sessions else { return }
         await sessions.setLoadLimit(loadLimitPercent.map(Int.init))
         await sessions.setFleetAgentDevices(agentDevices.map(Int.init))
+    }
+
+    func transferSession(memberId: String, name: String, deviceId: String, sessionId: String, replacement: String) async -> String? {
+        guard let sessions, !Task.isCancelled, owner?.isCurrent(generation: generation) == true,
+              let next = UUID(uuidString: replacement) else { return "Device sessions are unavailable." }
+        return await sessions.transferSession(deviceId, sessionID: sessionId, to: .member(id: memberId, name: name), replacement: next)
     }
 
     func endSession(memberId: String, deviceId: String, sessionId: String?, administrator: Bool) async -> String? {
