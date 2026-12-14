@@ -301,7 +301,20 @@ pub(super) fn validate_summary(parsed: &Parsed) -> Result<(), String> {
     Ok(())
 }
 
-fn markdown(cases: &[Case], code: i32, id: Option<&str>, origin: Option<&str>) -> String {
+fn failure_url(run: &str, index: usize, case: &Case) -> Option<String> {
+    if case.status != "failed" {
+        return None;
+    }
+    let step = case
+        .steps
+        .iter()
+        .position(|step| step.status == "failed")
+        .map(|position| format!("&step={}", position + 1))
+        .unwrap_or_default();
+    Some(format!("{run}&case={}{step}#runs", index + 1))
+}
+
+fn markdown(cases: &[Case], code: i32, id: Option<&str>, run: Option<&str>) -> String {
     let outcome = match code {
         exit::OK => "Passed",
         exit::FAILED => "Product failure",
@@ -310,8 +323,8 @@ fn markdown(cases: &[Case], code: i32, id: Option<&str>, origin: Option<&str>) -
     };
     let mut text = format!("\n## Fleet flow run · {outcome}\n\n");
     if let Some(id) = id {
-        if let Some(origin) = origin {
-            text.push_str(&format!("[Open run]({origin}/?run={id}#runs) · "));
+        if let Some(run) = run {
+            text.push_str(&format!("[Open run]({run}#runs) · "));
         }
         text.push_str(&format!("Run `{id}`\n\n"));
     }
@@ -333,17 +346,8 @@ fn markdown(cases: &[Case], code: i32, id: Option<&str>, origin: Option<&str>) -
         } else {
             format!("{result} ({} attempts)", case.attempts.len())
         };
-        let result = if let ("failed", Some(id), Some(origin)) = (case.status, id, origin) {
-            let step = case
-                .steps
-                .iter()
-                .position(|step| step.status == "failed")
-                .map(|position| format!("&step={}", position + 1))
-                .unwrap_or_default();
-            format!(
-                "[{result}]({origin}/?run={id}&case={}{step}#runs)",
-                index + 1
-            )
+        let result = if let Some(url) = run.and_then(|run| failure_url(run, index, case)) {
+            format!("[{result}]({url})")
         } else {
             result
         };
@@ -386,11 +390,13 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
     }
     let id = recording.run_id().map(str::to_owned);
     let mut code = recording.finish(code);
+    let run = parsed
+        .value("dashboard-origin")
+        .and_then(|raw| dashboard_origin(raw).ok())
+        .zip(id.as_deref())
+        .map(|(origin, id)| format!("{origin}/?run={id}"));
     if let Some(path) = parsed.value("summary") {
-        let origin = parsed
-            .value("dashboard-origin")
-            .and_then(|raw| dashboard_origin(raw).ok());
-        let text = markdown(cases, code, id.as_deref(), origin.as_deref());
+        let text = markdown(cases, code, id.as_deref(), run.as_deref());
         if let Err(error) = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -408,6 +414,16 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
         let mut report = json!({"flows":cases, "exit_code":code});
         if let Some(id) = id {
             report["run_id"] = json!(id);
+        }
+        if let Some(run) = run {
+            report["run_url"] = json!(format!("{run}#runs"));
+            if let Some(url) = cases
+                .iter()
+                .enumerate()
+                .find_map(|(index, case)| failure_url(&run, index, case))
+            {
+                report["first_failure_url"] = json!(url);
+            }
         }
         render::print_json(&report);
     } else {

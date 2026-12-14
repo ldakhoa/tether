@@ -198,8 +198,10 @@ tether-fleet runs list --build 42 --status failed --json
 
 For CI, `--summary <path>` appends a numbered Markdown report without the hub address. Add
 `--dashboard-origin <https-origin>` only to publish links to the run and its failed steps
-on purpose. Flaky results link to the first failure. A created run also
-returns `run_id` in JSON. See [the upload and test recipe](flows.md#from-a-ci-build-to-a-run-report).
+on purpose. A created run returns `run_id` in JSON. With `--dashboard-origin`, it also
+returns `run_url` and, if any flow failed, `first_failure_url`. The latter points to the
+first failed flow in report order and its first failed step, even for a flaky recovery.
+See [the upload and test recipe](flows.md#from-a-ci-build-to-a-run-report).
 
 `check` and `run` take files or directories. Each directory expands recursively to `.yaml` and
 `.yml` files sorted by path. Hidden entries and links inside directories are skipped. Empty

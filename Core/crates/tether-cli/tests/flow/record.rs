@@ -433,6 +433,11 @@ fn streams_in_order_with_separate_mcp_auth_and_public_metadata() {
     assert_eq!(ran.code, 0, "{} {}", ran.stdout, ran.stderr);
     assert_eq!(ran.json()["flows"][0]["file"], "local-only/test.yml");
     assert_eq!(ran.json()["run_id"], RUN_ID);
+    assert_eq!(
+        ran.json()["run_url"],
+        format!("https://dashboard.example.com/?run={RUN_ID}#runs")
+    );
+    assert!(ran.json().get("first_failure_url").is_none());
     let summary = std::fs::read_to_string(world.folder().join("report.md")).unwrap();
     assert!(summary.starts_with("Existing job summary\n\n## Fleet flow run · Passed"));
     assert!(summary.contains(&format!(
@@ -701,6 +706,10 @@ fn summary_links_failed_steps_by_ordinal_without_publishing_their_contents() {
         )
     );
     let summary = std::fs::read_to_string(world.folder().join("report.md")).unwrap();
+    assert_eq!(
+        ran.json()["first_failure_url"],
+        format!("https://dashboard.example.com/?run={RUN_ID}&case=2&step=2#runs")
+    );
     assert!(summary.contains(&format!("| 2 | [Product failure](https://dashboard.example.com/?run={RUN_ID}&case=2&step=2#runs) | 2 |")), "{summary}");
     for private in ["case=1", "Private", ".yml", "Missing", "home", TOKEN] {
         assert!(!summary.contains(private));
@@ -739,6 +748,10 @@ fn retry_keeps_the_first_failure_and_marks_a_recovered_flow_flaky() {
     assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
     let case = &ran.json()["flows"][0];
     assert_eq!(case["flaky"], true, "{case}");
+    assert_eq!(
+        ran.json()["first_failure_url"],
+        format!("https://dashboard.example.com/?run={RUN_ID}&case=1&step=1#runs")
+    );
     assert_eq!(case["status"], "failed");
     assert_eq!(case["steps"][0]["status"], "failed");
     assert_eq!(phone.touches().len(), 2);
@@ -857,6 +870,8 @@ fn private_input_redacts_the_entire_run_including_other_files() {
     assert!(summary.contains("| 1 | Product failure (4 attempts) | 2 |"));
     assert!(summary.contains("| 2 | Environment problem |"));
     assert!(!summary.contains("http") && !ran.stderr.contains("?run="));
+    assert!(ran.json().get("run_url").is_none());
+    assert!(ran.json().get("first_failure_url").is_none());
     for private in [
         ".yml",
         "Sensitive",
@@ -949,6 +964,8 @@ fn recording_errors_never_replace_the_local_product_outcome() {
             move |_| Some((status, body.clone())),
         );
         assert!(ran.json().get("run_id").is_none());
+        assert!(ran.json().get("run_url").is_none());
+        assert!(ran.json().get("first_failure_url").is_none());
         assert!(
             !std::fs::read_to_string(world.folder().join("failed.md"))
                 .unwrap()
