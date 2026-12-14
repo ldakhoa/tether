@@ -352,7 +352,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   it is the device's own setting, so restore it when done. A managed emulator start, restart or
   Fleet replay can turn airplane mode off. An iPhone or iPad, simulated
   or real, has no such setting. The optional simulator filter is a browser control. On the host
-  Mac, `tether-fleet doctor ios` checks the filter without enabling it. Installation and upgrades
+  Mac, `tether-fleet doctor net-filter` checks the filter without enabling it. Installation and upgrades
   require a person at that Mac and can interrupt connections.
 - `set_location`: `latitude`*, `longitude`*.
 - `clear_location`.

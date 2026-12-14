@@ -27,7 +27,7 @@ bytes, write traffic logs or send flow information to the hub.
    → General → Login Items & Extensions → Network Extensions** and to allow filtering network content.
    The manager waits up to two minutes for extension approval. If that expires, finish approval
    and rerun the command. Installation alone does not select any simulator for filtering.
-3. Run `tether-fleet doctor ios`. Check that the extension is approved, enabled and responding and
+3. Run `tether-fleet doctor net-filter`. Check that the extension is approved, enabled and responding and
    that its version matches the app. This checks the control connection, **not** traffic blocking.
 4. In the Mac app, join a fleet and turn on **Settings → Remote → Allow Debugging Tools in the
    Browser** and **Allow Offline Tests on Simulators**. The latter is off by default and resets
@@ -62,7 +62,8 @@ installed versions. `--ignore-running-devices` skips the process check only; use
 confirming the Mac is idle. The manager checks for running `tether` commands as well as servers.
 If a replacement interrupts Mac connectivity, run `--off` locally before retrying the upgrade.
 
-`doctor ios` exits nonzero if the filter isn't ready or versions differ. During installation,
+`doctor net-filter` exits nonzero if the filter isn't ready or versions differ. Add `--json` to
+check the filter alone in automation, without probing the default hub port. During installation,
 exit 2 means approval is still needed, 3 means restart the Mac, 6 means macOS hasn't answered
 in 45 seconds, and 8 means the service hasn't answered within 30 seconds of enabling it. Check
 Network Extensions and run the check again before testing. A general failure returns 1.

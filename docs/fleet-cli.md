@@ -47,9 +47,9 @@ exit 1 for failed checks and 0 otherwise. No hub URL or credentials are needed.
 ## Simulator network on the host Mac
 
 Three local commands use the optional [Tether Network app](simulator-network.md), not the hub.
-Run `tether-fleet doctor ios` to check approval, availability and versions, `tether-fleet setup ios`
+Run `tether-fleet doctor net-filter` to check approval, availability and versions, `tether-fleet setup ios`
 to enable the filter or `tether-fleet migrate net-filter` after updating the app. These commands
-take neither `--hub` nor `--json`. Installation and upgrades require confirmation at that Mac;
+do not accept `--hub`. Only `doctor` accepts `--json`. Installation and upgrades require confirmation at that Mac;
 they can briefly interrupt connections. They are not required on a CI runner.
 
 ## Connect

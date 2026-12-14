@@ -90,7 +90,7 @@ fn network_setup_never_runs_unattended_or_targets_the_hub() {
         assert!(result.contains("local terminal"));
     }
     for args in [
-        &["doctor", "ios", "--json"][..],
+        &["doctor", "net-filter", "--ignore-running-devices"][..],
         &["--hub", "http://localhost", "migrate", "net-filter"],
         &["setup", "ios", "--ignore-running-devices"],
     ] {

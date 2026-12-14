@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use tether_fleet_client::render::print_json;
 use tether_fleet_client::session::exit;
 
-use crate::{android, probe};
+use crate::{android, network, probe};
 
-const HELP: &str = "Usage: tether-fleet doctor android [--json]
+const HELP: &str = "Usage: tether-fleet doctor android|ios|net-filter [--json]
 Check local host tools and the default hub port. No hub connection or device boot.
 Warnings do not change the exit status. Failed checks exit 1.";
 
@@ -153,9 +153,20 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         }
     }
     match words.as_slice() {
-        ["doctor", "android", "--help" | "-h"] => {
+        ["doctor", "--help" | "-h"]
+        | ["doctor", "android" | "ios" | "net-filter", "--help" | "-h"] => {
             println!("{HELP}");
             return Ok(exit::OK);
+        }
+        ["doctor", "ios" | "net-filter"] => {
+            return Ok(report(
+                [
+                    ("common", None),
+                    ("ios", Some(vec![network::check()])),
+                    ("android", None),
+                ],
+                as_json,
+            ));
         }
         ["doctor", "android"] => (),
         _ => return Err(HELP.into()),

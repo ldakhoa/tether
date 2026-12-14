@@ -29,9 +29,9 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   flow import <paths>…     Convert local files offline with --from maestro
   mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
   doctor android [--json]  Check local Android tools without starting devices
+  doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
 
 On the simulator Mac only, without --hub or --json:
-  doctor ios               Check Tether Network approval, availability and version
   setup ios                Ask to enable the installed Tether Network app
   migrate net-filter       Upgrade the network filter from that app
 
@@ -120,8 +120,8 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
     let name = command(args)?;
     let mut options = COMMON.iter().collect::<Vec<_>>();
     match name {
-        "doctor" if args.iter().any(|word| word == "android") => return doctor::run(args),
-        "doctor" | "setup" | "migrate" => return network::run(args),
+        "doctor" => return doctor::run(args),
+        "setup" | "migrate" => return network::run(args),
         "-V" | "--version" => {
             println!("tether-fleet {}", env!("CARGO_PKG_VERSION"));
             return Ok(exit::OK);
