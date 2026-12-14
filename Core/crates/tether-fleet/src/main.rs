@@ -29,7 +29,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   runs list                [--limit 1..100] [--build ID] [--status STATUS] [--flow NAME]
   flow check <paths>…      Validate files or directories offline
   flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
-  flow import <paths>…     Convert local files offline with --from maestro
+  flow import <paths>…     Convert YAML or review code offline with --from maestro|xcuitest|espresso|appium
   mcp [origin]             Serve Fleet MCP on stdio (read-only by default)
 
 Local host tools, without --hub:

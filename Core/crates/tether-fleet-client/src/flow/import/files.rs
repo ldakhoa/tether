@@ -128,9 +128,24 @@ pub(super) fn read(path: &Path) -> Option<String> {
     String::from_utf8(contents(&parent, path, super::super::replay::MAX_SOURCE).ok()?).ok()
 }
 
-pub(super) fn discover(inputs: &[String], out: Option<&str>) -> Result<Vec<Paths>, String> {
+fn accepts(path: &Path, format: &str) -> bool {
+    let extension = path.extension().and_then(|part| part.to_str());
+    match format {
+        FORMAT => yaml(path) && path.file_stem().is_some_and(|stem| stem != "config"),
+        "xcuitest" => extension == Some("swift"),
+        "espresso" => matches!(extension, Some("kt" | "java")),
+        "appium" => matches!(extension, Some("py" | "java" | "kt" | "js" | "ts")),
+        _ => false,
+    }
+}
+
+pub(super) fn discover(
+    inputs: &[String],
+    out: Option<&str>,
+    format: &str,
+) -> Result<Vec<Paths>, String> {
     if inputs.is_empty() {
-        return Err("Choose a YAML file or folder.".into());
+        return Err("Choose a source file or folder.".into());
     }
     let output = local(out.unwrap_or(FLOWS))?;
     if Path::new(&path_key(&output)).starts_with(REPORTS) {
@@ -154,12 +169,7 @@ pub(super) fn discover(inputs: &[String], out: Option<&str>) -> Result<Vec<Paths
             let before = files.len();
             for entry in fs::read_dir(name).map_err(|error| error.to_string())? {
                 let file = entry.map_err(|error| error.to_string())?.path();
-                if yaml(&file)
-                    && !matches!(
-                        file.file_stem().and_then(|part| part.to_str()),
-                        Some("config")
-                    )
-                {
+                if accepts(&file, format) {
                     files.push(normalized(&file)?);
                     if files.len() > 500 {
                         return Err("Import at most 500 flows at once.".into());
@@ -169,7 +179,7 @@ pub(super) fn discover(inputs: &[String], out: Option<&str>) -> Result<Vec<Paths
             if before == files.len() {
                 return Err(format!("No flow files in {input}."));
             }
-        } else if meta.is_file() && yaml(&path) && path.file_stem().unwrap() != "config" {
+        } else if meta.is_file() && accepts(&path, format) {
             files.push(path);
         } else {
             return Err(format!("Not a flow file or directory: {input}"));
@@ -308,7 +318,7 @@ pub(super) fn publish(outcomes: &mut [Outcome], overwrite: bool) -> Result<(), S
                 .ok_or_else(refuse)?;
             if signature != checksum(previous.to_string().as_bytes())
                 || previous["version"] != 1
-                || previous["source"]["format"] != FORMAT
+                || previous["source"]["format"] != item.report["source"]["format"]
                 || previous["source"]["files"][0] != json!(paths.source)
                 || previous["output"]["path"] != json!(paths.flow)
                 || (flow.is_some() && previous["output"]["sha256"] != json!(before))

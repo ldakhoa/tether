@@ -1,3 +1,4 @@
+mod code;
 mod commands;
 mod files;
 #[cfg(test)]
@@ -39,18 +40,28 @@ struct Outcome {
 }
 
 fn import(parsed: &Parsed) -> std::result::Result<Vec<Outcome>, String> {
-    if parsed.values("from").len() != 1 || parsed.value("from") != Some(FORMAT) {
-        return Err("Specify --from maestro once.".into());
+    let format = parsed.value("from").unwrap_or_default();
+    if parsed.values("from").len() != 1
+        || !matches!(format, FORMAT | "xcuitest" | "espresso" | "appium")
+    {
+        return Err("Specify --from once: maestro, xcuitest, espresso or appium.".into());
+    }
+    if format != FORMAT && parsed.value("env").is_some() {
+        return Err("Code migration does not evaluate variables. Omit --env.".into());
     }
     if parsed.values("out").len() > 1 || parsed.value("device").is_some() {
         return Err("Import is offline. Specify at most one --out and no device.".into());
     }
     let env = Environment::cli(parsed.values("env"))?;
-    let paths = files::discover(&parsed.positionals[1..], parsed.value("out"))?;
+    let paths = files::discover(&parsed.positionals[1..], parsed.value("out"), format)?;
     let mut outcomes = Vec::new();
     let mut bytes = 0;
     for paths in paths {
-        let outcome = Converter::default().convert(paths, &env);
+        let outcome = if format == FORMAT {
+            Converter::default().convert(paths, &env)
+        } else {
+            code::review(paths, format)
+        };
         bytes += outcome.report.to_string().len() + outcome.yaml.as_ref().map_or(0, String::len);
         if bytes > 32 * 1024 * 1024 {
             return Err("Import output exceeds 32 MiB. Import fewer files at once.".into());

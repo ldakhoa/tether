@@ -28,7 +28,15 @@ impl Suite {
     }
 
     fn import(&self, args: &[&str], code: i32) -> Ran {
-        let result = run(&self.0.join("offline.sock"), &[IMPORT, args].concat(), &[]);
+        self.review("maestro", args, code)
+    }
+
+    fn review(&self, format: &str, args: &[&str], code: i32) -> Ran {
+        let result = run(
+            &self.0.join("offline.sock"),
+            &[&["flow", "import", "--from", format][..], args].concat(),
+            &[],
+        );
         assert_eq!(
             result.code, code,
             "{args:?}: {} {}",
@@ -42,6 +50,146 @@ impl Drop for Suite {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn source_reports_suggest_native_steps_but_never_claim_replay() {
+    for (format, file, source, expected) in [
+        (
+            "xcuitest",
+            "main.swift",
+            "func testLogin() {\napp.buttons[\"login\"].doubleTap()\nXCTAssertTrue(app.staticTexts[\"home\"].exists)\n}",
+            json!([{"double_tap":{"id":"login"}},{"visible":{"id":"home"}}]),
+        ),
+        (
+            "espresso",
+            "main.kt",
+            "@Test fun login() {\nonView(withId(R.id.login)).perform(click())\nonView(withId(R.id.home)).check(matches(isDisplayed()))\npressBack()\n}",
+            json!([{"tap":{"id":"login"}},{"visible":{"id":"home"}},"back"]),
+        ),
+        (
+            "appium",
+            "main.py",
+            "def test_login():\n    driver.find_element(AppiumBy.ID, 'login').click()\n    assert driver.find_element(AppiumBy.ID, 'home').is_displayed()",
+            json!([{"tap":{"id":"login"}},{"visible":{"id":"home"}}]),
+        ),
+        (
+            "appium",
+            "main.java",
+            "@Test\ndriver.findElement(By.id(\"pkg:id/login\")).click();\ndriver.navigate().back();",
+            json!([{"tap":{"id":"pkg:id/login"}},"back"]),
+        ),
+        (
+            "appium",
+            "main.ts",
+            "it('login', async () => {\nawait driver.$('id=login').click();\n});",
+            json!([{"tap":{"id":"login"}}]),
+        ),
+    ] {
+        let suite = Suite::new();
+        suite.write(file, source);
+        let summary = suite.review(format, &[file, "--json"], 1).json();
+        assert_eq!(summary["complete"], false);
+        assert!(summary["flows"][0]["flow"].is_null());
+        assert!(!suite.0.join(OUTPUT).exists());
+        let report = suite.report();
+        assert_eq!(report["source"]["format"], format);
+        assert_eq!(report["testLines"], json!([1]));
+        assert_eq!(report["items"][0]["reason"], "needs-replay");
+        assert_eq!(report["assertions"]["converted"], 0);
+        let steps: Vec<_> = report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "candidate")
+            .map(|item| &item["step"])
+            .collect();
+        assert_eq!(json!(steps), expected, "{report}");
+        suite.write(
+            "draft.yaml",
+            &json!({"version":1,"steps":steps}).to_string(),
+        );
+        let checked = run(
+            &suite.0.join("offline.sock"),
+            &["flow", "check", "draft.yaml"],
+            &[],
+        );
+        assert_eq!(checked.code, 0, "{} {}", checked.stdout, checked.stderr);
+    }
+}
+
+#[test]
+fn code_review_omits_inputs_dynamic_expressions_and_block_contents() {
+    let suite = Suite::new();
+    suite.write(
+        "main.swift",
+        r#"func testPrivateMarker() {
+/* tiếng Việt /* nested */
+app.buttons["PrivateMarker"].tap()
+*/
+let dữLiệu = """
+app.buttons["PrivateMarker"].tap()
+"""
+app.textFields["name"].typeText("PrivateMarker")
+XCTAssertEqual(app.staticTexts["user"].value, "PrivateMarker")
+app.buttons["PrivateMarker" + suffix].tap()
+app.buttons["PrivateMarker"].tap(); other()
+}
+func testNext() {
+app.buttons["submit"].tap()
+}"#,
+    );
+    let result = suite.review("xcuitest", &["main.swift", "--json"], 1);
+    for output in [result.stdout, result.stderr, suite.read(REPORT)] {
+        assert!(!output.contains("PrivateMarker"));
+    }
+    let report = suite.report();
+    assert_eq!(report["testLines"], json!([1, 13]));
+    assert_eq!(
+        report["assertions"],
+        json!({"converted":0,"source":1,"candidates":0,"estimated":true})
+    );
+    let items = report["items"].as_array().unwrap();
+    for (line, reason) in [(8, "private-input"), (9, "unsupported-assertion")] {
+        assert!(
+            items
+                .iter()
+                .any(|item| item["origin"]["line"] == line && item["reason"] == reason)
+        );
+    }
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item["kind"] == "candidate")
+            .map(|item| &item["origin"]["line"])
+            .collect::<Vec<_>>(),
+        vec![&json!(14)]
+    );
+}
+
+#[test]
+fn code_review_is_offline_and_refuses_ambiguous_or_unsafe_inputs() {
+    let suite = Suite::new();
+    suite.write("main.py", "open('executed', 'w').close()\n# not executed\n");
+    suite.review("appium", &["main.py", "--env", "KEY=value"], 2);
+    suite.review("espresso", &["main.py"], 2);
+    symlink("main.py", suite.0.join("link.py")).unwrap();
+    suite.review("appium", &["link.py"], 2);
+    suite.review("appium", &["main.py"], 1);
+    assert!(!suite.0.join("executed").exists());
+    for bytes in [vec![0xff], vec![0], vec![b'a'; 1024 * 1024 + 1]] {
+        fs::write(suite.0.join("main.py"), bytes).unwrap();
+        suite.review("appium", &["main.py", "--overwrite"], 1);
+        assert_eq!(suite.report()["items"][1]["reason"], "unreadable");
+    }
+    let suite = Suite::new();
+    suite.write("src/main.kt", "pressBack()");
+    suite.write("src/main.java", "pressBack();");
+    suite.review("espresso", &["src"], 2);
+    suite.review("espresso", &["src/main.java"], 1);
+    let before = suite.read(REPORT);
+    suite.review("appium", &["src/main.java", "--overwrite"], 2);
+    assert_eq!(before, suite.read(REPORT));
 }
 
 #[test]

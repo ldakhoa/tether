@@ -24,7 +24,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "from",
         "format",
-        "Import only. Required source format: maestro.",
+        "Import only. Use maestro for YAML or xcuitest, espresso or appium for code migration reports.",
     ),
     Opt::value(
         "out",

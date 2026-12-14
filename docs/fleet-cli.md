@@ -186,7 +186,9 @@ directories supplied as inputs are errors. The limit is 500 files per command. A
 requires a build or `--platform ios|android`, never both. `--build` installs the build unless
 `--no-install` is given. Holds and Mac approval requirements apply to both CLIs. See
 [flow selection, admission, sharing and cleanup](flows.md#run-on-a-fleet) and the
-[offline importer](flows.md#import-a-mobile-yaml-suite).
+[offline importer](flows.md#import-a-mobile-yaml-suite). For XCUITest, Espresso or Appium,
+[review source files](flows.md#review-a-code-suite-offline) without executing them. Code
+imports return reports with gaps (exit 1), never runnable YAML.
 
 On an Android emulator, Fleet turns off airplane mode on boot and checks it before each file.
 If the Mac can't confirm it is off, no steps run on that worker. This does not change proxy

@@ -60,6 +60,7 @@ tether hub admin init                         # set up individual accounts on th
 tether hub invite add "Design team"           # shared access on a hub without accounts
 tether hub status                             # the hub's Macs, their load and devices
 tether flow import --from maestro tests/mobile/  # convert local suites; check reports for gaps
+tether flow import --from xcuitest LoginTests.swift  # offline review only; also espresso or appium
 tether flow check smoke.yaml                  # validate a flow without connecting
 tether flow run smoke.yaml --device "Test iPhone" --junit results.xml
 tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 3 --admission-timeout 90
