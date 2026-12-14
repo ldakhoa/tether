@@ -1777,6 +1777,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rust_h264"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49a852e1544c48fba7d072620420c602f195092e3774655584ef5e4e6fd056a9"
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2406,6 +2412,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tether-h264-wasm"
+version = "0.3.1"
+dependencies = [
+ "rust_h264",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "tether-hub"
 version = "0.3.1"
 dependencies = [
@@ -2493,6 +2507,14 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "x509-parser",
+]
+
+[[package]]
+name = "tether-reach"
+version = "0.3.1"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
