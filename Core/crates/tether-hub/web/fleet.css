@@ -124,7 +124,8 @@ body.watch-page {
 .watch-step { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .watch-step:last-child { margin-bottom: 8px; }
 .watch-step small { margin-left: auto; font-size: 11px; color: var(--secondary); }
-.watch-step[data-status="failed"] small { color: var(--overloaded); }
+.watch-step[data-status="failed"] small, .watch-failure { color: var(--overloaded); }
+.watch-step:focus { outline: 2px solid var(--overloaded); outline-offset: 2px; border-radius: 4px; }
 .watch-step[data-status="passed"] small { color: var(--online); }
 @media (max-width: 700px) {
   .watch-workspace { grid-template-columns: 1fr; grid-template-rows: minmax(0, 60%) minmax(0, 1fr); }
