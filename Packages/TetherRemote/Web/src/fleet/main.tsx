@@ -120,26 +120,31 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
   }, []);
   const label = compact ? 'Expand Sidebar' : 'Collapse Sidebar';
   return (
-    <div data-compact={compact} className="flex h-full min-w-0 flex-col gap-3 md:gap-5">
-      <div className="flex min-w-0 items-center gap-2.5 px-1">
+    <div data-compact={compact} className="flex h-full min-w-0 flex-col gap-3">
+      <button type="button" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-10 focus:rounded-lg focus:bg-popover focus:p-2"
+        onClick={() => {
+          const main = document.querySelector('main');
+          if (!main) return;
+          main.tabIndex = -1;
+          main.focus({ preventScroll: true });
+        }}>Skip to content</button>
+      <div className="fleet-title flex min-w-0 items-center gap-1 px-1">
         <img className="fleet-brand shrink-0" src="/fleet-icon.png" width={24} height={24} alt="" />
-        <div className="fleet-brand min-w-0 flex-1">
+        <div className="fleet-brand ml-1 min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold tracking-tight" title={model.title}>{model.title}</h1>
         </div>
+        <Tooltip label={<>Jump to<kbd>{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd></>} side="bottom">
+          <Button variant="ghost" size="icon" className="md:size-7" aria-label="Jump to"
+            aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearching(true)}><Search size={16} aria-hidden /></Button>
+        </Tooltip>
         <div className="hidden md:block">
           <Tooltip label={<>{label}<kbd>{navigator.platform.startsWith('Mac') ? '⌘B' : 'Ctrl+B'}</kbd></>} side="right">
             <Button variant="ghost" size="icon-sm" aria-label={label} aria-expanded={!compact}
               onClick={() => setCompact(current => !current)}><PanelLeft size={16} aria-hidden /></Button>
           </Tooltip>
         </div>
-        <Button className="md:hidden" size="icon" variant="ghost" aria-label="Jump to" onClick={() => setSearching(true)}><Search size={16} aria-hidden /></Button>
         {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
       </div>
-      <Button variant="ghost" className="fleet-jump hidden justify-start px-2.5 font-normal md:flex" aria-label="Jump to"
-        aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearching(true)}>
-        <Search size={15} aria-hidden /><span>Jump to…</span>
-        <kbd className="ml-auto rounded border border-input px-1 text-[11px]">{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd>
-      </Button>
       {searching && <JumpTo links={links} onDismiss={() => setSearching(false)} />}
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
         {links.map(link => <NavigationItem key={link.href} {...link} />)}

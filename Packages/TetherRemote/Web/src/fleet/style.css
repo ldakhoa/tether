@@ -204,9 +204,29 @@ main #entry button { width: 100%; margin-top: 4px; }
 }
 
 @media (min-width: 768px) {
-  .fleet-jump { margin-block: -6px; }
-  #fleet-shell [data-compact="true"] .fleet-jump :is(kbd, span) { display: none; }
-  #fleet-shell [data-compact="true"] .fleet-jump { justify-content: center; }
+  body[data-dashboard="workspace"] {
+    grid-template-columns: clamp(200px, 20vw, 244px) minmax(0, 1fr);
+    background: light-dark(#f7f8fa, #0d0e10);
+    padding: 0 8px 8px 0;
+  }
+  body[data-dashboard="workspace"] > #fleet-shell {
+    background: transparent;
+    border: 0;
+    height: calc(100dvh - 8px);
+    padding: 10px 12px 4px;
+  }
+  body[data-dashboard="workspace"] > main {
+    margin-top: 8px;
+    min-height: calc(100dvh - 16px);
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px clamp(16px, 2vw, 28px) 40px;
+  }
+  .fleet-nav { gap: 1px; }
+  .fleet-link { min-height: 28px; padding: 4px 8px; border-radius: 8px; }
+  .fleet-link[aria-current="page"] svg { color: currentColor; }
+  #fleet-shell [data-compact="true"] .fleet-title { flex-direction: column; }
   body[data-dashboard="workspace"]:has(> #fleet-shell > [data-compact="true"]) { grid-template-columns: 64px minmax(0, 1fr); }
   #fleet-shell [data-compact="true"] :is(.fleet-brand, .fleet-link span, .fleet-member, .fleet-account > svg) { display: none; }
   #fleet-shell [data-compact="true"] .fleet-link { justify-content: center; padding: 10px; }
