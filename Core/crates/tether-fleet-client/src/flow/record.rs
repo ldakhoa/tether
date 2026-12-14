@@ -511,7 +511,7 @@ impl Recording {
             match screen(screenshot) {
                 Ok(image) => Some(image),
                 Err(note) => {
-                    body["screenshotMissed"] = json!(note);
+                    body["screenshotMissed"] = json!(case.screenshot_missed.unwrap_or(note));
                     None
                 }
             }

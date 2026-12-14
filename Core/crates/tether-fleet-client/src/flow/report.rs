@@ -27,6 +27,8 @@ pub(super) struct StepResult {
 #[derive(Serialize)]
 pub(super) struct Attempt {
     pub outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screenshot_missed: Option<&'static str>,
     pub duration_ms: u128,
     pub steps: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -47,6 +49,8 @@ pub struct Case {
     pub skip_reason: &'static str,
     #[serde(skip)]
     pub(super) video_pending: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) screenshot_missed: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     pub(super) steps: Vec<StepResult>,
@@ -74,6 +78,7 @@ impl Case {
             status: "skipped",
             skip_reason: "tag-filter",
             video_pending: false,
+            screenshot_missed: None,
             device: None,
             duration_ms: 0,
             steps: Vec::new(),
@@ -84,6 +89,7 @@ impl Case {
 
     fn attempt(&self) -> Attempt {
         Attempt {
+            screenshot_missed: self.screenshot_missed,
             outcome: self
                 .problem
                 .as_ref()

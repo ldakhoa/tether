@@ -36,6 +36,10 @@ struct Local {
 trait Driver {
     const CAN_BATCH: bool;
 
+    fn connection_loss(&self) -> Option<&'static str> {
+        None
+    }
+
     fn perform(&mut self, tool: Tool, args: Value, private: bool) -> Result<Value, Problem>;
 
     fn activity(&mut self, _: usize, _: &Step, _: Option<bool>) -> Result<(), Problem> {
@@ -274,6 +278,9 @@ impl<Control: Driver> Runner<'_, Control> {
                 driver: self,
             }
             .perform(step, step.viewport.or(flow.viewport), &mut evidence);
+            if outcome.is_err() && evidence.message.is_none() {
+                evidence.message = self.driver.connection_loss();
+            }
             case.record(&step.name, step_start.elapsed(), outcome.is_ok(), evidence);
             let reported = self.driver.activity(number, step, Some(outcome.is_ok()));
             if let Some(watch) = &mut self.watch {
@@ -306,6 +313,7 @@ impl<Control: Driver> Runner<'_, Control> {
         let first = self.attempt(index, flow, case, options.artifacts, share);
         for number in 1..=options.retries {
             if case.last_outcome() != "product"
+                || self.driver.connection_loss().is_some()
                 || self.cancelled.is_some_and(CancellationToken::is_cancelled)
             {
                 break;
@@ -333,7 +341,16 @@ impl<Control: Driver> Runner<'_, Control> {
             None => share,
         };
         let screenshot = if capture && !self.private {
-            self.call(Tool::Screenshot, json!({"format":"png"})).ok()
+            match self.call(Tool::Screenshot, json!({"format":"png"})) {
+                Ok(image) => Some(image),
+                Err(_) => {
+                    if self.driver.connection_loss().is_some() {
+                        case.screenshot_missed = Some("connection-lost");
+                        diagnostic!("Fleet connection lost before the screenshot was received.");
+                    }
+                    None
+                }
+            }
         } else {
             None
         };

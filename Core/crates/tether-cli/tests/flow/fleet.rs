@@ -1472,6 +1472,94 @@ fn one_install_denial_leaves_unstarted_flows_for_other_workers() {
 }
 
 #[test]
+fn fleet_disconnect_preserves_only_completed_checks_and_never_repeats_input() {
+    for close in ["query_ui_tree", "tap", "screenshot"] {
+        let world = allow();
+        file(&world, "tap.yml", "steps: [{tap: [0.2, 0.3]}]");
+        let hub = Hub {
+            close,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &["tap.yml", "--retries", "2", "--share-screenshots"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        let report = ran.json();
+        let case = &report["flows"][0];
+        let upload = trace.payload("/flows/0");
+        let actions = trace.actions();
+        assert_eq!(actions.last().unwrap(), &format!("A:{close}"));
+        assert_eq!(
+            actions.iter().filter(|item| **item == "A:tap").count(),
+            usize::from(close != "query_ui_tree")
+        );
+        assert!(case.get("attempts").is_none());
+        if close == "screenshot" {
+            assert_eq!(ran.code, 0);
+            assert_eq!(case["status"], "passed");
+            assert_eq!(upload["screenshotMissed"], "connection-lost");
+        } else {
+            assert_eq!(ran.code, 2);
+            assert_eq!(case["problem"]["kind"], "environment");
+            assert_eq!(upload["failureKind"], "environment");
+            assert!(
+                upload["steps"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Fleet connection lost.")
+            );
+            assert!(upload.get("screenshotMissed").is_none());
+        }
+    }
+}
+
+#[test]
+fn screenshot_disconnect_stops_retries_but_a_refusal_keeps_the_hold() {
+    for disconnected in [true, false] {
+        let world = allow();
+        file(&world, "missing.yml", "steps: [{visible: Missing}]");
+        file(&world, "next.yml", "steps: [back]");
+        let hub = Hub {
+            close: if disconnected { "screenshot" } else { "" },
+            refuse: if disconnected { "" } else { "screenshot" },
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[
+                "missing.yml",
+                "next.yml",
+                "--retries",
+                "2",
+                "--within",
+                "0.001",
+                "--share-screenshots",
+            ],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, 1, "{} {trace:?}", ran.stdout);
+        let report = ran.json();
+        let first = &report["flows"][0];
+        assert_eq!(first["problem"]["kind"], "product");
+        assert_eq!(first.get("attempts").is_none(), disconnected);
+        let uploaded = trace.payload("/flows/0");
+        assert_eq!(uploaded.get("attempts").is_none(), disconnected);
+        assert_eq!(trace.actions().contains(&"A:go_back"), !disconnected);
+        if disconnected {
+            assert_eq!(first["screenshot_missed"], "connection-lost");
+            assert_eq!(uploaded["screenshotMissed"], "connection-lost");
+            assert_eq!(report["flows"][1]["problem"]["kind"], "environment");
+            assert_eq!(trace.actions().last(), Some(&"A:screenshot"));
+        } else {
+            assert_eq!(uploaded["screenshotMissed"], "not-taken");
+            assert_eq!(first["attempts"].as_array().unwrap().len(), 3);
+            assert_eq!(report["flows"][1]["status"], "passed");
+        }
+    }
+}
+
+#[test]
 fn unchanged_paste_is_actionable_without_leaking_or_retrying_private_input() {
     let warning =
         "The focused field did not change after Paste. Check the field before trying again.";

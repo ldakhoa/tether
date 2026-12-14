@@ -275,6 +275,10 @@ impl Drop for Device {
 impl Driver for Device {
     const CAN_BATCH: bool = false;
 
+    fn connection_loss(&self) -> Option<&'static str> {
+        (self.connection.is_none() && !self.stop.is_cancelled()).then_some(LOST)
+    }
+
     fn perform(&mut self, tool: Tool, args: Value, _: bool) -> Result<Value, Problem> {
         let operation = replay::fleet_request(tool, args)
             .ok_or_else(|| Problem::environment("Unsupported fleet operation."))?;
@@ -475,6 +479,9 @@ pub(in crate::flow) fn run_fleet(
                         publisher.failed();
                     }
                     if runner.driver.connection.is_none() || case.last_outcome() == "environment" {
+                        if let Some(reason) = runner.driver.connection_loss() {
+                            *failure.lock().unwrap() = reason;
+                        }
                         break;
                     }
                 }
