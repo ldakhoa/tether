@@ -6,9 +6,10 @@ extension DeviceSessions {
     /// Sessions over the devices of `registry`: they follow its devices, and shut down through it
     /// a simulator or emulator a session started.
     public static func serving(
-        _ registry: DeviceRegistry, grace: TimeInterval = defaultGrace, clock: any SessionClock = SystemSessionClock()
+        _ registry: DeviceRegistry, grace: TimeInterval = defaultGrace, clock: any SessionClock = SystemSessionClock(),
+        admission: SessionAdmission = SessionAdmission()
     ) async -> DeviceSessions {
-        let sessions = DeviceSessions(grace: grace, clock: clock) { deviceID in
+        let sessions = DeviceSessions(grace: grace, clock: clock, admission: admission) { deviceID in
             try? await registry.shutdown(DeviceID(deviceID))
         }
         let updates = registry.deviceUpdates()
@@ -29,7 +30,9 @@ extension SessionDevice {
         self.init(
             id: device.id.rawValue, name: device.name,
             isRunning: device.state == .booted || device.state == .booting,
-            isReal: device.kind == .physical
+            isReal: device.kind == .physical,
+            isStarting: device.state == .booting,
+            isEmulator: device.kind == .emulator && device.platform == .android
         )
     }
 }

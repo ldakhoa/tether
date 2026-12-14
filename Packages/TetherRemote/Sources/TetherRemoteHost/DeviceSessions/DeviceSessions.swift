@@ -19,12 +19,17 @@ import Foundation
 /// becomes free again. A device that was already running is left running, also when it was
 /// restarted or erased while it was held, and a real device is never turned off.
 ///
+/// A Mac that is too busy hands out no free device: over the load limit (a share of processor or
+/// memory use), a new session is refused and the holders keep theirs. Starting devices takes turns:
+/// one device starts at a time, a person's start goes ahead of an agent's, and the devices agents
+/// start count against a cap (see `DeviceSessions+Admission.swift` and `+Starts.swift`).
+///
 /// The grace period runs on a `SessionClock`, so tests move time by hand.
 public actor DeviceSessions {
     /// Five minutes.
     public static let defaultGrace: TimeInterval = 300
 
-    private struct Hold {
+    struct Hold {
         var holder: SessionHolder
         var since: Date
         /// Set while no connection of the person shows the device: when the session ends.
@@ -36,13 +41,15 @@ public actor DeviceSessions {
         var offWhenTaken = false
         /// The device was off when it was taken and went from off to running while it was held.
         var startedDevice = false
+        /// An agent's latest tool call on the device.
+        var lastCall: Date?
 
         func state(for deviceID: String) -> DeviceSessionState {
             DeviceSessionState(deviceID: deviceID, holder: holder, since: since, waitingUntil: waitingUntil)
         }
     }
 
-    private struct Connection {
+    struct Connection {
         let person: SessionPerson
         let listener: SessionListener
         /// The devices the client says it shows (protocol version 10).
@@ -56,30 +63,43 @@ public actor DeviceSessions {
 
     /// The time sessions run on.
     public nonisolated let clock: any SessionClock
-    private let shutDown: @Sendable (String) async -> Void
+    let shutDown: @Sendable (String) async -> Void
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
-    private var holds: [String: Hold] = [:]
-    private var connections: [UUID: Connection] = [:]
-    private var devices: [String: SessionDevice] = [:]
+    var holds: [String: Hold] = [:]
+    var connections: [UUID: Connection] = [:]
+    var devices: [String: SessionDevice] = [:]
+    /// What decides whether the Mac hands out a free device and lets devices start: see
+    /// `DeviceSessions+Admission.swift`.
+    var admission: SessionAdmission
+    /// The starts under way, by device, and the ones waiting for their turn.
+    var activeStarts: [String: ActiveStart] = [:]
+    var waitingStarts: [UUID: WaitingStart] = [:]
+    var startSequence: UInt64 = 0
+    var publishedWaits: [String: StartWait] = [:]
+    var waitObservers: [UUID: AsyncStream<[String: StartWait]>.Continuation] = [:]
     /// Notices for people who were not connected when their session ended, by person.
     private var pendingNotices: [String: [SessionNotice]] = [:]
     private var published: [DeviceSessionState] = []
     private var observers: [UUID: AsyncStream<[DeviceSessionState]>.Continuation] = [:]
     private var timer: Task<Void, Never>?
     private var timerDeadline: Date?
-    private var shutdowns: [UUID: Task<Void, Never>] = [:]
+    var shutdowns: [UUID: Task<Void, Never>] = [:]
     private var following: Task<Void, Never>?
 
     /// `shutDown` turns a simulator or emulator off when its session ends; it runs in a task of
-    /// its own, so a slow shutdown holds up nothing else.
+    /// its own, so a slow shutdown holds up nothing else. `admission` sets the load limit, the
+    /// readings it is checked against and the agents' cap; by default no reading is ever taken, so
+    /// nothing is refused for load.
     public init(
         grace: TimeInterval = defaultGrace,
         clock: any SessionClock = SystemSessionClock(),
+        admission: SessionAdmission = SessionAdmission(),
         shutDown: @escaping @Sendable (String) async -> Void
     ) {
         self.grace = max(0, grace)
         self.clock = clock
+        self.admission = admission
         self.shutDown = shutDown
     }
 
@@ -168,7 +188,10 @@ public actor DeviceSessions {
         entry.shown = shown
         entry.touched = []
         connections[connection] = entry
-        for deviceID in added.sorted() where holds[deviceID] == nil {
+        // A device the Mac is too busy to hand out stays free: the client's stream or message on
+        // it is refused with the reason.
+        for deviceID in added.sorted() where holds[deviceID] == nil
+            && admissionRefusal(for: .person(entry.person), on: deviceID) == nil {
             holds[deviceID] = newHold(for: .person(entry.person), on: deviceID)
         }
         settle()
@@ -180,6 +203,7 @@ public actor DeviceSessions {
         guard var entry = connections[connection] else { return nil }
         switch holds[deviceID] {
         case nil:
+            if let refusal = admissionRefusal(for: .person(entry.person), on: deviceID) { return refusal }
             holds[deviceID] = newHold(for: .person(entry.person), on: deviceID)
         case let hold? where hold.holder.key == entry.person.key:
             break
@@ -224,6 +248,7 @@ public actor DeviceSessions {
         let now = clock.now
         switch holds[deviceID] {
         case nil:
+            if let refusal = admissionRefusal(for: me, on: deviceID) { return refusal }
             holds[deviceID] = newHold(for: me, on: deviceID)
         case let hold? where hold.holder.key == me.key:
             break
@@ -253,13 +278,34 @@ public actor DeviceSessions {
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
         switch holds[deviceID] {
         case nil:
+            if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
             holds[deviceID] = newHold(for: agent, on: deviceID)
         case var hold? where hold.holder.key == agent.key:
             hold.agentDeadline = clock.now.addingTimeInterval(grace)
+            hold.lastCall = clock.now
             holds[deviceID] = hold
         case let hold?:
             return .held(hold.state(for: deviceID))
         }
+        settle()
+        return nil
+    }
+
+    /// A member asked, through the fleet hub, to end their session on a device: it is freed at
+    /// once, and shut down if the session started it. Returns the sentence the member is refused
+    /// with when the session is not theirs (or there is none).
+    public func endSession(ofMember memberID: String, _ deviceID: String) async -> String? {
+        guard let hold = holds[deviceID], let person = hold.holder.person, person.memberID == memberID else {
+            return "You have no session on \(name(of: deviceID)) to end."
+        }
+        let showing = connections.values.filter { $0.person.key == person.key && $0.shows(deviceID) }
+        for (id, var other) in connections where other.person.key == person.key {
+            other.touched.remove(deviceID)
+            other.shown.remove(deviceID)
+            connections[id] = other
+        }
+        end(deviceID, reason: nil)
+        await tellLost(deviceID, to: showing, reason: "You ended your session on \(name(of: deviceID)) from the fleet page.")
         settle()
         return nil
     }
@@ -336,12 +382,12 @@ public actor DeviceSessions {
         let now = clock.now
         return Hold(
             holder: holder, since: now, agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,
-            offWhenTaken: devices[deviceID]?.isRunning == false
+            offWhenTaken: devices[deviceID]?.isRunning == false, lastCall: holder.isAgent ? now : nil
         )
     }
 
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
-    private func end(_ deviceID: String, reason: SessionNotice.Reason?) {
+    func end(_ deviceID: String, reason: SessionNotice.Reason?) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
@@ -363,16 +409,16 @@ public actor DeviceSessions {
         }
     }
 
-    private func tellLost(_ deviceID: String, to targets: [Connection], reason: String) async {
+    func tellLost(_ deviceID: String, to targets: [Connection], reason: String) async {
         for connection in targets { await connection.listener.lost(deviceID, reason) }
     }
 
-    private func name(of deviceID: String) -> String {
+    func name(of deviceID: String) -> String {
         devices[deviceID]?.name ?? "The device"
     }
 
     /// Sets which sessions wait, schedules the next deadline and tells everyone what changed.
-    private func settle() {
+    func settle() {
         let now = clock.now
         for (deviceID, var hold) in holds {
             guard case .person(let person) = hold.holder else { continue }

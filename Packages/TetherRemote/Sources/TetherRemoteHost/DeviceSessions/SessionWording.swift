@@ -16,7 +16,58 @@ public enum SessionWording {
                 : "An agent is driving \(deviceName). Try again later, or use another device."
         case .notHeld:
             return "You have no session on \(deviceName)."
+        case .macBusy(let overload):
+            return busy(overload)
         }
+    }
+
+    /// Why the Mac hands out no free device now: "This Mac is too busy to take another device
+    /// now: its processor is over 80% in use. Try again later, or pick another Mac."
+    public static func busy(_ overload: SessionOverload) -> String {
+        let what = switch (overload.cpu, overload.memory) {
+        case (true, true): "its processor and memory are over \(overload.limit)% in use"
+        case (true, false): "its processor is over \(overload.limit)% in use"
+        default: "over \(overload.limit)% of its memory is in use"
+        }
+        return "This Mac is too busy to take another device now: \(what). Try again later, or pick another Mac."
+    }
+
+    /// What a person waiting to start a device is shown while it waits.
+    public static func startWait(_ reason: StartWaitReason) -> String {
+        switch reason {
+        case .anotherStarting: "Another device is starting on this Mac; yours is next."
+        case .lowMemory: "This Mac is short of memory; your device starts as soon as some is free, within a minute."
+        }
+    }
+
+    /// What an agent's answer says after its start waited `seconds`.
+    static func startWaited(_ seconds: TimeInterval, _ reason: StartWaitReason) -> String {
+        let count = max(1, Int(seconds.rounded()))
+        let time = count == 1 ? "1 second" : "\(count) seconds"
+        return switch reason {
+        case .anotherStarting: "It waited \(time) for another device on this Mac to start first."
+        case .lowMemory: "It waited \(time) for this Mac to free some memory."
+        }
+    }
+
+    /// Why an agent's start was not made after it waited as long as an agent's start may.
+    static func startGaveUp(_ reason: StartWaitReason) -> String {
+        switch reason {
+        case .anotherStarting:
+            "Another device is still starting on this Mac, and only one starts at a time. Nothing was started. Try again in about 30 seconds."
+        case .lowMemory:
+            "This Mac is critically short of memory, so it starts no device now. Nothing was started. Try again in about 30 seconds, or use another Mac."
+        }
+    }
+
+    /// Why an agent may not start another device: with it, the agents would keep more started
+    /// than the Mac allows them, and too few of theirs have gone a minute without a call to make
+    /// room. `weight` is what the kept devices count for, `adding` what the new one would.
+    static func agentCap(devices: Int, weight: Int, adding: Int, cap: Int) -> String {
+        let kept = devices == 1 ? "1 device" : "\(devices) devices"
+        let counted = weight == devices && adding == 1 ? "" : " (an Android emulator counts as two)"
+        return "Agents already keep \(kept) started on this Mac, and it allows them \(cap)\(counted): this one does not fit, "
+            + "and none that would make room has gone a minute without a call. Call release_device on one you are done with, then try again."
     }
 
     /// Who has the device, in a sentence: "Test iPhone is in use by Ana."

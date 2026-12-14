@@ -1,0 +1,225 @@
+import Foundation
+
+/// Who starts a device: a person's start goes ahead of an agent's.
+public enum StartRequester: Sendable, Hashable {
+    case person
+    case agent
+}
+
+/// Why a start waits.
+public enum StartWaitReason: String, Sendable, Hashable {
+    /// Another device is starting on the Mac.
+    case anotherStarting = "another_starting"
+    /// The Mac is critically short of memory.
+    case lowMemory = "low_memory"
+}
+
+/// A device whose start waits for its turn.
+public struct StartWait: Hashable, Sendable {
+    public let reason: StartWaitReason
+    /// When it goes ahead anyway (a person's) or gives up (an agent's).
+    public let until: Date
+}
+
+/// The answer to a start.
+public enum StartAnswer: Sendable, Hashable {
+    /// It may start now; `note` says how long it waited, for an agent's answer.
+    case go(note: String?)
+    /// It may not.
+    case refused(String)
+}
+
+struct ActiveStart {
+    let since: Date
+}
+
+struct WaitingStart {
+    let deviceID: String
+    let by: StartRequester
+    let order: UInt64
+    let until: Date
+    var reason: StartWaitReason?
+
+    /// Whether `other` goes before this one: people before agents, then first come first served.
+    func isBehind(_ other: WaitingStart) -> Bool {
+        if other.by != by { return other.by == .person }
+        return other.order < order
+    }
+}
+
+/// Starting devices takes turns on a Mac that keeps sessions: one device starts at a time, so a
+/// second boot waits for the first; a person's start goes ahead of an agent's; and while memory
+/// is critically short (95% in use), a start waits for some to free up. A person's start waits
+/// at most a minute and then goes ahead anyway; an agent's waits at most 30 seconds and is then
+/// refused, so that a tool call never outlasts the agent's own time limit.
+///
+/// Before an agent starts a device, the agents' cap is checked: devices the agents started and
+/// still hold, an Android emulator counting as two. Past it, the agents' device that has gone
+/// longest without a call is freed and shut down if that was more than a minute ago; otherwise
+/// the start is refused.
+extension DeviceSessions {
+    /// How often a waiting start looks again (memory may free up without anything saying so).
+    static let startRecheck: TimeInterval = 2
+
+    /// Waits for the Mac's turn to start `deviceID`. Every `.go` must be followed by
+    /// `endStart(_:)` once the device has started or failed to.
+    public func beginStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
+        let answer = await turnToStart(deviceID, by: requester)
+        if requester == .agent, case .refused = answer { freeAfterRefusedStart(deviceID) }
+        return answer
+    }
+
+    private func turnToStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
+        if requester == .agent, let refusal = makeRoomForAgents(starting: deviceID) {
+            return .refused(refusal)
+        }
+        let since = clock.now
+        let longest = requester == .person ? SessionAdmission.personStartWait : SessionAdmission.agentStartWait
+        startSequence += 1
+        let id = UUID()
+        waitingStarts[id] = WaitingStart(deviceID: deviceID, by: requester, order: startSequence, until: since.addingTimeInterval(longest))
+        var waitedFor: StartWaitReason?
+        while let waiting = waitingStarts[id] {
+            lapseStarts()
+            let now = clock.now
+            guard let reason = blocker(for: id) else { break }
+            waitedFor = reason
+            guard now < waiting.until else {
+                waitingStarts[id] = nil
+                publishWaits()
+                if requester == .agent { return .refused(SessionWording.startGaveUp(reason)) }
+                break
+            }
+            waitingStarts[id]?.reason = reason
+            publishWaits()
+            do {
+                try await clock.sleep(until: min(waiting.until, now.addingTimeInterval(Self.startRecheck)))
+            } catch {
+                waitingStarts[id] = nil
+                publishWaits()
+                return .refused("The start was cancelled.")
+            }
+        }
+        waitingStarts[id] = nil
+        activeStarts[deviceID] = ActiveStart(since: clock.now)
+        publishWaits()
+        let waited = clock.now.timeIntervalSince(since)
+        guard let waitedFor, waited >= 1, requester == .agent else { return .go(note: nil) }
+        return .go(note: SessionWording.startWaited(waited, waitedFor))
+    }
+
+    /// An agent's start was refused. A device the agents took while it was off, and that is still
+    /// off, is of no use to them, so it goes back to people at once rather than after the agents'
+    /// grace period. A device they held while it ran (one they restart or erase) stays theirs.
+    private func freeAfterRefusedStart(_ deviceID: String) {
+        guard let hold = holds[deviceID], hold.holder.isAgent, hold.offWhenTaken, !hold.startedDevice,
+              devices[deviceID]?.isRunning != true else { return }
+        end(deviceID, reason: nil)
+        settle()
+    }
+
+    /// The start of `deviceID` is over, done or failed: the next one may go.
+    public func endStart(_ deviceID: String) {
+        guard activeStarts.removeValue(forKey: deviceID) != nil else { return }
+        publishWaits()
+    }
+
+    /// The devices waiting for their turn to start, by device.
+    public func startWaits() -> [String: StartWait] {
+        publishedWaits
+    }
+
+    /// The waiting starts now and after every change.
+    public func startWaitUpdates() -> AsyncStream<[String: StartWait]> {
+        let (stream, continuation) = AsyncStream<[String: StartWait]>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        waitObservers[id] = continuation
+        continuation.yield(publishedWaits)
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeWaitObserver(id) }
+        }
+        return stream
+    }
+
+    private func removeWaitObserver(_ id: UUID) {
+        waitObservers[id] = nil
+    }
+
+    /// What keeps the waiting start `id` from going now, if anything.
+    private func blocker(for id: UUID) -> StartWaitReason? {
+        guard let me = waitingStarts[id] else { return nil }
+        let otherStarting = !activeStarts.isEmpty
+            || devices.values.contains { $0.isStarting && $0.id != me.deviceID }
+            || waitingStarts.contains { $0.key != id && me.isBehind($0.value) }
+        if otherStarting { return .anotherStarting }
+        if let load = admission.readings(), load.memoryPercent >= SessionAdmission.criticalMemoryPercent {
+            return .lowMemory
+        }
+        return nil
+    }
+
+    /// Forgets starts nobody said were over.
+    private func lapseStarts() {
+        let now = clock.now
+        let lapsed = activeStarts.filter { now.timeIntervalSince($0.value.since) >= SessionAdmission.startLapsesAfter }
+        for deviceID in lapsed.keys { activeStarts[deviceID] = nil }
+    }
+
+    private func publishWaits() {
+        var waits: [String: StartWait] = [:]
+        for waiting in waitingStarts.values {
+            guard let reason = waiting.reason else { continue }
+            waits[waiting.deviceID] = StartWait(reason: reason, until: waiting.until)
+        }
+        guard waits != publishedWaits else { return }
+        publishedWaits = waits
+        for observer in waitObservers.values { observer.yield(waits) }
+    }
+
+    // MARK: The agents' cap
+
+    /// Makes room under the agents' cap for an agent to start `deviceID`, or says why there is
+    /// none. A device that is already running (a restart, an erase) adds nothing.
+    private func makeRoomForAgents(starting deviceID: String) -> String? {
+        guard devices[deviceID]?.isRunning != true else { return nil }
+        let cap = admission.agentCap
+        let kept = agentsDevices(except: deviceID)
+        let keptWeight = kept.reduce(0) { $0 + weight(of: $1.key) }
+        let adding = weight(of: deviceID)
+        var used = keptWeight + adding
+        guard used > cap else { return nil }
+        // Frees the devices idle longest, but only if that makes enough room: a start that would
+        // be refused anyway shuts nothing down.
+        let now = clock.now
+        let idle = kept
+            .map { (id: $0.key, lastCall: $0.value.lastCall ?? $0.value.since) }
+            .filter { now.timeIntervalSince($0.lastCall) > SessionAdmission.agentIdleBeforeFreeing }
+            .sorted { $0.lastCall < $1.lastCall }
+        var freeing: [String] = []
+        for device in idle where used > cap {
+            freeing.append(device.id)
+            used -= weight(of: device.id)
+        }
+        guard used <= cap else {
+            return SessionWording.agentCap(devices: kept.count, weight: keptWeight, adding: adding, cap: cap)
+        }
+        for id in freeing {
+            // The agents started it, so it is shut down when it is freed.
+            holds[id]?.startedDevice = true
+            end(id, reason: nil)
+        }
+        settle()
+        return nil
+    }
+
+    /// The devices the agents started and still hold, running or starting, other than `deviceID`.
+    private func agentsDevices(except deviceID: String) -> [(key: String, value: Hold)] {
+        holds
+            .filter { $0.key != deviceID && $0.value.holder.isAgent && $0.value.offWhenTaken && devices[$0.key]?.isRunning == true }
+            .sorted { $0.key < $1.key }
+    }
+
+    private func weight(of deviceID: String) -> Int {
+        devices[deviceID]?.isEmulator == true ? 2 : 1
+    }
+}

@@ -92,6 +92,22 @@ public enum SessionRefusal: Error, Hashable, Sendable {
     case holderPresent(DeviceSessionState)
     /// The asker holds no session on the device.
     case notHeld
+    /// The device is free, but the Mac is too busy to hand it out: over its load limit.
+    case macBusy(SessionOverload)
+}
+
+/// Which of the Mac's readings are over its load limit.
+public struct SessionOverload: Hashable, Sendable {
+    public let cpu: Bool
+    public let memory: Bool
+    /// The limit, in percent.
+    public let limit: Int
+
+    public init(cpu: Bool, memory: Bool, limit: Int) {
+        self.cpu = cpu
+        self.memory = memory
+        self.limit = limit
+    }
 }
 
 /// What a holder wants to do with a device.
@@ -110,12 +126,19 @@ public struct SessionDevice: Hashable, Sendable {
     public let isRunning: Bool
     /// A real iPhone, iPad or Android phone, which is never turned off.
     public let isReal: Bool
+    /// Booting: it is running, but not ready yet.
+    public let isStarting: Bool
+    /// An Android emulator, which takes about twice what a simulator does and counts as two
+    /// against the agents' cap.
+    public let isEmulator: Bool
 
-    public init(id: String, name: String, isRunning: Bool, isReal: Bool) {
+    public init(id: String, name: String, isRunning: Bool, isReal: Bool, isStarting: Bool = false, isEmulator: Bool = false) {
         self.id = id
         self.name = name
         self.isRunning = isRunning
         self.isReal = isReal
+        self.isStarting = isStarting
+        self.isEmulator = isEmulator
     }
 }
 
