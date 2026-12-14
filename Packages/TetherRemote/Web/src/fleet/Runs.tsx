@@ -1,11 +1,14 @@
 import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
-import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleX, ClipboardCopy, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert, X } from 'lucide-react';
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { FilterShortcuts } from './Filters.tsx';
+import { listMove } from './listKeys.ts';
+import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
 import { elapsed, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
-import type { RunDetails, RunFlow, RunResults, RunSummary } from './dashboard.ts';
+import type { RunDetails, RunFlow, RunList, RunResults, RunSummary } from './dashboard.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
   const cause = failureCause(result);
@@ -20,7 +23,7 @@ function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'
   );
 }
 
-function Summary({ run, expanded = false }: { run: RunSummary; expanded?: boolean }) {
+function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded?: boolean; preview?: () => void }) {
   const { build, ci } = run;
   const services = requestedServices(run.serviceTier, expanded);
   const name = `${run.isCi ? ci?.provider || 'CI' : 'Local'} · ${new Date(run.createdAt * 1000).toLocaleString()}`;
@@ -33,7 +36,16 @@ function Summary({ run, expanded = false }: { run: RunSummary; expanded?: boolea
     <article className="fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Outcome result={run} />
-        <h3 className="text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`} className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}>{name}</a>}</h3>
+        <h3 className="ml-auto text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`}
+          aria-keyshortcuts={preview ? 'Space' : undefined} className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
+          onKeyDown={event => {
+            if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (!event.repeat) preview();
+          }}>{name}</a>}</h3>
+        {preview && <Tooltip label={<>Preview run <kbd>Space</kbd></>}>
+          <Button variant="ghost" size="icon-sm" aria-label={`Preview run: ${name}`} aria-haspopup="dialog" onClick={preview}><Eye size={15} aria-hidden /></Button>
+        </Tooltip>}
       </div>
       {run.errorMessage && <p className="whitespace-pre-wrap font-medium">{run.errorMessage}</p>}
       {context && <p className="text-xs text-secondary">{context}</p>}
@@ -204,11 +216,106 @@ function Details({ run }: { run: RunDetails }) {
   </div>;
 }
 
-export const Runs = memo(function Runs({ results }: { results: RunResults | null }) {
-  if (!results) return null;
-  if ('run' in results) return <Details key={results.run.id} run={results.run} />;
+function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['preview']> }) {
+  const [flows, setFlows] = useState<RunFlow[] | null>(null);
+  const [error, setError] = useState('');
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    load(id, request.signal).then(result => {
+      if (!request.signal.aborted) { setFlows(result.flows); setError(''); }
+    }).catch(reason => {
+      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Unable to load flows.');
+    });
+    return () => request.abort();
+  }, [id, load, attempt]);
+  if (error) return <div role="alert" className="flex items-center justify-between gap-3 p-4">{error}
+    <Button variant="outline" size="sm" onClick={() => { setError(''); retry(value => value + 1); }}>Retry</Button>
+  </div>;
+  if (!flows?.length) return <p role="status" className="p-4 text-secondary">{flows ? 'No flows reported yet.' : 'Loading flows…'}</p>;
+  return <ol className="divide-y divide-separator">{flows.map(flow => {
+    const index = firstFailedStep(flow);
+    const step = index === undefined ? undefined : flow.steps?.[index];
+    const href = runLink(id, flow.idx, index);
+    const message = step?.message || flow.failureMessage || flow.skipReason;
+    return <li key={flow.idx} className="flex flex-wrap items-start gap-2 px-2 py-3">
+      <div className="min-w-36 flex-1 wrap-anywhere">
+        {href ? <a className="font-medium hover:underline" href={href}>{flow.name}</a> : flow.name}
+        {step && index !== undefined && <p className="mt-1 text-xs text-secondary">Step {index + 1} · {step.name}</p>}
+        {message && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs">{message}</p>}
+      </div>
+      <Outcome result={flow} />
+    </li>;
+  })}</ol>;
+}
+
+function RunPreview({ results, index, select, close }: {
+  results: RunList; index: number; select: (id: string) => void; close: () => void;
+}) {
+  const enabled = useContext(FilterShortcuts);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const run = results.items[index];
+  const url = `/?run=${encodeURIComponent(run.id)}#runs`;
+  useLayoutEffect(() => {
+    const popup = dialog.current!;
+    popup.showModal();
+    return () => popup.close();
+  }, []);
+  useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [run.id]);
+  function move(offset: number) {
+    const target = results.items[index + offset];
+    if (target) select(target.id);
+  }
+  return <dialog ref={dialog} aria-labelledby="preview-run-title" className="w-[min(580px,94vw)] border border-border p-0 text-[13px] text-foreground"
+    onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === event.currentTarget) close(); }}
+    onKeyDown={event => {
+      const action = listMove(event.nativeEvent, false, enabled);
+      if (action === 'next' || action === 'previous') {
+        event.preventDefault();
+        move(action === 'next' ? 1 : -1);
+      } else if (event.target === heading.current && !event.nativeEvent.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        if (event.key === ' ') { event.preventDefault(); if (!event.repeat) close(); }
+        if (event.key === 'Enter') { event.preventDefault(); location.assign(url); }
+      }
+    }}>
+    <div className="flex max-h-[min(80dvh,720px)] flex-col">
+      <div className="flex items-center gap-1 border-b border-border px-3 py-2">
+        <h2 id="preview-run-title" ref={heading} tabIndex={-1} className="flex-1 font-medium outline-none" aria-live="polite">
+          Run preview <span className="ml-1 text-xs text-muted-foreground tabular-nums">{index + 1} of {results.items.length}</span>
+        </h2>
+        <Button variant="ghost" size="icon-sm" aria-label="Previous run" disabled={!index} onClick={() => move(-1)}><ChevronUp size={16} /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Next run" disabled={index === results.items.length - 1} onClick={() => move(1)}><ChevronDown size={16} /></Button>
+        <Button variant="ghost" size="icon-sm" aria-label="Close preview" onClick={close}><X size={15} /></Button>
+      </div>
+      <div key={run.id} className="overflow-y-auto overscroll-contain p-3">
+        <Summary run={run} expanded />
+        {results.preview && <PreviewFlows id={run.id} load={results.preview} />}
+      </div>
+      <footer className="flex items-center justify-between gap-2 border-t border-border px-4 py-2">
+        <span className="text-xs text-secondary">↑ ↓ Switch run</span>
+        <a className={buttonVariants({ size: 'sm' })} href={url}>Open Run <kbd>↵</kbd></a>
+      </footer>
+    </div>
+  </dialog>;
+}
+
+function Listing({ results }: { results: RunList }) {
+  const [selected, select] = useState<string | null>(null);
+  const index = results.items.findIndex(run => run.id === selected);
+  const restore = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!restore.current) return;
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[data-list-key]')).find(item => item.dataset.listKey === restore.current);
+    restore.current = null;
+    row?.focus({ preventScroll: true });
+    row?.closest('article')?.scrollIntoView({ block: 'nearest' });
+  }, [selected]);
+  if (selected && index < 0) select(null);
   return <div className="flex flex-col gap-3">
-    {results.items.map(run => <Summary key={run.id} run={run} />)}
+    {results.items.map(run => <Summary key={run.id} run={run} preview={results.preview && (() => select(run.id))} />)}
+    {index >= 0 && results.preview && <RunPreview results={results} index={index} select={select}
+      close={() => { restore.current = `run:${selected}`; select(null); }} />}
     {!results.items.length && <div className="fleet-card flex flex-col items-center gap-2 p-7 text-center text-secondary">
       <ListChecks size={26} aria-hidden />
       <h3 className="text-sm font-medium text-foreground">No runs found</h3>
@@ -219,4 +326,9 @@ export const Runs = memo(function Runs({ results }: { results: RunResults | null
       {results.older && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={results.older}>Older</a>}
     </div>
   </div>;
+}
+
+export const Runs = memo(function Runs({ results }: { results: RunResults | null }) {
+  if (!results) return null;
+  return 'run' in results ? <Details key={results.run.id} run={results.run} /> : <Listing results={results} />;
 });

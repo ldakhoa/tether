@@ -1,10 +1,12 @@
 type Shortcut = Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'defaultPrevented' | 'isComposing'>;
 
-export function listMove(event: Shortcut, fromSearch: boolean) {
+export function listMove(event: Shortcut, fromSearch: boolean, enabled = true) {
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
   if (event.key === 'ArrowDown') return fromSearch ? 'first' : 'next';
   if (event.key === 'ArrowUp') return fromSearch ? 'last' : 'previous';
   if (fromSearch) return null;
+  if (enabled && event.key === 'j') return 'next';
+  if (enabled && event.key === 'k') return 'previous';
   switch (event.key) {
     case 'Home': return 'first';
     case 'End': return 'last';
@@ -28,13 +30,13 @@ function focus(control: HTMLElement) {
   (control.closest('[role="listitem"], article') ?? control).scrollIntoView({ block: 'nearest' });
 }
 
-export function navigateList(event: KeyboardEvent) {
+export function navigateList(event: KeyboardEvent, enabled: boolean) {
   const target = event.target;
   if (!(target instanceof HTMLElement) || document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"]')) return;
   const dialog = target.closest('dialog[open]');
   if (!dialog && document.querySelector('dialog[open]')) return;
   const search = target.dataset.listSearch;
-  const move = listMove(event, !!search);
+  const move = listMove(event, !!search, enabled);
   if (!move) return;
   const group = search ?? target.dataset.listItem;
   if (!group) {

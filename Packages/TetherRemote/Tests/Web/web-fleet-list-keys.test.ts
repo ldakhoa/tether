@@ -52,6 +52,18 @@ test('search can enter either end without intercepting text editing or clearing'
   }
 });
 
+test('J and K work only with single-key shortcuts enabled on results, never in a filter', () => {
+  for (const [key, move] of [['j', 'next'], ['k', 'previous']]) {
+    assert.equal(listMove(keyEvent(key), false, true), move);
+    assert.equal(listMove(keyEvent(key), false, false), null);
+    assert.equal(listMove(keyEvent(key), true, true), null);
+    for (const guard of ['isComposing', 'defaultPrevented', 'altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+      assert.equal(listMove({ ...keyEvent(key), [guard]: true }, false, true), null);
+    }
+  }
+  assert.equal(listMove(keyEvent('ArrowDown'), false, false), 'next');
+});
+
 test('row navigation leaves activation and tab order to the browser', () => {
   for (const [key, move] of Object.entries({ ArrowDown: 'next', ArrowUp: 'previous', Home: 'first', End: 'last', Escape: 'search', '/': 'search' })) {
     assert.equal(listMove(keyEvent(key), false), move);

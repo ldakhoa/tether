@@ -50,7 +50,7 @@ export function ShortcutGuide({ links, workspace, open, show, close, enabled, to
       if (enabled && action(event, waiting) === 'prefix') {
         setPending(true);
         timer = window.setTimeout(reset, 1500);
-      } else if (workspace && (enabled || event.key !== '/')) navigateList(event);
+      } else if (workspace && (enabled || event.key !== '/')) navigateList(event, enabled);
     };
     document.addEventListener('keydown', keydown);
     window.addEventListener('blur', reset);
@@ -80,7 +80,8 @@ export function ShortcutGuide({ links, workspace, open, show, close, enabled, to
   }
   if (workspace) {
     const rows: [string, string[]][] = [['Move between results', ['↑', '↓']], ['First or last result', ['Home', 'End']], ['Open focused result', ['Enter']], ['Return to filter', ['Esc']]];
-    if (enabled) rows.unshift(['Focus filter', ['/']]);
+    if (enabled) rows.unshift(['Focus filter', ['/']], ['Next or previous result', ['J', 'K']]);
+    if (links.some(link => link.href === '/#runs')) rows.push(['Preview a focused run', ['Space']]);
     groups.push(['Lists', rows]);
   }
   return createPortal(<dialog ref={showDialog} aria-labelledby="shortcut-title" className="w-[min(500px,92vw)] border border-border p-0 text-foreground"
@@ -96,7 +97,7 @@ export function ShortcutGuide({ links, workspace, open, show, close, enabled, to
       </div>)}
     </div>
     <div className="flex items-center justify-between gap-2 border-t border-border px-5 py-3">
-      <span>Single-key shortcuts<span className="block text-xs text-muted-foreground">Includes {workspace ? '?, /,' : '?'} and G sequences. Jump to always works.</span></span>
+      <span>Single-key shortcuts<span className="block text-xs text-muted-foreground">Includes {workspace ? '?, /, J, K' : '?'} and G sequences. Jump to always works.</span></span>
       <Switch aria-label="Single-key shortcuts" checked={enabled} onCheckedChange={toggle} />
     </div>
   </dialog>, document.body);
