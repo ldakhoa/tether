@@ -239,6 +239,7 @@ main #entry button { width: 100%; margin-top: 4px; }
   .fleet-link { flex-direction: column; justify-content: center; gap: 3px; padding: 5px 1px; font-size: 11px; }
   .fleet-link span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .fleet-nav:has(> :nth-child(6)) .fleet-link { font-size: 10px; }
+  .fleet-nav:has(.fleet-link[href="#sessions"]) { grid-auto-columns: minmax(max-content, 1fr); }
   [role="search"] > div:has(input[type="search"]) { flex-basis: 100%; }
   #resource-controls [role="group"] { width: 100%; }
   #resource-controls button { flex: 1; padding-inline: 4px; }

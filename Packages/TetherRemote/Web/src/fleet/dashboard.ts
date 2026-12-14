@@ -26,6 +26,18 @@ export interface SessionRow {
   end: ((control: HTMLButtonElement) => Promise<void>) | null;
 }
 
+export interface ActiveSession extends Omit<SessionRow, 'resume'> {
+  href: string | null;
+  state: (time: number) => string;
+  expires: number | null;
+  mine: boolean;
+  waiting: boolean;
+  holder: string;
+  started: string;
+  resume: SessionRow['resume'] | null;
+  review: SessionRow['resume'] | null;
+}
+
 export interface MacRow {
   id: string;
   name: string;
@@ -58,7 +70,8 @@ export type BuildPicker = {
 });
 
 export interface FleetView {
-  view: 'macs' | 'builds' | 'runs' | 'resources';
+  view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions';
+  sessions: { rows: ActiveSession[]; selected: string | null; grace: string };
   runs: RunResults | null;
   library: BuildLibrary | null;
   picker?: BuildPicker | null;
@@ -228,9 +241,10 @@ export interface Destination {
   count?: number;
 }
 
-export function destinations(model: Pick<FleetView, 'view' | 'total' | 'accounts'> | Pick<SettingsView, 'view' | 'tabs'>): Destination[] {
+export function destinations(model: Pick<FleetView, 'view' | 'total' | 'accounts'> & Partial<Pick<FleetView, 'sessions'>> | Pick<SettingsView, 'view' | 'tabs'>): Destination[] {
   if (model.view === 'settings') return [{ href: '/', label: 'Fleet' }, ...model.tabs];
   const items: Destination[] = [{ href: '#macs', label: 'Devices', active: model.view === 'macs', count: model.total }];
+  if (model.sessions) items.push({ href: '#sessions', label: 'Sessions', active: model.view === 'sessions', count: model.sessions.rows.length });
   if (model.accounts) items.push(
     { href: '/#builds', label: 'Builds', active: model.view === 'builds' },
     { href: '/#runs', label: 'Runs', active: model.view === 'runs' },

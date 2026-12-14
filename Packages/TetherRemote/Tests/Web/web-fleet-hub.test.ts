@@ -1870,6 +1870,117 @@ test('an overloaded Mac’s card says why in words, as well as by its mark', asy
 
 // MARK: Sessions waiting for the member
 
+test('Sessions lists connected Macs only, prioritizes interrupted holds and gates actions by ownership', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  page.location.hash = '#sessions';
+  const mine = { state: 'held', holder: 'member', member: { id: 'm_me' }, since: NOW - 30 };
+  const theirs = { ...mine, member: { id: 'other', name: 'Other member' } };
+  const devices = [
+    model('A', { name: 'Other', session: theirs }),
+    model('B', { name: 'Agent', session: { holder: 'agent', state: 'held' } }),
+    model('C', { name: 'At Mac', session: { holder: 'local', state: 'held' } }),
+    model('D', { name: 'Hidden', hidden: true, session: theirs }),
+    model('E', { name: 'Mine', session: mine }),
+    model('F#/?', { name: 'Waiting', session: { ...mine, state: 'waiting', until: NOW + 61 } }),
+    model('G', { name: 'Unavailable', session: { state: 'unknown' } }),
+  ];
+  const hosts = [mac('My Mac', { sessions: true, ends_sessions: true, devices }),
+    mac('Old', { devices }), mac('Away', { connected: false, sessions: true, devices })];
+  page.render(mixedFleet({ hosts, session_grace_seconds: 90 }));
+  const fleet = view.workspace();
+  assert.equal(fleet.view, 'sessions');
+  assert.equal(fleet.sessions.grace, '90 s');
+  const rows = Array.from(fleet.sessions.rows);
+  assert.deepEqual(rows.map(row => row.name), ['Waiting', 'Mine', 'Other', 'Agent', 'At Mac']);
+  assert.equal(rows[0].state(rows[0].expires! - 61000), 'Disconnected · 1:01 left');
+  assert.equal(rows[0].state(rows[0].expires! - 1), 'Disconnected · 0:01 left');
+  assert.equal(rows[0].state(rows[0].expires!), 'Expiry pending');
+  assert.equal(rows[0].href, `#sessions/My%20Mac/F%23%2F%3F/${NOW - 30}`);
+  assert.equal(rows[1].state(Date.now()), 'Connected');
+  assert.ok(rows[1].started && rows[1].end && rows[1].resume);
+  assert.equal(rows[2].holder, 'Other member');
+  assert.equal(rows[3].href, null);
+  assert.ok(rows.slice(2).every(row => !row.end && !row.resume));
+  assert.ok(rows.every(row => !row.review));
+  assert.equal(destinations(fleet).find(item => item.active)?.count, 5);
+  page.location.hash = rows[0].href!;
+  page.showView();
+  assert.equal(view.workspace().sessions.selected, rows[0].href);
+  page.render(mixedFleet({ hosts, member_id: 'new', role: 'admin', accounts: true }));
+  assert.equal(view.workspace().sessions.rows.length, 6);
+  assert.deepEqual(Array.from(view.workspace().sessions.rows.filter(row => row.review), row => row.name), ['Waiting', 'Agent']);
+  assert.ok(view.workspace().sessions.rows.every(row => !row.end && !row.resume));
+  await rows[0].resume?.();
+  await rows[0].end?.({} as HTMLButtonElement);
+  assert.deepEqual(page.posted, []);
+  assert.deepEqual(page.asked, ['/api/fleet']);
+  await view.workspace().refresh();
+  assert.equal(view.latest().view, 'welcome');
+  assert.ok(!('sessions' in view.latest()));
+});
+
+test('ending a session suppresses the old report but not a new hold on the same device', async () => {
+  const current = mixedFleet();
+  const page = fleetPage(address => address.endsWith('/end-session')
+    ? { status: 200, body: { ended: true } } : { status: 200, body: current });
+  await settle();
+  const view = dashboard(page);
+  page.location.hash = '#sessions';
+  page.showView();
+  const session = { state: 'held', holder: 'member', member: { id: 'm_me' }, since: NOW - 30 };
+  current.hosts[0] = { ...current.hosts[0], ends_sessions: true, devices: [model('A', { name: 'Phone', session })] };
+  page.render(current);
+  const first = view.workspace().sessions.rows[0];
+  await first.end?.({} as HTMLButtonElement);
+  assert.equal(view.workspace().sessions.rows.length, 0);
+  assert.deepEqual(page.posted, [{ address: '/api/hosts/Studio%20Mac/end-session', body: { device: 'A' } }]);
+  session.since++;
+  page.render(current);
+  assert.notEqual(view.workspace().sessions.rows[0].href, first.href);
+  page.render({ ...current, page: false });
+  assert.equal(view.workspace().sessions.rows[0].resume, null);
+});
+
+test('reviewing an interrupted session opens the device for confirmation without ending or claiming it', async () => {
+  const page = fleetPage(address => address.endsWith('/config.json') ? { status: 200, body: { hostId: 'host-a' } }
+    : address.endsWith('/pairing') ? { status: 200, body: { code: '123456' } } : { status: 401, body: {} });
+  await settle();
+  const went: string[] = [];
+  page.location.assign = (address: string) => { went.push(address); };
+  page.location.hash = '#sessions';
+  const view = dashboard(page);
+  const session = { state: 'waiting', holder: 'member', member: { id: 'other' }, since: NOW - 30, until: NOW + 90 };
+  const hosts = [mac('My Mac', { sessions: true, ends_sessions: true, devices: [model('A', { name: 'Phone', session })] })];
+  page.render(mixedFleet({ role: 'admin', accounts: true, hosts }));
+  await view.workspace().sessions.rows[0].review?.();
+  assert.deepEqual(went, ['/h/My%20Mac/?device=A#pair=123456']);
+  assert.deepEqual(page.posted.map(call => call.address), ['/api/hosts/My%20Mac/pairing']);
+  page.render(mixedFleet({ role: 'viewer', accounts: true, hosts }));
+  assert.equal(view.workspace().sessions.rows[0].review, null);
+});
+
+test('standalone session links never open a device automatically or select a replacement hold', async () => {
+  const page = fleetPage();
+  await settle();
+  page.location.hash = `#sessions/Studio%20Mac/A/${NOW}`;
+  const session = { state: 'waiting', holder: 'member', member: { id: 'm_me' }, since: NOW, until: NOW };
+  const fleet = mixedFleet({ hosts: [mac('Studio Mac', { sessions: true, devices: [model('A', { name: 'My device', session })] })] });
+  page.render(fleet);
+  assert.equal(page.element('sessions').hidden, false);
+  assert.equal(page.element('macs').hidden, true);
+  assert.ok(texts(page.element('session-list')).includes('My device'));
+  assert.equal(buttons(page.element('session-list')).length, 0);
+  session.since++;
+  page.render(fleet);
+  assert.ok(texts(page.element('session-list')).includes('Session no longer available.'));
+  page.location.hash = '#sessions/%ZZ';
+  page.showView();
+  assert.ok(texts(page.element('session-list')).includes('Session no longer available.'));
+  assert.deepEqual(page.posted, []);
+});
+
 test('a member sees their waiting sessions above the list, resumes one, and ends another through the hub', async () => {
   let ended = false;
   let current = mixedFleet();

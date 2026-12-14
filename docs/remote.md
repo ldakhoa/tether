@@ -279,6 +279,13 @@ person at a time. Without either, nothing here shows and every browser can use e
   start the wait. Coming back within it, from any browser you joined with or from the device's
   own link (Open in New Window), resumes the session. When a session ended while you were away,
   the page says once why and when.
+- **Sessions** in Fleet lists connected and interrupted sessions on reporting Macs, including
+  the holder, start time and time left to reconnect. Your interrupted sessions appear first.
+  Filter by holder, Mac, device, system or connection state. Open a session name to bookmark
+  its detail link. A link does not pair a browser or grant control. **Resume** opens your
+  device; **End…** disconnects your browsers from it. Admins can use **Review takeover…**
+  to open an agent's or absent member's device and confirm there. This shortcut doesn't
+  change who may take control on the Mac. An occupied device with a connected person stays theirs.
 - **A busy Mac** gives no free device while it is over its load limit, and says why in the
   device's place; it starts one device at a time, so a device you start may first say "Another
   device is starting on this Mac; yours is next." ([When a Mac is full](fleet.md#when-a-mac-is-full)).

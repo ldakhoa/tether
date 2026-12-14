@@ -12,6 +12,8 @@
 const message = document.getElementById('message');
 const hostsView = document.getElementById('hosts');
 const macsView = document.getElementById('macs');
+const sessionsView = document.getElementById('sessions');
+const sessionList = document.getElementById('session-list');
 const devicesView = document.getElementById('devices');
 const foundView = document.getElementById('found');
 const searchField = document.getElementById('search');
@@ -552,23 +554,98 @@ function renderDevices(fleet, canOpen, now) {
  */
 const endedSessions = new Map();
 
-/** The member's own sessions that wait for them, on every Mac, the soonest to end first. */
-function waitingSessions(fleet) {
+function reportedSessions(fleet) {
   const me = fleet.member_id;
-  const waiting = [];
+  const rows = [];
   for (const host of fleet.hosts) {
     if (!host.connected || host.sessions !== true || !Array.isArray(host.devices)) continue;
     for (const device of host.devices) {
       const session = device.session;
-      const key = `${host.id}\n${device.id}`;
+      const key = JSON.stringify([host.id, device.id]);
       const ended = endedSessions.get(key);
-      if (ended !== undefined && (!session || Date.now() - ended > 30000)) endedSessions.delete(key);
-      if (session && session.state === 'waiting' && isMine(session, me) && !endedSessions.has(key)) {
-        waiting.push({ host, device, until: typeof session.until === 'number' ? session.until : Infinity });
-      }
+      const mine = isMine(session, me);
+      if (ended && (!mine || ended.since !== session.since || Date.now() - ended.at > 30000)) endedSessions.delete(key);
+      if (!session || endedSessions.has(key) || (device.hidden && !mine && fleet.role !== 'admin')) continue;
+      if (session.state !== 'held' && session.state !== 'waiting') continue;
+      const waiting = session.state === 'waiting';
+      rows.push({ host, device, mine, waiting, until: waiting && Number.isFinite(session.until) ? session.until : Infinity });
     }
   }
-  return waiting.sort((a, b) => a.until - b.until);
+  return rows.sort((first, second) => Number(second.mine) - Number(first.mine) ||
+    Number(second.waiting) - Number(first.waiting) || first.until - second.until);
+}
+
+function waitingSessions(reported) {
+  return reported.filter(row => row.mine && row.waiting);
+}
+
+let sessionReportTime = 0;
+
+function sessionPanel(fleet, now, reported) {
+  const selected = location.hash.startsWith('#sessions/') ? location.hash : null;
+  const rows = reported.map(({ host, device, mine, waiting, until }) => {
+    const session = device.session;
+    const since = Number.isSafeInteger(session.since) ? session.since : null;
+    const href = since === null ? null : `#sessions/${encodeURIComponent(host.id)}/${encodeURIComponent(device.id)}/${since}`;
+    const limit = Number.isSafeInteger(fleet.session_grace_seconds) ? fleet.session_grace_seconds : Infinity;
+    const expires = Number.isFinite(until) ? sessionReportTime + Math.min(limit, until - now) * 1000 : null;
+    const state = time => {
+      if (!waiting) return 'Connected';
+      if (expires === null) return 'Disconnected';
+      const left = Math.ceil((expires - time) / 1000);
+      return left <= 0 ? 'Expiry pending' : `Disconnected · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
+    };
+    const live = () => expires === null || expires > Date.now();
+    const visit = live() && fleet.page !== false ? async () => {
+      if (lastFleet === fleet && !busy && live()) await open(host, device);
+    } : null;
+    const review = !mine && fleet.role === 'admin' && (session.holder === 'agent' || waiting && session.holder === 'member');
+    return {
+      key: JSON.stringify([host.id, device.id, since, session.holder, session.member?.id]), href,
+      name: device.name, detail: deviceDetail(host, device), mine, waiting, state, expires,
+      holder: mine ? 'You' : holderName(session, fleet.member_id),
+      started: since === null ? '' : new Date(since * 1000).toLocaleString(),
+      resume: mine ? visit : null, review: review ? visit : null,
+      end: mine && host.ends_sessions === true ? async control => {
+        if (lastFleet === fleet && !busy) await endSession(host, device, control);
+      } : null,
+    };
+  });
+  const grace = fleet.session_grace_seconds;
+  return { rows, selected, grace: Number.isSafeInteger(grace) ? (grace % 60 ? `${grace} s` : `${grace / 60} min`) : '' };
+}
+
+function renderSessions(fleet) {
+  sessionList.replaceChildren();
+  if (sessionsView.hidden) return;
+  const { rows, selected, grace } = sessionPanel(fleet, fleet.now ?? Date.now() / 1000, reportedSessions(fleet));
+  const visible = selected ? rows.filter(row => row.href === selected) : rows;
+  const back = element('a', '', 'All sessions');
+  back.href = '#sessions';
+  if (selected) sessionList.append(back);
+  sessionList.append(element('h2', 'heading', 'Sessions'));
+  if (grace) sessionList.append(element('p', 'detail', `Disconnect grace period: ${grace}`));
+  if (!visible.length) sessionList.append(element('p', 'detail', selected ? 'Session no longer available.' : 'No active sessions.'));
+  const list = element('ul');
+  for (const row of visible) {
+    const item = element('li');
+    const label = element('div', 'device');
+    const title = element(row.href && !selected ? 'a' : 'div', 'name', row.name);
+    if (row.href && !selected) title.href = row.href;
+    label.append(title, element('div', 'detail', [row.detail, row.holder, row.state(Date.now()), row.started].filter(Boolean).join(' · ')));
+    const actions = element('div', 'actions');
+    if (row.resume) actions.append(button('Resume', true, row.resume, `resume:${row.key}`));
+    if (row.review) actions.append(button('Review takeover…', true, row.review, `review:${row.key}`));
+    if (row.end) {
+      const end = button('End…', true, () => {
+        if (confirm(`End your session on ${row.name}? This disconnects all your browsers from this device.`)) row.end(end);
+      }, `end:${row.key}`);
+      actions.append(end);
+    }
+    item.append(label, actions);
+    list.append(item);
+  }
+  sessionList.append(list);
 }
 
 /** Ends the member's session on `device` of `host` through the hub; the Mac checks it is theirs. */
@@ -577,7 +654,7 @@ async function endSession(host, device, control) {
   control.disabled = true;
   try {
     const response = await post(`/api/hosts/${encodeURIComponent(host.id)}/end-session`, { device: device.id });
-    if (response.ok) endedSessions.set(`${host.id}\n${device.id}`, Date.now());
+    if (response.ok) endedSessions.set(JSON.stringify([host.id, device.id]), { at: Date.now(), since: device.session.since });
     say(response.ok ? `Your session on ${device.name} has ended, and the device is free.`
       : await errorText(response, `${host.name} did not end the session.`));
   } catch {
@@ -589,7 +666,7 @@ async function endSession(host, device, control) {
 }
 
 function renderWaiting(fleet, canOpen, now) {
-  const waiting = waitingSessions(fleet);
+  const waiting = waitingSessions(reportedSessions(fleet));
   waitingView.hidden = waiting.length === 0;
   waitingList.replaceChildren();
   for (const { host, device, until } of waiting) {
@@ -673,7 +750,7 @@ function card(host, canOpen, now) {
 function connectFleetDashboard(draw, features) {
   dashboard = draw;
   dashboardFeatures = features ?? {};
-  for (const view of [waitingList, devicesView, hostsView, document.getElementById('run-content'), document.getElementById('run-pages')]) view.replaceChildren();
+  for (const view of [waitingList, sessionList, devicesView, hostsView, document.getElementById('run-content'), document.getElementById('run-pages')]) view.replaceChildren();
   publishDashboard();
 }
 
@@ -686,11 +763,12 @@ function publishDashboard() {
   }
   const now = fleet.now ?? Date.now() / 1000;
   const overview = !macsView.hidden;
+  const reported = reportedSessions(fleet);
   const result = findDevices(fleet, overview ? finding : null);
   const versions = [...result.versions];
   if (finding.version && !versions.includes(finding.version)) versions.push(finding.version);
   const me = fleet.member_id;
-  const view = !macsView.hidden ? 'macs' : !resourcesView.hidden ? 'resources'
+  const view = !macsView.hidden ? 'macs' : !sessionsView.hidden ? 'sessions' : !resourcesView.hidden ? 'resources'
     : !document.getElementById('builds').hidden ? 'builds' : 'runs';
   dashboard({
     view, title: fleet.workspace || 'Tether fleet', member: fleet.member, memberId: me,
@@ -698,6 +776,7 @@ function publishDashboard() {
     picker: view === 'builds' && dashboardFeatures.buildPicker ? buildLibrary?.picker() : null,
     runs: runHistory?.snapshot() ?? null,
     role: fleet.role, accounts: !!fleet.accounts, canOpen: fleet.page !== false,
+    sessions: sessionPanel(fleet, now, reported),
     finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
     find: (next, hidden) => {
@@ -716,7 +795,7 @@ function publishDashboard() {
         edit: fleet.role === 'admin' ? () => editDevice(host, device) : null,
       })),
     })),
-    waiting: overview || view === 'builds' ? waitingSessions(fleet).map(({ host, device, until }) => ({
+    waiting: overview || view === 'builds' ? waitingSessions(reported).map(({ host, device, until }) => ({
       key: `${host.id}\n${device.id}`, name: device.name,
       detail: [host.name, systemText(device), Number.isFinite(until) ? `${span(until - now)} left` : ''].filter(Boolean).join(' · '),
       resume: () => open(host, device), end: host.ends_sessions ? control => endSession(host, device, control) : null,
@@ -732,6 +811,7 @@ function publishDashboard() {
 function render(fleet) {
   const changed = fleet.member_id !== lastFleet?.member_id || fleet.role !== lastFleet?.role || fleet.accounts !== lastFleet?.accounts;
   if (changed) {
+    endedSessions.clear();
     showHidden.checked = false;
     resources = null;
     readings.clear();
@@ -740,6 +820,7 @@ function render(fleet) {
     if (edit.open) edit.close();
   }
   lastFleet = fleet;
+  sessionReportTime = Date.now();
   document.getElementById('account-link').hidden = true;
   document.getElementById('settings-link').hidden = !fleet.accounts;
   document.getElementById('tab-builds').hidden = !fleet.accounts;
@@ -758,6 +839,7 @@ function render(fleet) {
   const now = typeof fleet.now === 'number' ? fleet.now : Date.now() / 1000;
   rerender(() => {
     renderWaiting(fleet, canOpen, now);
+    renderSessions(fleet);
     renderDevices(fleet, canOpen, now);
     hostsView.replaceChildren();
     if (fleet.hosts.length === 0) {
@@ -1005,7 +1087,9 @@ function showSections() {
   const showResources = location.hash === '#resources';
   const showBuilds = joined && lastFleet?.accounts && (location.hash === '#builds' || /^#comment-\d+$/.test(location.hash));
   const showRuns = joined && lastFleet?.accounts && location.hash === '#runs';
-  macsView.hidden = !joined || showResources || !!showBuilds || !!showRuns;
+  const showSessions = joined && (location.hash === '#sessions' || location.hash.startsWith('#sessions/'));
+  sessionsView.hidden = !showSessions;
+  macsView.hidden = !joined || showResources || !!showBuilds || !!showRuns || showSessions;
   document.getElementById('builds').hidden = !showBuilds;
   document.getElementById('runs').hidden = !showRuns;
   resourcesView.hidden = !joined || !showResources;
@@ -1018,12 +1102,13 @@ function showView() {
   const showResources = showSections();
   const builds = !document.getElementById('builds').hidden;
   const runs = !document.getElementById('runs').hidden;
-  for (const [id, current] of [['tab-macs', !showResources && !builds && !runs], ['tab-builds', builds], ['tab-runs', runs], ['tab-resources', showResources]]) {
+  for (const [id, current] of [['tab-macs', !macsView.hidden], ['tab-sessions', !sessionsView.hidden], ['tab-builds', builds], ['tab-runs', runs], ['tab-resources', showResources]]) {
     const tab = document.getElementById(id);
     if (current) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
   if (joined && showResources) refreshResources();
+  if (joined && !dashboard) renderSessions(lastFleet);
   publishDashboard();
 }
 
@@ -1040,6 +1125,8 @@ async function signedOut(response) {
   hostsView.replaceChildren();
   devicesView.replaceChildren();
   waitingList.replaceChildren();
+  sessionList.replaceChildren();
+  endedSessions.clear();
   chartsView.replaceChildren();
   const edit = document.getElementById('edit-device');
   if (edit.open) edit.close();

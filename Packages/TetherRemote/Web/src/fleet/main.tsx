@@ -1,6 +1,6 @@
 import './style.css';
 import {
-  Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut,
+  Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut, Radio,
   MonitorSmartphone, PanelLeft, PanelsTopLeft, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -16,6 +16,7 @@ import { Choice, SearchField } from './Filters.tsx';
 import { destinations, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
+import { Sessions } from './Sessions.tsx';
 import { TestBuild } from './TestBuild.tsx';
 import { Runs } from './Runs.tsx';
 import { Builds } from './Builds.tsx';
@@ -27,6 +28,7 @@ declare function connectSettingsDashboard(draw: Draw, features: { invitations: b
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
+  '#sessions': Radio,
   '/': ArrowLeft, '#macs': MonitorSmartphone, '/#builds': Boxes, '/#runs': ListChecks, '#resources': Activity, '/account': Settings,
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
 };
@@ -197,6 +199,7 @@ function Filter({ field, label, all }: { field: string; label: string; all?: str
 }
 
 function Workspace({ fleet }: { fleet: FleetView }) {
+  if (fleet.view === 'sessions') return createPortal(<Sessions fleet={fleet} />, document.getElementById('fleet-sessions')!);
   if (fleet.view === 'macs') return createPortal(<Overview fleet={fleet} />, document.getElementById('fleet-overview')!);
   if (fleet.view === 'resources') {
     return createPortal(<>
