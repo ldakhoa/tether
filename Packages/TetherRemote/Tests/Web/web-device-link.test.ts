@@ -4,11 +4,25 @@ import {
   DEVICE_PARAMETER,
   deviceWindowURL,
   linkedDevice,
+  linkedManagement,
   linkedSession,
   sessionWindowURL,
   windowFeatures,
   withoutDeviceLink,
 } from '../../Web/src/lib/deviceLink.ts';
+
+test('device management accepts only a single explicit fleet action and no session or build', () => {
+  const base = 'https://hub.test/h/studio/';
+  assert.equal(linkedManagement(new URL('https://hub.test/?manage=create')), null);
+  assert.equal(linkedManagement(new URL(base)), null);
+  assert.deepEqual(linkedManagement(new URL(`${base}?manage=create`)), { kind: 'create' });
+  assert.deepEqual(linkedManagement(new URL(`${base}?manage=delete&target=A%20%2F%3F%23`)), { kind: 'delete', id: 'A /?#' });
+  for (const query of ['manage=delete', 'manage=create&target=A', 'manage=delete&target=', 'manage=delete&target=%20A',
+    'manage=delete&target=A&target=B', 'manage=create&session=123', 'manage=create&build=3', 'manage=create&manage=delete',
+    'manage=erase&target=A', 'manage=delete&device=A', `manage=delete&target=${'a'.repeat(257)}`]) {
+    assert.deepEqual(linkedManagement(new URL(`${base}?${query}`)), { kind: 'invalid' }, query);
+  }
+});
 
 test('fleet session addresses survive refresh and never follow another device or standalone window', () => {
   const target = { deviceId: 'A /?#', sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' };

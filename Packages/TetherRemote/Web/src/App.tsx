@@ -47,6 +47,8 @@ import type { CanvasEngine, CanvasHandle, CanvasZoomState } from './components/C
 import { useCanvasModel } from './components/canvasModel.ts';
 import { addRefusal, canvasSubtitle, selectionAfterRemoval, selectionOnEntering } from './lib/canvas.ts';
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
+import { FleetDeviceDialog } from './components/FleetDeviceDialog.tsx';
+import { linkedManagement } from './lib/deviceLink.ts';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
 import {
   BOOT_TOOL,
@@ -209,10 +211,11 @@ const COMPACT_LAYOUT = '(max-width: 699px)';
  */
 const MEDIUM_LAYOUT = '(max-width: 959px)';
 
+const management = globalThis.location ? linkedManagement(location) : null;
 const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
 const initialSession = globalThis.location ? linkedSession(location) : null;
 /** The device this window was opened for with Open in New Window, read once as the page loads. */
-const linkedDevice = takeLinkedDevice();
+const linkedDevice = management ? null : takeLinkedDevice();
 
 function readSelection() {
   if (linkedDevice) return linkedDevice;
@@ -306,6 +309,10 @@ function screenshotName(deviceName: string) {
 const initialPairingCode = typeof location !== 'undefined' ? takePairingCode() : null;
 
 export function App() {
+  return management ? <FleetDeviceDialog target={management} pairingCode={initialPairingCode} /> : <RemoteApp />;
+}
+
+function RemoteApp() {
   // DOM refs for Mirror & focus management.
   const stageRef = useRef<HTMLDivElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);

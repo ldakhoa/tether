@@ -15,6 +15,19 @@ export function fleetRoute(pathname: string): boolean {
 
 export type SessionTarget = { deviceId: string; sessionId: string };
 
+export type ManagementTarget = { kind: 'create' } | { kind: 'delete'; id: string } | { kind: 'invalid' };
+
+export function linkedManagement({ pathname, search }: Pick<Location, 'pathname' | 'search'>): ManagementTarget | null {
+  const params = new URLSearchParams(search);
+  if (!fleetRoute(pathname) || !params.has('manage')) return null;
+  if (params.get('manage') === 'create' && params.size === 1) return { kind: 'create' };
+  const id = params.get('target');
+  if (params.get('manage') === 'delete' && params.size === 2 && id && id.trim() === id && id.length <= MAX_DEVICE_ID) {
+    return { kind: 'delete', id };
+  }
+  return { kind: 'invalid' };
+}
+
 export function linkedSession({ pathname, search }: Pick<Location, 'pathname' | 'search'>): SessionTarget | 'invalid' | null {
   const params = new URLSearchParams(search);
   if (!fleetRoute(pathname) || !params.has('session')) return null;
