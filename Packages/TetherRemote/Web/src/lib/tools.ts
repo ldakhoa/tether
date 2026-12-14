@@ -297,18 +297,24 @@ export function filterReports(reports: DiagnosticReportSummary[], query: string)
 /**
  * `describe_ui` with `format: "json"`: `{ screen: { width, height }, root, omitted }`.
  */
-export function parseTree(result: RemoteResult): ElementTree {
+export function parseTree(result: RemoteResult, { requireCount = false } = {}): ElementTree {
   const tree = parseJSON<{ screen?: Size; root?: TreeElement; omitted?: number }>(result, 'element tree');
-  if (!tree || typeof tree !== 'object' || !tree.root || !tree.screen) {
+  if (!tree || typeof tree !== 'object' || !tree.root || !tree.screen
+    || (requireCount && tree.omitted === undefined)
+    || (tree.omitted !== undefined && (!Number.isSafeInteger(tree.omitted) || tree.omitted < 0))) {
     throw new Error('Tether sent an element tree the page cannot read.');
   }
   const mark = (element: TreeElement, path: string): void => {
+    if (!element || typeof element !== 'object' || Array.isArray(element)
+      || (element.children !== undefined && !Array.isArray(element.children))) {
+      throw new Error('Tether sent an element tree the page cannot read.');
+    }
     element.path = path;
-    element.children = Array.isArray(element.children) ? element.children : [];
+    element.children ??= [];
     element.children.forEach((child, index) => mark(child, `${path}.${index}`));
   };
   mark(tree.root, '0');
-  return { screen: tree.screen, root: tree.root, omitted: Number(tree.omitted) || 0 };
+  return { screen: tree.screen, root: tree.root, omitted: tree.omitted ?? 0 };
 }
 
 /** The tree in reading order, each element with its depth, for the outline. */

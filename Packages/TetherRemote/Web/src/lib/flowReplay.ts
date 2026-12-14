@@ -86,7 +86,7 @@ export function inputNames(steps: readonly ReplayStep[]) {
 export async function readTree(connection: Transport, deviceId: string) {
   const result = await connection.request(requestId => callToolMessage(requestId, deviceId, 'describe_ui', { format: 'json' }));
   if (result.type === 'tool' && result.truncated) throw new Error('Incomplete accessibility tree');
-  return parseTree(result);
+  return parseTree(result, { requireCount: true });
 }
 
 async function timedTree(connection: Transport, deviceId: string, signal: AbortSignal, remaining: number) {
