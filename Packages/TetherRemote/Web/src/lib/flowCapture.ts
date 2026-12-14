@@ -30,7 +30,7 @@ export function isPress(action?: ReplayStep): action is Press {
 }
 
 export type FlowInput =
-  | { deviceId: string; action: Action | 'private' | 'unsupported' }
+  | { deviceId: string; action: Action | 'private' | 'unsupported' | 'unclassified' }
   | { deviceId: string; touches: Touch[] }
   | { streamId: number; displayRevision: number; touches: Touch[] };
 
@@ -89,7 +89,7 @@ export function flowInput(message: unknown): FlowInput | null {
   }
 }
 
-function upright(touch: Touch, orientation: Orientation): Position {
+export function upright(touch: Touch, orientation: Orientation): Position {
   const { x: horizontal, y: vertical } = touch;
   switch (orientation) {
     case 'portrait': return [horizontal, vertical];
@@ -557,7 +557,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
       input = { deviceId: screen.deviceId, action: 'private' };
     }
     this.#pendingTap = undefined;
-    const firstPrivate = 'action' in input && input.action === 'private' && !this.#privateInput;
+    const firstPrivate = 'action' in input && (input.action === 'private' || input.action === 'unclassified') && !this.#privateInput;
     if (firstPrivate) {
       this.#privateInput = true;
       this.#cancelPicture();
@@ -584,7 +584,7 @@ export class FlowCapture extends LiveStore<CaptureState> {
           this.#finish(step, screen.orientation);
         }
         this.#typing = true;
-      } else this.#finish(input.action === 'unsupported' ? null : input.action, screen.orientation, picture);
+      } else this.#finish(input.action === 'unsupported' || input.action === 'unclassified' ? null : input.action, screen.orientation, picture);
       return;
     }
     const touches = input.touches;
