@@ -7,10 +7,30 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { elapsed, outcomeLabel, requestedServices } from '../../Web/src/fleet/dashboard.ts';
+import { destinations, elapsed, outcomeLabel, requestedServices } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
+
+test('the sidebar and quick switcher offer the same pages without exposing account-only views', () => {
+  const shared = destinations({ view: 'resources', accounts: false, total: 0 });
+  assert.deepEqual(shared.map(item => item.href), ['#macs', '#resources']);
+  assert.equal(shared[0].count, 0);
+  assert.deepEqual(shared.filter(item => item.active).map(item => item.label), ['Resources']);
+  const member = destinations({ view: 'runs', accounts: true, total: 7 });
+  assert.deepEqual(member.map(item => item.href), ['#macs', '/#builds', '/#runs', '#resources', '/account']);
+  assert.equal(member[0].count, 7);
+  assert.deepEqual(member.filter(item => item.active).map(item => item.label), ['Runs']);
+});
+
+test('settings navigation follows the visible tabs after a role change', () => {
+  const profile = { href: '#profile', label: 'Profile', active: true };
+  const team = { href: '#team', label: 'Team', active: false };
+  const tabs = [profile, team];
+  assert.deepEqual(destinations({ view: 'settings', tabs }).map(item => item.href), ['/', '#profile', '#team']);
+  assert.deepEqual(destinations({ view: 'settings', tabs: [profile] }), [{ href: '/', label: 'Fleet' }, profile]);
+  assert.deepEqual(tabs, [profile, team]);
+});
 
 test('served by Tether, a reload or a newer Tether is the cure', () => {
   for (const host of [{ min: 9, max: 12 }, { min: 1, max: 1 }]) {

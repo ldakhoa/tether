@@ -1,19 +1,20 @@
 import './style.css';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, KeyRound, ListChecks, LogOut,
-  MonitorSmartphone, PanelLeft, PanelsTopLeft, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
+  MonitorSmartphone, PanelLeft, PanelsTopLeft, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { LiveStore } from '../lib/liveStore.ts';
 import { Button } from './components/ui/button.tsx';
+import { Input } from './components/ui/input.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Tooltip, TooltipProvider } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
-import { roleName } from './dashboard.ts';
-import type { Dashboard, FleetView, SettingsView } from './dashboard.ts';
+import { destinations, roleName } from './dashboard.ts';
+import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
 import { TestBuild } from './TestBuild.tsx';
 import { Runs } from './Runs.tsx';
@@ -25,13 +26,13 @@ declare function connectFleetDashboard(draw: Draw, features: { buildReview: bool
 declare function connectSettingsDashboard(draw: Draw): void;
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
-const settingsIcons: Record<string, LucideIcon> = {
+const navigationIcons: Record<string, LucideIcon> = {
+  '/': ArrowLeft, '#macs': MonitorSmartphone, '/#builds': Boxes, '/#runs': ListChecks, '#resources': Activity, '/account': Settings,
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,
 };
 
-function NavigationItem({ href, label, icon: Symbol, active, count }: {
-  href: string; label: string; icon: LucideIcon; active?: boolean; count?: number;
-}) {
+function NavigationItem({ href, label, active, count }: Destination) {
+  const Symbol = navigationIcons[href] ?? Settings;
   return (
     <a href={href} className="fleet-link" aria-current={active ? 'page' : undefined} title={label} aria-label={label}>
       <Symbol size={16} strokeWidth={1.85} aria-hidden /><span>{label}</span>
@@ -40,7 +41,60 @@ function NavigationItem({ href, label, icon: Symbol, active, count }: {
   );
 }
 
+function JumpTo({ links, onDismiss }: { links: Destination[]; onDismiss: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [query, setQuery] = useState('');
+  const [position, setPosition] = useState(0);
+  const matches = links.filter(item => item.label.toLowerCase().includes(query.trim().toLowerCase()));
+  const selected = Math.min(position, matches.length - 1);
+  useLayoutEffect(() => {
+    const popup = dialog.current!;
+    popup.showModal();
+    return () => popup.close();
+  }, []);
+  useLayoutEffect(() => {
+    dialog.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+  }, [selected]);
+  function go(href: string) {
+    onDismiss();
+    location.assign(href);
+  }
+  return createPortal(<dialog ref={dialog} aria-label="Jump to" className="w-[min(440px,92vw)] border border-border p-0 text-foreground"
+    onCancel={onDismiss} onClick={event => { if (event.target === event.currentTarget) onDismiss(); }}>
+    <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+      <Search size={16} className="text-muted-foreground" aria-hidden />
+      <Input aria-label="Find a page" placeholder="Jump to…" role="combobox" aria-expanded="true" aria-autocomplete="list"
+        aria-controls="jump-results" aria-activedescendant={selected < 0 ? undefined : `jump-${selected}`} autoComplete="off"
+        className="border-0 bg-transparent px-0 shadow-none focus-visible:ring-0" value={query}
+        onChange={event => { setQuery(event.target.value); setPosition(0); }} onKeyDown={event => {
+          if (event.nativeEvent.isComposing || !matches.length) return;
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            go(matches[selected].href);
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            setPosition((selected + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length);
+          }
+        }} />
+      <Button size="sm" variant="outline" aria-label="Close" onClick={onDismiss}>Esc</Button>
+    </div>
+    <div id="jump-results" role="listbox" aria-label="Pages" className="max-h-[55dvh] overflow-auto p-1.5">
+      {matches.map(({ label, href }, index) => {
+        const Symbol = navigationIcons[href] ?? Settings;
+        return <div key={href} role="option" id={`jump-${index}`} aria-selected={index === selected}
+          className="flex cursor-pointer items-center gap-2.5 rounded-md px-2.5 py-2 aria-selected:bg-accent"
+          onPointerMove={() => setPosition(index)} onClick={() => go(href)}>
+          <Symbol size={15} className="text-muted-foreground" aria-hidden />{label}
+        </div>;
+      })}
+    </div>
+    {!matches.length && <p className="px-4 pb-4 text-muted-foreground" role="status">No matching pages</p>}
+  </dialog>, document.body);
+}
+
 function Sidebar({ model }: { model: FleetView | SettingsView }) {
+  const links = destinations(model);
+  const [searching, setSearching] = useState(false);
   const [compact, setCompact] = useState(() => {
     try { return localStorage.getItem('tether.fleet.compact') === 'true'; } catch { return false; }
   });
@@ -50,9 +104,14 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)
-        || event.key.toLowerCase() !== 'b' || !matchMedia('(min-width: 768px)').matches) return;
-      event.preventDefault();
-      if (!event.repeat) setCompact(current => !current);
+        || document.querySelector('dialog[open], [role="menu"]')) return;
+      if (event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        if (!event.repeat) setSearching(true);
+      } else if (event.key.toLowerCase() === 'b' && matchMedia('(min-width: 768px)').matches) {
+        event.preventDefault();
+        if (!event.repeat) setCompact(current => !current);
+      }
     };
     addEventListener('keydown', shortcut);
     return () => removeEventListener('keydown', shortcut);
@@ -71,19 +130,17 @@ function Sidebar({ model }: { model: FleetView | SettingsView }) {
               onClick={() => setCompact(current => !current)}><PanelLeft size={16} aria-hidden /></Button>
           </Tooltip>
         </div>
+        <Button className="md:hidden" size="icon" variant="ghost" aria-label="Jump to" onClick={() => setSearching(true)}><Search size={16} aria-hidden /></Button>
         {model.view !== 'settings' && <div className="md:hidden"><AccountMenu model={model} mobile /></div>}
       </div>
+      <Button variant="ghost" className="fleet-jump hidden justify-start px-2.5 font-normal md:flex" aria-label="Jump to"
+        aria-keyshortcuts="Meta+k Control+k" onClick={() => setSearching(true)}>
+        <Search size={15} aria-hidden /><span>Jump to…</span>
+        <kbd className="ml-auto rounded border border-input px-1 text-[11px]">{navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl+K'}</kbd>
+      </Button>
+      {searching && <JumpTo links={links} onDismiss={() => setSearching(false)} />}
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
-        {model.view === 'settings' ? <>
-          <NavigationItem label="Fleet" href="/" icon={ArrowLeft} />
-          {model.tabs.map(tab => <NavigationItem key={tab.href} {...tab} icon={settingsIcons[tab.href] ?? Settings} />)}
-        </> : <>
-          <NavigationItem label="Devices" href="#macs" icon={MonitorSmartphone} active={model.view === 'macs'} count={model.total} />
-          {model.accounts && <NavigationItem label="Builds" href="/#builds" icon={Boxes} active={model.view === 'builds'} />}
-          {model.accounts && <NavigationItem label="Runs" href="/#runs" icon={ListChecks} active={model.view === 'runs'} />}
-          <NavigationItem label="Resources" href="#resources" icon={Activity} active={model.view === 'resources'} />
-          {model.accounts && <NavigationItem label="Settings" href="/account" icon={Settings} />}
-        </>}
+        {links.map(link => <NavigationItem key={link.href} {...link} />)}
       </div>
       <div className="mt-auto hidden min-w-0 border-t border-border pt-2 md:flex">
         {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}

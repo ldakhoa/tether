@@ -209,6 +209,9 @@ main #entry button { width: 100%; margin-top: 4px; }
 }
 
 @media (min-width: 768px) {
+  .fleet-jump { margin-block: -6px; }
+  #fleet-shell [data-compact="true"] .fleet-jump :is(kbd, span) { display: none; }
+  #fleet-shell [data-compact="true"] .fleet-jump { justify-content: center; }
   body[data-dashboard="workspace"]:has(> #fleet-shell > [data-compact="true"]) { grid-template-columns: 64px minmax(0, 1fr); }
   #fleet-shell [data-compact="true"] :is(.fleet-brand, .fleet-link span, .fleet-member, .fleet-account > svg) { display: none; }
   #fleet-shell [data-compact="true"] .fleet-link { justify-content: center; padding: 10px; }

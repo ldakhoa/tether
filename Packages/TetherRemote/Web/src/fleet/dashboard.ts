@@ -201,6 +201,25 @@ export interface SettingsView {
 
 export type Dashboard = FleetView | SettingsView | { view: 'welcome'; title: string } | { view: 'access'; title: string };
 
+export interface Destination {
+  href: string;
+  label: string;
+  active?: boolean;
+  count?: number;
+}
+
+export function destinations(model: Pick<FleetView, 'view' | 'total' | 'accounts'> | Pick<SettingsView, 'view' | 'tabs'>): Destination[] {
+  if (model.view === 'settings') return [{ href: '/', label: 'Fleet' }, ...model.tabs];
+  const items: Destination[] = [{ href: '#macs', label: 'Devices', active: model.view === 'macs', count: model.total }];
+  if (model.accounts) items.push(
+    { href: '/#builds', label: 'Builds', active: model.view === 'builds' },
+    { href: '/#runs', label: 'Runs', active: model.view === 'runs' },
+  );
+  items.push({ href: '#resources', label: 'Resources', active: model.view === 'resources' });
+  if (model.accounts) items.push({ href: '/account', label: 'Settings' });
+  return items;
+}
+
 export function roleName(role?: string): string {
   if (!role) return 'Shared invitation';
   return role === 'qa' ? 'QA' : role.charAt(0).toUpperCase() + role.slice(1);
