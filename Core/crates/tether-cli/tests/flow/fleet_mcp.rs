@@ -670,6 +670,93 @@ fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
 }
 
 #[test]
+fn fleet_connection_loss_requires_reconnecting_before_another_action() {
+    use tether_hub_link::{
+        WsByteStream,
+        agent::{self, Reply, Request},
+    };
+    let world = allow();
+    let listener = world
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let host = world.runtime.spawn(async move {
+        for expected in [
+            "screenshot",
+            "query_ui_tree",
+            "tap",
+            agent::PREPARE_NETWORK,
+            "check_flow",
+            "go_back",
+        ] {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream =
+                WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+            agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
+                .await
+                .unwrap();
+            let mut request = agent::receive::<Request>(&mut stream, agent::MAX_REQUEST)
+                .await
+                .unwrap();
+            if expected == "go_back" {
+                assert_eq!(request.tool, agent::PREPARE_NETWORK);
+                let ready = Reply::Done {
+                    text: agent::NETWORK_READY.into(),
+                };
+                agent::send(&mut stream, &ready, agent::MAX_REPLY)
+                    .await
+                    .unwrap();
+                request = agent::receive(&mut stream, agent::MAX_REQUEST)
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(request.tool, expected);
+        }
+    });
+    let mut command = cli(
+        &world.socket,
+        &[
+            "mcp",
+            "fleet",
+            &origin,
+            "--allow-devices",
+            "--allow-screenshots",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut client) = Agent::start(command, "tether-fleet");
+    let id = "A".repeat(43);
+    let session = json!({"sessionId":id});
+    for (tool, args) in [
+        ("screenshot", session.clone()),
+        ("query_ui_tree", session.clone()),
+        ("tap", json!({"sessionId":id,"x":12,"y":15})),
+        ("run_flow", json!({"sessionId":id,"yaml":"steps: [back]"})),
+        (
+            "run_flow",
+            json!({"sessionId":id,"yaml":"steps: [back]","buildId":2}),
+        ),
+        (
+            "run_flow",
+            json!({"sessionId":id,"yaml":"steps: [back, back]"}),
+        ),
+    ] {
+        let connected = client.tool("connect_device", session.clone());
+        assert!(connected.to_string().contains("connected"), "{connected}");
+        let result = client.tool(tool, args);
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        assert!(
+            result.to_string().contains("connect_device again"),
+            "{result}"
+        );
+        let after = client.tool("query_ui_tree", session.clone());
+        assert!(after.to_string().contains("for this sessionId first"));
+    }
+    world.runtime.block_on(host).unwrap();
+}
+
+#[test]
 fn fleet_mcp_recordings_are_private_scoped_and_only_keep_complete_clips() {
     use tether_hub_link::{
         WsByteStream,

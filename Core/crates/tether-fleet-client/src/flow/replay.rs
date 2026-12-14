@@ -292,6 +292,8 @@ pub(crate) fn connected(
 
 type Exchange<'call> = dyn FnMut(Request) -> Result<String, &'static str> + 'call;
 
+pub(crate) const CONNECTION_LOST: &str = "The device connection ended. Call connect_device again and check the device state before repeating any input.";
+
 pub(super) const NETWORK_FAILURE: &str = "Cannot confirm the device network. Check airplane mode, the hold and Mac host version. No steps ran.";
 const CAPTURE_FAILURE: &str = "Cannot prepare capture. Check the simulator keyboard, emulator airplane mode, hold and Mac host version. No steps ran.";
 
@@ -322,10 +324,11 @@ fn prepare_device(
     if cancel.is_cancelled() {
         return Err("Replay cancelled.");
     }
-    if reply.as_deref() != Ok(expected) {
-        return Err(failure);
+    match reply {
+        Ok(value) if value == expected => Ok(()),
+        Err(CONNECTION_LOST) => Err(CONNECTION_LOST),
+        _ => Err(failure),
     }
-    Ok(())
 }
 
 fn run_connected(
@@ -360,6 +363,9 @@ fn run_connected(
             tool: "check_flow".into(),
             arguments,
         });
+        if matches!(check, Err(CONNECTION_LOST)) {
+            return Err(CONNECTION_LOST.into());
+        }
         if !matches!(check.as_deref(), Ok("flow-ready")) {
             return Err("Cannot verify the build, app or host support. No steps ran.".into());
         }

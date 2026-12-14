@@ -447,6 +447,7 @@ pub(in crate::flow) fn run_fleet(
                                 _ => Err(replay::NETWORK_FAILURE),
                             })
                     {
+                        let reason = runner.driver.connection_loss().unwrap_or(reason);
                         case.fail(Problem::environment(reason));
                         recording
                             .lock()
