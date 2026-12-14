@@ -75,12 +75,11 @@ final class AdbPollingDisplay: DeviceDisplay {
     /// colour space; four bytes each) and then raw RGBA rows, as the screen is shown.
     private func captureOnce(_ capture: AdbScreencap) async throws {
         let data = try await capture.read(over: adb, png: false)
-        guard data.count >= 12 else { return }
-        let width = Int(data.readLE(UInt32.self, at: 0))
-        let height = Int(data.readLE(UInt32.self, at: 4))
-        guard width > 0, height > 0, width <= (data.count - 12) / 4 / height else { return }
-        let headerSize = data.count - width * height * 4
-        guard headerSize == 12 || headerSize == 16 else { return }
+        guard let layout = AdbScreencap.RawLayout(data) else {
+            throw DeviceError.operationFailed("screencap returned an invalid frame.")
+        }
+        let width = layout.width
+        let height = layout.height
 
         let (surface, scratch, turns, sizeChanged, newSize) = state.withLock {
             state -> (IOSurface?, FrameScratch?, Int, Bool, CGSize) in
@@ -122,7 +121,7 @@ final class AdbPollingDisplay: DeviceDisplay {
             guard let base = bytes.baseAddress else { return false }
             return scratch.withPointer { scratchPtr in
                 AndroidDisplay.convert(
-                    base + headerSize,
+                    base + layout.pixelOffset,
                     width: width,
                     height: height,
                     clockwiseTurns: turns,
