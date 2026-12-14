@@ -1334,6 +1334,9 @@ test('run durations retain sub-second precision and distinguish cancellations fr
   assert.equal(outcomeLabel({ status: 'failed', failureKind: 'environment' }), 'Environment problem');
   assert.equal(outcomeLabel({ status: 'aborted', failureKind: 'environment' }), 'Environment problem');
   assert.equal(outcomeLabel({ status: 'passed', failureKind: 'product' }), 'Passed');
+  assert.equal(outcomeLabel({ status: 'failed', failureKind: 'product', flaky: true }), 'Flaky');
+  assert.equal(outcomeLabel({ status: 'failed', failureKind: 'environment', flaky: true }), 'Environment problem');
+  assert.equal(outcomeLabel({ status: 'passed', flaky: true }), 'Passed');
   assert.equal(outcomeLabel({ status: 'not-run' }), 'Not run');
 });
 

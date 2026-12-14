@@ -200,7 +200,7 @@ main #entry button { width: 100%; margin-top: 4px; }
 .mac-segmented-item[aria-pressed="true"] { @apply bg-card text-foreground shadow-xs; }
 .mac-tooltip { @apply rounded-md bg-foreground text-background shadow-md; }
 .fleet-outcome[data-state="failed"] { color: var(--overloaded); }
-.fleet-outcome[data-state="environment"] { color: var(--busy); }
+.fleet-outcome[data-state="environment"], .fleet-outcome[data-state="flaky"] { color: var(--busy); }
 .fleet-outcome[data-state="passed"] { color: var(--online); }
 .fleet-outcome[data-state="running"] { color: var(--accent); }
 

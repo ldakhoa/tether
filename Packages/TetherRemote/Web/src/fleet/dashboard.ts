@@ -114,6 +114,7 @@ export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean
 interface Outcome {
   status: string;
   failureKind?: string | null;
+  flaky?: boolean;
 }
 
 interface Device {
@@ -135,10 +136,12 @@ export interface RunSummary extends Outcome {
   total: number;
   passed: number;
   failed: number;
+  flakyCount?: number;
   skipped: number;
 }
 
 export interface RunFlow extends Outcome {
+  attempts?: Array<{ outcome: 'passed' | 'environment' | 'product'; durationMs: number; steps: number }>;
   idx: number;
   name: string;
   file?: string;
@@ -192,7 +195,7 @@ export function reviewFailures(flows: RunFlow[]) {
 export function outcomeLabel(result: Outcome): string {
   const cause = failureCause(result);
   if (cause === 'environment') return 'Environment problem';
-  if (cause === 'product') return 'Product failure';
+  if (cause === 'product') return result.status === 'failed' && result.flaky ? 'Flaky' : 'Product failure';
   const { status } = result;
   if (status === 'not-run') return 'Not run';
   if (status === 'aborted') return 'Cancelled';

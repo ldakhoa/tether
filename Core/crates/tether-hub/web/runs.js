@@ -35,6 +35,7 @@ runHistory = (() => {
   }
 
   function state(result) {
+    if (result.status === 'failed' && result.flaky) return element('span', 'run-state failed', 'Flaky');
     if (result.status === 'failed' || result.status === 'aborted') {
       if (result.failureKind === 'environment') return element('span', 'run-state environment', 'Environment problem');
       if (result.failureKind === 'product') return element('span', 'run-state failed', 'Product failure');
@@ -80,7 +81,8 @@ runHistory = (() => {
       const keep = expanded && run.serviceTier.keep.length ? ` · Keep: ${run.serviceTier.keep.join(', ')}` : '';
       card.append(element('p', 'detail', `Requested services: ${run.serviceTier.name}${keep}`));
     }
-    const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, `${run.failed} failed`, `${run.skipped} skipped`];
+    const failed = `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`;
+    const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, failed, `${run.skipped} skipped`];
     if (run.finishedAt != null) counts.push(duration((run.finishedAt - run.createdAt) * 1000));
     card.append(element('div', '', counts.join(' · ')));
     if (expanded) {
@@ -167,6 +169,13 @@ runHistory = (() => {
     const subtitle = [flow.file, flow.device?.deviceName || flow.device?.deviceId, flow.device?.platform,
       flow.durationMs != null && duration(flow.durationMs), flow.skipReason].filter(Boolean).join(' · ');
     card.append(top, element('p', 'detail', subtitle));
+    if (flow.attempts) {
+      const attempts = flow.attempts.map((attempt, index) => {
+        const outcome = attempt.outcome === 'passed' ? 'Passed' : attempt.outcome === 'environment' ? 'Environment problem' : `Failed at step ${attempt.steps}`;
+        return `${index + 1}. ${outcome} · ${duration(attempt.durationMs)}`;
+      });
+      card.append(element('p', 'detail', attempts.join(' → ')), element('p', 'detail', 'Showing the first failure.'));
+    }
     if (flow.failureMessage) card.append(element('p', 'failure', flow.failureMessage));
     if (flow.movie?.play) card.append(button('Play Video', true, flow.movie.play));
     if (flow.movie?.note) card.append(element('p', 'detail', flow.movie.note));

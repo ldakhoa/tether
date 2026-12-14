@@ -6,14 +6,15 @@ import { memo, useState } from 'react';
 import { elapsed, failureCause, outcomeLabel, requestedServices, reviewFailures } from './dashboard.ts';
 import type { RunDetails, RunFlow, RunResults, RunSummary } from './dashboard.ts';
 
-function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'> }) {
+function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
   const cause = failureCause(result);
-  const state = cause === 'product' ? 'failed' : cause ?? result.status;
-  const Symbol = state === 'environment' ? TriangleAlert : state === 'failed' ? CircleX
+  const label = outcomeLabel(result);
+  const state = label === 'Flaky' ? 'flaky' : cause === 'product' ? 'failed' : cause ?? result.status;
+  const Symbol = state === 'environment' || state === 'flaky' ? TriangleAlert : state === 'failed' ? CircleX
     : state === 'passed' ? CircleCheck : CircleDashed;
   return (
     <Badge className="fleet-outcome" data-state={state}>
-      <Symbol size={14} strokeWidth={2} aria-hidden />{outcomeLabel(result)}
+      <Symbol size={14} strokeWidth={2} aria-hidden />{label}
     </Badge>
   );
 }
@@ -24,7 +25,8 @@ function Summary({ run, expanded = false }: { run: RunSummary; expanded?: boolea
   const name = `${run.isCi ? ci?.provider || 'CI' : 'Local'} · ${new Date(run.createdAt * 1000).toLocaleString()}`;
   const app = build && [build.appName, build.versionName, build.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
   const context = [app, run.createdBy, ci?.branch, ci?.commit?.slice(0, 10)].filter(Boolean).join(' · ');
-  const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, `${run.failed} failed`, `${run.skipped} skipped`];
+  const failed = `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`;
+  const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, failed, `${run.skipped} skipped`];
   if (run.finishedAt != null) counts.push(elapsed((run.finishedAt - run.createdAt) * 1000));
   return (
     <article className="fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere">
@@ -102,6 +104,16 @@ function Timeline({ flow, next }: { flow: RunFlow; next?: string }) {
         <Outcome result={flow} />
       </div>
       {subtitle && <p className="mt-1 text-xs text-secondary">{subtitle}</p>}
+      {flow.attempts && <div className="mt-3 text-xs">
+        <ol aria-label="Attempts" className="flex flex-wrap gap-x-4 gap-y-1.5 tabular-nums">
+          {flow.attempts.map((attempt, index) => <li key={index}>
+            <span className="text-secondary">{index + 1}. </span>
+            {attempt.outcome === 'passed' ? 'Passed' : attempt.outcome === 'environment' ? 'Environment problem' : `Failed at step ${attempt.steps}`}
+            <span className="text-secondary"> · {elapsed(attempt.durationMs)}</span>
+          </li>)}
+        </ol>
+        <p className="mt-2 text-secondary">{flow.flaky && 'Passed on retry but counted as failed. '}Showing the first failure.</p>
+      </div>}
       {flow.failureMessage && <p className="mt-2 whitespace-pre-wrap font-medium">{flow.failureMessage}</p>}
       {flow.movie?.play && <Button variant="outline" size="sm" className="mt-2" onClick={flow.movie.play}>
         <Play size={12} aria-hidden />Play Video
