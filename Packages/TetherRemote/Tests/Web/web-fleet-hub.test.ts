@@ -1566,6 +1566,7 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
 
 test('run durations retain sub-second precision and distinguish cancellations from steps not reached', () => {
   assert.deepEqual([34, 1234, 500000, 3600000, 3720000].map(elapsed), ['34 ms', '1.2 s', '8 min', '1 h', '1 h 2 min']);
+  assert.deepEqual([undefined, null, NaN, Infinity, -1, 0].map(elapsed), ['—', '—', '—', '—', '—', '0 ms']);
   assert.equal(outcomeLabel({ status: 'aborted' }), 'Cancelled');
   assert.equal(outcomeLabel({ status: 'failed', failureKind: 'environment' }), 'Environment problem');
   assert.equal(outcomeLabel({ status: 'aborted', failureKind: 'environment' }), 'Environment problem');

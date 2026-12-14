@@ -276,7 +276,8 @@ export function outcomeLabel(result: Outcome): string {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
-export function elapsed(milliseconds: number): string {
+export function elapsed(milliseconds: number | null | undefined): string {
+  if (milliseconds == null || !Number.isFinite(milliseconds) || milliseconds < 0) return '—';
   if (milliseconds < 1000) return `${milliseconds} ms`;
   if (milliseconds < 60000) return `${(milliseconds / 1000).toFixed(1)} s`;
   const minutes = Math.floor(milliseconds / 60000);

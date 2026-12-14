@@ -47,6 +47,7 @@ runHistory = (() => {
   }
 
   function duration(milliseconds) {
+    if (!Number.isFinite(milliseconds) || milliseconds < 0) return '—';
     if (milliseconds < 1000) return `${milliseconds} ms`;
     if (milliseconds < 60000) return `${(milliseconds / 1000).toFixed(1)} s`;
     return span(milliseconds / 1000);
