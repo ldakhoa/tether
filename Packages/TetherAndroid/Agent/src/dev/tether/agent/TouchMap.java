@@ -45,6 +45,8 @@ public final class TouchMap {
                 automation.setServiceInfo(info);
                 if (args.length == 0) {
                     bytes = new TouchMap().read(automation).toString().getBytes(StandardCharsets.UTF_8);
+                } else if (args.length == 1 && "--keyboard".equals(args[0])) {
+                    bytes = KeyboardArea.read(automation).toString().getBytes(StandardCharsets.US_ASCII);
                 } else {
                     bytes = FocusedField.perform(automation, args).getBytes(StandardCharsets.US_ASCII);
                 }

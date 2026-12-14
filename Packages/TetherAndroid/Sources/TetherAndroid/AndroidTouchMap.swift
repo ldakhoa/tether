@@ -2,6 +2,31 @@ import Foundation
 import TetherCore
 
 struct AndroidTouchMap: Sendable {
+    static func keyboard(data: Data, geometry: AndroidAccessibility.Geometry) throws -> KeyboardLayout {
+        let invalid = DeviceError.operationFailed("Could not verify the Android keyboard bounds.")
+        let size = geometry.orientation.uprightSize(for: geometry.nativePixelSize)
+        guard data.count <= 1024, let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              report.count == 5 else { throw invalid }
+        func integer(_ name: String) -> Int? {
+            guard let number = report[name] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            return number as? Int
+        }
+        guard let width = integer("width"), let height = integer("height"),
+              (1...32768).contains(width), (1...32768).contains(height), size == CGSize(width: width, height: height),
+              integer("rotation") == AndroidParsing.rotation(for: geometry.orientation)
+        else { throw invalid }
+        func rect(_ name: String, inside area: CGRect?) throws -> CGRect? {
+            if report[name] is NSNull { return nil }
+            guard let area, let text = report[name] as? String,
+                  text.wholeMatch(of: /\[\d{1,5},\d{1,5}\]\[\d{1,5},\d{1,5}\]/) != nil,
+                  let frame = AndroidAccessibility.bounds(text), frame.width > 0, frame.height > 0,
+                  area.contains(frame), area != frame else { throw invalid }
+            return frame
+        }
+        let keyboard = try rect("keyboard", inside: CGRect(origin: .zero, size: size))
+        return try KeyboardLayout(screen: size, keyboard: keyboard, action: rect("action", inside: keyboard))
+    }
+
     private struct Report: Decodable {
         struct Row: Decodable {
             let parent: Int

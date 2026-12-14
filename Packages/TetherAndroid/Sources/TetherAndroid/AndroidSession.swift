@@ -1253,6 +1253,19 @@ public final class AndroidSession: DeviceSession {
         try await performFieldAction(.imeAction)
     }
 
+    public func imeLayout() async throws -> KeyboardLayout {
+        guard !isPhysicalDevice, apiLevel >= 30, let dexURL = AndroidAgentLibrary.locate() else {
+            throw DeviceError.unsupported("keyboard detection without the Android 11 or later emulator helper")
+        }
+        let changed = DeviceError.operationFailed("The Android keyboard or display changed. Check again.")
+        let space = try state.withLock { try Self.mainGeometry($0) }
+        let layout = try await AndroidAgentClient.keyboardLayout(dexURL: dexURL, geometry: space, over: adb)
+        try Task.checkCancellation()
+        let shown = try await keyboardIsShown()
+        guard shown == (layout.keyboard != nil), try state.withLock({ try Self.mainGeometry($0) }) == space else { throw changed }
+        return layout
+    }
+
     private func performFieldAction(_ action: AndroidAgentClient.FieldAction) async throws {
         guard !isPhysicalDevice, let dexURL = AndroidAgentLibrary.locate() else {
             throw DeviceError.unsupported("focused field actions without the emulator helper")
@@ -1375,23 +1388,26 @@ public final class AndroidSession: DeviceSession {
         return try AndroidAccessibility.tree(fromDump: dump.xml, geometry: geometry)
     }
 
+    private static func mainGeometry(_ current: State) throws -> AndroidAccessibility.Geometry {
+        guard !current.invalidated, current.activeDisplayID == 0, current.foldedOrigin == .zero else {
+            throw DeviceError.operationFailed("The Android display changed. Read the UI tree again.")
+        }
+        return AndroidAccessibility.Geometry(nativePixelSize: current.pixelSize, scale: current.scale, orientation: current.orientation)
+    }
+
     public func accessibilityHit(at point: CGPoint) async throws -> UIElement? {
         guard !isPhysicalDevice, apiLevel >= 26, let dexURL = AndroidAgentLibrary.locate() else {
             throw DeviceError.unsupported("accessibility hit testing")
         }
         let changed = DeviceError.operationFailed("The Android display changed. Read the UI tree again.")
-        func geometry(_ current: State) throws -> AndroidAccessibility.Geometry {
-            guard !current.invalidated, current.activeDisplayID == 0, current.foldedOrigin == .zero else { throw changed }
-            return AndroidAccessibility.Geometry(nativePixelSize: current.pixelSize, scale: current.scale, orientation: current.orientation)
-        }
-        let (space, revision, cached) = try state.withLock { (try geometry($0), $0.touchRevision, $0.touchMap) }
+        let (space, revision, cached) = try state.withLock { (try Self.mainGeometry($0), $0.touchRevision, $0.touchMap) }
         if let cached, cached.geometry == space, ContinuousClock.now - cached.sampled < .milliseconds(500) {
             return cached.hit(at: point)
         }
         let map = try await AndroidAgentClient.touchMap(dexURL: dexURL, geometry: space, over: adb)
         try Task.checkCancellation()
         try state.withLock { current in
-            guard current.touchRevision == revision, try geometry(current) == space else { throw changed }
+            guard current.touchRevision == revision, try Self.mainGeometry(current) == space else { throw changed }
             current.touchMap = map
         }
         return map.hit(at: point)

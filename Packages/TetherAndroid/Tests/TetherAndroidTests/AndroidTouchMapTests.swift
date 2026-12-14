@@ -10,6 +10,33 @@ struct AndroidTouchMapTests {
     private let middle = CGPoint(x: 50, y: 100)
     private let portrait = AndroidAccessibility.Geometry(nativePixelSize: CGSize(width: 200, height: 400), scale: 2, orientation: .portrait)
 
+    @Test func keyboardBoundsUseTheCurrentUprightScreenAndNeverAssumeAnAction() throws {
+        let report: Row = ["width": 200, "height": 400, "rotation": 0, "keyboard": "[0,210][200,400]", "action": "[165,355][200,395]"]
+        func decode(_ changes: Row, geometry: AndroidAccessibility.Geometry? = nil) throws -> KeyboardLayout {
+            let input = report.merging(changes) { _, replacement in replacement }
+            return try AndroidTouchMap.keyboard(data: JSONSerialization.data(withJSONObject: input), geometry: geometry ?? portrait)
+        }
+        let layout = try decode([:])
+        #expect(layout.screen == portrait.nativePixelSize)
+        #expect(layout.keyboard == CGRect(x: 0, y: 210, width: 200, height: 190))
+        #expect(layout.action == CGRect(x: 165, y: 355, width: 35, height: 40))
+        #expect(try decode(["action": NSNull()]).action == nil)
+        #expect(try decode(["keyboard": NSNull(), "action": NSNull()]).keyboard == nil)
+        let turned = AndroidAccessibility.Geometry(nativePixelSize: portrait.nativePixelSize, scale: 2, orientation: .landscapeLeft)
+        let sideways = try decode(["width": 400, "height": 200, "rotation": 1, "keyboard": "[35,111][380,200]", "action": NSNull()], geometry: turned)
+        #expect(sideways.keyboard == CGRect(x: 35, y: 111, width: 345, height: 89))
+        let invalid: [Row] = [
+            ["rotation": 2], ["rotation": false], ["width": 199], ["height": 401], ["keyboard": NSNull()],
+            ["keyboard": "[0,0][200,400]"], ["keyboard": "[0,200][200,401]"], ["keyboard": "[0,200][200,300]extra"],
+            ["action": "[0,210][200,400]"], ["action": "[0,209][20,250]"], ["action": "[0,250][0,310]"], ["text": "unexpected"]
+        ]
+        for changes in invalid {
+            #expect(throws: DeviceError.self) { try decode(changes) }
+        }
+        #expect(throws: DeviceError.self) { try decode([:], geometry: turned) }
+        #expect(throws: DeviceError.self) { try AndroidTouchMap.keyboard(data: Data(repeating: 32, count: 1025), geometry: portrait) }
+    }
+
     private func node(_ name: String, parent: Int = 0, order: Int = 0, bounds: String = "[0,0][200,400]", extra: [String: String] = [:]) -> Row {
         var attributes = ["class": "android.widget.Button", "bounds": bounds, "text": name, "resource-id": name]
         attributes.merge(extra) { _, value in value }

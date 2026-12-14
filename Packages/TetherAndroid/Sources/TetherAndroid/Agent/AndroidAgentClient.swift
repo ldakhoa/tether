@@ -153,6 +153,14 @@ final class AndroidAgentClient: Sendable {
         return try AndroidTouchMap(data: result.standardOutput, geometry: geometry)
     }
 
+    static func keyboardLayout(dexURL: URL, geometry: AndroidAccessibility.Geometry, over adb: any AdbTransport) async throws -> KeyboardLayout {
+        try await deployIfNeeded(dexURL: dexURL, requireKeyboard: true, over: adb)
+        try Task.checkCancellation()
+        let result = try await adb.shell("CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.TouchMap --keyboard", timeout: .seconds(3))
+        guard result.succeeded else { throw DeviceError.operationFailed("Could not locate the Android keyboard.") }
+        return try AndroidTouchMap.keyboard(data: result.standardOutput, geometry: geometry)
+    }
+
     enum FieldAction {
         case replace(String)
         case imeAction
@@ -198,8 +206,13 @@ final class AndroidAgentClient: Sendable {
         }
     }
 
-    private static func deployIfNeeded(dexURL: URL, requireTouchMap: Bool = false, requireField: Bool = false, over adb: any AdbTransport) async throws {
+    private static func deployIfNeeded(
+        dexURL: URL, requireTouchMap: Bool = false, requireField: Bool = false, requireKeyboard: Bool = false, over adb: any AdbTransport
+    ) async throws {
         let dexData = try Data(contentsOf: dexURL)
+        if requireKeyboard && dexData.range(of: Data("Ldev/tether/agent/KeyboardArea;".utf8)) == nil {
+            throw DeviceError.unsupported("checking the keyboard with this Android helper")
+        }
         if requireField && dexData.range(of: Data("Ldev/tether/agent/FocusedField;".utf8)) == nil {
             throw DeviceError.unsupported("focused field actions with this Android helper")
         }
