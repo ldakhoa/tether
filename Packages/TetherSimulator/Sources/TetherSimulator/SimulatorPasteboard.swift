@@ -159,8 +159,13 @@ struct SimulatorPasteboard: Sendable {
 /// Simulator's "Automatically Sync Pasteboard" preference. While it is on, what is put on a
 /// simulator's pasteboard reaches the Mac's clipboard, so Tether writes none. Tether reads the
 /// preference each time and never changes it.
-enum SimulatorPasteboardSync {
-    static func isOn() -> Bool {
+/// Simulator's "Automatically Sync Pasteboard" preference, which Tether reads and never changes.
+public enum SimulatorPasteboardSync {
+    /// How to turn the sync off, as a clause without a final full stop.
+    public static let turnOff = "Turn off Edit ▸ Automatically Sync Pasteboard in Simulator, or run "
+        + "`defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false` on the Mac"
+
+    public static func isOn() -> Bool {
         let domain = "com.apple.iphonesimulator" as CFString
         CFPreferencesAppSynchronize(domain)
         return isOn(preference: CFPreferencesCopyAppValue("PasteboardAutomaticSync" as CFString, domain))
@@ -181,8 +186,7 @@ struct SimulatorClipboardAccess {
     var platform: DevicePlatform
     var syncs: @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
 
-    private static let turnOff = "Turn off Edit ▸ Automatically Sync Pasteboard in Simulator, or run "
-        + "`defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false` on the Mac"
+    private static let turnOff = SimulatorPasteboardSync.turnOff
 
     /// Why the pasteboard cannot be read, copied from or written.
     var unavailable: String? {
