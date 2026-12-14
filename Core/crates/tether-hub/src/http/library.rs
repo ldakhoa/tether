@@ -345,6 +345,7 @@ impl Operation {
             }
             ("GET", ["builds"]) => library::builds(database, query)?,
             ("GET", ["builds", _]) => library::build(database, item()?)?,
+            ("GET", ["builds", _, "preview"]) => library::preview(database, item()?, *now)?,
             ("POST", ["builds"]) => {
                 status = StatusCode::CREATED;
                 library::add_build(database, actor, fields, file()?, *now)?

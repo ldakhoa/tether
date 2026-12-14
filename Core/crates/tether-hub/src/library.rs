@@ -419,6 +419,30 @@ pub fn build(database: &Connection, build_id: i64) -> Result<Value> {
     Ok(database.query_row(&format!("{BUILD} WHERE b.id=?1"), [build_id], build_row)?)
 }
 
+pub fn preview(database: &Connection, build_id: i64, now: i64) -> Result<Value> {
+    let build = build(database, build_id)?;
+    let (total, recordings): (i64, i64) = database.query_row(
+        "SELECT (SELECT COUNT(*) FROM comments WHERE build_id=?1),
+                (SELECT COUNT(*) FROM recordings WHERE build_id=?1 AND expires_at>?2)",
+        params![build_id, now],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let comments = list(
+        database,
+        "SELECT id,author,created_at,substr(body,1,280),length(body)>280,mime IS NOT NULL
+         FROM comments WHERE build_id=?1 ORDER BY id DESC LIMIT 3",
+        [build_id],
+        |row| {
+            Ok(json!({
+                "id": row.get::<_, i64>(0)?, "author": row.get::<_, String>(1)?,
+                "createdAt": row.get::<_, i64>(2)?, "body": row.get::<_, String>(3)?,
+                "truncated": row.get::<_, bool>(4)?, "image": row.get::<_, bool>(5)?,
+            }))
+        },
+    )?;
+    Ok(json!({"build": build, "total": total, "recordings": recordings, "comments": comments}))
+}
+
 pub fn installed_build(database: &Connection, receipt: &str, platform: &str) -> Option<Value> {
     let platform = match platform.to_ascii_lowercase().as_str() {
         "android" => "android",

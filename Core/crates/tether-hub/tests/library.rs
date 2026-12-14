@@ -126,6 +126,41 @@ fn count(fleet: &Fleet) -> usize {
 }
 
 #[tokio::test]
+async fn build_preview_bounds_recent_comments_without_mixing_builds() {
+    let mut fleet = Fleet::start("build-preview").await;
+    let admin = admin(&fleet).await;
+    add(&fleet, &admin).await;
+    add(&fleet, &admin).await;
+    let path = "/api/v1/builds/1/preview";
+    assert_eq!(fleet.get(path, "").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        fleet.get("/api/v1/builds/3/preview", &admin).await.status,
+        StatusCode::NOT_FOUND
+    );
+    for text in ["First".into(), "Second".into(), "🌱".repeat(281)] {
+        ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            "/api/v1/comments",
+            json!({"build_id":1,"body":text}),
+        )
+        .await);
+    }
+    let preview = ok(fleet.get(path, &admin).await);
+    assert_eq!(preview["build"]["id"], 1);
+    assert_eq!(preview["total"], 4);
+    assert_eq!(preview["recordings"], 0);
+    let comments = preview["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 3);
+    assert_eq!(comments[0]["body"], "🌱".repeat(280));
+    assert_eq!(comments[0]["truncated"], true);
+    assert_eq!(comments[1]["body"], "Second");
+    assert_eq!(comments[2]["body"], "First");
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn session_builds_require_a_matching_download_member_platform_and_digest() {
     use support::{PageServer, StandIn, eventually};
     use tether_hub_link::{MemberRef, SessionSummary};
@@ -1306,6 +1341,10 @@ async fn only_accounts_and_scoped_api_tokens_reach_builds() {
     assert_eq!(recordings[0]["author"], "Viewer");
     assert_eq!(recordings[0]["url"], movie["url"]);
     assert_eq!(recordings[0]["buildId"], 1);
+    let preview = ok(fleet.get("/api/v1/builds/1/preview", &viewer).await);
+    assert_eq!(preview["recordings"], 1);
+    assert_eq!(preview["comments"][0]["image"], true);
+    assert!(!preview.to_string().contains("/api/v1/"));
     let path = movie["url"].as_str().unwrap();
     assert_eq!(fleet.get(path, &viewer).await.status, StatusCode::OK);
     assert_eq!(fleet.get(path, "").await.status, StatusCode::UNAUTHORIZED);
