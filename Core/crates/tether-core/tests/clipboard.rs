@@ -178,6 +178,19 @@ async fn a_device_whose_kind_has_no_clipboard_is_refused_without_a_question() {
 }
 
 #[tokio::test]
+async fn a_device_that_cannot_give_its_clipboard_is_refused_before_the_question() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowOnce)]);
+    h.phone().set_clipboard_unavailable(Some(
+        "The clipboard needs an emulator that Tether controls over gRPC.",
+    ));
+    assert_eq!(
+        failed(h.call("get_clipboard", json!({})).await),
+        "The clipboard needs an emulator that Tether controls over gRPC."
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+}
+
+#[tokio::test]
 async fn setting_the_clipboard_does_not_ask_and_pastes_nothing() {
     let h = Harness::new(vec![]);
     assert_eq!(

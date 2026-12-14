@@ -1183,9 +1183,16 @@ public final class AndroidSession: DeviceSession {
         bytes > (injectsKeys ? 200 : 64 * 1024)
     }
 
+    var typing: AndroidTyping {
+        AndroidTyping(
+            hasController: controller != nil, injectsKeys: injectedKeys != nil, hasAgent: agent != nil,
+            hasPasteHelper: AndroidAgentLibrary.locate() != nil, sharesClipboard: emulator?.hasWindow == true)
+    }
+
     public func typeText(_ text: String) async throws {
-        let isPrintableASCII = text.unicodeScalars.allSatisfy { $0.value >= 32 && $0.value < 127 }
-        if let controller, injectedKeys == nil, isPrintableASCII {
+        switch try typing.route(for: text) {
+        case .emulatorKeys:
+            guard let controller else { break }
             var remaining = Substring(text)
             while !remaining.isEmpty {
                 let piece = remaining.prefix(64)
@@ -1193,25 +1200,28 @@ public final class AndroidSession: DeviceSession {
                 try await controller.sendText(String(piece))
             }
             return
-        }
-        if controller != nil, Self.pastesWholeText(bytes: text.utf8.count, injectsKeys: injectedKeys != nil) {
+        case .emulatorClipboard:
             for piece in EmulatorController.clipboardPieces(text) {
                 try await pasteText(piece, insert: true)
             }
             return
-        }
-        // `TetherAndroidAgent` handles both ASCII (KeyCharacterMap) and full Unicode
-        // (Vietnamese, CJK, emoji via IClipboard + KEYCODE_PASTE).
-        if let agent {
-            try await agent.sendText(text)
-            return
-        }
-        // On emulators (no persistent agent) or fallback sessions, paste non-ASCII Unicode via
-        // the one-shot agent clipboard helper because `adb shell input text` drops non-ASCII.
-        if !isPrintableASCII, let dexURL = AndroidAgentLibrary.locate() {
-            if (try? await AndroidAgentClient.pasteText(text, dexURL: dexURL, over: adb)) != nil {
+        case .agent:
+            // `TetherAndroidAgent` handles both ASCII (KeyCharacterMap) and full Unicode
+            // (Vietnamese, CJK, emoji via IClipboard + KEYCODE_PASTE).
+            if let agent {
+                try await agent.sendText(text)
                 return
             }
+        case .pasteHelper:
+            // `adb shell input text` drops non-ASCII, so it goes on the device's clipboard and is
+            // pasted, through the one-shot helper.
+            if let dexURL = AndroidAgentLibrary.locate(),
+                (try? await AndroidAgentClient.pasteText(text, dexURL: dexURL, over: adb)) != nil
+            {
+                return
+            }
+        case .input:
+            break
         }
         for line in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if line.offset > 0 { try await adb.check("input keyevent 66", operation: "pressing Enter") }

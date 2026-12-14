@@ -4,18 +4,15 @@ import TetherCore
 /// Copy or Cut on an emulator, and the text that put on its clipboard.
 ///
 /// An emulator gives no sign when the text copied is the text its clipboard already holds. So where
-/// nothing else shares that clipboard it is emptied before the key, and put back when Copy copied
-/// nothing. Cut may have put there more than the emulator hands over, which putting the old text
-/// back would lose, so after a Cut that brought nothing the clipboard stays as the key left it.
-/// Where something may share the clipboard it is only read, and the same text copied again reads as
-/// nothing copied.
+/// nothing else shares that clipboard it is emptied before the key, and put back when the key copied
+/// nothing, Copy or Cut. A key that copied more than the emulator hands over also reads as nothing,
+/// and putting the old text back then replaces that copy in the guest. Where something may share
+/// the clipboard it is only read, and the same text copied again reads as nothing copied.
 struct EmulatorCopy: Sendable {
     var read: @Sendable () async throws -> String
     var write: @Sendable (String) async throws -> Void
     /// False for an emulator with a window, which passes its clipboard on to the Mac's.
     var mayEmpty: Bool
-    /// False for Cut.
-    var putsBack = true
 
     func run(
         wait: Duration = ClipboardCopy.wait, interval: Duration = ClipboardCopy.interval,
@@ -27,7 +24,7 @@ struct EmulatorCopy: Sendable {
         if emptied { try await write("") }
         do {
             let copied = try await ClipboardCopy.run(read: read, press: press, wait: wait, interval: interval)
-            if copied == nil, emptied, putsBack { await putBack(before) }
+            if copied == nil, emptied { await putBack(before) }
             return copied
         } catch {
             if emptied { await putBack(before) }
@@ -61,7 +58,9 @@ extension AndroidSession {
     }
 
     public func setClipboardText(_ text: String) async throws {
-        try await clipboardController().setClipboard(text)
+        let controller = try clipboardController()
+        if emulator?.hasWindow == true { throw DeviceError.operationFailed(AndroidTyping.sharedClipboard) }
+        try await controller.setClipboard(text)
     }
 
     /// Presses the Copy or Cut key, which needs no keyboard on the emulator, and waits for text on
@@ -71,8 +70,7 @@ extension AndroidSession {
         let copy = EmulatorCopy(
             read: { try await controller.clipboard() },
             write: { try await controller.setClipboard($0) },
-            mayEmpty: emulator?.hasWindow == false,
-            putsBack: !cut)
+            mayEmpty: emulator?.hasWindow == false)
         let key = cut ? AndroidDebugActions.cutKeyCode : AndroidDebugActions.copyKeyCode
         return try await copy.run {
             try await self.adb.check("input keyevent \(key)", operation: cut ? "cutting" : "copying")
