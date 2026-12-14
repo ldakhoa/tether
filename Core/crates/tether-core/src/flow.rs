@@ -173,7 +173,9 @@ impl<Control: Driver> Runner<'_, Control> {
                 }
             }
             Action::Assert(condition) => self.wait(condition)?,
-            Action::Touch { tool, target, args } => {
+            Action::Touch {
+                tool, target, args, ..
+            } => {
                 let deadline = Instant::now()
                     + match target {
                         Target::Element(selector) => selector.timeout(self.within),

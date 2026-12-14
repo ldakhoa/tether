@@ -72,7 +72,9 @@ fn parse(arguments: &str) -> Result<(Mode, Step, Option<String>), ToolFailure> {
             }
             _ => false,
         },
-        Action::Touch { tool, target, args } => {
+        Action::Touch {
+            tool, target, args, ..
+        } => {
             matches!(tool, Tool::Tap | Tool::LongPress | Tool::Pinch)
                 && match target {
                     Target::Point(_) => parsed.viewport.is_some(),

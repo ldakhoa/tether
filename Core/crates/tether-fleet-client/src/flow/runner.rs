@@ -295,6 +295,12 @@ impl<Control: Driver> Runner<'_, Control> {
                 }
             }
             if let Err(problem) = outcome.and(reported) {
+                if !problem.suggestions.is_empty()
+                    && let super::format::Action::Touch { nested, .. } = &step.action
+                {
+                    let target = if *nested { "/target" } else { "" };
+                    case.selector_path = Some(format!("/steps/{number}/{}{target}", step.name));
+                }
                 case.fail(problem);
                 break;
             }

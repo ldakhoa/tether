@@ -57,6 +57,8 @@ pub struct Case {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<Problem>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) selector_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     artifacts: Option<PathBuf>,
 }
 
@@ -83,6 +85,7 @@ impl Case {
             duration_ms: 0,
             steps: Vec::new(),
             problem: None,
+            selector_path: None,
             artifacts: None,
         }
     }
@@ -162,6 +165,15 @@ impl Case {
             }
         }
         self.artifacts = Some(folder.clone());
+        if let (Some(path), Some(problem)) = (&self.selector_path, &self.problem) {
+            for (number, selector) in problem.suggestions.iter().enumerate() {
+                let patch = json!([{"op":"replace","path":path,"value":selector}]);
+                let file = folder.join(format!("selector-{}.patch.json", number + 1));
+                if let Err(error) = fs::write(file, serde_json::to_vec_pretty(&patch).unwrap()) {
+                    diagnostic!("could not save selector patch: {error}");
+                }
+            }
+        }
         if let Err(error) = fs::write(
             folder.join("failure.json"),
             serde_json::to_vec_pretty(&self).unwrap(),
@@ -467,6 +479,9 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
             }
             if let Some(problem) = &case.problem {
                 eprintln!("  {}: {}: {}", case.file, problem.kind, problem.message);
+                if let Some(path) = &case.selector_path {
+                    eprintln!("  Replace {path} with one reviewed selector:");
+                }
                 for selector in &problem.suggestions {
                     eprintln!("  Suggested selector: {selector}");
                 }

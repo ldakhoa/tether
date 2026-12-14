@@ -52,6 +52,7 @@ pub enum Action {
         tool: Tool,
         target: Target,
         args: Value,
+        nested: bool,
     },
     Swipe(Swipe),
     Scroll {
@@ -163,10 +164,10 @@ impl Step {
             "visible" | "absent" => Action::Assert(Condition::selector(&name, args)?),
             "tap" | "double_tap" | "long_press" | "pinch" => {
                 let tool = Tool::from_name(&name).unwrap();
-                let (target, options) =
+                let (target, options, nested) =
                     match args.as_object_mut().and_then(|map| map.remove("target")) {
-                        Some(target) => (target, args),
-                        None => (args, json!({})),
+                        Some(target) => (target, args, true),
+                        None => (args, json!({}), false),
                     };
                 let target = if target.is_array() {
                     Target::Point(point(decode(target)?)?)
@@ -192,6 +193,7 @@ impl Step {
                     tool,
                     target,
                     args: options,
+                    nested,
                 }
             }
             "swipe" => {

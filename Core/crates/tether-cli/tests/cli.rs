@@ -577,6 +577,14 @@ fn flow_ambiguity_never_taps_and_product_failure_wins_in_mixed_reports() {
     let saved: Value =
         serde_json::from_slice(&std::fs::read(folder.join("failure.json")).unwrap()).unwrap();
     assert_eq!(saved, cases[0]);
+    for (number, id) in [(1, "first"), (2, "second")] {
+        let file = folder.join(format!("selector-{number}.patch.json"));
+        let patch: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(
+            patch,
+            json!([{"op":"replace","path":"/steps/1/tap","value":{"id":id}}])
+        );
+    }
     let report = std::fs::read_to_string(world.folder().join("junit.xml")).unwrap();
     for expected in [
         "A &amp; &lt;B&gt;",
@@ -588,6 +596,53 @@ fn flow_ambiguity_never_taps_and_product_failure_wins_in_mixed_reports() {
     ] {
         assert!(report.contains(expected), "{report}");
     }
+}
+
+#[test]
+fn selector_patches_address_only_the_target_and_leave_the_original_untouched() {
+    let world = allow();
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.set_ui_tree(
+        UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+            UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0))
+                .label("Save")
+                .identifier("submit"),
+        ]),
+    );
+    for (action, mut options) in [
+        ("tap", json!({})),
+        ("double_tap", json!({})),
+        ("long_press", json!({"duration_ms":900})),
+        ("pinch", json!({"scale":1.5})),
+    ] {
+        options["target"] = json!({"label":"Savee","within":0.001});
+        let mut doc =
+            json!({"steps":[{"visible":"Save"},{(action):options,"expect":{"visible":"Saved"}}]});
+        let original = doc.to_string();
+        let file = world.folder().join("nested.yml");
+        std::fs::write(&file, &original).unwrap();
+        let ran = world.tether(&["flow", "run", "nested.yml", "--json"]);
+        assert_eq!(ran.code, 1, "{} {}", ran.stdout, ran.stderr);
+        let case = &ran.json()["flows"][0];
+        let folder = world.folder().join(case["artifacts"].as_str().unwrap());
+        let patch: Value =
+            serde_json::from_slice(&std::fs::read(folder.join("selector-1.patch.json")).unwrap())
+                .unwrap();
+        let path = format!("/steps/1/{action}/target");
+        assert_eq!(case["selector_path"], path);
+        assert_eq!(
+            patch,
+            json!([{"op":"replace","path":path,"value":{"id":"submit","within":0.001}}])
+        );
+        *doc.pointer_mut(&path).unwrap() = patch[0]["value"].clone();
+        options["target"] = patch[0]["value"].clone();
+        assert_eq!(doc["steps"][1][action], options);
+        assert_eq!(doc["steps"][1]["expect"]["visible"], "Saved");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        std::fs::write(world.folder().join("fixed.yml"), doc.to_string()).unwrap();
+        assert_eq!(world.tether(&["flow", "check", "fixed.yml"]).code, 0);
+    }
+    assert!(phone.touches().is_empty());
 }
 
 #[test]

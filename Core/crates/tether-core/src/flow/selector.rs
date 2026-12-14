@@ -223,7 +223,7 @@ impl Selector {
             let label = element
                 .label
                 .as_deref()
-                .filter(|text| !element.input() && safe(text));
+                .filter(|text| element.secure != Some(true) && !element.input() && safe(text));
             let id = element.identifier.as_deref().filter(|text| safe(text));
             let same = if matches.is_empty() {
                 self.role.as_ref().is_some_and(|wanted| *wanted == role) && names.is_empty()
@@ -267,7 +267,10 @@ impl Selector {
                     candidates.push(json!({"label": label, "exact": true, "role": element.role}));
                 }
             }
-            for candidate in candidates {
+            for mut candidate in candidates {
+                if let Some(within) = self.within {
+                    candidate["within"] = json!(within);
+                }
                 if let Ok(selector) = Self::parse(candidate.clone())
                     && let [only] = selector.matches(snapshot).as_slice()
                     && std::ptr::eq(*only, element)
@@ -418,6 +421,21 @@ mod tests {
         assert!(find(json!({"label":"sav", "exact":true})).is_empty());
         assert_eq!(find(json!("Hint")), ["@e3"]);
         assert!(find(json!({"label":"Hint"})).is_empty());
+    }
+
+    #[test]
+    fn repairs_preserve_waits_and_never_use_secure_or_expandable_labels() {
+        let mut page = screen(&[
+            ("Button", "", "Save"),
+            ("Button", "", "Save ${VAR}"),
+            ("Button", "submit", "Save changes"),
+        ]);
+        page.elements[0].secure = Some(true);
+        let selector = Selector::parse(json!({"label":"Save","within":2.5})).unwrap();
+        assert_eq!(
+            selector.repairs(&page),
+            [json!({"id":"submit","within":2.5})]
+        );
     }
 
     #[test]
