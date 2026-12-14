@@ -111,7 +111,7 @@ final class DaemonBrowser: AgentBrowserControl {
             webAPIOnly: options.webAPIOnly,
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
             allowsTailscale: options.tailscale, toolRunner: AgentToolRunner(server: agent), agents: agents,
-            deviceSessions: sessions
+            deviceSessions: sessions, deviceSound: options.deviceSound
         )
         // Off unless asked for: captured traffic shows a paired browser the credentials apps send.
         host.setBrowserNetworkCaptureRefusal(Self.captureTurnedOff)

@@ -42,6 +42,9 @@ final class RemoteModel {
     /// Whether a paired browser may also start network capture and read what it records. On
     /// until the person turns it off; applies only while `allowsBrowserTools` is on.
     private(set) var allowsBrowserNetworkCapture: Bool
+    /// Whether a paired browser that asks hears the device it shows. Off until the person turns
+    /// it on; remembered in the live app and given to the service at once.
+    private(set) var allowsDeviceSound: Bool
     private(set) var pairing: RemotePairingState
     private(set) var clients: [PairedClient]
     /// Why loading, starting or revoking failed, when the service threw.
@@ -96,6 +99,7 @@ final class RemoteModel {
         allowsTailscale = store?.bool(forKey: Preferences.remoteTailscaleEnabled) ?? false
         allowsBrowserTools = store?.object(forKey: Preferences.remoteBrowserToolsEnabled) as? Bool ?? true
         allowsBrowserNetworkCapture = store?.object(forKey: Preferences.remoteBrowserNetworkCaptureEnabled) as? Bool ?? true
+        allowsDeviceSound = store?.object(forKey: Preferences.remoteDeviceSoundEnabled) as? Bool ?? DeviceSoundHub.defaultEnabled
         status = .stopped
         pairing = .closed
         clients = []
@@ -105,6 +109,7 @@ final class RemoteModel {
         service.setAllowsTailscale(allowsTailscale)
         service.setAllowsBrowserTools(allowsBrowserTools)
         service.setAllowsBrowserNetworkCapture(allowsBrowserNetworkCapture)
+        service.setAllowsDeviceSound(allowsDeviceSound)
     }
 
     isolated deinit {
@@ -268,6 +273,20 @@ final class RemoteModel {
             store?.set(false, forKey: Preferences.remoteBrowserToolsEnabled)
         }
         service.setAllowsBrowserTools(allowed)
+    }
+
+    /// Lets paired browsers hear the devices they show, or stops it, remembers the choice and
+    /// applies it at once: off stops every capture, and a simulator plays on this Mac again.
+    /// Only a change from the default is kept.
+    func setAllowsDeviceSound(_ allowed: Bool) {
+        guard allowed != allowsDeviceSound else { return }
+        allowsDeviceSound = allowed
+        if allowed == DeviceSoundHub.defaultEnabled {
+            store?.removeObject(forKey: Preferences.remoteDeviceSoundEnabled)
+        } else {
+            store?.set(allowed, forKey: Preferences.remoteDeviceSoundEnabled)
+        }
+        service.setAllowsDeviceSound(allowed)
     }
 
     /// Allows or stops a paired browser capturing network traffic, remembers the choice and

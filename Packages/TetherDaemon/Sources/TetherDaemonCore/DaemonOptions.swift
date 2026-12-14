@@ -48,6 +48,15 @@ public struct DaemonOptions: Sendable {
     /// How long a person's device waits for them after they leave, from `--session-grace`. A
     /// joined Mac uses the hub's grace period once the hub sends one.
     public private(set) var sessionGrace: TimeInterval = 300
+    /// The processor or memory use, in percent, over which this Mac hands out no free device,
+    /// from `--load-limit`; nil (`off`) for none. A joined Mac uses the hub's limit instead.
+    public private(set) var loadLimit: Int? = SessionAdmission.defaultLoadLimit
+    /// How many devices agents may keep started, from `--agent-devices`; nil (`auto`) works it
+    /// out from the Mac's memory, or takes the hub's.
+    public private(set) var agentDevices: Int?
+    /// Whether a browser that asks hears the device it shows (`DeviceSoundHub`): off unless
+    /// `--device-sound`.
+    public private(set) var deviceSound = DeviceSoundHub.defaultEnabled
 
     /// The environment variable `--hub` reads this Mac's host token from, when no
     /// `--hub-token-file` is given.
@@ -97,6 +106,16 @@ public struct DaemonOptions: Sendable {
           --session-grace <duration>
                                How long a device waits for its person after they leave, such as 90s
                                or 5m (default 5m). A joined Mac uses the hub's setting instead
+          --load-limit <percent|off>
+                               Hand out no free device while processor or memory use is over this
+                               percentage (default 80). A joined Mac uses the hub's setting instead
+          --agent-devices <count|auto>
+                               How many devices agents may keep started at once, an Android emulator
+                               counting as two (default auto: half the Mac's memory in GB, 1 to 8)
+          --device-sound       Let a browser hear the device it shows. A simulator is then captured
+                               with macOS's System Audio Recording permission and is silent on this
+                               Mac while captured (off by default)
+          --no-device-sound    Send no device sound; nothing is captured and nothing is asked
           --physical-simulator <udid>
                                For testing: serve only this simulator, through the real-device
                                backend (repeatable)
@@ -208,12 +227,35 @@ public struct DaemonOptions: Sendable {
                 }
                 realDevices = wanted
             case "--device-sessions": options.deviceSessions = true
+            case "--device-sound": options.deviceSound = true
+            case "--no-device-sound": options.deviceSound = false
             case "--session-grace":
                 let text = try value()
                 guard let grace = Self.duration(text), (10...86_400).contains(grace) else {
                     throw DaemonOptionError(message: "--session-grace expects a duration from 10s to 24h, such as 90s or 5m.")
                 }
                 options.sessionGrace = grace
+            case "--load-limit":
+                let text = try value()
+                if text == "off" {
+                    options.loadLimit = nil
+                } else {
+                    let digits = text.hasSuffix("%") ? String(text.dropLast()) : text
+                    guard digits.allSatisfy(\.isASCII), let percent = Int(digits), (1...99).contains(percent) else {
+                        throw DaemonOptionError(message: "--load-limit expects a percentage from 1 to 99, such as 80, or off.")
+                    }
+                    options.loadLimit = percent
+                }
+            case "--agent-devices":
+                let text = try value()
+                if text == "auto" {
+                    options.agentDevices = nil
+                } else {
+                    guard text.allSatisfy(\.isASCII), let count = Int(text), (1...64).contains(count) else {
+                        throw DaemonOptionError(message: "--agent-devices expects a number of devices from 1 to 64, or auto.")
+                    }
+                    options.agentDevices = count
+                }
             case "--json": options.json = true
             case "--help", "-h": options.help = true
             default: throw DaemonOptionError(message: "Unknown option \(flag).")

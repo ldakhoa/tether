@@ -76,6 +76,10 @@ protocol RemoteControlService: AnyObject, Sendable {
     /// off stops the captures browsers started.
     func setAllowsBrowserNetworkCapture(_ allowed: Bool)
 
+    /// Lets a paired browser that asks hear the device it shows, or stops it. Applies at once,
+    /// running or not, and is kept for a server made later.
+    func setAllowsDeviceSound(_ allowed: Bool)
+
     /// Sets the order paired devices and browsers are sent the device list in. Applies with the
     /// next list sent, and is kept for a server made later.
     func setDeviceOrder(_ order: @escaping RemoteDeviceOrder)
@@ -94,6 +98,7 @@ final class LiveRemoteControl: RemoteControlService {
     /// Whether a paired browser may call the debugging tools, for the server once it is made.
     private let allowsTools = Mutex(true)
     private let allowsCapture = Mutex(false)
+    private let allowsSound = Mutex(DeviceSoundHub.defaultEnabled)
     private let deviceOrder = Mutex<RemoteDeviceOrder?>(nil)
 
     /// - Parameters:
@@ -128,6 +133,8 @@ final class LiveRemoteControl: RemoteControlService {
             made.setAllowsTailscale(allowsTailscale.withLock { $0 })
             made.setAllowsBrowserTools(allowsTools.withLock { $0 })
             made.setAllowsBrowserNetworkCapture(allowsCapture.withLock { $0 })
+            let sound = allowsSound.withLock { $0 }
+            if sound != DeviceSoundHub.defaultEnabled { Task { await made.setDeviceSound(sound) } }
             made.setDeviceOrder(deviceOrder.withLock { $0 })
             server = made
             return made
@@ -226,6 +233,15 @@ final class LiveRemoteControl: RemoteControlService {
         }
     }
 
+    func setAllowsDeviceSound(_ allowed: Bool) {
+        // Under the server's lock, as for the host names.
+        let server = self.server.withLock { server in
+            allowsSound.withLock { $0 = allowed }
+            return server
+        }
+        if let server { Task { await server.setDeviceSound(allowed) } }
+    }
+
     func setDeviceOrder(_ order: @escaping RemoteDeviceOrder) {
         // Under the server's lock, as for the host names.
         server.withLock { server in
@@ -287,6 +303,7 @@ final class FakeRemoteControl: RemoteControlService {
         var allowsTailscale = false
         var allowsTools = true
         var allowsCapture = false
+        var allowsSound = DeviceSoundHub.defaultEnabled
         var deviceOrder: RemoteDeviceOrder?
         var pairingsOpened = 0
     }
@@ -481,6 +498,13 @@ final class FakeRemoteControl: RemoteControlService {
 
     func setAllowsBrowserTools(_ allowed: Bool) {
         state.withLock { $0.allowsTools = allowed }
+    }
+
+    /// The value last given to `setAllowsDeviceSound`.
+    var allowsDeviceSound: Bool { state.withLock { $0.allowsSound } }
+
+    func setAllowsDeviceSound(_ allowed: Bool) {
+        state.withLock { $0.allowsSound = allowed }
     }
 
     /// The value last given to `setAllowsBrowserNetworkCapture`.

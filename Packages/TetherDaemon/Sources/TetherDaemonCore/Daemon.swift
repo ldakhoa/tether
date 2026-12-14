@@ -78,9 +78,19 @@ public enum Daemon {
             simulatorDevices: options.demo ? nil : options.deviceSet
                 ?? URL.libraryDirectory.appending(path: "Developer/CoreSimulator/Devices")
         )
-        // One person per device: always on a joined Mac, on another with --device-sessions.
-        let sessions = options.deviceSessions
-            ? await DeviceSessions.serving(registry, grace: options.sessionGrace) : nil
+        // One person per device: always on a joined Mac, on another with --device-sessions. Such a
+        // Mac also says no when it is full, by readings it shares with the hub link.
+        let load = options.deviceSessions ? MacLoad() : nil
+        let sessions: DeviceSessions? = if let load {
+            await DeviceSessions.serving(
+                registry, grace: options.sessionGrace,
+                admission: SessionAdmission(
+                    loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
+                )
+            )
+        } else {
+            nil
+        }
         let browser = await DaemonBrowser(
             options: options, registry: registry, state: state, recency: recency, sessions: sessions
         )
@@ -150,7 +160,7 @@ public enum Daemon {
                 throw DaemonOptionError(message: "--tailscale: \(problem). Connect Tailscale, or run without --tailscale.")
             }
             if let hub = options.hub, let token = options.hubToken {
-                hubLink = try HubLink(server: try await browser.remoteServer(), hub: hub, token: token.value)
+                hubLink = try HubLink(server: try await browser.remoteServer(), hub: hub, token: token.value, load: load)
             }
             try await server.start()
         } catch {
@@ -166,6 +176,12 @@ public enum Daemon {
             DaemonStayAwake.follow($0.statusUpdates(), hub: $0.hub, kind: options.stayAwake, output: output)
         }
         hubLink?.start()
+        if let notice = DaemonPasteboardNotice.notice(options: options) {
+            output.emit("simulator_pasteboard_sync", notice)
+        }
+        if let notice = DaemonSoundNotice.notice(options: options) {
+            output.emit("device_sound", notice, fields: ["enabled": options.deviceSound ? "true" : "false"])
+        }
         if options.browserNetworkCapture {
             output.emit("browser_network_capture", "Paired browsers can capture network traffic, which shows credentials as apps sent them.")
         }

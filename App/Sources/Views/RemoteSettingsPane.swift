@@ -57,6 +57,11 @@ struct RemoteSettingsPane: View {
                 }
                 .tint(ThemeStyle(.accent))
                 .disabled(!remote.allowsBrowserTools)
+                Toggle(isOn: Binding(get: { remote.allowsDeviceSound }, set: { remote.setAllowsDeviceSound($0) })) {
+                    Text("Let Browsers Hear Devices")
+                    Text("A paired browser hears the device it shows, after a click on its speaker. A simulator is silent on this Mac while a browser listens to it; the first time, macOS asks to let Tether record system audio. Real devices give no sound.")
+                }
+                .tint(ThemeStyle(.accent))
                 if let paired = remote.lastPaired {
                     Label("\(paired.name) is paired. Its fingerprint is \(paired.fingerprint).", systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.theme.secondaryText)

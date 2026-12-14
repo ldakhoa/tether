@@ -44,6 +44,7 @@ tether simulator run -- ./ui-tests.sh         # a temporary simulator for one jo
 tether headless --device-set /tmp/sims        # no window; approvals in the terminal
 tether serve --demo                           # standalone daemon without Tether.app
 tether serve --device-sessions                # keep each device for one person at a time
+tether serve --device-sound                   # let paired browsers hear simulators and emulators
 tether release "iPhone 17"                    # the agents are done with a device
 tether control on "Test iPhone" --team ABCDE12345  # let the standalone host control a real iPhone
 tether serve --hub https://fleet.example.com --hub-token-file ~/.config/tether-hub-token
@@ -62,6 +63,17 @@ key=value …` runs any of them by name. The clipboard commands work on Android 
 and iPadOS simulators; [remote.md](remote.md) says when a simulator's clipboard is left alone. Exit statuses tell a failed tool (1) from Tether not running
 (3), from a person declining an approval (4) and from nobody being there to approve (7), so a
 script can stop instead of retrying.
+
+## When nothing answers
+
+When no Tether answers, a command starts one: the app this `tether` belongs to, or the standalone
+daemon installed beside it. A `tether` outside any app bundle, as Homebrew, npm and a build from
+source install it, starts the release app unless `TETHER_BUNDLE_ID` names another build. To never
+start anything, and fail with status 3 instead, pass `--no-launch` or set `TETHER_MCP_NO_LAUNCH=1`
+(scripts, CI, and anything run beside someone else's Tether should). A socket named with
+`--socket` or `TETHER_MCP_SOCKET` is never answered by the app, which listens at its own, so for
+one of those only the standalone daemon is started, told to listen there; with no daemon nothing
+is started and the command says so.
 
 ## Controlling a real iPhone or iPad without the app
 
@@ -427,8 +439,19 @@ device for one holder at a time. Every agent and every `tether` command on the M
 holder, "an agent": a command on a free device keeps it for the agents, and a command on a device a
 person holds fails (status 1) with a sentence naming who has it, so try later or use another
 device. `tether release <device>` gives a device back at once; one the agents leave alone for the
-grace period is released by itself. [A fleet](fleet.md#one-person-per-device) says how sessions
+grace period is released by itself. Such a Mac also refuses a free device while it is too busy,
+starts one device at a time (`tether boot` then waits its turn, at most 30 seconds, and says how
+long it waited), and lets agents keep only so many devices started; `tether serve --load-limit
+<percent|off>` and `--agent-devices <count|auto>` set both
+([When a Mac is full](fleet.md#when-a-mac-is-full)). [A fleet](fleet.md#one-person-per-device) says how sessions
 work.
+
+## Device sound
+
+`tether serve --device-sound` lets a browser paired with the daemon hear the device it shows
+([Sound](remote.md#sound)); `--no-device-sound` keeps it off, as it is by default. The daemon says
+at its start which it is, and that the first simulator recorded makes macOS ask for System Audio
+Recording. Agents and the other commands are unchanged: nothing they do records sound.
 
 ## From another machine
 

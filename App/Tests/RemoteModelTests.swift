@@ -274,6 +274,28 @@ struct RemoteModelTests {
         #expect(model.browser.isRunning)
     }
 
+    @Test func deviceSoundIsOffByDefaultAndTurningItOnIsRemembered() {
+        let defaults = scratchDefaults()
+        let fake = FakeRemoteControl()
+        let model = RemoteModel(service: fake, store: defaults)
+        #expect(!model.allowsDeviceSound)
+        #expect(!fake.allowsDeviceSound)
+
+        model.setAllowsDeviceSound(true)
+        #expect(fake.allowsDeviceSound)
+        #expect(defaults.object(forKey: Preferences.remoteDeviceSoundEnabled) as? Bool == true)
+
+        // The next launch gives the choice to the server before it starts.
+        let nextService = FakeRemoteControl()
+        let next = RemoteModel(service: nextService, store: defaults)
+        #expect(next.allowsDeviceSound)
+        #expect(nextService.allowsDeviceSound)
+
+        model.setAllowsDeviceSound(false)
+        #expect(!fake.allowsDeviceSound)
+        #expect(defaults.object(forKey: Preferences.remoteDeviceSoundEnabled) == nil)
+    }
+
     @Test func browserToolsAreOnByDefaultAndTurningThemOffIsRemembered() {
         let defaults = scratchDefaults()
         let fake = FakeRemoteControl()

@@ -32,6 +32,25 @@ struct DeviceSessionsDaemonTests {
         }
     }
 
+    @Test func theLoadLimitAndTheAgentsCapTakeAValueOrAWord() throws {
+        let defaults = try DaemonOptions.parse([], environment: [:])
+        #expect(defaults.loadLimit == 80)
+        #expect(defaults.agentDevices == nil)
+        #expect(try DaemonOptions.parse(["--load-limit", "60"], environment: [:]).loadLimit == 60)
+        #expect(try DaemonOptions.parse(["--load-limit", "95%"], environment: [:]).loadLimit == 95)
+        #expect(try DaemonOptions.parse(["--load-limit", "off"], environment: [:]).loadLimit == nil)
+        #expect(try DaemonOptions.parse(["--agent-devices", "3"], environment: [:]).agentDevices == 3)
+        #expect(try DaemonOptions.parse(["--agent-devices", "3", "--agent-devices", "auto"], environment: [:]).agentDevices == nil)
+        for wrong in [["--load-limit", "0"], ["--load-limit", "100"], ["--load-limit", "high"], ["--agent-devices", "0"], ["--agent-devices", "65"]] {
+            do {
+                _ = try DaemonOptions.parse(wrong, environment: [:])
+                Issue.record("\(wrong) was accepted")
+            } catch let error as DaemonOptionError {
+                #expect(error.message.hasPrefix(wrong[0]), "\(error.message)")
+            }
+        }
+    }
+
     @Test(.timeLimit(.minutes(1))) func anAgentIsRefusedTheDeviceABrowserHoldsAndReleasesItsOwn() async throws {
         let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--pair", "--device-sessions"])
         let browser = try await pairedBrowser(daemon)

@@ -61,6 +61,7 @@ tether serve --tailscale                              # also serve over HTTPS on
 tether serve --browser-network-capture                # let paired browsers capture network traffic
 tether serve --no-real-devices                        # simulators and emulators only
 tether serve --device-sessions --session-grace 2m     # keep each device for one person at a time
+tether serve --device-sessions --load-limit 70        # ...and hand out no device past 70% processor or memory use
 tether serve --tunnel                                 # expose browser page via cloudflared quick tunnel
 tether serve --public-origin https://sim.example.com  # use an existing HTTPS reverse proxy (e.g. Tailscale Serve)
 tether serve --http-port 48630                        # browser page + remote HTTP MCP bridge together
@@ -200,9 +201,24 @@ person leaves, the device waits for them for the grace period, five minutes unle
 take it over meanwhile after confirming. A pairing made at this Mac is a person of its own.
 [A fleet](fleet.md#one-person-per-device) says what each holder sees.
 
+A Mac that keeps sessions also says no when it is full: past its load limit (`--load-limit`, 80%
+processor or memory use by default, or `off`) it hands out no free device, it starts one device at
+a time, and agents may keep only so many devices started (`--agent-devices`, by default half the
+Mac's memory in gigabytes, 1 to 8). [When a Mac is full](fleet.md#when-a-mac-is-full) says how.
+
 When the daemon stops, every session ends, and a simulator or emulator a session started is shut
 down; one that was already running is left running. A daemon that is killed outright cannot do
 that, so what its sessions started keeps running.
+
+## The device's sound
+
+`tether serve --device-sound` lets a paired browser hear the device it shows: a simulator recorded
+with a Core Audio process tap and kept silent on the Mac meanwhile, an emulator over gRPC. It is
+off unless asked for, and `tether serve` says at its start which it is. The first simulator
+recorded makes macOS ask for System Audio Recording on behalf of the terminal app `tether serve`
+was started from; allow that app in System Settings ▸ Privacy & Security ▸ Screen & System Audio
+Recording, under System Audio Recording Only. With `--android-only` nothing asks. [Sound](remote.md#sound)
+says what the page does and what stays silent.
 
 ## Real iPhones and iPads
 
