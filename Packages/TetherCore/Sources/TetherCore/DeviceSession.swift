@@ -44,6 +44,18 @@ public enum KeyboardDismissal: Hashable, Sendable {
     case notShown
 }
 
+public struct KeyboardLayout: Sendable, Equatable {
+    public let screen: CGSize
+    public let keyboard: CGRect?
+    public let action: CGRect?
+
+    public init(screen: CGSize, keyboard: CGRect?, action: CGRect?) {
+        self.screen = screen
+        self.keyboard = keyboard
+        self.action = action
+    }
+}
+
 public struct AppLaunchOptions: Hashable, Sendable {
     public var arguments: [String]
     public var androidExtras: [String]
@@ -140,6 +152,7 @@ public protocol DeviceSession: AnyObject, Sendable {
     func typeText(_ text: String) async throws
     func replaceText(_ text: String) async throws
     func performIMEAction() async throws
+    func imeLayout() async throws -> KeyboardLayout
     /// Presses and releases a hardware button.
     func pressButton(_ button: HardwareButton) async throws
     /// The system Back: Android's Back key. Devices whose Back is a button inside the app
@@ -427,6 +440,10 @@ extension DeviceSession {
 
     public func performIMEAction() async throws {
         throw DeviceError.unsupported("the keyboard action")
+    }
+
+    public func imeLayout() async throws -> KeyboardLayout {
+        throw DeviceError.unsupported("the keyboard layout")
     }
 
     public func pressButton(_ button: HardwareButton) async throws {

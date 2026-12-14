@@ -335,6 +335,10 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("the keyboard action".into()))
     }
 
+    async fn ime_layout(&self) -> DeviceResult<KeyboardLayout> {
+        Err(DeviceError::Unsupported("the keyboard layout".into()))
+    }
+
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         Err(DeviceError::Unsupported(format!(
             "the {} button",

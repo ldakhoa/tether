@@ -331,6 +331,13 @@ impl Size {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KeyboardLayout {
+    pub screen: Size,
+    pub keyboard: Option<Rect>,
+    pub action: Option<Rect>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     pub x: f64,

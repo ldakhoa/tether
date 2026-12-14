@@ -269,6 +269,7 @@ pub trait FfiSessionHost: Send + Sync {
     async fn type_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn replace_text(&self, text: String) -> Result<(), FfiDeviceError>;
     async fn ime_action(&self) -> Result<(), FfiDeviceError>;
+    async fn ime_layout(&self) -> Result<FfiKeyboardLayout, FfiDeviceError>;
     async fn press_button(&self, button: FfiHardwareButton) -> Result<(), FfiDeviceError>;
     /// The system Back: Android's Back key. Unsupported elsewhere.
     async fn system_back(&self) -> Result<(), FfiDeviceError>;
@@ -658,6 +659,16 @@ impl DeviceSession for SessionAdapter {
 
     async fn ime_action(&self) -> DeviceResult<()> {
         Ok(self.0.ime_action().await?)
+    }
+
+    async fn ime_layout(&self) -> DeviceResult<KeyboardLayout> {
+        let layout = self.0.ime_layout().await?;
+        let bounds = |rect: FfiRect| Rect::new(rect.x, rect.y, rect.width, rect.height);
+        Ok(KeyboardLayout {
+            screen: Size::new(layout.width, layout.height),
+            keyboard: layout.keyboard.map(bounds),
+            action: layout.action.map(bounds),
+        })
     }
 
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {

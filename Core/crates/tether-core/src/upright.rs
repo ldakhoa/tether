@@ -183,6 +183,10 @@ impl DeviceSession for UprightSession {
         self.inner.ime_action().await
     }
 
+    async fn ime_layout(&self) -> DeviceResult<KeyboardLayout> {
+        self.inner.ime_layout().await
+    }
+
     async fn press_button(&self, button: HardwareButton) -> DeviceResult<()> {
         self.inner.press_button(button).await
     }

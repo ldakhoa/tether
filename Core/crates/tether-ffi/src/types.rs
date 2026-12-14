@@ -164,6 +164,14 @@ pub struct FfiRect {
     pub height: f64,
 }
 
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiKeyboardLayout {
+    pub width: f64,
+    pub height: f64,
+    pub keyboard: Option<FfiRect>,
+    pub action: Option<FfiRect>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Record)]
 pub struct FfiDisplayInfo {
     pub pixel_width: f64,

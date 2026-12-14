@@ -212,6 +212,12 @@ final class SessionAdapter: FfiSessionHost {
         await observe(.key, action: "Keyboard action", at: start, end: Date())
     }
 
+    func imeLayout() async throws -> FfiKeyboardLayout {
+        let layout = try await bridging { try await session.imeLayout() }
+        return FfiKeyboardLayout(width: layout.screen.width, height: layout.screen.height,
+                                 keyboard: layout.keyboard.map(FfiRect.init), action: layout.action.map(FfiRect.init))
+    }
+
     func systemBack() async throws {
         try await bridging { try await session.systemBack() }
     }
