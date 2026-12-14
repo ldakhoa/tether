@@ -1,0 +1,793 @@
+use std::net::TcpListener;
+use std::process::ChildStdin;
+use std::sync::mpsc::Receiver;
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+
+use super::*;
+
+const RUN: &str = "00000000-0000-0000-0000-00000000a001";
+const HUB_TOKEN: &str = "fleet-test-reader";
+
+fn reports(listener: TcpListener, large: bool) -> Vec<String> {
+    let mut paths = Vec::new();
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut lines = BufReader::new(&stream).lines();
+        let Some(line) = lines.next() else {
+            break;
+        };
+        let line = line.unwrap();
+        let path = line
+            .strip_prefix("GET ")
+            .unwrap()
+            .strip_suffix(" HTTP/1.1")
+            .unwrap();
+        let headers = lines
+            .map_while(Result::ok)
+            .take_while(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        assert!(headers.contains(&format!("authorization: Bearer {HUB_TOKEN}")));
+        assert!(
+            !headers
+                .iter()
+                .any(|line| line.contains("device-test-token"))
+        );
+        paths.push(path.to_owned());
+        let mut status = 200;
+        let body = if path.ends_with("/screenshot") {
+            let mut image = TINY_PNG.to_vec();
+            if large {
+                image.splice(48..48, std::iter::repeat_n(0, 1536 * 1024));
+            }
+            image
+        } else if path.ends_with(RUN) {
+            let flows = (0..6).map(|idx| json!({
+                "idx":idx,"status":if idx == 0 {"passed"} else {"failed"},"hasScreenshot":true,
+                "steps":[{"name":"tap"}],"file":"test.yml","video":"not sent","imageIndex":42
+            })).collect::<Vec<_>>();
+            json!({"id":RUN,"flows":flows,"status":"failed","failureKind":"product"})
+                .to_string()
+                .into_bytes()
+        } else if path.contains("status=running") {
+            status = 307;
+            HUB_TOKEN.as_bytes().to_vec()
+        } else {
+            json!({"items":[{"id":1}]}).to_string().into_bytes()
+        };
+        write!(stream, "HTTP/1.1 {status} Reply\r\nContent-Length: {}\r\nLocation: /forbidden\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+        let _ = stream.write_all(&body);
+    }
+    paths
+}
+
+struct Agent {
+    input: ChildStdin,
+    lines: Receiver<String>,
+}
+
+impl Agent {
+    fn start(mut command: Command, server: &str) -> (Foreground, Self) {
+        command.stdin(Stdio::piped());
+        let (mut child, lines) = Foreground::start(command);
+        let mut agent = Self {
+            input: child.0.stdin.take().unwrap(),
+            lines,
+        };
+        let init = agent.ask("initialize", json!({
+            "protocolVersion":"2025-06-18", "capabilities":{}, "clientInfo":{"name":"test","version":"1"}
+        }));
+        assert_eq!(init["result"]["serverInfo"]["name"], server);
+        writeln!(
+            agent.input,
+            "{}",
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+        )
+        .unwrap();
+        (child, agent)
+    }
+
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        writeln!(
+            self.input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+        )
+        .unwrap();
+        let response = self.lines.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!response.contains(HUB_TOKEN));
+        serde_json::from_str(&response).unwrap()
+    }
+
+    fn tool(&mut self, name: &str, args: Value) -> Value {
+        self.ask("tools/call", json!({"name":name,"arguments":args}))
+    }
+}
+
+pub(super) fn catalog(socket: &Path) -> Vec<Value> {
+    let mut command = cli(
+        socket,
+        &[
+            "mcp",
+            "fleet",
+            "http://127.0.0.1",
+            "--allow-devices",
+            "--allow-clear-state",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-fleet");
+    let mut catalog = agent.ask("tools/list", json!({}))["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .clone();
+    catalog.retain(|entry| {
+        entry["name"]
+            .as_str()
+            .and_then(tether_core::tools::Tool::from_name)
+            .is_none()
+    });
+    let mut command = cli(
+        socket,
+        &[
+            "mcp",
+            "replay",
+            "--device",
+            "FAKE-IPHONE",
+            "--watch-hub",
+            "http://127.0.0.1",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_replay, mut runner) = Agent::start(command, "tether-replay");
+    catalog.extend_from_slice(
+        runner.ask("tools/list", json!({}))["result"]["tools"]
+            .as_array()
+            .unwrap(),
+    );
+    catalog
+}
+
+fn replay(socket: &Path, id: &str) -> (Foreground, Agent) {
+    let mut command = cli(socket, &["mcp", "replay", "--device", id]);
+    command
+        .env("TETHER_URL", "http://127.0.0.1:1")
+        .env("TEST_PRIVATE", "sensitive-example");
+    Agent::start(command, "tether-replay")
+}
+
+#[test]
+fn replay_watch_requires_operator_opt_in_and_a_one_use_explicit_id() {
+    let world = allow();
+    let yaml = "steps: [{type: 'example'}]";
+    let (_child, mut standard) = replay(&world.socket, "FAKE-IPHONE");
+    assert_eq!(
+        standard.tool("prepare_watch", json!({}))["error"]["code"],
+        -32602
+    );
+    assert_eq!(
+        standard.tool("run_flow", json!({"yaml":yaml,"watchId":RUN}))["error"]["code"],
+        -32602
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let mut command = cli(
+        &world.socket,
+        &[
+            "mcp",
+            "replay",
+            "--device",
+            "FAKE-IPHONE",
+            "--watch-hub",
+            &origin,
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-replay");
+    let hub = std::thread::spawn(move || {
+        let mut messages = Vec::new();
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = [0; 256];
+            let length = socket.peek(&mut request).unwrap();
+            assert!(request[..length].starts_with(b"GET /api/v1/watch HTTP/1.1"));
+            messages.push(super::flow_record::watch(socket));
+        }
+        messages
+    });
+    let mut prepare = || {
+        let reply = agent.tool("prepare_watch", json!({}));
+        let data: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            data["watchUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://hub.example.com/watch#")
+        );
+        assert_eq!(data["expiresInSeconds"], 120);
+        data["watchId"].clone()
+    };
+    let old = prepare();
+    let current = prepare();
+    assert_ne!(old, current);
+    assert!(world.events().is_empty());
+    assert_eq!(
+        agent.tool("run_flow", json!({"watchId":old,"yaml":yaml}))["result"]["isError"],
+        true
+    );
+    assert!(world.events().is_empty());
+    assert_ne!(
+        agent.tool("run_flow", json!({"yaml":yaml}))["result"]["isError"],
+        true
+    );
+    assert!(
+        !world
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::Screenshot(_)))
+    );
+    let args = json!({"yaml":yaml, "watchId":current});
+    let result = agent.tool("run_flow", args.clone());
+    assert!(result.to_string().contains("passed"), "{result}");
+    assert_eq!(agent.tool("run_flow", args)["result"]["isError"], true);
+    let messages = hub.join().unwrap();
+    assert!(messages[0].is_empty());
+    assert_eq!(messages[1][0].0, "frame");
+    assert_eq!(messages[1].last().unwrap().1["characters"], 7);
+    assert!(
+        !serde_json::to_string(&messages)
+            .unwrap()
+            .contains("example")
+    );
+    assert!(!world.folder().join(".tether").exists());
+}
+
+#[test]
+fn replay_accepts_one_reviewed_flow_but_no_secret_overrides_or_links() {
+    let world = allow();
+    let folder = world.folder();
+    let yaml = "steps: [{tap: [0.2, 0.3]}]";
+    std::fs::create_dir(folder.join("flows")).unwrap();
+    std::fs::write(folder.join("flows/demo.yaml"), yaml).unwrap();
+    std::fs::write(
+        folder.join("flows/private.yml"),
+        "steps: [{tap: [0.2, 0.3]}, {type: {secret: TEST_PRIVATE}}]",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("flows/demo.yaml", folder.join("alias.yml")).unwrap();
+    std::os::unix::fs::symlink("flows", folder.join("alias")).unwrap();
+    let (_child, mut agent) = replay(&world.socket, "FAKE-IPHONE");
+    let list = agent.ask("tools/list", json!({}));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "run_flow");
+    assert_eq!(tools[0]["annotations"]["readOnlyHint"], false);
+    for args in [
+        json!({"yaml":yaml,"device":"FAKE-IPAD"}),
+        json!({"yaml":yaml,"path":"flows/demo.yaml"}),
+        json!({"yaml":yaml,"secret":"TEST_PRIVATE"}),
+        json!({}),
+    ] {
+        assert_eq!(agent.tool("run_flow", args)["error"]["code"], -32602);
+    }
+    for args in [
+        json!({"path":"alias.yml"}),
+        json!({"path":"alias/demo.yaml"}),
+        json!({"path":"flows/../flows/demo.yaml"}),
+        json!({"path":folder.join("flows/demo.yaml")}),
+        json!({"path":"flows/private.yml"}),
+        json!({"yaml":"steps: [{type: {secret: TEST_PRIVATE}}]"}),
+    ] {
+        let refused = agent.tool("run_flow", args);
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(!refused.to_string().contains("sensitive-example"));
+    }
+    assert!(world.events().is_empty());
+    for args in [json!({"yaml":yaml}), json!({"path":"./flows/demo.yaml"})] {
+        let result = agent.tool("run_flow", args);
+        let output = result["result"]["content"][0]["text"].as_str().unwrap();
+        let case: Value = serde_json::from_str(output).unwrap_or_else(|_| panic!("{output}"));
+        assert_eq!(case["status"], "passed");
+        assert_eq!(case["steps"][0]["reach"], "delivered");
+    }
+    let failure = agent.tool(
+        "run_flow",
+        json!({"yaml":"steps: [{visible: {label: NotHere, within: 0.001}}]"}),
+    );
+    assert_eq!(failure["result"]["isError"], true);
+    assert!(failure.to_string().contains("product"), "{failure}");
+    assert_eq!(
+        world
+            .backend
+            .fake_session("FAKE-IPHONE")
+            .unwrap()
+            .touches()
+            .len(),
+        4
+    );
+    assert!(
+        !world
+            .events()
+            .iter()
+            .any(|event| matches!(event, FakeEvent::Screenshot(_)))
+    );
+    assert!(!folder.join(".tether").exists());
+}
+
+#[test]
+fn replay_needs_a_pinned_virtual_device_and_obeys_holds_and_approvals() {
+    let holds = Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+    let world = World::start_with(ApprovalDecision::Deny, |host| {
+        host.holds = Some(holds.clone())
+    });
+    let mut devices = tether_core::testing::sample_devices("fake");
+    devices[2].state = tether_core::model::DeviceState::Booted;
+    devices[2].unavailability_reason = None;
+    world.backend.set_devices(devices);
+    for args in [
+        vec!["mcp", "replay"],
+        vec![
+            "mcp",
+            "replay",
+            "--device",
+            "FAKE-IPHONE",
+            "--url",
+            "http://127.0.0.1",
+        ],
+        vec![
+            "mcp",
+            "replay",
+            "--device",
+            "FAKE-IPHONE",
+            "--allow-screenshots",
+        ],
+    ] {
+        assert_eq!(
+            run(&world.socket, &args, &[("TETHER_DEVICE", "FAKE-IPHONE")]).code,
+            2
+        );
+    }
+    let tap = json!({"yaml":"steps: [{tap: [0.2, 0.3]}]"});
+    for id in ["Fake iPhone", "FAKE-IPAD", "FAKE-PHONE"] {
+        let (_child, mut agent) = replay(&world.socket, id);
+        assert_eq!(
+            agent.tool("run_flow", tap.clone())["result"]["isError"],
+            true
+        );
+    }
+    let (_child, mut agent) = replay(&world.socket, "FAKE-IPHONE");
+    let denied = agent.tool(
+        "run_flow",
+        json!({"yaml":"steps: [{open_url: 'https://example.com'}]"}),
+    );
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(denied.to_string().contains("environment"));
+    holds.hold_for_person("FAKE-IPHONE");
+    let busy = agent.tool("run_flow", tap);
+    assert_eq!(busy["result"]["isError"], true);
+    assert!(busy.to_string().contains("environment"));
+    assert!(world.events().is_empty());
+}
+
+#[test]
+fn replay_stops_on_cancellation_or_eof_and_releases_the_device() {
+    for disconnect in [false, true] {
+        let holds = Arc::new(tether_core::device_holds::fake::FakeDeviceHolds::default());
+        let world = World::start_with(ApprovalDecision::AllowOnce, |host| {
+            host.holds = Some(holds.clone())
+        });
+        let (_child, mut agent) = replay(&world.socket, "FAKE-IPHONE");
+        let yaml = "steps: [{tap: [0.2, 0.3]}, {visible: NotHere}, {tap: [0.6, 0.8]}]";
+        writeln!(agent.input,"{}",json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"run_flow","arguments":{"yaml":yaml}}})).unwrap();
+        let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+        let until = Instant::now() + Duration::from_secs(4);
+        while phone.touches().len() < 2 {
+            assert!(Instant::now() < until, "replay did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            agent.tool("run_flow", json!({"yaml":yaml}))["error"]["code"],
+            -32603
+        );
+        if disconnect {
+            drop(agent.input);
+        } else {
+            writeln!(agent.input,"{}",json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":42}})).unwrap();
+        }
+        while !holds.held_by_agents.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < until,
+                "device remained held after cancellation"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(phone.touches().len(), 2);
+    }
+}
+
+#[test]
+fn fleet_controls_require_opt_in_and_reject_overrides_before_dialing() {
+    let world = allow();
+    let id = "A".repeat(43);
+    for devices in [false, true] {
+        let mut command = cli(&world.socket, &["mcp", "fleet", "http://127.0.0.1:1"]);
+        if devices {
+            command.arg("--allow-devices");
+        }
+        command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+        let (_child, mut agent) = Agent::start(command, "tether-fleet");
+        let catalog = agent.ask("tools/list", json!({}));
+        let listed = catalog["result"]["tools"].as_array().unwrap();
+        assert!(!listed.iter().any(|tool| tool["name"] == "install_app"));
+        assert!(!listed.iter().any(|tool| tool["name"] == "capture_flow"));
+        assert_eq!(
+            listed
+                .iter()
+                .any(|tool| tool["name"] == "list_captured_steps"
+                    && tool["annotations"]["readOnlyHint"] == true),
+            devices
+        );
+        assert_eq!(
+            listed.iter().any(|tool| tool["name"] == "connect_device"
+                && tool["annotations"]["readOnlyHint"] == false),
+            devices
+        );
+        for (name, args) in [
+            ("connect_device", json!({"sessionId":"../api"})),
+            ("connect_device", json!({"sessionId":id,"capture":"true"})),
+            ("capture_flow", json!({"sessionId":id})),
+            ("list_captured_steps", json!({"sessionId":id,"limit":21})),
+            ("list_captured_steps", json!({"sessionId":id,"from":0})),
+            ("connect_device", json!({"sessionId":id,"shareLive":true})),
+            (
+                "boot_device",
+                json!({"sessionId":id,"admission":"immediate"}),
+            ),
+            (
+                "boot_device",
+                json!({"sessionId":id,"admission":"immediate","serviceTier":{"name":"slim","keep":[]}}),
+            ),
+            ("restart_device", json!({"sessionId":id})),
+            ("watch_frame", json!({"sessionId":id})),
+            ("share_live", json!({"sessionId":id})),
+            ("watch_activity", json!({"sessionId":id})),
+            (
+                "connect_device",
+                json!({"sessionId":id,"device":"FAKE-IPHONE"}),
+            ),
+            ("tap", json!({"sessionId":id,"label":"OK","x":1,"y":2})),
+            ("install_app", json!({"sessionId":id,"buildId":1})),
+            (
+                "clear_app_data",
+                json!({"sessionId":id,"bundle_id":"com.example.Notes"}),
+            ),
+            (
+                "run_flow",
+                json!({"sessionId":id,"yaml":"steps: [back]","buildId":0}),
+            ),
+            (
+                "launch_app",
+                json!({"sessionId":id,"bundle_id":"test","buildId":1}),
+            ),
+            (
+                "launch_app",
+                json!({"sessionId":id,"bundle_id":"test","environment":{}}),
+            ),
+            ("screenshot", json!({"sessionId":id})),
+            ("run_flow", json!({"sessionId":id,"path":"review.yaml"})),
+            (
+                "run_flow",
+                json!({"sessionId":id,"yaml":"steps: [back]","device":"other"}),
+            ),
+            ("set_tether_setting", json!({"sessionId":id})),
+            ("fold", json!({"sessionId":id,"value":"half_open"})),
+            ("rotate", json!({"sessionId":id,"orientation":"portrait"})),
+            (
+                "set_device_setting",
+                json!({"sessionId":id,"setting":"posture","value":"open"}),
+            ),
+            ("release_device", json!({"sessionId":id})),
+        ] {
+            assert_eq!(agent.tool(name, args)["error"]["code"], -32602);
+        }
+        let attempt = agent.tool("tap", json!({"sessionId":id,"label":"OK"}));
+        if devices {
+            assert_eq!(attempt["result"]["isError"], true);
+            assert!(attempt.to_string().contains("connect_device"));
+        } else {
+            assert_eq!(attempt["error"]["code"], -32602);
+        }
+    }
+}
+
+#[test]
+fn fleet_capture_verification_needs_opt_in_and_never_accepts_yaml_or_raw_steps() {
+    let world = allow();
+    let mut command = cli(
+        &world.socket,
+        &[
+            "mcp",
+            "fleet",
+            "http://127.0.0.1:1",
+            "--allow-devices",
+            "--allow-clear-state",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-fleet");
+    let catalog = agent.ask("tools/list", json!({}));
+    assert!(
+        catalog["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "capture_flow"
+                && tool["annotations"]["destructiveHint"] == true)
+    );
+    let id = "A".repeat(43);
+    for args in [
+        json!({"sessionId":id,"yaml":"steps: [back]"}),
+        json!({"sessionId":id,"path":"flow.yml"}),
+        json!({"sessionId":id,"expect":[{"step":1,"candidate":1,"text":"extra"}]}),
+        json!({"sessionId":id,"secrets":[{"step":1,"name":"KEY","value":"private"}]}),
+        json!({"sessionId":id,"drop":vec![1;501]}),
+        json!({"sessionId":id,"steps":["clear_state"]}),
+    ] {
+        assert_eq!(agent.tool("capture_flow", args)["error"]["code"], -32602);
+    }
+    for name in ["capture_flow", "list_captured_steps"] {
+        let missing = agent.tool(name, json!({"sessionId":id}));
+        assert_eq!(missing["result"]["isError"], true);
+        assert!(missing.to_string().contains("No capture is open"));
+    }
+}
+
+#[test]
+fn shared_sessions_do_not_grant_screenshots_to_the_model() {
+    let world = allow();
+    let mut command = cli(
+        &world.socket,
+        &[
+            "mcp",
+            "fleet",
+            "http://127.0.0.1:1",
+            "--allow-devices",
+            "--share-live",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-fleet");
+    let catalog = agent.ask("tools/list", json!({}));
+    let tools = catalog["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|tool| tool["name"] == "connect_device"
+        && tool["description"].as_str().unwrap().contains("watchUrl")));
+    for name in ["screenshot", "watch_frame", "watch_activity", "share_live"] {
+        assert!(!tools.iter().any(|tool| tool["name"] == name));
+        assert_eq!(
+            agent.tool(name, json!({"sessionId":"A".repeat(43)}))["error"]["code"],
+            -32602
+        );
+    }
+}
+
+#[test]
+fn fleet_library_installs_only_accept_an_explicit_build_id() {
+    let world = allow();
+    let id = "A".repeat(43);
+    let mut command = cli(
+        &world.socket,
+        &[
+            "mcp",
+            "fleet",
+            "http://127.0.0.1:1",
+            "--allow-devices",
+            "--allow-installs",
+        ],
+    );
+    command.env("TETHER_HUB_API_TOKEN", HUB_TOKEN);
+    let (_child, mut agent) = Agent::start(command, "tether-fleet");
+    let tools = agent.ask("tools/list", json!({}));
+    let spec = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "install_app")
+        .unwrap();
+    assert_eq!(
+        spec["inputSchema"]["required"],
+        json!(["sessionId", "buildId"])
+    );
+    assert_eq!(spec["annotations"]["destructiveHint"], true);
+    for tool in ["install_app", "launch_app"] {
+        for args in [
+            json!({"sessionId":id,"buildId":0}),
+            json!({"sessionId":id,"buildId":"12"}),
+            json!({"sessionId":id,"buildId":12,"path":"/tmp/test.apk"}),
+            json!({"sessionId":id,"url":"https://example.com"}),
+        ] {
+            assert_eq!(agent.tool(tool, args)["error"]["code"], -32602);
+        }
+        assert!(
+            agent
+                .tool(tool, json!({"sessionId":id,"buildId":1}))
+                .to_string()
+                .contains("connect_device")
+        );
+    }
+}
+
+#[test]
+fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
+    for (screenshots, large, expected) in [(false, false, 0), (true, false, 4), (true, true, 2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}");
+        let hub = std::thread::spawn(move || reports(listener, large));
+        let socket = scratch_socket_path("fleet-reader");
+        let mut command = cli(&socket, &["mcp", "fleet", &origin]);
+        if screenshots {
+            command.arg("--allow-screenshots");
+        }
+        command
+            .env("TETHER_HUB_API_TOKEN", HUB_TOKEN)
+            .env("TETHER_AUTH_TOKEN", "device-test-token");
+        let (mut child, mut agent) = Agent::start(command, "tether-fleet");
+        let listed = agent.ask("tools/list", json!({}));
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 4);
+        assert!(
+            tools
+                .iter()
+                .all(|tool| tool["annotations"]["readOnlyHint"] == true)
+        );
+        assert!(
+            agent
+                .tool("get_testing_guide", json!({}))
+                .to_string()
+                .contains("environment failure")
+        );
+        for (name, args) in [
+            ("get_run", json!({"id":"../../admin"})),
+            ("get_run", json!({"id":RUN,"url":"https://example.com"})),
+            ("list_runs", json!({"limit":101})),
+            ("list_runs", json!({"after":1,"before":2})),
+            ("list_runs", json!({"status":"unknown"})),
+            ("list_runs", json!({"failureKind":"unknown"})),
+            ("list_builds", json!({"appId":-1})),
+            ("delete_build", json!({"id":1})),
+        ] {
+            assert_eq!(agent.tool(name, args)["error"]["code"], -32602);
+        }
+        for (name, args) in [
+            (
+                "list_builds",
+                json!({"page":2,"platform":"android","appId":3}),
+            ),
+            (
+                "list_runs",
+                json!({"buildId":5,"flow":"A & B","ci":false,"before":3,"status":"failed","failureKind":"product"}),
+            ),
+        ] {
+            let data = agent.tool(name, args);
+            assert_eq!(
+                data["result"]["content"][0]["text"],
+                r#"{"items":[{"id":1}]}"#
+            );
+        }
+        let redirected = agent.tool("list_runs", json!({"status":"running"}));
+        assert_eq!(redirected["result"]["isError"], true);
+        assert!(redirected.to_string().contains("307"));
+        let detail = agent.tool("get_run", json!({"id":RUN}));
+        let content = detail["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), expected + 1);
+        let report: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(report["url"], format!("{origin}/?run={RUN}#runs"));
+        assert_eq!(report["flows"][0]["stepCount"], 1);
+        assert!(report["flows"][0].get("steps").is_none());
+        assert_eq!(report["flows"][1]["steps"][0]["name"], "tap");
+        assert!(!report.to_string().contains("not sent"));
+        for (index, image) in content.iter().skip(1).enumerate() {
+            assert_eq!(report["flows"][index + 1]["imageIndex"], index);
+            assert_eq!(image["mimeType"], "image/png");
+            if !large {
+                assert_eq!(image["data"], STANDARD.encode(TINY_PNG));
+            }
+        }
+        assert!(report["flows"][expected + 1].get("imageIndex").is_none());
+        drop(agent);
+        let until = Instant::now() + Duration::from_secs(5);
+        while child.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "MCP did not stop after EOF");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(child.0.wait().unwrap().success());
+        let _ = TcpStream::connect(address);
+        let paths = hub.join().unwrap();
+        assert_eq!(
+            paths[0],
+            "/api/v1/builds?limit=10&app_id=3&page=2&platform=android"
+        );
+        assert_eq!(
+            paths[1],
+            "/api/v1/runs?limit=10&before=3&build=5&ci=0&failureKind=product&flow=A+%26+B&status=failed"
+        );
+        assert_eq!(paths[2], "/api/v1/runs?limit=10&status=running");
+        assert_eq!(paths[3], format!("/api/v1/runs/{RUN}"));
+        assert_eq!(paths.len(), if screenshots { 8 } else { 4 });
+        for (offset, path) in paths[4..].iter().enumerate() {
+            assert_eq!(
+                *path,
+                format!("/api/v1/runs/{RUN}/flows/{}/screenshot", offset + 1)
+            );
+        }
+        std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn fleet_reader_requires_a_separate_token_and_fixed_origin() {
+    let socket = scratch_socket_path("fleet-invalid");
+    let origin = "https://hub.example.com";
+    let refused = run(
+        &socket,
+        &["mcp", "fleet", origin],
+        &[("TETHER_AUTH_TOKEN", "device-test-token")],
+    );
+    assert_eq!(refused.code, 2);
+    assert!(refused.stderr.contains("TETHER_HUB_API_TOKEN"));
+    for args in [
+        vec!["mcp", "fleet"],
+        vec!["mcp", "status", "--allow-screenshots"],
+        vec!["mcp", "fleet", origin, "--allow-flow-files"],
+        vec!["mcp", "fleet", origin, "--allow-installs"],
+        vec!["mcp", "fleet", origin, "--allow-clear-state"],
+        vec!["mcp", "fleet", origin, "--share-live"],
+        vec!["mcp", "fleet", origin, "--share-verified-flows"],
+        vec![
+            "mcp",
+            "fleet",
+            origin,
+            "--allow-devices",
+            "--share-live",
+            "--share-verified-flows",
+        ],
+        vec![
+            "mcp",
+            "fleet",
+            origin,
+            "--allow-devices",
+            "--allow-clear-state",
+            "--share-verified-flows",
+        ],
+        vec![
+            "mcp",
+            "replay",
+            "--device",
+            "FAKE-IPHONE",
+            "--allow-devices",
+        ],
+        vec![
+            "mcp",
+            "fleet",
+            origin,
+            "--allow-devices",
+            "--device",
+            "FAKE-IPHONE",
+        ],
+        vec!["mcp", "fleet", "http://hub.example.com"],
+        vec!["mcp", "fleet", "https://hub.example.com/runs"],
+        vec!["mcp", "fleet", origin, "--auth-token", "device-test-token"],
+    ] {
+        let ran = run(&socket, &args, &[("TETHER_HUB_API_TOKEN", HUB_TOKEN)]);
+        assert_eq!(ran.code, 2, "{args:?}");
+        assert!(!ran.stderr.contains(HUB_TOKEN));
+    }
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+}
