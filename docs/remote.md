@@ -425,6 +425,11 @@ Allow Debugging Tools in the Browser controls access to the panel.
   originals, and save. In **Logs**, **Process** starts on the build's main process when known.
   Choose **All Processes** for the device log, or **Other Process…** to enter an exact process
   name. Turn off **Follow** to stop refreshing while you read.
+  For the Fleet build process, **Show framework lines** reveals matching debug and info lines
+  from known Apple subsystems and Android tags. Notices, warnings and errors stay visible at
+  the selected level. Filtering happens in the browser so you can reveal lines while paused
+  without reloading or changing what agents receive. The Mac's log size limit still applies.
+  Older Macs without structured logs show all matching lines.
 - **Settings**: the device's appearance, accessibility options, sound and simulated location
   (preset places, coordinates or a GPX route played at the route editor's walking, cycling,
   driving or typed speed), with controls for the options that device supports.

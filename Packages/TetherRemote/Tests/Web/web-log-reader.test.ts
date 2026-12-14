@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildProcess, processOptions, validProcess } from '../../Web/src/lib/logProcess.ts';
+import { buildProcess, isFrameworkLog, processOptions, validProcess } from '../../Web/src/lib/logProcess.ts';
 import { LogReader } from '../../Web/src/lib/logReader.ts';
 import { LOG_LIMIT, LOG_POLL_MS, parseLogLine } from '../../Web/src/lib/tools.ts';
 import type { RemoteResult } from '../../Web/src/types.ts';
@@ -10,6 +10,72 @@ const first = '2026-12-06T10:42:07.123Z notice Notes Demo[4120] (org.example.not
 const other = '2026-12-06T10:42:07.124Z notice OtherApp[401] (org.example.notes/app) Notes Demo';
 const reply = (text: string): RemoteResult => ({ type: 'tool', text, isError: false, truncated: false });
 const page = () => Object.assign(new EventTarget(), { visibilityState: 'visible' as DocumentVisibilityState });
+
+test('only low-priority framework metadata is quiet, never message text, notes or warnings', async () => {
+  const base = { time: '2026-12-06T10:42:07.123Z', level: 'info', process: 'Notes Demo', pid: 123,
+    subsystem: null, category: null, message: '(com.apple.UIKit) OpenGLRenderer\nsecond line' };
+  const apple = { ...base, subsystem: 'com.apple.CFBundle', category: 'loading' };
+  const android = { ...base, category: 'OpenGLRenderer' };
+  const entries = [base, apple, android, { ...apple, level: 'debug' }, { ...apple, subsystem: 'com.apple.UIKit.demo' },
+    { ...android, category: 'OpenGLRendererDemo' }, { ...apple, process: 'Other' },
+    ...['notice', 'error', 'fault', 'unknown'].flatMap(level => [{ ...apple, level }, { ...android, level }])];
+  const reader = new LogReader(async (_, args) => {
+    assert.equal(args?.format, 'json');
+    return reply(JSON.stringify({ entries, omitted: 4, at_limit: true }));
+  }, 'debug', 60, 'Notes Demo', true);
+  const stop = reader.watch(page(), false);
+  await Promise.resolve();
+  const { lines } = reader.getSnapshot();
+  assert.equal(lines.length, entries.length);
+  assert.match(lines[0].text, /4 older lines/);
+  assert.equal(lines[1].message, base.message);
+  assert.match(lines[3].text, /Notes Demo\[123\] \(OpenGLRenderer\)/);
+  assert.deepEqual(lines.filter(line => isFrameworkLog(line, true)), [lines[3]]);
+  assert.deepEqual(lines.filter(line => isFrameworkLog(line, false)), [lines[2], lines[4]]);
+  assert.equal(isFrameworkLog(parseLogLine(first.replace('notice', 'info').replace('org.example.notes', 'com.apple.UIKit')), false), false);
+  stop();
+});
+
+test('older hosts fall back once, without dropping the selected process', async () => {
+  const refusal = 'read_logs: a browser cannot pass "format".';
+  for (const rejected of [true, false]) {
+    const requests: unknown[] = [];
+    const reader = new LogReader(async (tool, args) => {
+      requests.push(args?.format);
+      assert.equal(tool, 'read_logs');
+      assert.equal(args?.process, 'Notes Demo');
+      if (!args?.format) return reply(first);
+      if (rejected) throw new Error(refusal);
+      return { type: 'tool', text: refusal, isError: true, truncated: false };
+    }, 'debug', 60, 'Notes Demo', true);
+    const stop = reader.watch(page(), false);
+    await Promise.resolve();
+    await Promise.resolve();
+    await reader.refresh();
+    assert.deepEqual(requests, ['json', undefined, undefined]);
+    assert.equal(reader.getSnapshot().lines[0].text, first);
+    stop();
+  }
+});
+
+test('no fallback after losing access, receiving malformed data, or leaving the review', async () => {
+  for (const result of ['Access denied', '{"entries":[null],"omitted":0,"at_limit":false}', '{', 'stale']) {
+    let calls = 0;
+    const reader = new LogReader(async () => {
+      calls++;
+      if (result === 'stale') throw new Error('read_logs: a browser cannot pass "format".');
+      if (result === 'Access denied') throw new Error(result);
+      return reply(result);
+    }, 'info', 60, 'Notes Demo', true);
+    const stop = reader.watch(page(), false);
+    if (result === 'stale') stop();
+    await Promise.resolve();
+    assert.equal(calls, 1);
+    assert.deepEqual(reader.getSnapshot().lines, []);
+    assert.equal(Boolean(reader.getSnapshot().status), result !== 'stale');
+    stop();
+  }
+});
 
 test('the executable, not a renamed app, scopes a build; legacy Android uses its package', () => {
   const build = { id: 2, platform: 'ios' as const, name: 'Renamed', bundle_id: 'org.example.notes', status_label: null };

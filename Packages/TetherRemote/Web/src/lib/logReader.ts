@@ -1,6 +1,27 @@
-import { errorMessage, type CallTool } from '../types.ts';
+import { errorMessage, type CallTool, type RemoteResult } from '../types.ts';
 import { LiveStore } from './liveStore.ts';
-import { LOG_LIMIT, LOG_POLL_MS, parseLogs, type LogEntry } from './tools.ts';
+import { LOG_LIMIT, LOG_POLL_MS, parseJSON, parseLogs, type LogEntry } from './tools.ts';
+
+function structuredLogs(reply: RemoteResult): LogEntry[] {
+  const result = parseJSON(reply, 'log');
+  const invalid = new Error('Tether sent log entries the page cannot read.');
+  if (!Array.isArray(result?.entries) || !Number.isSafeInteger(result.omitted) || result.omitted < 0
+    || typeof result.at_limit !== 'boolean') throw invalid;
+  const lines: LogEntry[] = [];
+  if (result.omitted) lines.push({ note: true, text: `… ${result.omitted} older lines left out. Narrow the time window to see more.` });
+  else if (result.at_limit) lines.push({ note: true, text: `… Showing the newest ${result.entries.length} lines; older ones may exist.` });
+  for (const record of result.entries) {
+    if (!record || typeof record !== 'object') throw invalid;
+    const { time, level, process, pid, subsystem, category, message } = record;
+    if (typeof time !== 'string' || typeof level !== 'string' || typeof process !== 'string' || typeof message !== 'string'
+      || !(pid === null || Number.isSafeInteger(pid)) || !(subsystem === null || typeof subsystem === 'string')
+      || !(category === null || typeof category === 'string')) throw invalid;
+    const label = [subsystem, category].filter(Boolean).join('/');
+    const text = `${time} ${level} ${process}${pid === null ? '' : `[${pid}]`}${label ? ` (${label})` : ''} ${message}`;
+    lines.push({ time, level, process, pid: pid ?? undefined, source: { subsystem, category }, subsystem: label || undefined, message, text });
+  }
+  return lines;
+}
 
 interface LogState {
   lines: LogEntry[];
@@ -15,13 +36,15 @@ export class LogReader extends LiveStore<LogState> {
   #process: string | null;
   #generation = 0;
   #active = false;
+  #structured: boolean;
 
-  constructor(call: CallTool, level: string, seconds: number, process: string | null) {
+  constructor(call: CallTool, level: string, seconds: number, process: string | null, structured = false) {
     super({ lines: [], status: '', busy: false });
     this.#call = call;
     this.#level = level;
     this.#seconds = seconds;
     this.#process = process;
+    this.#structured = structured;
   }
 
   watch(page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>, follow: boolean) {
@@ -55,12 +78,23 @@ export class LogReader extends LiveStore<LogState> {
     const generation = this.#generation;
     this.set({ ...state, busy: true });
     try {
-      const reply = await this.#call('read_logs', {
+      const args = {
         level: this.#level, last_seconds: this.#seconds, limit: LOG_LIMIT,
         ...(this.#process ? { process: this.#process } : {}),
-      });
+      };
+      let reply: RemoteResult;
+      try {
+        reply = await this.#call('read_logs', this.#structured ? { ...args, format: 'json' } : args);
+        if (this.#structured && reply.type === 'tool' && reply.isError) throw new Error(reply.text);
+      } catch (error) {
+        if (generation !== this.#generation) return;
+        if (!this.#structured || !(error instanceof Error) || !error.message.includes('read_logs: a browser cannot pass "format".')) throw error;
+        this.#structured = false;
+        reply = await this.#call('read_logs', args);
+      }
       if (generation !== this.#generation) return;
-      const parsed = parseLogs(reply);
+      const parsed = this.#structured && reply.type === 'tool' && reply.text.trimStart().startsWith('{')
+        ? structuredLogs(reply) : parseLogs(reply);
       const lines = this.#process ? parsed.filter((line) => line.process === this.#process
         || (line.note && /^… (?:Showing the newest|\d+ older lines left out)/.test(line.text))) : parsed;
       const status = lines.length ? '' : `No log lines in the last ${Math.round(this.#seconds / 60)} min.`;

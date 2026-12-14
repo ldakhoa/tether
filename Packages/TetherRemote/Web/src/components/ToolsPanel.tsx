@@ -44,6 +44,7 @@ import { DeviceSettings } from './DeviceSettings.tsx';
 import { DiagnosticReports } from './DiagnosticReports.tsx';
 import { LogProcess } from './LogProcess.tsx';
 import { LogReader } from '../lib/logReader.ts';
+import { isFrameworkLog } from '../lib/logProcess.ts';
 import { FleetReview } from './FleetReview.tsx';
 import { Icon } from './Icon.tsx';
 import { NetworkTab } from './NetworkTab.tsx';
@@ -341,8 +342,10 @@ export function ToolsPanel({
   }, [callTool, device]);
 
   const canReadLogs = logsActive && Boolean(deviceId) && !waitingForBuild;
-  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess),
-    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs]);
+  const buildLogs = reviewBuildId !== null && reviewProcess !== null && logProcess === reviewProcess;
+  const [showFrameworks, setShowFrameworks] = useState(false);
+  const reader = useMemo(() => new LogReader(callTool, logsLevel, Number(logsWindow), logProcess, buildLogs),
+    [callTool, logsLevel, logsWindow, logProcess, logScope, hasLogs, buildLogs]);
   const { lines: logs, status: logsStatus, busy: logsBusy } = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
   useEffect(() => {
     if (canReadLogs) return reader.watch(document, logsFollow);
@@ -399,7 +402,11 @@ export function ToolsPanel({
       .catch(() => setAppsStatus(`This browser did not let the page copy the ${what}.`));
   }
 
-  const filteredLogs = useMemo(() => filterLogs(logs, logsFilter), [logs, logsFilter]);
+  const matchingLogs = useMemo(() => filterLogs(logs, logsFilter), [logs, logsFilter]);
+  const focusedLogs = useMemo(() => buildLogs ? matchingLogs.filter((line) => !isFrameworkLog(line, isAndroidDevice)) : matchingLogs,
+    [matchingLogs, buildLogs, isAndroidDevice]);
+  const frameworkCount = matchingLogs.length - focusedLogs.length;
+  const filteredLogs = showFrameworks ? matchingLogs : focusedLogs;
 
   // Keep the logs scrolled to the bottom when new lines arrive while already at the bottom.
   const wasAtBottomRef = useRef(true);
@@ -785,6 +792,12 @@ export function ToolsPanel({
               </div>
             </div>
 
+            {buildLogs && (frameworkCount > 0 || showFrameworks) && (
+              <button type="button" className="self-start px-1 text-[11px] text-accent hover:underline"
+                onClick={() => setShowFrameworks(!showFrameworks)}>
+                {showFrameworks ? 'Hide' : 'Show'} {frameworkCount} framework {frameworkCount === 1 ? 'line' : 'lines'}
+              </button>
+            )}
             <div className="mac-card inspector-list flex flex-1 flex-col min-h-0 overflow-hidden">
               <ol
                 ref={logsListRef}
@@ -795,7 +808,8 @@ export function ToolsPanel({
               >
                 {filteredLogs.length === 0 && !logsBusy && (
                   <li className="px-2.5 py-6 text-center font-sans text-[11.5px] text-secondary">
-                    {waitingForBuild ? 'Reading the build…' : logsFilter ? 'No matching log lines.' : 'No recent log lines.'}
+                    {waitingForBuild ? 'Reading the build…' : frameworkCount ? 'Only framework lines match.'
+                      : logsFilter ? 'No matching log lines.' : 'No recent log lines.'}
                   </li>
                 )}
                 {filteredLogs.map((line, index) => (

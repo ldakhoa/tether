@@ -1,6 +1,14 @@
 import type { FleetBuild } from './fleetBuild.ts';
 import type { LogEntry } from './tools.ts';
 
+const androidFrameworks = new Set(['OpenGLRenderer', 'Gralloc4', 'ProfileInstaller', 'CompatChangeReporter', 'CompatibilityChangeReporter']);
+const appleFrameworks = new Set(['com.apple.CFBundle', 'com.apple.Previews.StubExecutor', 'com.apple.UIKit', 'com.apple.UIKitCore']);
+
+export function isFrameworkLog(line: LogEntry, android: boolean): boolean {
+  if (line.note || !line.source || (line.level !== 'debug' && line.level !== 'info')) return false;
+  return android ? androidFrameworks.has(line.source.category ?? '') : appleFrameworks.has(line.source.subsystem ?? '');
+}
+
 export function validProcess(name: string): boolean {
   return name.length > 0 && name.length <= 255 && name.trim() === name && !/[\u0000-\u001f\u007f/\\]/.test(name);
 }

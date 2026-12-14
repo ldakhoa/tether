@@ -971,6 +971,46 @@ async fn a_simulator_a_browser_made_and_deleted_stops_counting_at_once() {
 }
 
 #[tokio::test]
+async fn browser_log_json_keeps_the_exact_process_and_tag_without_broadening_access() {
+    use tether_core::model::{LogEntry, LogLevel};
+    let host = Harness::new(vec![]);
+    let line = LogEntry {
+        date: std::time::SystemTime::now(),
+        level: LogLevel::Info,
+        process: "Notes Demo".into(),
+        process_id: Some(123),
+        subsystem: None,
+        category: Some("ProfileInstaller".into()),
+        message: "installing\nprofile".into(),
+    };
+    host.phone().set_logs(vec![
+        line.clone(),
+        LogEntry {
+            process: "Notes Demo Helper".into(),
+            ..line
+        },
+    ]);
+    let result = call(
+        &host,
+        "read_logs",
+        r#"{"level":"info","format":"json","process":"Notes Demo"}"#,
+    )
+    .await
+    .unwrap();
+    let json: Value = serde_json::from_str(&result.joined_text()).unwrap();
+    let entries = json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["category"], "ProfileInstaller");
+    assert_eq!(entries[0]["message"], "installing\nprofile");
+    for args in [
+        r#"{"format":"xml"}"#,
+        r#"{"format":"json","device":"other"}"#,
+    ] {
+        assert!(call(&host, "read_logs", args).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn a_slow_call_stops_at_its_timeout() {
     let h = Harness::new(vec![]);
     let result = RemoteTools::new(h.host.clone())
