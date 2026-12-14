@@ -48,10 +48,17 @@ final class AdbPollingDisplay: DeviceDisplay {
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
 
     func start() {
-        let task = Task { [weak self] in
+        let task = Task { [weak self, adb] in
+            var capture = await AdbScreencap.resolve(over: adb)
+            var refreshAt = ContinuousClock.now + .seconds(1)
             while !Task.isCancelled {
                 guard let self else { return }
-                if (try? await self.captureOnce()) == nil {
+                if ContinuousClock.now >= refreshAt {
+                    capture = await AdbScreencap.resolve(over: self.adb)
+                    refreshAt = .now + .seconds(1)
+                }
+                if (try? await self.captureOnce(capture)) == nil {
+                    refreshAt = .now
                     try? await Task.sleep(for: .milliseconds(500))
                 }
             }
@@ -66,13 +73,14 @@ final class AdbPollingDisplay: DeviceDisplay {
 
     /// `screencap` without `-p` writes a header (width, height, format and, on newer Android, a
     /// colour space; four bytes each) and then raw RGBA rows, as the screen is shown.
-    private func captureOnce() async throws {
-        let data = try await adb.exec("screencap", timeout: .seconds(10))
+    private func captureOnce(_ capture: AdbScreencap) async throws {
+        let data = try await capture.read(over: adb, png: false)
         guard data.count >= 12 else { return }
         let width = Int(data.readLE(UInt32.self, at: 0))
         let height = Int(data.readLE(UInt32.self, at: 4))
+        guard width > 0, height > 0, width <= (data.count - 12) / 4 / height else { return }
         let headerSize = data.count - width * height * 4
-        guard width > 0, height > 0, headerSize >= 12, headerSize <= 16 else { return }
+        guard headerSize == 12 || headerSize == 16 else { return }
 
         let (surface, scratch, turns, sizeChanged, newSize) = state.withLock {
             state -> (IOSurface?, FrameScratch?, Int, Bool, CGSize) in

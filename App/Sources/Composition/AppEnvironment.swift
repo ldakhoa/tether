@@ -25,6 +25,9 @@ final class AppEnvironment {
     /// Where agents reach the server: its Unix socket. Shown in the UI.
     let serverAddress: URL?
     let approvals: ApprovalCenter
+    /// Visual reviews and live `request_review` calls shared with the agent server.
+    let reviews: any ReviewService
+    let reviewCenter: ReviewCenter
     /// What agents ask the person to do on a device (`request_user`), and what the prompt
     /// watcher sees that needs them.
     let handoffs: HandoffCenter
@@ -75,6 +78,9 @@ final class AppEnvironment {
     let prepareToQuit: (@Sendable () async -> Void)?
     /// False in the demo and under tests: nothing they do may reach the Mac's clipboard on its own.
     let allowsAutomaticClipboard: Bool
+    /// What Send Clipboard reads and Get Clipboard writes: the Mac's clipboard in the live app,
+    /// one held in memory in the demo and under tests.
+    let clipboard: any TextClipboard
     /// Set Up Control… for real iPhones and iPads. Nil in the demo and under tests, which never
     /// build or install the test runner.
     let deviceControl: DeviceControlServices?
@@ -109,6 +115,8 @@ final class AppEnvironment {
         agentServer: any AgentServer,
         serverAddress: URL? = nil,
         approvals: ApprovalCenter,
+        reviews: (any ReviewService)? = nil,
+        reviewCenter: ReviewCenter? = nil,
         handoffs: HandoffCenter? = nil,
         automation: DeviceAutomation? = nil,
         secretStorage: SecretStorage = .memory,
@@ -128,6 +136,7 @@ final class AppEnvironment {
         agentConnections: (any AgentConnectionService)? = nil,
         prepareToQuit: (@Sendable () async -> Void)? = nil,
         allowsAutomaticClipboard: Bool = false,
+        clipboard: (any TextClipboard)? = nil,
         deviceControl: DeviceControlServices? = nil,
         loginItems: (any LoginItemService)? = nil,
         buildCacheFolder: URL? = nil,
@@ -142,6 +151,10 @@ final class AppEnvironment {
         self.agentServer = agentServer
         self.serverAddress = serverAddress
         self.approvals = approvals
+        let resolvedClipboard = clipboard ?? MemoryClipboard()
+        let reviewService = reviews ?? InMemoryReviewService()
+        self.reviews = reviewService
+        self.reviewCenter = reviewCenter ?? ReviewCenter(service: reviewService, clipboard: resolvedClipboard)
         self.handoffs = handoffs ?? HandoffCenter()
         self.automation = automation ?? DeviceAutomation(
             store: InMemoryPasscodeStore(), person: self.handoffs, unlockers: { _ in nil }
@@ -163,6 +176,7 @@ final class AppEnvironment {
         self.agentConnections = agentConnections ?? FakeAgentConnectionService()
         self.prepareToQuit = prepareToQuit
         self.allowsAutomaticClipboard = allowsAutomaticClipboard
+        self.clipboard = resolvedClipboard
         self.deviceControl = deviceControl
         self.loginItems = loginItems ?? FakeLoginItemService()
         self.buildCacheFolder = buildCacheFolder
@@ -180,33 +194,47 @@ final class AppEnvironment {
         Preferences.copiesScreenshotsToClipboard(allowed: allowsAutomaticClipboard)
     }
 
-    /// In-memory devices and a server that only reports what it is told.
+    /// In-memory devices and a server that only reports what it is told. Outside the unit-test
+    /// host every tab shows Lakeside, the app on the demo's devices (`LakesideContent`); the test
+    /// host keeps the fakes' own content.
     static func demo() -> AppEnvironment {
         if DemoContent.wantsDuo() { DemoContent.useXcodesFoldableModel() }
+        let lakeside = DemoContent.showsLakeside()
         return AppEnvironment(
             registry: DeviceRegistry(backends: [DemoContent.backend()]),
             agentServer: FakeAgentServer(),
             serverAddress: Tether.mcpSocketURL,
             approvals: ApprovalCenter(),
             recording: DemoRecordingService(),
-            buildService: FakeBuildService(),
-            buildSettings: InMemoryBuildSettingsStore(),
-            buildHistory: FakeBuildHistoryService.demo(),
-            appActions: InMemoryAppActionsStore.demo(),
-            accessibility: FakeAccessibilityService.demo(),
-            networkCapture: demoNetworkCapture(),
+            buildService: lakeside ? LakesideContent.buildService() : FakeBuildService(),
+            buildSettings: lakeside ? LakesideContent.buildSettings(for: Lakeside.devices()) : InMemoryBuildSettingsStore(),
+            buildHistory: lakeside ? LakesideContent.buildHistory() : FakeBuildHistoryService.demo(),
+            appActions: lakeside ? LakesideContent.appActions() : InMemoryAppActionsStore.demo(),
+            accessibility: lakeside ? LakesideContent.accessibility(appearance: DemoContent.deviceAppearance()) : FakeAccessibilityService.demo(),
+            networkCapture: demoNetworkCapture(lakeside: lakeside),
             remoteControl: FakeRemoteControl.demo(),
             agentConnections: FakeAgentConnectionService.demo(),
             allowsAutomaticClipboard: false,
             // The unit-test host runs the demo too; its windows never show.
-            viewInspector: ViewInspectorUI(source: .demo, showsWindows: !LaunchOptions.current.isTestHost)
+            viewInspector: ViewInspectorUI(
+                source: lakeside
+                    ? Lakeside.viewSnapshotSource(appearance: DemoContent.deviceAppearance()).map { .fixed($0) } ?? .demo
+                    : .demo,
+                showsWindows: !LaunchOptions.current.isTestHost)
         )
     }
 
     /// A capture service that already holds sample traffic for the demo's running devices, and
-    /// is capturing with 3G network conditions.
-    private static func demoNetworkCapture() -> FakeNetworkCaptureService {
+    /// is capturing with 3G network conditions: Lakeside's bookings outside the test host.
+    private static func demoNetworkCapture(lakeside: Bool) -> FakeNetworkCaptureService {
         let service = FakeNetworkCaptureService()
+        if lakeside {
+            for device in Lakeside.devices() + [Lakeside.duo(), Lakeside.watch(), Lakeside.emulator()] {
+                LakesideContent.loadTraffic(
+                    into: service, for: device.id, platform: device.platform == .android ? "android" : "ios")
+            }
+            return service
+        }
         for device in FakeBackend.sampleDevices() where device.isBooted {
             service.loadSampleTraffic(for: device.id)
             service.loadSampleConditions(for: device.id)

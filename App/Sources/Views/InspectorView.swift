@@ -2,6 +2,7 @@ import SwiftUI
 import TetherTheme
 import TetherCore
 import TetherInspector
+import TetherPhysical
 
 struct InspectorView: View {
     let deviceID: DeviceID?
@@ -14,6 +15,8 @@ struct InspectorView: View {
             switch window.inspectorTab {
             case .agent:
                 AgentPane(device: device)
+            case .review:
+                ReviewInspectorPane(device: device, window: window)
             case .info:
                 if let device { DeviceInfoPane(device: device) } else { noDevice }
             case .build:
@@ -99,6 +102,43 @@ extension InspectorRow where Value == Text {
     }
 }
 
+/// A row for an identifier. One that fits beside its label sits there, as any other value does;
+/// a longer one, such as a simulator's, goes under the label with the card's whole width, so it
+/// shows whole (on two lines in a narrow inspector) and can be selected and copied. As an
+/// `InspectorRow` it took two lines and lost its middle on the second.
+struct InspectorIdentifierRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(label)
+                Spacer(minLength: 8)
+                identifier
+                    .lineLimit(1)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label)
+                identifier
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(value)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 9)
+    }
+
+    private var identifier: some View {
+        Text(value)
+            .font(.caption.monospaced())
+            .foregroundStyle(.theme.secondaryText)
+            .textSelection(.enabled)
+    }
+}
+
 // MARK: Info
 
 struct DeviceInfoPane: View {
@@ -156,19 +196,10 @@ struct DeviceInfoPane: View {
                         InspectorRow("Paired iPhone", model.devices.device(pairedPhone.phone)?.name ?? pairedPhone.phoneName)
                     }
                     InspectorRow("Connection", device.connectionName)
-                    InspectorRow(label: DeviceInfoText.identifierLabel(for: device)) {
-                        Text(device.id.rawValue)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .truncationMode(.middle)
-                    }
+                    InspectorIdentifierRow(
+                        label: DeviceInfoText.identifierLabel(for: device), value: device.id.rawValue)
                     if let serialNumber = device.serialNumber, serialNumber != device.id.rawValue {
-                        InspectorRow(label: "Serial Number") {
-                            Text(serialNumber)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                                .truncationMode(.middle)
-                        }
+                        InspectorIdentifierRow(label: "Serial Number", value: serialNumber)
                     }
                 }
                 if model.offersControlSetup(for: device) {
@@ -362,7 +393,7 @@ struct SlimDetails: View {
 struct SessionCard: View {
     let mirror: MirrorModel
     @State private var diagnostics: SessionDiagnostics?
-    @State private var framesPerSecond: Int?
+    @State private var framesPerSecond: Double?
 
     private struct DiagnosticsTaskKey: Equatable {
         let deviceID: DeviceID
@@ -377,7 +408,7 @@ struct SessionCard: View {
             if let source = diagnostics?.mirror { InspectorRow("Mirror", source) }
             if let quality = diagnostics?.quality { InspectorRow("Quality", quality) }
             if mirror.display != nil {
-                InspectorRow("Frame rate", framesPerSecond.map { "\($0) fps" } ?? "–")
+                InspectorRow("Frame rate", framesPerSecond.map(Self.frameRateLabel) ?? "–")
             }
             if let reason = mirror.inputUnavailableReason {
                 InspectorRow("Input", reason)
@@ -407,7 +438,12 @@ struct SessionCard: View {
         }
     }
 
-    /// Counts frames for a second at a time while the card is showing.
+    static func frameRateLabel(_ rate: Double) -> String {
+        if rate > 0, rate < 0.1 { return "<0.1 fps" }
+        let precision = rate > 0 && rate < 10 ? 1 : 0
+        return rate.formatted(.number.precision(.fractionLength(precision))) + " fps"
+    }
+
     private func measureFrameRate() async {
         guard let display = mirror.display else {
             framesPerSecond = nil
@@ -424,8 +460,13 @@ struct SessionCard: View {
         last = counter.count
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(1))
-            framesPerSecond = counter.count - last
+            guard !Task.isCancelled else { return }
+            framesPerSecond = (display as? PollingDisplay)?.framesPerSecond ?? Double(counter.count - last)
             last = counter.count
+            if mirror.device.kind == .physical, mirror.capabilities.contains(.foldable), !Task.isCancelled {
+                let current = await mirror.diagnostics()
+                if !Task.isCancelled { diagnostics = current }
+            }
         }
     }
 }
@@ -509,9 +550,7 @@ struct AgentPane: View {
                 MCPServerRow(server: server)
             }
             .padding(.top, 10)
-            // The pointer to setup is for someone with no agent yet; once one is connected it
-            // only takes room from the activity list.
-            if server.connectedAgentCount == 0 {
+            if Self.showsSetupPointer(connectedAgents: server.connectedAgentCount, hasActivity: !model.activity.entries.isEmpty) {
                 InspectorCard {
                     ConnectAgentRow()
                 }
@@ -545,6 +584,14 @@ struct AgentPane: View {
         }
         .padding(.horizontal, 12)
     }
+
+    /// Whether the pointer to setup shows. It is for someone with no agent yet: once an agent is
+    /// connected it only takes room from the activity list. It stays away while the list holds
+    /// calls too, because a script's agent connects for one `tether` command at a time, and the
+    /// pointer would come and go with each, moving the list under the reader.
+    static func showsSetupPointer(connectedAgents: Int, hasActivity: Bool) -> Bool {
+        connectedAgents == 0 && !hasActivity
+    }
 }
 
 /// "MCP Server", its status and its switch, in the Agent tab and the MCP pill's popover.
@@ -555,14 +602,24 @@ struct MCPServerRow: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("MCP Server")
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(statusColor)
-                        .frame(width: 6, height: 6)
-                    Text(server.statusText)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
+                Group {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
+                        Text(server.statusSummary)
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                    }
+                    // The socket's path on a line of its own: beside the status it pushed the
+                    // agent count out of a column this narrow.
+                    if let address = server.runningAddressText {
+                        Text(address)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .help(address)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.theme.secondaryText)
@@ -759,7 +816,9 @@ struct DeviceSessionTab: View {
         case .reports:
             ReportsTab(session: session, summarizer: environment.reportSummarizer)
         case .network:
-            NetworkTab(session: session, service: environment.networkCapture)
+            NetworkTab(
+                session: session, service: environment.networkCapture,
+                startsOnProxy: DemoLaunchState.networkStartsOnProxy())
         case .build:
             if let service = environment.buildService {
                 BuildTab(
@@ -779,7 +838,7 @@ struct DeviceSessionTab: View {
             } else {
                 ContentUnavailableView("Accessibility Unavailable", systemImage: tab.systemImage)
             }
-        case .info, .agent:
+        case .info, .agent, .review:
             EmptyView()
         }
     }

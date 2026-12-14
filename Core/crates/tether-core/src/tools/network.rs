@@ -210,7 +210,7 @@ pub fn description(tool: Tool) -> &'static str {
             "Write the device's recorded requests to a HAR 1.2 file on this Mac (~/Downloads by default) and return its path; use it when the user wants the capture kept or opened in another tool. The file holds everything as recorded, credentials included."
         }
         Tool::NetworkSetConditions => {
-            "Simulate a slow, unreliable or missing network for the device while capture is on (network_start first): pick a preset (wifi, lte, 3g, edge, very-bad, offline), or set latency_ms, download_kbps, upload_kbps and failure_percent yourself, optionally only for some hosts; preset \"off\" lifts them. Use it to test loading states, timeouts, retries and offline handling. Only traffic through Tether's proxy is affected: on a simulator, apps launched after capture started (relaunch others); on an Android emulator, apps that follow Android's proxy setting; on a phone, traffic sent through the Wi-Fi proxy. Other traffic and anything that is not HTTP or HTTPS are untouched. Latency is added once per request and once per new HTTPS connection, bandwidth is shared by all the device's connections, failures reset the connection, and offline resets new connections and closes open ones; it does not take the device off the network (on Android, set_device_setting airplane_mode does). Requests slowed or failed this way are marked in network_requests. Conditions end when capture stops."
+            "Simulate a slow, unreliable or missing network for the device while capture is on (network_start first): pick a preset (wifi, lte, 3g, edge, very-bad, offline), or set latency_ms, download_kbps, upload_kbps and failure_percent yourself, optionally only for some hosts; preset \"off\" lifts them. Use it to test loading states, timeouts, retries and offline handling. Only traffic through Tether's proxy is affected: on a simulator, apps that follow the system proxy (or newly launched apps using URLSession on the fallback route); on an Android emulator, apps that follow Android's proxy setting; on a phone, traffic sent through the Wi-Fi proxy. Other traffic and anything that is not HTTP or HTTPS are untouched. Latency is added once per request and once per new HTTPS connection, bandwidth is shared by all the device's connections, failures reset the connection, and offline resets new connections and closes open ones. Requests slowed or failed this way are marked in network_requests. Conditions end when capture stops."
         }
         other => unreachable!("{other:?} is not a network tool"),
     }
@@ -675,7 +675,7 @@ pub fn status_text(
                 "Tether sends this simulator's traffic through the proxy and trusts its certificate itself, so there is nothing to set up on the device.".into(),
             );
             lines.push(
-                "Apps that were already running when capture started must be relaunched to be captured (launch_app with terminate_running). Safari and web views are not captured.".into(),
+                "The simulator's system proxy also captures Safari and web views. If the runtime blocks that setting, only newly launched apps using URLSession are captured. Relaunch an app if its traffic is missing (launch_app with terminate_running).".into(),
             );
         }
         NetworkRouting::Manual => {
@@ -1266,7 +1266,7 @@ pub async fn run(
                 text.push_str(if android {
                     " Android's proxy setting is off again, so apps connect directly."
                 } else {
-                    " Apps launched during the capture keep working without it, and are captured again if it is started again."
+                    " The simulator is off Tether's proxy."
                 });
             }
             Ok(ToolOutput::text(text))
@@ -1415,7 +1415,7 @@ pub async fn run(
                             "Apps that follow Android's proxy setting are affected from their next connection, apps already running included."
                         }
                         NetworkRouting::Automatic => {
-                            "Only apps launched since capture started go through the proxy; relaunch others (launch_app with terminate_running) for them to be affected."
+                            "If an app's traffic is missing, relaunch it (launch_app with terminate_running)."
                         }
                         NetworkRouting::Manual => {
                             "Only traffic the phone sends through its Wi-Fi proxy setting is affected."
@@ -1953,12 +1953,9 @@ mod tests {
             lines[0],
             "Network capture on Fake iPhone is on: proxy 127.0.0.1:9091. 1 request recorded."
         );
+        assert!(lines[2].contains("captures Safari and web views"), "{text}");
         assert!(
-            lines[2].contains("must be relaunched to be captured"),
-            "{text}"
-        );
-        assert!(
-            lines[2].contains("Safari and web views are not captured."),
+            lines[2].contains("newly launched apps using URLSession"),
             "{text}"
         );
         assert_eq!(lines.len(), 3);

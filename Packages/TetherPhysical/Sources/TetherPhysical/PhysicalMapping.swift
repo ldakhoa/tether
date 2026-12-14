@@ -15,6 +15,9 @@ public enum PhysicalMapping {
         var features: Set<String>
         var isSimulator: Bool
         var transportType: String?
+        /// The device's address on the CoreDevice tunnel when it was listed, where its own
+        /// services (the HID service among them) can be reached.
+        var tunnelAddress: String? = nil
     }
 
     // MARK: Devices
@@ -55,8 +58,16 @@ public enum PhysicalMapping {
             udid: hardware?.udid,
             features: device.featureIdentifiers,
             isSimulator: isSimulator,
-            transportType: transport
+            transportType: transport,
+            tunnelAddress: isSimulator ? nil : tunnelAddress(of: device)
         )
+    }
+
+    /// The device's address on the CoreDevice tunnel, or nil while there is no tunnel.
+    static func tunnelAddress(of device: DCDevice) -> String? {
+        let address = device.properties?.connection?.tunnelIPAddressString ?? device.connectionProperties?.tunnelIPAddress
+        guard let address, !address.isEmpty else { return nil }
+        return address
     }
 
     static func platform(deviceType: String?, platform: String?) -> DevicePlatform? {
@@ -125,7 +136,8 @@ public enum PhysicalMapping {
     }
 
     /// What the device can do through devicectl alone, from the CoreDevice features it reports.
-    /// Input and the UI tree come from the driver and are added by the session.
+    /// Input and the UI tree come from the device's HID service or the driver and are added by
+    /// the session (`liveInputCapabilities`).
     static func capabilities(features: Set<String>) -> DeviceCapabilities {
         var result: DeviceCapabilities = []
         func has(_ suffix: String) -> Bool { features.contains("com.apple.coredevice.feature.\(suffix)") }
@@ -142,10 +154,49 @@ public enum PhysicalMapping {
         return result
     }
 
+    /// Whether the device offers the HID service live input goes to (dtuhidd's digitizer).
+    static func offersLiveInput(features: Set<String>) -> Bool {
+        features.contains(RemoteHIDInput.digitizerFeature)
+    }
+
+    /// What live input over the device's HID service gives, from the features it reports: the
+    /// digitizer's touch (two fingers, so multi-touch, and the system's edge swipes), the
+    /// hardware buttons, and the keyboard.
+    static func liveInputCapabilities(features: Set<String>) -> DeviceCapabilities {
+        guard offersLiveInput(features: features) else { return [] }
+        var result: DeviceCapabilities = [.touch, .multiTouch, .systemActions]
+        func has(_ suffix: String) -> Bool { features.contains("com.apple.coredevice.feature.\(suffix)") }
+        if has("remote.hid.button") { result.insert(.hardwareButtons) }
+        if has("remote.hid.keyboard") { result.insert(.keyboard) }
+        return result
+    }
+
     // MARK: Display
 
+    static func screenState(displays: DisplaysResult?, lock: LockStateResult?) -> DeviceScreenState? {
+        let light = displays?.backlightState ?? displays?.activePanel?.backlightState ?? displays?.primary?.backlightState
+        let locked = lock?.passcodeRequired
+        if light == "off" { return .asleep(locked: locked == true) }
+        guard let locked else { return nil }
+        if !locked { return .available }
+        return light == "activeOn" || light == "activeDimmed" ? .locked : .asleep(locked: true)
+    }
+
     static func displayInfo(_ result: DisplaysResult, fallbackScale: Double = 3) -> DisplayInfo? {
-        guard let display = result.primary, let size = display.nativeSize, size.count == 2, size[0] > 0, size[1] > 0 else {
+        guard let display = result.primary else { return nil }
+        return displayInfo(display, fallbackScale: fallbackScale)
+    }
+
+    static func panel(_ display: DisplaysResult.Display) -> ActiveDisplay? {
+        var panel = display
+        panel.nativeSize = display.bounds?.last ?? display.nativeSize
+        guard let id = display.displayId, let info = displayInfo(panel) else { return nil }
+        let cover = display.primary == true
+        return ActiveDisplay(id: id, name: cover ? "Cover" : "Inner", info: info, foldAxis: cover ? nil : .horizontal, isCover: cover)
+    }
+
+    private static func displayInfo(_ display: DisplaysResult.Display, fallbackScale: Double = 3) -> DisplayInfo? {
+        guard let size = display.nativeSize, size.count == 2, size[0] > 0, size[1] > 0 else {
             return nil
         }
         // Native orientation is portrait for every iPhone and iPad screen Tether shows.

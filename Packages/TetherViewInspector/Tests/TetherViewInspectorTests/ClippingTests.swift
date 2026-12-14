@@ -135,7 +135,9 @@ import Testing
         let below = try #require(bitmap.colorAt(x: 100, y: 120)?.usingColorSpace(.sRGB))
         #expect(top.redComponent > 0.8 && top.blueComponent < 0.2, "\(top)")
         #expect(middle.redComponent > 0.8 && middle.blueComponent < 0.2, "\(middle)")
-        #expect(below.blueComponent < 0.5, "\(below)")
+        // Below the cut is the canvas's background, light or dark with the system's appearance,
+        // never the image's blue half.
+        #expect(!(below.blueComponent > 0.8 && below.redComponent < 0.2), "\(below)")
     }
 
     @Test func aGroupedChildKeepsItsPlacementAndCropAndHitsTheGroup() throws {

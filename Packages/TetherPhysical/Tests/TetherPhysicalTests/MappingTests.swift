@@ -1,6 +1,7 @@
 import CoreGraphics
 import CoreVideo
 import Foundation
+import IOSurface
 import TetherCore
 import Testing
 
@@ -205,6 +206,45 @@ struct DisplayMappingTests {
         #expect(PhysicalMapping.orientation("rot90") == .landscapeLeft)
         #expect(PhysicalMapping.orientation("rot180") == .portraitUpsideDown)
         #expect(PhysicalMapping.orientation("rot270") == .landscapeRight)
+    }
+
+    @Test func panelVideoRejectsTheOtherScreenAndEmptyFrames() throws {
+        let cover = DisplayInfo(pixelSize: CGSize(width: 1398, height: 2034), scale: 3)
+        let inner = DisplayInfo(pixelSize: CGSize(width: 2007, height: 2853), scale: 3)
+        let surface = try #require(IOSurface(properties: [.width: 285, .height: 201, .bytesPerElement: 4, .pixelFormat: kCVPixelFormatType_32BGRA]))
+        surface.lock(options: [], seed: nil)
+        memset(surface.baseAddress, 0, surface.bytesPerRow * surface.height)
+        surface.unlock(options: [], seed: nil)
+        #expect(PanelVideo.nativeSurface(surface, for: inner, orientation: .landscapeRight) == nil)
+        #expect(PanelVideo.nativeSurface(surface, for: inner, orientation: .landscapeRight, allowBlack: true) != nil)
+        surface.lock(options: [], seed: nil)
+        surface.baseAddress.storeBytes(of: UInt32.max, as: UInt32.self)
+        surface.unlock(options: [], seed: nil)
+        #expect(PanelVideo.nativeSurface(surface, for: cover, orientation: .landscapeRight) == nil)
+        let rotated = try #require(PanelVideo.nativeSurface(surface, for: inner, orientation: .landscapeRight))
+        #expect(rotated.width == 201 && rotated.height == 285)
+        rotated.lock(options: .readOnly, seed: nil)
+        defer { rotated.unlock(options: .readOnly, seed: nil) }
+        #expect(rotated.baseAddress.load(fromByteOffset: 284 * rotated.bytesPerRow, as: UInt32.self) == UInt32.max)
+    }
+
+    @Test func lateScreenshotCannotOverwriteVideo() async throws {
+        let info = DisplayInfo(pixelSize: CGSize(width: 20, height: 40), scale: 1)
+        let display = PollingDisplay(info: info) { throw CancellationError() }
+        let image = try #require(IOSurface(properties: [.width: 20, .height: 40, .bytesPerElement: 4]))
+        let video = try #require(IOSurface(properties: [.width: 20, .height: 40, .bytesPerElement: 4]))
+        display.publish(video, video: true)
+        display.publish(image, video: false)
+        #expect(display.latestFrame?.surface === video)
+        #expect(display.latestFrame?.sequence == 1)
+        display.setLiveStream(true)
+        try await Task.sleep(for: .milliseconds(1100))
+        display.publish(image, video: false)
+        #expect(display.latestFrame?.surface === video)
+        #expect(display.latestFrame?.sequence == 1)
+        display.setLiveStream(false)
+        display.publish(image, video: false)
+        #expect(display.latestFrame?.surface === image)
     }
 
     @Test func captureColorSpaces() {

@@ -37,16 +37,19 @@ public final class SimulatorDisplay: DeviceDisplay {
     private let reportedScale: Double
     private let state: Mutex<State>
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
+    private let standIn: IOSurface?
 
     /// `onPropertiesChanged` runs on the display's queue when the guest turns this screen's
     /// backlight on or off (a foldable being folded or unfolded).
     ///
     /// A fold target may be opened while dark. With `waitsForLitPicture`, publish once the guest
-    /// shows content on that screen.
+    /// shows content on that screen. `standIn`, a still copy of what the screen last showed, is
+    /// offered as `standInFrame` until then, when it is the screen's size.
     init(bridge: TSBDisplay, surface: IOSurface, reportedScale: Double, waitsForLitPicture: Bool = false,
-         onPropertiesChanged: (@Sendable () -> Void)? = nil) throws {
+         standIn: IOSurface? = nil, onPropertiesChanged: (@Sendable () -> Void)? = nil) throws {
         self.bridge = bridge
         self.reportedScale = reportedScale
+        self.standIn = standIn.flatMap { $0.width == surface.width && $0.height == surface.height ? $0 : nil }
         let info = Self.info(for: surface, reportedScale: reportedScale)
         self.state = Mutex(State(surface: surface, seed: surface.seed, sequence: waitsForLitPicture ? nil : 0, info: info))
         if !waitsForLitPicture { broadcaster.send(DisplayFrame(surface: surface, sequence: 0)) }
@@ -87,6 +90,50 @@ public final class SimulatorDisplay: DeviceDisplay {
     var isLit: Bool { bridge.isLit }
 
     public var latestFrame: DisplayFrame? { broadcaster.latest }
+
+    public var standInFrame: DisplayFrame? {
+        guard let standIn, latestFrame == nil else { return nil }
+        return DisplayFrame(surface: standIn, sequence: 0)
+    }
+
+    /// A still copy of the screen's picture when it shows something, to stand in for it the next
+    /// time it is opened dark. The live surface is drawn on in place and blanked when the guest
+    /// turns the screen off, so it cannot be kept itself.
+    func copyOfPicture() -> IOSurface? {
+        guard let surface = latestFrame?.surface, TSBSurfaceShowsContent(surface) else { return nil }
+        return Self.copy(of: surface)
+    }
+
+    static func copy(of surface: IOSurface) -> IOSurface? {
+        guard surface.planeCount <= 1 else { return nil }
+        let properties: [IOSurfacePropertyKey: any Sendable] = [
+            .width: surface.width,
+            .height: surface.height,
+            .bytesPerElement: surface.bytesPerElement,
+            .bytesPerRow: surface.bytesPerRow,
+            .pixelFormat: surface.pixelFormat,
+            .allocSize: surface.allocationSize,
+        ]
+        guard let copy = IOSurface(properties: properties) else { return nil }
+        let source = unsafeBitCast(surface, to: IOSurfaceRef.self)
+        // Colour space tags and the like, which the encoder reads.
+        if let values = IOSurfaceCopyAllValues(source) {
+            IOSurfaceSetValues(unsafeBitCast(copy, to: IOSurfaceRef.self), values)
+        }
+        guard surface.lock(options: .readOnly, seed: nil) == kIOReturnSuccess else { return nil }
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        guard copy.lock(options: [], seed: nil) == kIOReturnSuccess else { return nil }
+        defer { copy.unlock(options: [], seed: nil) }
+        let rowBytes = min(surface.bytesPerRow, copy.bytesPerRow)
+        if surface.bytesPerRow == copy.bytesPerRow {
+            memcpy(copy.baseAddress, surface.baseAddress, min(surface.allocationSize, copy.allocationSize))
+        } else {
+            for row in 0..<surface.height {
+                memcpy(copy.baseAddress + row * copy.bytesPerRow, surface.baseAddress + row * surface.bytesPerRow, rowBytes)
+            }
+        }
+        return copy
+    }
 
     public func frames() -> AsyncStream<DisplayFrame> {
         state.withLock { _ in broadcaster.stream() }

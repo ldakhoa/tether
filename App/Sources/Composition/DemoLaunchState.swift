@@ -11,7 +11,8 @@ import TetherCore
 /// - `-DemoOpenDeviceWindow YES` gives the selected device a window of its own.
 /// - `-DemoOpenSettings YES` opens Settings.
 /// - `-DemoOpenViewInspector YES` opens Inspect Views… for the selected device (the demo's made-up
-///   screen), in 3D, with the "Open" button selected; `-DemoViewInspectorSelect <text>`
+///   screen), in 3D, with a button selected (Lakeside's "Reserve", or "Open" in the test host's
+///   screen); `-DemoViewInspectorSelect <text>`
 ///   selects the first view whose class or text is `<text>` instead (`none`: nothing), and
 ///   `-DemoViewInspectorHide sidebar|inspector` starts it with that pane hidden. With
 ///   `-DemoWindowSize` the window takes that size too. Photograph it with
@@ -28,6 +29,8 @@ import TetherCore
 ///   Duplicate… sheet, or a sheet picturing its context menu as a column of buttons (a real menu
 ///   can't be photographed). `-DemoAndroid YES -DemoSelect "Test Pixel"` gives the demo one.
 ///   Photograph it with `-DemoSnapshotWindow sheet`.
+/// - `-DemoNetworkMode proxy` opens the Network tab on the proxy's requests instead of app
+///   metrics.
 /// - `-DemoAppearance light|dark` overrides the system appearance (`-AppleInterfaceStyle Light`
 ///   cannot turn a dark system light).
 ///
@@ -46,6 +49,7 @@ enum DemoLaunchState {
     static let targetAppPickerKey = "DemoTargetAppPicker"
     static let targetAppSearchKey = "DemoTargetAppSearch"
     static let emulatorSheetKey = "DemoEmulatorSheet"
+    static let networkModeKey = "DemoNetworkMode"
 
     private static var hasApplied = false
 
@@ -71,6 +75,11 @@ enum DemoLaunchState {
     static func targetAppPickerQuery(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> String? {
         guard !options.isTestHost, defaults.bool(forKey: targetAppPickerKey) else { return nil }
         return defaults.string(forKey: targetAppSearchKey) ?? ""
+    }
+
+    /// Whether `-DemoNetworkMode proxy` opens the Network tab on the proxy.
+    static func networkStartsOnProxy(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> Bool {
+        !options.isTestHost && defaults.string(forKey: networkModeKey)?.lowercased() == "proxy"
     }
 
     /// The appearance `-DemoAppearance` names, if any.
@@ -154,7 +163,7 @@ enum DemoLaunchState {
         for _ in 0..<100 where views.state != .loaded {
             try? await Task.sleep(for: .milliseconds(50))
         }
-        let query = defaults.string(forKey: viewInspectorSelectKey) ?? "Open"
+        let query = defaults.string(forKey: viewInspectorSelectKey) ?? (DemoContent.showsLakeside() ? "Reserve" : "Open")
         if let snapshot = views.snapshot, let node = ViewInspectorUI.firstNode(matching: query, in: snapshot) {
             views.select(node.id)
         }

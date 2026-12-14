@@ -50,8 +50,8 @@ public final class SimulatorBackend: DeviceBackend {
     ///   `DEVELOPER_DIR`, then `xcode-select -p`, then /Applications/Xcode.app.
     /// - Parameter deviceSetPath: An existing CoreSimulator device set directory. Defaults to
     ///   `TETHER_SIM_DEVICE_SET` when set, or the default CoreSimulator device set.
-    /// - Parameter networkRouteDirectory: Where the library that routes a simulator's apps through
-    ///   a capture proxy is built. Defaults to Tether's folder in Application Support; a host with
+    /// - Parameter networkRouteDirectory: Where the simulator proxy helper and fallback library
+    ///   are built. Defaults to Tether's folder in Application Support; a host with
     ///   a state folder of its own passes one inside it.
     /// - Parameter bootsSlim: Read at each boot; when it returns true, every boot is slim, as if
     ///   the options had asked for it. For a host whose own setting decides (the standalone host's

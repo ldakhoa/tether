@@ -141,6 +141,32 @@ export function stageMargin(body: Size, showsFrame: boolean): number {
 // MARK: Placement
 
 /**
+ * The devices the canvas laid out by itself before their mirrors said what shape they are: until
+ * then a device is placed at a likely size (a foldable as its cover display), and an iPhone Duo
+ * open on its inner display, or a turned iPad, is wider once its picture arrives, wide enough to
+ * cover its neighbours. While nobody has moved, resized, added or removed a device, each of these
+ * devices' first shape lays the row out again; after that, a shape keeps a device where it stands.
+ */
+export class FirstShapes {
+  #waiting = new Set<string>();
+
+  /** The canvas has just laid out these devices, whose shapes it did not know. */
+  arranged(ids: Iterable<string>) {
+    this.#waiting = new Set(ids);
+  }
+
+  /** Someone changed the canvas: its layout is theirs now. */
+  touched() {
+    this.#waiting.clear();
+  }
+
+  /** A device's first shape arrived; whether the row should be laid out again for it. */
+  shaped(id: string): boolean {
+    return this.#waiting.delete(id);
+  }
+}
+
+/**
  * One tidy row: every device at its Arrange scale, centred on a common line, with even gaps, the
  * row centred on the canvas's origin. Devices keep their order.
  */

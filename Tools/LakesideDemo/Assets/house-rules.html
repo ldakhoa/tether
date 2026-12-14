@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>House rules</title>
+<style>
+  /* The page sits inside Lakeside's sheet, under the app's own heading, so it has no heading or
+     background of its own. The app may force a look by setting data-theme on <html>; otherwise
+     the page follows the web view's colour scheme. The app sets data-lang="ja" on <html> to show
+     the page in Japanese (see the script at the end); any other value, or none, is English. */
+  :root {
+    --ink: #18191d;
+    --caption: #6b6f7a;
+    --rule: #e6e7eb;
+    --accent: #1458f5;
+    --done: #029256;
+    font: 16px/1.4 -apple-system, system-ui, Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  /* Japanese names its font: a web view falls back to a Japanese font only when the device's
+     own language is Japanese. */
+  :root[data-lang="ja"] { font-family: -apple-system, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP", "Noto Sans JP", sans-serif; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --ink: #f4f4f6; --caption: #a2a6b1; --rule: #34363d; --accent: #3d7bff; --done: #35c98a; }
+  }
+  :root[data-theme="dark"] { --ink: #f4f4f6; --caption: #a2a6b1; --rule: #34363d; --accent: #3d7bff; --done: #35c98a; }
+  body { margin: 0; padding: 4px 0 16px; color: var(--ink); background: transparent; }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { padding: 12px 0; border-bottom: 1px solid var(--rule); }
+  li b { display: block; font-weight: 600; }
+  li span { display: block; margin-top: 2px; color: var(--caption); font-size: 14px; }
+  #status { margin: 16px 0 12px; color: var(--caption); font-size: 14px; }
+  #status.agreed { color: var(--done); font-weight: 600; }
+  button { display: block; width: 100%; min-height: 48px; border: 0; border-radius: 12px; background: var(--accent); color: white; font: inherit; font-weight: 600; }
+  button:disabled { opacity: .45; }
+</style>
+</head>
+<body>
+<ol id="rules">
+  <li><b data-ja="チェックインは午後3時以降">Check in after 3 pm</b><span data-ja="鍵は桟橋のそばのキーボックスにあります。">The key is in the lockbox by the dock.</span></li>
+  <li><b data-ja="午後10時以降はお静かに">Quiet after 10 pm</b><span data-ja="音は湖面を伝わって遠くまで届きます。">Sound carries across the water.</span></li>
+  <li><b data-ja="ボートは日没までに戻す">Boats back by dusk</b><span data-ja="ライフジャケットはボート小屋に掛けてあります。">Life jackets hang in the boathouse.</span></li>
+  <li><b data-ja="ストーブの火は消してから">Leave the stove cold</b><span data-ja="出発前に火が完全に消えるのを待ってください。">Let the fire burn out before you go.</span></li>
+</ol>
+<p id="status" role="status"></p>
+<button id="agree" type="button"></button>
+<script>
+  // Every text is English in the markup, with its Japanese in data-ja. The texts that change when
+  // the rules are agreed to are here. The app may set data-lang at any time, before or after the
+  // page loads, so the page redraws its texts whenever the attribute changes.
+  const texts = {
+    en: { ask: 'Please read and agree before you arrive.', thanks: 'Thanks. See you at the lake.', agree: 'I agree', agreed: 'Agreed' },
+    ja: { ask: 'ご到着前にお読みのうえ、同意してください。', thanks: 'ありがとうございます。湖でお待ちしています。', agree: '同意する', agreed: '同意済み' },
+  };
+  const root = document.documentElement;
+  const status = document.getElementById('status');
+  const agree = document.getElementById('agree');
+  let agreed = false;
+  for (const element of document.querySelectorAll('[data-ja]')) element.dataset.en = element.textContent;
+  function draw() {
+    const language = root.dataset.lang === 'ja' ? 'ja' : 'en';
+    root.lang = language;
+    for (const element of document.querySelectorAll('[data-ja]')) element.textContent = element.dataset[language];
+    status.textContent = agreed ? texts[language].thanks : texts[language].ask;
+    status.className = agreed ? 'agreed' : '';
+    agree.textContent = agreed ? texts[language].agreed : texts[language].agree;
+    agree.disabled = agreed;
+  }
+  agree.addEventListener('click', () => { agreed = true; draw(); });
+  new MutationObserver(draw).observe(root, { attributes: true, attributeFilter: ['data-lang'] });
+  draw();
+</script>
+</body>
+</html>

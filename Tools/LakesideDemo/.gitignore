@@ -1,0 +1,7 @@
+build/
+# The Android Gradle project: Gradle's caches, the SDK path of this machine, Android Studio files.
+Android/.gradle/
+Android/.kotlin/
+Android/local.properties
+Android/.idea/
+Android/*.iml

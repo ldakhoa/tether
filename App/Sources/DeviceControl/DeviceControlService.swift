@@ -10,8 +10,16 @@ protocol DeviceControlService: AnyObject {
     func hardwareUDID(of device: DeviceDescriptor) async -> String?
     /// Whether the device is locked now; nil when that cannot be read.
     func isLocked(_ device: DeviceDescriptor) async -> Bool?
-    /// Opens a fresh session (which now has the driver, as consent was granted), builds the
-    /// runner, starts it and reads the UI tree once. `progress` hears each stage as it begins.
+    /// Whether the device offers live input over its own HID service, which needs only consent:
+    /// the team and the test runner are then optional.
+    func offersLiveInput(_ device: DeviceDescriptor) async -> Bool
+    /// Where the test runner is on a device controlled live, while its session is open; nil
+    /// otherwise.
+    func runnerState(_ device: DeviceDescriptor) async -> DeviceControlRunnerState?
+    /// Opens a fresh session (which may now control the device, as consent was granted) and
+    /// connects to its HID service; with a team, the runner then builds and starts in the
+    /// background. Without the HID service it builds the runner, starts it and reads the UI tree
+    /// once. `progress` hears each stage as it begins.
     func setUp(_ device: DeviceDescriptor, progress: @escaping @MainActor (DeviceControlStage) -> Void) async throws
     /// Closes the device's session so the next one follows the consent as it is now: after a
     /// failed or cancelled setup, or after consent was removed.
@@ -44,6 +52,14 @@ final class LiveDeviceControlService: DeviceControlService {
         await backend.isLocked(device.id)
     }
 
+    func offersLiveInput(_ device: DeviceDescriptor) async -> Bool {
+        await backend.offersLiveInput(device.id)
+    }
+
+    func runnerState(_ device: DeviceDescriptor) async -> DeviceControlRunnerState? {
+        await DeviceControlSetup.runnerState(of: device, in: registry)
+    }
+
     func setUp(_ device: DeviceDescriptor, progress: @escaping @MainActor (DeviceControlStage) -> Void) async throws {
         let sessionChanged = self.sessionChanged
         try await DeviceControlSetup.setUp(
@@ -74,6 +90,10 @@ final class LiveDeviceControlService: DeviceControlService {
 final class FakeDeviceControlService: DeviceControlService {
     var udids: [DeviceID: String] = [:]
     var locked: Bool?
+    /// Whether the device offers live input: set-up then stops after connecting.
+    var liveInput = false
+    /// What `runnerState` answers.
+    var runner: DeviceControlRunnerState?
     var failures: [String] = []
     var removeFailure: String?
     var delay: Duration = .zero
@@ -87,12 +107,16 @@ final class FakeDeviceControlService: DeviceControlService {
 
     func isLocked(_ device: DeviceDescriptor) async -> Bool? { locked }
 
+    func offersLiveInput(_ device: DeviceDescriptor) async -> Bool { liveInput }
+
+    func runnerState(_ device: DeviceDescriptor) async -> DeviceControlRunnerState? { runner }
+
     func setUp(_ device: DeviceDescriptor, progress: @escaping @MainActor (DeviceControlStage) -> Void) async throws {
         calls.append("setUp")
-        for stage in DeviceControlStage.allCases {
+        for stage in liveInput ? [.connecting] : DeviceControlStage.allCases {
             progress(stage)
             if delay > .zero { try await Task.sleep(for: delay) }
-            if stage == .starting, !failures.isEmpty {
+            if stage == (liveInput ? .connecting : .starting), !failures.isEmpty {
                 throw DeviceError.operationFailed(failures.removeFirst())
             }
         }

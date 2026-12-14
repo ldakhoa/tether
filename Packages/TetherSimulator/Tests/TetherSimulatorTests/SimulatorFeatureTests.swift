@@ -6,42 +6,6 @@ import TetherSimulatorBridge
 
 @testable import TetherSimulator
 
-struct TouchTrackerTests {
-    private func touch(_ finger: Int, _ phase: TouchPhase, _ x: CGFloat, _ y: CGFloat) -> TouchPoint {
-        TouchPoint(finger: finger, phase: phase, location: CGPoint(x: x, y: y))
-    }
-
-    @Test func pinchIsStartPositionEnd() throws {
-        var tracker = TouchTracker()
-        let start = try tracker.apply([touch(0, .began, 10, 10), touch(1, .began, 50, 50)])
-        #expect(start == DigitizerFrame(first: CGPoint(x: 10, y: 10), second: CGPoint(x: 50, y: 50), event: .start))
-        let move = try tracker.apply([touch(1, .moved, 60, 60), touch(0, .moved, 5, 5)])
-        #expect(move == DigitizerFrame(first: CGPoint(x: 5, y: 5), second: CGPoint(x: 60, y: 60), event: .position))
-        let end = try tracker.apply([touch(0, .ended, 4, 4), touch(1, .ended, 61, 61)])
-        #expect(end == DigitizerFrame(first: CGPoint(x: 4, y: 4), second: CGPoint(x: 61, y: 61), event: .end))
-        #expect(tracker.fingersDown.isEmpty)
-    }
-
-    @Test func liftingOneOfTwoFingersKeepsTheOther() throws {
-        var tracker = TouchTracker()
-        _ = try tracker.apply([touch(0, .began, 10, 10), touch(1, .began, 50, 50)])
-        let frame = try tracker.apply([touch(0, .ended, 10, 10)])
-        #expect(frame == DigitizerFrame(first: CGPoint(x: 50, y: 50), second: nil, event: .position))
-    }
-
-    @Test func liftingAFingerThatIsNotDownSendsNothing() throws {
-        var tracker = TouchTracker()
-        #expect(try tracker.apply([touch(0, .ended, 1, 1)]) == nil)
-    }
-
-    @Test func thirdFingerIsUnsupportedAndLeavesStateAlone() throws {
-        var tracker = TouchTracker()
-        _ = try tracker.apply([touch(0, .began, 1, 1)])
-        #expect(throws: DeviceError.self) { try tracker.apply([touch(2, .began, 3, 3)]) }
-        #expect(tracker.fingersDown == [0: CGPoint(x: 1, y: 1)])
-    }
-}
-
 struct SimulatorOrientationTests {
     @Test(arguments: DeviceOrientation.allCases)
     func wireNamesRoundTrip(orientation: DeviceOrientation) {

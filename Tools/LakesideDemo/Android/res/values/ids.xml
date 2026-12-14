@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="photo_pager" type="id" />
+    <item name="back" type="id" />
+    <item name="save_favorite" type="id" />
+    <item name="sign_in_title" type="id" />
+    <item name="email" type="id" />
+    <item name="password" type="id" />
+    <item name="sign_in_error" type="id" />
+    <item name="sign_in" type="id" />
+    <item name="listing_title" type="id" />
+    <item name="location" type="id" />
+    <item name="rating" type="id" />
+    <item name="dates" type="id" />
+    <item name="guests" type="id" />
+    <item name="total" type="id" />
+    <item name="reserve" type="id" />
+    <item name="outcome_title" type="id" />
+    <item name="outcome_message" type="id" />
+    <item name="outcome_detail" type="id" />
+    <item name="outcome_action" type="id" />
+    <item name="trip_status" type="id" />
+    <item name="trip_title" type="id" />
+    <item name="trip_code" type="id" />
+    <item name="trip_dates" type="id" />
+    <item name="trip_total" type="id" />
+    <item name="trip_done" type="id" />
+    <item name="stays_title" type="id" />
+    <item name="stay_lakeside_cabin" type="id" />
+    <item name="sign_out" type="id" />
+    <item name="trip_reminder" type="id" />
+    <item name="trip_distance" type="id" />
+    <item name="house_rules" type="id" />
+    <item name="house_rules_title" type="id" />
+    <item name="house_rules_web" type="id" />
+    <item name="stay_status" type="id" />
+</resources>

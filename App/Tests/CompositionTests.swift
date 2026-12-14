@@ -24,6 +24,16 @@ struct ServerAddressTests {
         while model.status != .running(clientCount: 2) { await Task.yield() }
         #expect(model.addressText == "~/Library/Application Support/Tether/mcp.sock")
         #expect(model.statusText == "Running at ~/Library/Application Support/Tether/mcp.sock · 2 agents connected")
+        // The Agent tab shows the two on separate lines.
+        #expect(model.statusSummary == "Running · 2 agents connected")
+        #expect(model.runningAddressText == "~/Library/Application Support/Tether/mcp.sock")
+    }
+
+    @Test func aStoppedServerShowsNoSocket() {
+        let socket = URL.homeDirectory.appending(path: "Library/Application Support/Tether/mcp.sock")
+        let model = ServerModel(server: FakeAgentServer(), address: socket, defaults: scratchDefaults())
+        #expect(model.statusSummary == "Off")
+        #expect(model.runningAddressText == nil)
     }
 
     @Test func withoutAnAddressTheStatusStaysShort() async {
@@ -33,6 +43,17 @@ struct ServerAddressTests {
         server.setStatus(.running(clientCount: 1))
         while model.status != .running(clientCount: 1) { await Task.yield() }
         #expect(model.statusText == "Running · 1 agent connected")
+    }
+}
+
+@MainActor
+struct AgentTabTests {
+    @Test func thePointerToSetupShowsOnlyBeforeAnyAgentHasBeenAtWork() {
+        #expect(AgentPane.showsSetupPointer(connectedAgents: 0, hasActivity: false))
+        #expect(!AgentPane.showsSetupPointer(connectedAgents: 1, hasActivity: false))
+        // Between two commands of a script no agent is connected, but its calls are listed.
+        #expect(!AgentPane.showsSetupPointer(connectedAgents: 0, hasActivity: true))
+        #expect(!AgentPane.showsSetupPointer(connectedAgents: 2, hasActivity: true))
     }
 }
 

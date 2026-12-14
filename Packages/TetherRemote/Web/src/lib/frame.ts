@@ -94,6 +94,11 @@ export interface HingePanelStyle {
 
 type DeviceHint = Pick<Device, 'platform' | 'modelName'> & { name?: string };
 
+function androidModel(device: DeviceHint | null | undefined): string | undefined {
+  if (device?.platform !== 'android') return undefined;
+  return (device.modelName || device.name)?.toLowerCase().replaceAll('_', ' ').replace(/^google /, '');
+}
+
 const contains = (device: DeviceHint | null | undefined, needles: readonly string[]): boolean => {
   const hay = `${device?.modelName ?? ''} ${device?.name ?? ''}`.toLowerCase();
   return needles.some((needle) => hay.includes(needle.toLowerCase()));
@@ -186,6 +191,9 @@ export function frameFamily(
         : 'androidFlipCover';
     }
     if (isAndroidBookFoldable(device, foldable)) {
+      if (androidModel(device) === 'pixel 9 pro fold') {
+        return aspect(width, height) < 1.55 ? 'androidFoldableInner' : 'androidFoldableCover';
+      }
       return (Math.min(width, height) >= 560 || aspect(width, height) < 1.55)
         ? 'androidFoldableInner'
         : 'androidFoldableCover';
@@ -356,7 +364,22 @@ export function shapeForDevice(
   height: number,
   foldable = false,
 ): FrameShape {
-  return frameShape(frameFamily(device, width, height, foldable), width, height);
+  const shape = frameShape(frameFamily(device, width, height, foldable), width, height);
+  const model = androidModel(device);
+  if (model === 'pixel 9 pro fold' && shape.family === 'androidFoldableInner') {
+    const unit = width / 2076;
+    shape.insets = { left: 62 * unit, top: 62 * unit, right: 66 * unit, bottom: 60 * unit };
+  } else if (model === 'pixel 9 pro fold' && shape.family === 'androidFoldableCover') {
+    const unit = width / 1080;
+    shape.insets = { left: 94 * unit, top: 70 * unit, right: 62 * unit, bottom: 60 * unit };
+    shape.screenRadius = 75 * unit;
+    shape.screenCorners = undefined;
+  } else if (model === 'pixel 9' && shape.family === 'androidPhone') {
+    const unit = width / 1080;
+    shape.insets = { left: 55 * unit, top: 58 * unit, right: 63 * unit, bottom: 49 * unit };
+    shape.screenRadius = 87 * unit;
+  }
+  return shape;
 }
 
 /** The screen of an iPhone Duo closed, in points: its cover display (`DeviceShapeCatalog`). */
@@ -369,6 +392,11 @@ export const APPLE_FOLDABLE_COVER_SIZE: Size = { width: 466, height: 678 };
 export function placeholderScreenSize(device: DeviceHint): Size {
   if (isAppleFoldable(device)) return APPLE_FOLDABLE_COVER_SIZE;
   if (isAndroidFlip(device)) return { width: 400, height: 420 };
+  const model = androidModel(device);
+  if (model === 'pixel 9 pro fold' || model === 'pixel 9') {
+    const density = model === 'pixel 9' ? 420 : 390;
+    return { width: 1080 * 160 / density, height: 2424 * 160 / density };
+  }
   if (isAndroidBookFoldable(device)) return { width: 411, height: 923 };
   if (isAndroidTablet(device)) return { width: 800, height: 1280 };
   switch (device.platform) {
@@ -395,6 +423,11 @@ export const BARE_SHAPE: FrameShape = {
 /** Space around the screen alone, with Show Device Frame off, in CSS pixels. */
 export const BARE_MARGIN = 12;
 
+export function frameMargin(device: DeviceHint | null, showsFrame: boolean, standalone: boolean): number {
+  if (standalone && device?.platform === 'android') return 0;
+  return showsFrame ? VIEW_MARGIN : BARE_MARGIN;
+}
+
 /**
  * Where a device that is not running lands in a view of `viewWidth` × `viewHeight` CSS pixels:
  * upright, with its typical screen, and with or without its frame, as the mirror would place it.
@@ -404,11 +437,12 @@ export function placeholderLayout(
   showsFrame: boolean,
   viewWidth: number,
   viewHeight: number,
+  standalone = true,
 ): FrameLayout | null {
   const screen = placeholderScreenSize(device);
   const shape = showsFrame ? shapeForDevice(device, screen.width, screen.height) : BARE_SHAPE;
   return frameLayout(shape, screen.width, screen.height, 0, viewWidth, viewHeight,
-    showsFrame ? VIEW_MARGIN : BARE_MARGIN);
+    frameMargin(device, showsFrame, standalone));
 }
 
 /**

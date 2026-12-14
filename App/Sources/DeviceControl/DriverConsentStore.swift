@@ -13,7 +13,8 @@ extension DeviceControlConsent {
     convenience init(defaults: UserDefaults = .standard) {
         self.init(
             storage: PreferencesDeviceControlStorage(defaults: defaults),
-            setupHint: "control is not set up: open Tether and choose Set Up Control… on this device"
+            setupHint: "control is not set up: open Tether and choose Set Up Control… on this device",
+            runnerHint: "it needs Tether's test runner, which is set up only with your Apple developer team: open Tether, choose Control Settings… on this device and add your team under Test Runner"
         )
     }
 }

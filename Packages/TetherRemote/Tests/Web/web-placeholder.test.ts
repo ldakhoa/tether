@@ -80,10 +80,11 @@ test('a device that is not running is drawn with a typical screen for its kind',
     [device('watchOs', 'Apple Watch Series 11 (46mm)'), 205, 251],
     [device('tvOs', 'Apple TV 4K (3rd generation)'), 960, 540],
     [device('visionOs', 'Apple Vision Pro'), 1280, 720],
-    [device('android', 'Pixel 9'), 412, 915],
+    [device('android', 'Pixel 9'), 1080 * 160 / 420, 2424 * 160 / 420],
     [device('android', 'Pixel Tablet'), 800, 1280],
     [device('android', 'Galaxy Z Flip 6'), 400, 420],
-    [device('android', 'Pixel 9 Pro Fold'), 411, 923],
+    [device('android', 'Pixel 9 Pro Fold'), 1080 * 160 / 390, 2424 * 160 / 390],
+    [device('android', 'Galaxy Z Fold'), 411, 923],
     [device('ios', 'Test iPhone', 'iPhone Duo'), 466, 678],
   ];
   for (const [hint, width, height] of cases) {

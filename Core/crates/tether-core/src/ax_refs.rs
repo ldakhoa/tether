@@ -34,18 +34,18 @@ pub(crate) struct SnapshotFilter {
 
 #[derive(Serialize)]
 pub(crate) struct Snapshot {
-    screen: ScreenSize,
-    elements: Vec<RefElement>,
+    pub(crate) screen: ScreenSize,
+    pub(crate) elements: Vec<RefElement>,
     #[serde(rename = "pinchRef")]
-    pinch_ref: bool,
+    pub(crate) pinch_ref: bool,
     #[serde(rename = "scrollSearch")]
-    scroll_search: bool,
+    pub(crate) scroll_search: bool,
 }
 
 #[derive(Serialize)]
-struct ScreenSize {
-    width: f64,
-    height: f64,
+pub(crate) struct ScreenSize {
+    pub(crate) width: f64,
+    pub(crate) height: f64,
 }
 
 impl Snapshot {
@@ -61,34 +61,34 @@ impl Snapshot {
 }
 
 #[derive(Clone, Serialize)]
-struct RefElement {
+pub(crate) struct RefElement {
     #[serde(skip)]
     id: u64,
     #[serde(rename = "ref")]
-    reference: String,
-    role: String,
+    pub(crate) reference: String,
+    pub(crate) role: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
+    pub(crate) label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<String>,
+    pub(crate) value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    identifier: Option<String>,
-    enabled: bool,
-    selected: bool,
+    pub(crate) identifier: Option<String>,
+    pub(crate) enabled: bool,
+    pub(crate) selected: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    focused: bool,
+    pub(crate) focused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    secure: Option<bool>,
+    pub(crate) secure: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    checked: Option<bool>,
+    pub(crate) checked: Option<bool>,
     #[serde(serialize_with = "serialize_frame")]
-    frame: Rect,
+    pub(crate) frame: Rect,
     #[serde(rename = "visibleFrame", skip_serializing_if = "Option::is_none")]
-    visible_frame: Option<tether_reach::Frame>,
+    pub(crate) visible_frame: Option<tether_reach::Frame>,
     #[serde(serialize_with = "serialize_point")]
-    center: Point,
+    pub(crate) center: Point,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    offscreen: bool,
+    pub(crate) offscreen: bool,
 }
 
 impl RefElement {

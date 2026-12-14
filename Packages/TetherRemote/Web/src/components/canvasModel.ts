@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  addRefusal, arrange, bodyPoints, initialMembers, keepListed, memberBox, placeNew, readCanvasActive,
+  FirstShapes, addRefusal, arrange, bodyPoints, initialMembers, keepListed, memberBox, placeNew, readCanvasActive,
   readCanvasState, removeMember, replaceMember, saveCanvasActive, saveCanvasState,
 } from '../lib/canvas.ts';
 import type { Body, CanvasMember, CanvasState, DeviceShapeHint } from '../lib/canvas.ts';
@@ -39,6 +39,7 @@ export function useCanvasModel(
   const [active, setActiveState] = useState(() => !openSingle && readCanvasActive(storage()));
   /** Each device's shape as its mirror last reported it, so a turned iPad is placed as it is drawn. */
   const shapes = useRef(new Map<string, DeviceShapeHint>());
+  const firstShapes = useRef(new FirstShapes());
   const devicesRef = useRef(devices);
   devicesRef.current = devices;
 
@@ -69,6 +70,7 @@ export function useCanvasModel(
   useEffect(() => {
     if (!active || !ready || state.seeded) return;
     const ids = state.members.length ? [] : initialMembers(devices);
+    if (ids.length) firstShapes.current.arranged(ids.filter((id) => !shapes.current.has(id)));
     setState((prev) => ({
       seeded: true,
       members: prev.members.length ? prev.members : arrange(ids.map((id) => ({ id, body: body(id) }))),
@@ -82,6 +84,7 @@ export function useCanvasModel(
     if (membersRef.current.some((member) => member.id === device.id)) return null;
     const refusal = addRefusal(membersRef.current);
     if (refusal) return refusal;
+    firstShapes.current.touched();
     setState((prev) => {
       if (prev.members.some((member) => member.id === device.id) || addRefusal(prev.members)) return prev;
       const boxes = prev.members.map((member) => memberBox(member, body(member.id)));
@@ -91,10 +94,12 @@ export function useCanvasModel(
   }, [body]);
 
   const remove = useCallback((id: string) => {
+    firstShapes.current.touched();
     setState((prev) => ({ ...prev, seeded: true, members: removeMember(prev.members, id) }));
   }, []);
 
   const update = useCallback((member: CanvasMember) => {
+    firstShapes.current.touched();
     setState((prev) => ({ ...prev, members: replaceMember(prev.members, member) }));
   }, []);
 
@@ -109,9 +114,11 @@ export function useCanvasModel(
   const shapeOf = useCallback((id: string) => shapes.current.get(id), []);
 
   const noteShape = useCallback((id: string, shape: DeviceShapeHint | null) => {
+    const first = Boolean(shape) && !shapes.current.has(id);
     if (shape) shapes.current.set(id, shape);
     else shapes.current.delete(id);
-  }, []);
+    if (first && firstShapes.current.shaped(id)) tidy();
+  }, [tidy]);
 
   const memberIds = useMemo(() => new Set(state.members.map((member) => member.id)), [state.members]);
   const isMember = useCallback((id: string | null) => Boolean(id && memberIds.has(id)), [memberIds]);

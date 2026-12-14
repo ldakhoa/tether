@@ -1,5 +1,5 @@
 #!/bin/bash
-# Records the demo's iPhone Duo unfolding and folding in the main window: launches the demo app in
+# Records the demo's iPhone Duo, showing Lakeside, unfolding and folding in the main window: launches the demo app in
 # the background with `-DemoDuo YES -DemoFoldClip`, which writes every frame of the window as a PNG
 # at 2x (sRGB, 30 frames a second of the fold) with timing.txt beside them, then quits. Never
 # touches the pointer or the keyboard, never activates the app, and quits only the instance it
@@ -12,6 +12,12 @@
 # without one the app gives up and writes error.txt. The screen must be unlocked: the frames are
 # the window as the window server composites it. The Agents pane prints the app's path, so run a
 # copy at a neutral path such as /private/tmp/tether-shot-app/Tether.app.
+#
+# App/Screenshots/duo-fold.webp is those frames at 1800 pixels wide, 33 ms each, put together with
+# Homebrew's ffmpeg and webp:
+#
+#   ffmpeg -i <out folder>/frame-%04d.png -vf scale=1800:-1:flags=lanczos <small>/frame-%04d.png
+#   img2webp -loop 0 -lossy -q 70 -m 6 -d 33 <small>/frame-*.png -o App/Screenshots/duo-fold.webp
 set -euo pipefail
 
 app="$1"; out="$2"; shift 2
@@ -20,8 +26,8 @@ rm -f "$out"/frame-*.png "$out/timing.txt" "$out/error.txt"
 token="foldclip-$$-$RANDOM"
 
 open -g -n "$app" --args --demo -DemoFoldClip "$out" -DemoSnapshotToken "$token" \
-    -DemoDuo YES -DemoSelect "Fake iPhone Duo" -DemoWindowSize 1200x760 -DemoAppearance dark \
-    -DemoInspectorTab info -AppleShowScrollBars WhenScrolling "$@"
+    -DemoDuo YES -DemoSelect "iPhone Duo" -DemoWindowSize 1200x760 -DemoAppearance dark \
+    -DemoInspectorTab info -AppleShowScrollBars WhenScrolling -DemoTheme system -AppleLocale en_US "$@"
 
 pid=""
 for _ in $(seq 1 50); do

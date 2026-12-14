@@ -14,7 +14,8 @@ import TetherViewProbe
 /// view probe (Relaunch to Inspect); and the screen's accessibility elements, each drawn with its
 /// part of a screenshot, with a note offering to relaunch the app with the probe. On every other
 /// device whose session reads the accessibility tree (`.uiTree`) it shows the elements. In the
-/// demo it shows a made-up screen (`ViewSnapshot.demoSource`).
+/// demo it shows the app the demo's devices show (`Lakeside.viewSnapshotSource`), or in the
+/// unit-test host a made-up screen (`ViewSnapshot.demoSource`).
 ///
 /// The probe goes only into apps the person relaunches from the window; ordinary launches never
 /// carry it.
@@ -27,6 +28,8 @@ final class ViewInspectorUI {
         case lookin(any LookinService)
         /// The made-up screen, for every device: the demo's devices run no real apps.
         case demo
+        /// One snapshot for every device: the `--demo` app's, of the app its devices show.
+        case fixed(any ViewSnapshotSource)
     }
 
     @ObservationIgnored let source: Source
@@ -95,6 +98,8 @@ final class ViewInspectorUI {
             model = windows.show(key: key, deviceName: device.name, source: self.source(for: device, lookin: service))
         case .demo:
             model = windows.show(key: key, deviceName: device.name, source: ViewSnapshot.demoSource)
+        case .fixed(let snapshot):
+            model = windows.show(key: key, deviceName: device.name, source: snapshot)
         }
         windows.deviceChanged(key: key, isRunning: device.isBooted)
         return model

@@ -75,6 +75,7 @@ struct SettingsView: View {
                     Section {
                         ForEach(matches) { pane in
                             SettingsPaneLabel(pane: pane).tag(pane)
+                                .themedSelection(navigation.selection == pane)
                         }
                     }
                 }

@@ -114,6 +114,249 @@ TETHER_BROWSER_PORT=48632 npx vite preview --outDir ../../../build/standalone/we
 Open the Vite URL with `/#pair=<code>` appended, using the pairing code from the first terminal.
 Use `tether serve --no-web` for a CLI and MCP session with neither browser endpoint.
 
+## The demo build
+
+A second build of the same page runs against made-up devices drawn in the visitor's browser, so
+a static site can show the page working with no Mac behind it. The page's own code is unchanged:
+in demo mode a Vite plugin hands the page `src/demo/protocol.ts` and `src/demo/transport.ts` in
+place of `src/lib/protocol.ts` and `src/lib/transport.ts` (`src/demo/seam.check.ts` makes the
+type checker hold them to the same exports). Behind them an in-page host, `src/demo/host.ts`,
+answers the page's messages as Tether's host would: a host called "Demo Mac" with an iPhone 17
+and an iPhone Duo simulator and a Pixel 9 emulator, all running Lakeside, the sample app in
+`Tools/LakesideDemo`. The normal build contains none of it.
+
+```sh
+npm run build:demo          # or `make web-demo` from the repository root
+```
+
+writes a self-contained folder to `build/web-demo/` at the repository root and prints each file's
+size as sent with Brotli. The folder works from any path of any static host: it uses relative
+URLs only, makes no request outside itself (no `config.json`, no socket, no WebAssembly; the
+geometry the module would compute is `src/demo/geometry.ts`, tested against the module), and
+keeps preferences in memory, so it works with storage blocked. It opens paired and connected,
+with the iPhone Duo selected. The host, and the screenshots of screens not yet shown, load on demand.
+
+What the devices do:
+
+- Lakeside's flow from taps, typing and the page's tools: Reserve shows a moment of "reserving"
+  and then the booked screen, View trip opens the trip, Back goes to the list of stays, the
+  heart saves the listing, Sign out leads to a sign-in form that takes typing (Lakeside's test
+  account is `sam@example.com`, password `lakeside42`), and a tap where nothing reacts does
+  nothing. Appearance switches to the dark screens.
+- On the trip, Remind me reads "Reminder set" and Show distance "20 km away" at once, each on
+  its own, without the system's permission alerts or the reminder's banner. As in Lakeside, the
+  reminder lasts until the app is launched again (`launch_app`), through leaving the trip and
+  signing out, and location, once allowed, stays allowed across launches, so the trip shows the
+  distance whenever it opens. The distance is the one captured, wherever the device's location
+  is set.
+- On Stays, House rules opens the rules; I agree turns the status line to "Thanks. See you at
+  the lake." and the button to a disabled "Agreed", and each visit starts unagreed again, as in
+  Lakeside. On the iPhone and the Duo, Check in opens the camera screen as a simulator shows it,
+  saying the device has no camera. Back returns to Stays from both. Reloading the page starts
+  every device afresh. The Pixel turns to landscape in light
+  appearance; a turn past landscape stands it upright again. The iPhones stay upright.
+- The iPhone Duo folds from the page's posture buttons and hinge slider, its hinge moving as a
+  hand moves it (at once with reduced motion). It opens flat on its inner display and uses the
+  cover display once closed past 20°, the inner one again once opened past 40°, as the real one
+  does, and Lakeside goes on where it was on whichever display is in use. The page draws the
+  Duo's 3D model, as from a real host, from shells a real host rendered (see "The 3D iPhone
+  Duo"); until they have loaded, a moment after the first picture, it draws its 2D frame, bent at
+  the hinge, and then turns to the model at rest without a jump. While the model is drawn, a fold
+  that ends on the other display switches to it as the fold begins, as a simulator does once its
+  posture is set, so the body has the new display's picture as it turns.
+- A device sends a frame only when its picture changes, as a real one does: a new screen of
+  Lakeside fades in from the last one at the display's rate (at once with reduced motion), a
+  spinner turns at 15 frames a second, and a still screen sends nothing. The status pill's
+  frame rate counts those frames, and its latency is measured as the page measures a real
+  device's, from when the demo began drawing a frame to when the page showed it.
+- What a drawing cannot do is declined with a sentence, as a real host declines: folding anything
+  but the Duo, sending files and video-only streams among them. The hardware buttons do nothing.
+- An agent books the cabin in a loop of about 20 seconds through the page's real tool names
+  (`describe_ui`, `tap`, `wait_for`, `screenshot`, `type_text`), shown in the Agent tab. Any
+  input from the visitor pauses it for 30 seconds. With `prefers-reduced-motion: reduce` there
+  is no agent and the screen stays still.
+
+### What the tools answer
+
+The demo host offers every tool Tether's host offers a browser (`Core/crates/tether-core/src/tools/remote.rs`;
+a test holds the two lists equal), so the page shows each tab, row and control it would show paired
+with a Mac. Answers have the shape Tether's core gives them, and each kind of device supports what a
+real one does: an emulator's battery and network settings stay unsupported on the simulators, with
+the reason Tether gives. Everything is made up, and reloading the page forgets every change.
+
+- **From the demo's devices**: Info, logs, the screen's elements and reading order, the apps,
+  Lakeside's data container, its preferences and permissions, and the Network tab, where a booking
+  appears as `POST /bookings`. They follow Lakeside: whether it is signed in, the cabin saved, the
+  reminder set, and `trips.json` after the first booking.
+- **Kept, and read back**: device settings, location, language and region, the camera's source and
+  mirroring, app permissions, up to three emulator snapshots, a device's name and Tether's own
+  settings. Of these only the appearance changes what a device draws.
+- **Accepted, and nothing more happens**: a memory warning, a shake, a fingerprint, the Core
+  Animation overlays, the status bar, calls and text messages, a push notification (no banner
+  appears), booting a device that is on, and recording, whose Stop says there is no movie.
+- **Declined with a sentence**: shutting a device down; creating, deleting, duplicating or wiping
+  one; changing an emulator's hardware; Control Center, Notification Center and Spotlight; launching
+  another app or closing Lakeside; the Digital Crown.
+- **Empty or pretend**: Lakeside has no web view and there are no crash reports. The accessibility
+  audit counts the screen's elements, finds nothing and says it is pretend. The View Inspector shows
+  the screen's accessibility elements, since no app links LookinServer.
+
+### In a frame
+
+The demo is made to sit in an `<iframe>`. It never takes focus or scrolls its parent, wheel
+scrolls and vertical swipes pass through to the parent (a tap still taps), and Space, the arrows,
+Page Up and Down, Home, End and Tab are left to the browser unless a device's text field is being
+edited. It stops while its document is hidden. Its address can set what it starts with; the page
+works as usual afterwards:
+
+| Parameter | Starts with |
+| --- | --- |
+| `?theme=light`, `?theme=dark` | The page's own look. Without it the page follows `prefers-color-scheme`. |
+| `?appearance=light`, `?appearance=dark` | The devices' appearance, apart from the page's. Without it they take `?theme`, and without either they follow the visitor's preference as it changes. |
+| `?tab=<id>` | The inspector open on that tab, by its id in `src/components/ToolsPanel.tsx` (`settings`, `info`, `apps`, `logs`, `actions`, `accessibility`, `webviews`, `network`, `agent`). A tab the selected device does not offer falls back to the page's usual first tab. |
+| `?tab=none` | The inspector closed, which gives a small frame's room to the device. |
+
+A landing page that shows Lakeside light on a dark page beside the agent's calls asks for
+`?theme=dark&appearance=light&tab=agent`.
+
+Messages from the parent, accepted only from `window.parent` on the same origin:
+
+| Message | Effect |
+| --- | --- |
+| `{ source: 'tether-landing', running: false }` | Stops the agent and the frames. |
+| `{ source: 'tether-landing', running: true }` | Starts them again. |
+| `{ source: 'tether-landing', device, tap: { x, y } }` | A tap on that device's screen, in points from its top left corner as it is held. It counts as the visitor's input. Unknown devices and points off the screen are ignored. |
+| `{ source: 'tether-landing', mirror: device, width }` | Copies that device's screen to the parent (below), one device at a time: a second `mirror` replaces the first. `width`, optional, is the widest picture wanted in pixels, at most 1240 (the default). An unknown device is ignored and leaves the copy as it was. |
+| `{ source: 'tether-landing', mirror: null }` | Stops copying. |
+
+Messages to the parent, posted to `location.origin` once per device as the demo starts and
+whenever a device's screen changes:
+
+```js
+{ source: 'tether-demo', device: '00000000-0000-0000-0000-00000000A001', model: 'iPhone 17', screen: 'listing' }
+```
+
+`screen` is one of `signin`, `signing-in`, `stays`, `listing`, `reserving`, `booked`, `trip`,
+`offline`, `rules` (House rules) and `checkin` (Check in). A pressed row of the trip or agreed
+rules are no change of screen: the trip is `trip` whatever its rows read. The iPhone is `00000000-0000-0000-0000-00000000A001`, the iPhone Duo
+`00000000-0000-0000-0000-00000000A002` and the Pixel `00000000-0000-0000-0000-00000000A003`.
+On the iPhone (402 × 874 points), Reserve is at (201, 768), View trip, Done and Try again at
+(201, 802), Back at (34, 88) and the heart at (368, 88); on Stays the stay row is at (201, 221),
+Check in at (201, 353) and House rules at (201, 407); on the trip Remind me is at (201, 681) and
+Show distance at (201, 734); on House rules I agree is at (201, 788). On the Duo's inner display (951 × 669
+points as it is held, open), Reserve is at (671, 407), View trip and Try again at (671, 442),
+Done at (671, 497), Back at (34, 34) and the heart at (442, 34); on its cover display
+(466 × 678), Reserve is at (191, 572), View trip, Done and Try again at (191, 606), Back at
+(34, 26) and the heart at (348, 26). A tap from the parent reaches the Duo's display in use.
+`src/demo/screens.ts` has every control of every device.
+
+While a screen is copied, the parent gets a picture of it at once and then one whenever it
+changes, at most 30 a second (15 while a spinner turns, about 30 during a fade, none while it
+stands still):
+
+```js
+{ source: 'tether-demo', device: '00000000-0000-0000-0000-00000000A001', frame: ImageBitmap, points: { width: 402, height: 874 } }
+```
+
+`frame` is an `ImageBitmap`, transferred with the message, so the parent owns it and should
+`close()` it once drawn. It is the device's screen as it is held, two pixels per point (the
+screenshots' own) up to `width`, scaled down to `width` beyond it. With the default that is
+804 × 1748 for the iPhone, 786 × 1702 for the Pixel upright and 1240 × 573 in landscape
+(851 × 393 points), and 1240 × 872 for the Duo's inner display (951 × 669 points) or 932 × 1356
+for its cover. A parent that shows the iPhone 402 points wide on a display of two pixels per
+point asks for `width: 804`, and for less on a smaller frame or display. `points` is the
+screen's size in points, the space a `tap` is given in, so a tap at
+`(x × points.width / frame.width, y × points.height / frame.height)` lands where the parent drew
+the click. A picture costs the demo one drawing of the screen and one `createImageBitmap` (a
+5.6 MB bitmap at 804 × 1748; in Chrome on a recent Mac a picture reaches the parent about a
+millisecond after it is asked for, and up to about 15 ms when the screen has to be drawn
+first). Nothing is copied while the demo is stopped, by `running: false` or a hidden document,
+and the current picture is sent again when it starts. A browser without `createImageBitmap` is never sent a picture, and
+`mirror` does nothing there; the parent can test for the function itself before asking.
+
+### Replacing the screens
+
+`src/demo/screens.ts` holds the devices and Lakeside's screens as data: for each device, way it
+is held and display, the screenshot of each screen in light and dark appearance, the rectangle of
+each control, which is where a tap reaches it and where the demo draws what changes on it (a busy
+button, typed text, the heart, a pressed row), and where the screen's texts are. The rectangles are the frames
+Lakeside's own elements report on the screenshot, in points; for the round back and heart
+buttons, their touch targets. The flow itself is `src/demo/lakeside.ts`. Lakeside's photos come
+from Unsplash and are credited in `Tools/LakesideDemo/README.md`.
+
+The screenshots are WebP files in `src/demo/screens/`, two pixels per point (`PICTURE_SCALE`):
+804 × 1748 for the iPhone, 932 × 1356 for the Duo's cover and 1902 × 1338 for its inner display,
+786 × 1702 for the Pixel and 1702 × 786 for the Pixel in landscape. They are made from PNG
+captures of Lakeside, at any resolution of the same shape, named as the WebP files are and kept
+in the `shots` folder of a library outside the repository (`<library>/shots/iphone-dark-trip.png`
+for `iphone-dark-trip.webp`):
+
+```sh
+npm run screens -- <library>                                # every screenshot
+npm run screens -- <library> pixel-landscape-light-trip     # only those named
+```
+
+It writes each screenshot with `cwebp` (Homebrew's `webp`, or the path in `CWEBP`) at quality 82,
+which keeps text sharp and the photos free of blocks, and stops at a capture whose shape differs
+from the screen's or that is smaller than the screenshot. The demo loads only the screenshots of
+the screens shown, and those a tap there leads to next, so their number weighs on the folder and
+not on the first load. A new capture replaces a screenshot with no other change; a control that
+moved needs only its rectangle changed.
+
+Two captures differ from another screen only in a few rows: `trip-set` is the trip with both rows
+pressed and `rules-agreed` is House rules agreed to. The demo keeps only a cut of each, the
+rectangle `cuts` in `screens.ts` gives (the two rows; the status line and button), and draws a
+pressed row or the agreed rules by copying that part over the plain screen's picture. The script
+writes a cut by scaling the whole capture first, losslessly, and taking the rectangle on whole
+pixels, so it lands exactly where it came from. A cut must cover everything that differs between
+the two captures, and nothing else on them may differ.
+
+### The 3D iPhone Duo
+
+A real host renders the Duo's body as it folds (the shell: a picture of the body with the screens
+cut out, the mesh the page lays the screen's picture on, and where the buttons are) and sends one
+for each step of its animation. The demo plays shells a real host rendered once, from
+`src/demo/shells/duo.bin`, and sends them in the same messages (`foldableModelFrame`), so the
+page's 3D drawing, its timing and its acknowledgements run as they do against a host.
+`src/demo/duoShells.ts` moves the hinge with the host's spring, from the moment a fold begins: on
+one display the shell is the recorded one at rest nearest the hinge's angle (every 2° on the cover
+display, every 4° on the inner one, and at 22°, 130° and 180°); while the body turns from one
+display to the other it plays the recorded turn nearest the fold, by time, and the hinge goes on
+from where the turn left it. For a stage of another size the shells are moved and scaled as the
+host's framing would place them. The host draws the same shells in both appearances, so one
+recording serves both. The page replaces its stream when the stage needs a sharper picture (once
+it has shown the other display, say), and the model that plays goes on in the new stream, a turn
+under way included; a model the page has asked for and that has not started yet starts as a fold
+begins. Either way a fold begun at that moment turns in 3D, as every other does.
+
+The file holds about 210 shells, their pictures as lossless WebP (a fifth of the PNG the host
+sends) and their meshes as compressed whole numbers. It loads in the background after the first
+picture, in a chunk and a worker of its own (`src/demo/shellLibrary.ts`), which turn the pictures
+back into the PNG the page decodes. Until it has loaded, or when it cannot load (no
+`createImageBitmap`, a failed request), the page draws the 2D frame. With reduced motion a fold
+shows its end at once, as on a host.
+
+The shells are recorded from a simulator of your own, with a `tether-remote-host` the script
+starts on a free port and stops at the end (see the top of each script for the options):
+
+```sh
+UDID=$(xcrun simctl create TetherTest-DuoShells com.apple.CoreSimulator.SimDeviceType.iPhone-Duo \
+    com.apple.CoreSimulator.SimRuntime.iOS-27-1)
+Scripts/heavy.sh Scripts/build-remote-core.sh --debug
+(cd Packages/TetherRemote && ../../Scripts/heavy.sh swift build --product tether-remote-host)
+Scripts/with-simulator.sh "$UDID" node Packages/TetherRemote/Web/scripts/record-duo-shells.ts <library>
+node Packages/TetherRemote/Web/scripts/pack-duo-shells.ts <library>   # writes src/demo/shells/duo.bin
+xcrun simctl delete "$UDID"
+```
+
+`record-duo-shells.ts` folds the Duo through the motions the demo plays and keeps every shell the
+host sends, as PNG and JSON, in `<library>/shells/`. Nothing of the simulator is written: a shell
+has no screen in it. `pack-duo-shells.ts` keeps the shells at rest of the tables and the shells of
+each turn until it meets the tables, and checks that the dark appearance's shells are the light
+one's. Record again when the host's model changes (its shape, materials, framing or spring). The
+simulator cannot be opened by angle from its cover display past about 40°, so the turn from the
+cover display to the inner one is recorded from the postures' buttons.
+
 ## Working on the page
 
 ```sh
@@ -161,6 +404,19 @@ works, Auto switches to MJPEG. MJPEG requires protocol version 5. Both codecs ca
 over the encrypted session. The page saves the choice locally, and `?codec=auto`, `?codec=h264`
 or `?codec=mjpeg` overrides the saved choice when opening the page.
 
+## Android Fold
+
+With **Show Device Frame** on, book-style Android foldables use a local WebGL2 model. The
+browser maps the video, pointer input and inspector highlights through the same mesh. The inner
+display bends around the hinge; the cover stays flat. A display change waits for the incoming
+picture before turning the old one away. Browsers without WebGL2 keep the CSS frame and bend.
+The Android model needs the fold controls (protocol version 3), not a model from Xcode.
+
+Zoom to Fit uses the available stage and the active Android display's logical aspect ratio, not
+the encoder's rounded video dimensions. Pixel 9 and Pixel 9 Pro Fold use Android Studio's skin
+insets. New Pixel 9 Pro Fold AVDs use a 2076 × 2152 inner display and a 1080 × 2424 cover;
+existing AVDs retain their own cover size. Turn off **Show Device Frame** to fit the screen alone.
+
 ## iPhone Duo
 
 When the Mac host has Xcode’s foldable model (`V68.usdz`) and the browser supports WebGL2 on a
@@ -180,7 +436,8 @@ or `DecompressionStream` are missing the browser's decoder is used.
 
 When the 3D model is unavailable on the host, the browser lacks WebGL2 or the connection is on
 protocol version 3, the mirror falls back automatically to the 2D drawn cover/inner body with CSS
-perspective bend. Use Closed, Partially Open, Open, or the Hinge Angle slider below the picture.
+perspective bend. Use Closed, Partially Open or Open below the picture, or hold Option for the
+Hinge Angle slider that takes their place, as in the Mac app.
 When the host reports a read-only hinge, the toolbar explains why. The demo host includes a Duo for
 trying both displays without a simulator:
 
@@ -260,6 +517,13 @@ the on-screen keyboard with the `toggle_keyboard` tool: a simulator takes the Ma
 attached, so a focused field may come up without one. A keyboard appears only while a field has
 the focus, and the page says which way it went. A device that has not answered within 8 seconds is
 reported as such.
+**More Actions ▸ Send Clipboard** puts the text on the browser's clipboard on the device's
+pasteboard (`paste_text` with `insert` false), and **Get Clipboard** puts the text on the device's
+pasteboard on the browser's clipboard (`get_pasteboard`). The browser's clipboard is that of the
+computer the browser runs on, never the Mac's. Clicking either counts as the person's approval, so
+the Mac asks nothing. When the browser does not let the page read or write its clipboard (no
+permission, or a page served over plain HTTP), a sheet takes the text to send, or shows the text
+it got, selected, to copy by hand.
 
 The Info tab's **Screen** row gives the display's size in points and in its own pixels, as the Mac's
 does. The video may be scaled, so the pixels come from one screenshot of the display.

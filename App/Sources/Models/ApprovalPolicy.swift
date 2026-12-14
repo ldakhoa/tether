@@ -151,7 +151,8 @@ final class ApprovalPolicy {
     /// What an action is called in the list of always-allowed pairs: "Install apps".
     nonisolated static func actionName(for tool: String) -> String {
         switch tool {
-        case "paste_text": "Paste text to simulator"
+        case "paste_text": "Write to the device's pasteboard"
+        case "get_pasteboard": "Read the device's pasteboard"
         case "get_clipboard": "Read a device's clipboard"
         case "install_app": "Install apps"
         case "open_url": "Open links"

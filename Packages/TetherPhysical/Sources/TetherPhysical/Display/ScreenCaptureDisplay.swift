@@ -112,11 +112,10 @@ public enum ScreenCaptureSources {
 
 /// Live frames from a device's screen over USB through AVFoundation. Every frame is a
 /// `CVPixelBuffer` backed by an IOSurface, handed on without copying.
-public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, @unchecked Sendable {
-    // `session` and `output` are configured once in `init` and then only started and stopped on
-    // `sessionQueue`; mutable state lives in `state`.
+public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, DeviceAudioPreview, @unchecked Sendable {
     private let session = AVCaptureSession()
     private let output = AVCaptureVideoDataOutput()
+    private var audioPreview: AVCaptureAudioPreviewOutput?
     private let sessionQueue = DispatchQueue(label: "dev.tether.physical.capture.session")
     private let frameQueue = DispatchQueue(label: "dev.tether.physical.capture.frames")
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
@@ -248,6 +247,28 @@ public final class ScreenCaptureDisplay: NSObject, DeviceDisplay, @unchecked Sen
 
     public var info: DisplayInfo { state.withLock { $0.info } }
     public var latestFrame: DisplayFrame? { broadcaster.latest }
+
+    public func setAudioPreviewEnabled(_ enabled: Bool) {
+        sessionQueue.async { [self] in
+            if enabled, audioPreview == nil {
+                let preview = AVCaptureAudioPreviewOutput()
+                guard session.canAddOutput(preview) else {
+                    Self.logger.info("Audio preview unavailable for the USB mirror")
+                    return
+                }
+                session.addOutput(preview)
+                preview.volume = 1
+                audioPreview = preview
+                if preview.connections.isEmpty {
+                    Self.logger.info("The USB screen source has no audio connection")
+                }
+            } else if !enabled, let preview = audioPreview {
+                preview.volume = 0
+                session.removeOutput(preview)
+                audioPreview = nil
+            }
+        }
+    }
 
     public func frames() -> AsyncStream<DisplayFrame> {
         let upstream = broadcaster.stream()

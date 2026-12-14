@@ -9,6 +9,11 @@ the Mac first, and the person at the Mac decides who gets in.
 A companion iPhone and iPad app (in [`iOS/`](../iOS)) mirrors and controls the Mac's devices over
 the network. Pair with a code, a QR code or a link. It needs iOS or iPadOS 26.
 
+Try the Demo, on the app's first screen, shows what it does without a Mac: a made-up Demo Mac
+whose iPhone, iPad and Apple Watch simulators are listed like a real Mac's, boot and shut down,
+and show a picture of the Lakeside sample app when opened. Nothing is paired or sent over the
+network; Leave Demo in the Mac menu goes back to the first screen.
+
 The app finds a Mac on the same local network through Bonjour. To reach one over Tailscale, turn
 on Settings ▸ Remote ▸ Allow over Tailscale on the Mac: its pairing QR code and link then also
 carry the Mac's MagicDNS name and tailnet addresses, which the app tries when Bonjour does not see

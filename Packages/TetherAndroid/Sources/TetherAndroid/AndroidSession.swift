@@ -64,6 +64,7 @@ public final class AndroidSession: DeviceSession {
         var activeDisplayID: Int = 0
         var activeDisplayName: String = "Display"
         var isShowingCover: Bool = false
+        var regionSize: AndroidRegionSize?
         var posture: DevicePosture = .open
         var hingeAngle: Double? = nil
         var lastAdbPostureCheck: ContinuousClock.Instant? = nil
@@ -229,7 +230,7 @@ public final class AndroidSession: DeviceSession {
 
         var pixelSize = shownSize
         var scale = AndroidParsing.scale(density: density)
-        let orientation = AndroidParsing.orientation(rotation: AndroidParsing.displayRotation(probe.output) ?? 0)
+        var orientation = AndroidParsing.orientation(rotation: AndroidParsing.displayRotation(probe.output) ?? 0)
         let apiLevel = probe.output.firstMatch(of: /api=(\d+)/).flatMap { Int($0.1) } ?? 0
 
         // Merge any runtime device_state IDs into the foldable spec.
@@ -247,7 +248,9 @@ public final class AndroidSession: DeviceSession {
 
         var version = ""
         var injectedKeys: AndroidInjectedKeys?
-        if backend != .agent, let port = emulator.grpcPort, let client = try? GRPCClient(port: port, bearerToken: emulator.grpcToken) {
+        if backend != .agent, EmulatorTransport.selected() != .adb, let port = emulator.grpcPort,
+           let client = try? GRPCClient(port: port, bearerToken: emulator.grpcToken)
+        {
             let candidate = EmulatorController(client: client)
             if let status = try? await candidate.status() {
                 controller = candidate
@@ -286,6 +289,8 @@ public final class AndroidSession: DeviceSession {
             }
             initialIsCover = initialPosture == .closed
             switch spec.layout {
+            case .dualDisplay where controller == nil:
+                break
             case .dualDisplay(let innerSize, let innerDensity, let coverSize, let coverDensity):
                 if initialIsCover {
                     initialDisplayID = 1
@@ -314,7 +319,43 @@ public final class AndroidSession: DeviceSession {
         var agent: AndroidAgentClient?
         var polling: AdbPollingDisplay?
 
-        if let controller {
+        if controller == nil || (backend != .grpc && effectiveFoldable?.regionCoverSize != nil),
+           let dexURL = AndroidAgentLibrary.locate()
+        {
+            agent = try? await AndroidAgentClient.start(
+                over: adb,
+                dexURL: dexURL,
+                initialInfo: DisplayInfo(pixelSize: pixelSize, scale: scale),
+                displayID: initialDisplayID,
+                onGeometryChange: { geometry in
+                    sessionBox.withLock { $0.session }?.handleAgentGeometryChange(geometry)
+                })
+            if let candidate = agent, controller != nil {
+                let deadline = ContinuousClock.now + .seconds(3)
+                while !candidate.isClosed && candidate.display.latestFrame == nil && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                if candidate.isClosed || candidate.display.latestFrame == nil {
+                    candidate.close()
+                    agent = nil
+                }
+            }
+        }
+
+        if let geometry = agent?.display.geometry {
+            pixelSize = geometry.nativePixelSize
+            scale = AndroidParsing.scale(density: geometry.densityDpi)
+            orientation = AndroidParsing.orientation(rotation: geometry.rotation)
+            initialDisplayID = geometry.displayID
+            initialFoldedOrigin = .zero
+            if let spec = effectiveFoldable, spec.regionCoverSize != nil {
+                initialIsCover = spec.isCoverSize(pixelSize, scale: scale)
+                if controller == nil && spec.deviceStateIDs.isEmpty && initialIsCover {
+                    initialPosture = .closed
+                    initialAngle = 0
+                }
+            }
+        } else if let controller {
             let display = try AndroidDisplay(
                 client: controller.client,
                 pixelSize: pixelSize,
@@ -325,22 +366,9 @@ public final class AndroidSession: DeviceSession {
                 })
             try display.start()
             androidDisplay = display
-        } else if let dexURL = AndroidAgentLibrary.locate() {
-            do {
-                agent = try await AndroidAgentClient.start(
-                    over: adb,
-                    dexURL: dexURL,
-                    initialInfo: DisplayInfo(pixelSize: pixelSize, scale: scale),
-                    displayID: initialDisplayID,
-                    onGeometryChange: { geometry in
-                        sessionBox.withLock { $0.session }?.handleAgentGeometryChange(geometry)
-                    })
-            } catch {
-                if backend == .agent { throw error }
-                try Task.checkCancellation()
-            }
-        } else if backend == .agent {
-            throw DeviceError.backendUnavailable("The Android mirror agent is missing. Install TetherAndroidAgent.dex or set TETHER_ANDROID_BACKEND to auto.")
+        }
+        if agent == nil, backend == .agent {
+            throw DeviceError.backendUnavailable("The Android mirror agent is missing or did not start.")
         }
         if androidDisplay == nil, agent == nil {
             let display = AdbPollingDisplay(
@@ -380,6 +408,13 @@ public final class AndroidSession: DeviceSession {
             initialFoldedOrigin: initialFoldedOrigin
         )
         sessionBox.withLock { $0.session = session }
+        if agent != nil, let spec = effectiveFoldable, supportedStates.isEmpty {
+            let region = AndroidRegionSize(spec: spec, probe: probe.output, currentSize: pixelSize)
+            session.state.withLock { $0.regionSize = region }
+            if controller != nil {
+                try? await session.syncRegionSize(showCover: initialPosture == .closed)
+            }
+        }
         session.startWatchingOrientation()
         session.startWatchingEmulatorNotifications()
         await session.networkRouting.clearIfStale { LoopbackSocket.isListening(port: $0) }
@@ -687,6 +722,7 @@ public final class AndroidSession: DeviceSession {
             state.posture = targetPosture
             state.hingeAngle = targetAngle
         }
+        try await syncRegionSize(showCover: wantCover)
 
         // Dual-display foldable emulator (Pixel Fold / Pixel 9 Pro Fold): switch gRPC stream
         // between display 0 (inner) and display 1 (cover).
@@ -734,6 +770,20 @@ public final class AndroidSession: DeviceSession {
 
     public func activeDisplayUpdates() -> AsyncStream<ActiveDisplay> {
         activeDisplayChanges.stream()
+    }
+
+    private func syncRegionSize(showCover: Bool) async throws {
+        guard let command = state.withLock({ $0.regionSize?.command(showCover: showCover) }) else { return }
+        do {
+            try await adb.check(command, timeout: .seconds(10), operation: "switching the foldable display")
+        } catch {
+            state.withLock { state in
+                if state.regionSize?.showingCover == showCover {
+                    state.regionSize?.showingCover = !showCover
+                }
+            }
+            throw error
+        }
     }
 
     private func switchEmulatorDisplay(
@@ -804,14 +854,8 @@ public final class AndroidSession: DeviceSession {
         let isCover: Bool
         if update.isFolded {
             isCover = true
-        } else if case .displayRegion(let fullSize, _, let coverRegion) = spec.layout,
-                  coverRegion.size != fullSize
-        {
-            // Pixel Fold / Pixel 9 Pro Fold switches display 0's framebuffer directly between
-            // fullSize (2076×2152) and coverRegion.size (1080×2424) without setting foldedDisplay.
-            let distCover = abs(update.pixelSize.width - coverRegion.width) + abs(update.pixelSize.height - coverRegion.height)
-            let distFull = abs(update.pixelSize.width - fullSize.width) + abs(update.pixelSize.height - fullSize.height)
-            isCover = distCover < distFull
+        } else if spec.regionCoverSize != nil {
+            isCover = spec.isCoverSize(update.pixelSize, scale: scale)
         } else {
             isCover = false
         }
@@ -860,8 +904,7 @@ public final class AndroidSession: DeviceSession {
             let isCover: Bool?
             let name: String
             if let spec = foldableSpec {
-                let pointW = min(newPixelSize.width, newPixelSize.height) / newScale
-                let cover = spec.axis == .vertical ? (pointW < 520) : (max(newPixelSize.width, newPixelSize.height) / newScale < 550)
+                let cover = spec.isCoverSize(newPixelSize, scale: newScale)
                 state.isShowingCover = cover
                 state.activeDisplayName = cover ? "Cover" : "Inner"
                 state.posture = cover ? .closed : (state.posture == .closed ? .open : state.posture)
@@ -895,8 +938,7 @@ public final class AndroidSession: DeviceSession {
             let info = DisplayInfo(pixelSize: newSize, scale: state.scale)
             let isCover: Bool?
             if let spec = foldableSpec {
-                let pointW = min(newSize.width, newSize.height) / state.scale
-                let cover = spec.axis == .vertical ? (pointW < 520) : (max(newSize.width, newSize.height) / state.scale < 550)
+                let cover = spec.isCoverSize(newSize, scale: state.scale)
                 state.isShowingCover = cover
                 state.activeDisplayName = cover ? "Cover" : "Inner"
                 isCover = cover
@@ -936,6 +978,9 @@ public final class AndroidSession: DeviceSession {
             state.posture = newPosture
             if let angle { state.hingeAngle = angle }
         }
+        if newPosture != .unknown {
+            try? await syncRegionSize(showCover: angle.map(spec.showsCover(atAngle:)) ?? (newPosture == .closed))
+        }
         if case .dualDisplay(let innerSize, let innerDensity, let coverSize, let coverDensity) = spec.layout {
             let wantCover = newPosture == .closed
             try? await switchEmulatorDisplay(
@@ -963,7 +1008,11 @@ public final class AndroidSession: DeviceSession {
         let (size, s, orient) = state.withLock { ($0.pixelSize, $0.scale, $0.orientation) }
         let native = CGPoint(x: point.x * s, y: point.y * s)
         let shown = orient.uprightPoint(for: native, in: size)
-        return (Int(shown.x.rounded()), Int(shown.y.rounded()))
+        let bounds = orient.uprightSize(for: size)
+        return (
+            min(max(Int(shown.x.rounded()), 0), max(0, Int(bounds.width) - 1)),
+            min(max(Int(shown.y.rounded()), 0), max(0, Int(bounds.height) - 1))
+        )
     }
 
     // MARK: Screenshot
@@ -976,14 +1025,23 @@ public final class AndroidSession: DeviceSession {
                 return try Screenshot(surface: frame.surface, scale: display.info.scale, colorSpace: display.info.colorSpace)
             }
         }
-        let png = try await adb.exec("screencap -p", timeout: .seconds(20))
+        let capture = await resolveScreencap()
+        let png = try await capture.read(over: adb, png: true)
         guard let cgImage = Self.decodePNG(png) else { throw DeviceError.operationFailed("screencap returned no image.") }
         let turns = orientation.quarterTurnsToUpright
         return Screenshot(image: try Self.rotated(cgImage, clockwiseQuarterTurns: (4 - turns) % 4), scale: scale)
     }
 
+    func resolveScreencap() async -> AdbScreencap {
+        let hardwareID = controller == nil ? nil : state.withLock { $0.isShowingCover ? 1 : $0.activeDisplayID }
+        return await AdbScreencap.resolve(over: adb, preferred: hardwareID)
+    }
+
     static func decodePNG(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let signature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        guard let start = data.range(of: signature)?.lowerBound,
+            let source = CGImageSourceCreateWithData(data[start...] as CFData, nil)
+        else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
@@ -1070,6 +1128,22 @@ public final class AndroidSession: DeviceSession {
 
     public func sendTouches(_ touches: [TouchPoint]) async throws {
         state.withLock { $0.discardTouchMap() }
+        if let agent {
+            let activeDisplayID = state.withLock { $0.activeDisplayID }
+            let messages = touches.map { touch -> AndroidAgentClient.TouchMessage in
+                let (x, y) = shownPixels(touch.location)
+                let lifted = touch.phase == .ended || touch.phase == .cancelled
+                return AndroidAgentClient.TouchMessage(
+                    pointerID: Int32(touch.finger),
+                    phase: touch.phase,
+                    x: Float(x),
+                    y: Float(y),
+                    pressure: lifted ? 0 : 1
+                )
+            }
+            try await agent.sendTouches(messages, displayID: activeDisplayID)
+            return
+        }
         if let controller {
             let activeDisplayID = state.withLock { $0.activeDisplayID }
             let events = state.withLock { state -> [EmulatorController.Touch] in
@@ -1095,22 +1169,6 @@ public final class AndroidSession: DeviceSession {
                 }
             }
             try await controller.sendTouches(events, display: activeDisplayID)
-            return
-        }
-        if let agent {
-            let activeDisplayID = state.withLock { $0.activeDisplayID }
-            let messages = touches.map { touch -> AndroidAgentClient.TouchMessage in
-                let (x, y) = shownPixels(touch.location)
-                let lifted = touch.phase == .ended || touch.phase == .cancelled
-                return AndroidAgentClient.TouchMessage(
-                    pointerID: Int32(touch.finger),
-                    phase: touch.phase,
-                    x: Float(x),
-                    y: Float(y),
-                    pressure: lifted ? 0 : 1
-                )
-            }
-            try await agent.sendTouches(messages, displayID: activeDisplayID)
             return
         }
         throw DeviceError.unsupported("streaming multi-touch input without gRPC or the Android mirror agent")

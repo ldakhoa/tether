@@ -53,6 +53,8 @@ interface ToolbarProps {
   statistics: StatisticsStore;
   posture: FoldableState | null;
   pendingAngle: number | null;
+  /** The posture asked for while the hinge moves there: pressed in place of the one it passes. */
+  pendingPosture?: Posture | null;
   capturingScreenshot: boolean;
   canRecord: boolean;
   canGoBack: boolean;
@@ -83,6 +85,10 @@ interface ToolbarProps {
   onShowAgentActivity?: () => void;
   /** The speaker for the selected device's sound; absent when there is nothing to hear. */
   speaker?: { control: SpeakerControl | null; onClick: () => void } | null;
+  /** Visual review button (shown when the host offers `save_review`). */
+  canReview?: boolean;
+  reviewing?: boolean;
+  onToggleReview?: () => void;
 }
 
 const MIRROR_STATES = {
@@ -198,6 +204,7 @@ export function Toolbar({
   statistics,
   posture,
   pendingAngle,
+  pendingPosture = null,
   capturingScreenshot,
   canRecord,
   canGoBack,
@@ -223,6 +230,9 @@ export function Toolbar({
   speaker = null,
   microphoneStream,
   microphoneSession,
+  canReview = false,
+  reviewing = false,
+  onToggleReview,
 }: ToolbarProps) {
   const isAndroid = device?.platform === 'android';
   const flipFoldable = isAndroidFlip(device);
@@ -374,6 +384,21 @@ export function Toolbar({
 
         {speaker?.control && <SpeakerButton control={speaker.control} onClick={speaker.onClick} />}
         <MicrophoneButton streamId={microphoneStream} session={microphoneSession} />
+        {canReview && onToggleReview && (
+          <MacTooltip label={reviewing ? 'Exit Review' : 'Review Screen'} side="top">
+            <button
+              id="button-review"
+              type="button"
+              className={`capsule-button ${reviewing ? 'bg-accent text-white' : ''}`}
+              aria-label={reviewing ? 'Exit Review' : 'Review Screen'}
+              aria-pressed={reviewing}
+              disabled={!(connected && device?.state === 'booted' && mirrorStatus === 'live')}
+              onClick={onToggleReview}
+            >
+              <Icon name="review" className="icon w-4 h-4" />
+            </button>
+          </MacTooltip>
+        )}
       </div>
 
       {/* Capsule 2: Rotate (click = left, Option-click = right, a context menu for either and an
@@ -414,54 +439,16 @@ export function Toolbar({
         })()}
 
         {posture && (
-          <div
-            id="posture-controls"
-            className="posture-controls flex flex-none items-center gap-0.5 ml-0.5 pl-1.5 border-l border-separator"
-            role="group"
-            aria-label="Posture"
-            aria-describedby="posture-reason"
-          >
-            {POSTURE_BUTTONS.map(({ preset, label, bookIcon, flipIcon }) => (
-              <MacTooltip key={preset} label={reason || label} side="top">
-                <button
-                  type="button"
-                  className="capsule-button"
-                  data-posture={preset}
-                  aria-pressed={posture.posture === preset}
-                  aria-label={label}
-                  disabled={!posture.settable?.includes(preset)}
-                  onClick={() => onFoldPosture(preset)}
-                >
-                  <Icon name={flipFoldable ? flipIcon : bookIcon} className="icon w-4 h-4" />
-                </button>
-              </MacTooltip>
-            ))}
-
-            <div className="flex items-center gap-2 px-1.5">
-              <span className="visually-hidden">Hinge Angle</span>
-              <MacSlider
-                id="hinge-angle"
-                min={0}
-                max={180}
-                step={1}
-                disabled={!posture.angleSettable}
-                value={Number.isFinite(displayedAngle) ? (displayedAngle as number) : 0}
-                ariaLabel="Hinge Angle"
-                ariaValueText={angleLabel === '–' ? 'Unknown' : angleLabel}
-                title={reason || (angleLabel === '–' ? 'Hinge Angle' : `Hinge Angle, ${angleLabel}`)}
-                className="w-[clamp(64px,11vw,96px)]"
-                onValueChange={(degrees) => onFoldAngle(degrees)}
-              />
-              <output
-                id="hinge-value"
-                htmlFor="hinge-angle"
-                aria-hidden="true"
-                className="w-[4ch] flex-none text-[11px] font-medium text-secondary tabular-nums text-right"
-              >
-                {angleLabel}
-              </output>
-            </div>
-          </div>
+          <PostureControls
+            posture={posture}
+            pendingPosture={pendingPosture}
+            displayedAngle={displayedAngle}
+            angleLabel={angleLabel}
+            reason={reason}
+            flipFoldable={flipFoldable}
+            onFoldPosture={onFoldPosture}
+            onFoldAngle={onFoldAngle}
+          />
         )}
       </div>
 
@@ -487,6 +474,123 @@ export function Toolbar({
       >
         {reason}
       </p>
+    </div>
+  );
+}
+
+/** How near an end of the slider a drag lets the hinge go all the way, in degrees. */
+const HINGE_SNAP_DEGREES = 10;
+
+/** Whether the Option (Alt) key is held, as long as the page has the keyboard. */
+function useOptionKey(): boolean {
+  const [down, setDown] = useState(false);
+  useEffect(() => {
+    const update = (event: KeyboardEvent) => setDown(event.altKey);
+    // Option let go while another window had the keyboard is never reported here.
+    const release = () => setDown(false);
+    window.addEventListener('keydown', update);
+    window.addEventListener('keyup', update);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('keydown', update);
+      window.removeEventListener('keyup', update);
+      window.removeEventListener('blur', release);
+    };
+  }, []);
+  return down;
+}
+
+/**
+ * A foldable's posture, as the Mac's bar shows it: a button per pose, the one asked for (or the
+ * device's) pressed. While Option is held the buttons give way to a hinge slider of the same
+ * width, and the device folds as it is dragged; let go near an end, the hinge goes all the way.
+ */
+function PostureControls({
+  posture, pendingPosture, displayedAngle, angleLabel, reason, flipFoldable, onFoldPosture, onFoldAngle,
+}: {
+  posture: FoldableState;
+  pendingPosture: Posture | null;
+  displayedAngle: number | undefined;
+  angleLabel: string;
+  reason: string;
+  flipFoldable: boolean;
+  onFoldPosture: (posture: Posture) => void;
+  onFoldAngle: (degrees: number) => void;
+}) {
+  const optionDown = useOptionKey();
+  // The value while it is dragged, so the slider stays if Option is let go mid-drag.
+  const [dragging, setDragging] = useState<number | null>(null);
+  const showsHinge = posture.angleSettable && (optionDown || dragging !== null);
+  const shown = dragging ?? (Number.isFinite(displayedAngle) ? (displayedAngle as number) : 0);
+  const hingeHint = posture.angleSettable ? ' Hold Option to set the hinge angle.' : '';
+
+  return (
+    <div
+      id="posture-controls"
+      className="posture-controls relative flex flex-none items-center gap-0.5 ml-0.5 pl-1.5 border-l border-separator"
+      role="group"
+      aria-label="Posture"
+      aria-describedby="posture-reason"
+    >
+      {/* The buttons keep their place under the slider, so the bar does not change width. */}
+      <div
+        className={`flex items-center gap-0.5 ${showsHinge ? 'opacity-0 pointer-events-none' : ''}`}
+        aria-hidden={showsHinge || undefined}
+      >
+        {POSTURE_BUTTONS.map(({ preset, label, bookIcon, flipIcon }) => (
+          <MacTooltip key={preset} label={reason || `${label}.${hingeHint}`} side="top">
+            <button
+              type="button"
+              className="capsule-button"
+              data-posture={preset}
+              aria-pressed={(pendingPosture ?? posture.posture) === preset}
+              aria-label={label}
+              tabIndex={showsHinge ? -1 : undefined}
+              disabled={!posture.settable?.includes(preset)}
+              onClick={() => onFoldPosture(preset)}
+            >
+              <Icon name={flipFoldable ? flipIcon : bookIcon} className="icon w-4 h-4" />
+            </button>
+          </MacTooltip>
+        ))}
+      </div>
+
+      {showsHinge && (
+        <div className="absolute inset-y-0 right-0 left-1.5 flex items-center gap-1.5 px-1">
+          <span className="visually-hidden">Hinge Angle</span>
+          <MacSlider
+            id="hinge-angle"
+            min={0}
+            max={180}
+            step={1}
+            value={shown}
+            ariaLabel="Hinge Angle"
+            ariaValueText={angleLabel === '–' ? 'Unknown' : `${Math.round(shown)}°`}
+            title={`Hinge Angle, ${Math.round(shown)}°`}
+            className="flex-1"
+            onValueChange={(degrees) => {
+              const whole = Math.round(degrees);
+              if (whole === dragging) return;
+              setDragging(whole);
+              onFoldAngle(whole);
+            }}
+            onValueCommitted={(degrees) => {
+              setDragging(null);
+              const stopped = Math.round(degrees);
+              if (stopped < HINGE_SNAP_DEGREES) onFoldPosture('closed');
+              else if (stopped > 180 - HINGE_SNAP_DEGREES) onFoldPosture('open');
+            }}
+          />
+          <output
+            id="hinge-value"
+            htmlFor="hinge-angle"
+            aria-hidden="true"
+            className="w-[4ch] flex-none text-[11px] font-medium text-secondary tabular-nums text-right"
+          >
+            {`${Math.round(shown)}°`}
+          </output>
+        </div>
+      )}
     </div>
   );
 }

@@ -17,7 +17,7 @@ enum InspectorShortcut {
     }
 }
 
-/// The Device menu, Edit ▸ Copy Screen and the View menu's zoom and inspector items. They act on
+/// The Device menu, Edit ▸ Copy Screen, Send Clipboard and Get Clipboard, and the View menu's zoom and inspector items. They act on
 /// the key window's device and zoom.
 struct DeviceCommands: Commands {
     let model: AppModel
@@ -141,7 +141,26 @@ struct DeviceCommands: Commands {
             Button(mirror?.recording == nil ? "Start Recording" : "Stop Recording") { mirror?.toggleRecording() }
                 .menuShortcut(.recording)
                 .disabled(mirror == nil || (mirror?.canRecord != true && mirror?.recording == nil))
+            Button(device.map { model.reviews.isReviewing($0.id) } == true ? "Exit Review" : "Review Screen") {
+                guard let mirror else { return }
+                if model.reviews.isReviewing(mirror.deviceID) {
+                    model.reviews.endReview(for: mirror.deviceID)
+                } else {
+                    Task {
+                        await model.reviews.startReview(for: mirror)
+                        if let win = target?.window, !win.isCompact {
+                            win.inspectorTab = .review
+                            win.showsInspector = true
+                        }
+                    }
+                }
+            }
+            .menuShortcut(.reviewScreen)
+            .disabled(mirror?.canCaptureScreen != true)
             Divider()
+            if let mirror, mirror.canOpenDeviceHub {
+                Button("Open in Device Hub") { mirror.openDeviceHub() }
+            }
             Button("Reconnect") { mirror?.reconnect() }
                 .menuShortcut(.reconnect)
                 .disabled(mirror == nil)
@@ -184,6 +203,7 @@ struct DeviceCommands: Commands {
                 Menu("Simulate Agent") {
                     Button("Swipe") { Task { await demo.simulateTap(on: device) } }
                     Button("Ask for Approval") { Task { await demo.simulateApproval(on: device) } }
+                    Button("Ask for Review") { Task { await demo.simulateReview(on: device) } }
                     Button("Start or Stop Recording") { Task { await demo.simulateRecording(on: device) } }
                 }
             }
@@ -213,6 +233,15 @@ struct DeviceCommands: Commands {
             }
             .menuShortcut(.copyScreenOtherFrame)
             .disabled(mirror?.canCaptureScreen != true)
+            Divider()
+            // ⌘C and ⌘V copy and paste on the device, with its own pasteboard; these two move
+            // text between that pasteboard and the Mac's clipboard, as in Xcode's Device Hub.
+            Button("Send Clipboard") { mirror?.sendClipboard() }
+                .menuShortcut(.sendClipboard)
+                .disabled(mirror?.canTransferClipboard != true)
+            Button("Get Clipboard") { mirror?.getClipboard() }
+                .menuShortcut(.getClipboard)
+                .disabled(mirror?.canTransferClipboard != true)
         }
 
         CommandGroup(after: .textEditing) {

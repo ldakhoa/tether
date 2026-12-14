@@ -1,6 +1,7 @@
 {
-  "name": "@ldakhoa1/tether",
+  "name": "@tether-cli/tether",
   "version": "0.0.0",
+  "mcpName": "io.github.ldakhoa/tether",
   "description": "Run Tether's standalone device host and browser UI",
   "license": "GPL-3.0-only",
   "repository": {
@@ -11,7 +12,8 @@
   "os": ["darwin"],
   "cpu": ["arm64"],
   "bin": {
-    "tether": "tether.sh"
+    "tether": "tether.sh",
+    "tether-mcp": "tether.sh"
   },
   "files": ["tether.sh", "bin/", "driver/", "web/", "NOTICE", "RUST-NOTICES.txt"]
 }

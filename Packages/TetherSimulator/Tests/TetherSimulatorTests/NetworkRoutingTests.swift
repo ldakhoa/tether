@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
 
@@ -62,31 +63,46 @@ struct NetworkRouteLibraryTests {
         #expect(!path.contains("Caches"))
     }
 
-    /// Compiles with the real iOS Simulator SDK (about a second); needs Xcode installed.
+    @Test func helperCacheDependsOnSourceAndBuildArguments() {
+        let directory = URL(filePath: "/NetworkRouting")
+        let helper = NetworkRouteHelper.binaryURL(in: directory, source: "first")
+        #expect(helper == NetworkRouteHelper.binaryURL(in: directory, source: "first"))
+        #expect(helper != NetworkRouteHelper.binaryURL(in: directory, source: "second"))
+        #expect(NetworkRouteHelper.versionName(source: "first") != NetworkRouteLibrary.versionName(source: "first"))
+    }
+
     @Test func buildsAUniversalSignedLibraryAndReusesIt() async throws {
+        try await checkBuild(NetworkRouteLibrary.self, fileName: "libTetherNetworkRoute.dylib")
+    }
+
+    @Test func buildsAUniversalSignedHelperAndReusesIt() async throws {
+        try await checkBuild(NetworkRouteHelper.self, fileName: "TetherNetworkProxy")
+    }
+
+    private func checkBuild<Binary: NetworkRouteBinary>(_ binary: Binary.Type, fileName: String) async throws {
         let directory = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
 
-        let library = try await NetworkRouteLibrary.ensureBuilt(in: directory)
-        #expect(library == NetworkRouteLibrary.libraryURL(in: directory))
-        #expect(library.lastPathComponent == "libTetherNetworkRoute.dylib")
-        #expect(library.path.hasPrefix(directory.path))
+        let built = try await binary.ensureBuilt(in: directory)
+        #expect(built == binary.binaryURL(in: directory))
+        #expect(built.lastPathComponent == fileName)
+        #expect(built.path.hasPrefix(directory.path))
+        #expect(FileManager.default.isExecutableFile(atPath: built.path))
 
-        let archs = try await Subprocess.run(URL(filePath: "/usr/bin/xcrun"), arguments: ["lipo", "-archs", library.path])
+        let archs = try await Subprocess.run(URL(filePath: "/usr/bin/xcrun"), arguments: ["lipo", "-archs", built.path])
         #expect(archs.succeeded, "\(archs.failureMessage)")
         #expect(Set(archs.standardOutput.split(separator: " ").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }) == ["arm64", "x86_64"])
 
-        let verify = try await Subprocess.run(URL(filePath: "/usr/bin/codesign"), arguments: ["--verify", library.path])
+        let verify = try await Subprocess.run(URL(filePath: "/usr/bin/codesign"), arguments: ["--verify", built.path])
         #expect(verify.succeeded, "\(verify.failureMessage)")
 
-        let built = try FileManager.default.attributesOfItem(atPath: library.path)[.modificationDate] as? Date
-        let again = try await NetworkRouteLibrary.ensureBuilt(in: directory)
-        #expect(again == library)
-        #expect(try FileManager.default.attributesOfItem(atPath: library.path)[.modificationDate] as? Date == built)
+        let modified = try FileManager.default.attributesOfItem(atPath: built.path)[.modificationDate] as? Date
+        let again = try await binary.ensureBuilt(in: directory)
+        #expect(again == built)
+        #expect(try FileManager.default.attributesOfItem(atPath: built.path)[.modificationDate] as? Date == modified)
 
-        // Nothing but the library is left in its folder: the scratch folder is gone.
-        let left = try FileManager.default.contentsOfDirectory(atPath: library.deletingLastPathComponent().path)
-        #expect(left == ["libTetherNetworkRoute.dylib"])
+        let left = try FileManager.default.contentsOfDirectory(atPath: built.deletingLastPathComponent().path)
+        #expect(left == [fileName])
     }
 
     @Test func aBrokenSourceFailsWithTheCompilerMessageAndLeavesNothingBehind() async throws {
@@ -96,6 +112,92 @@ struct NetworkRouteLibraryTests {
         await #expect(throws: DeviceError.self) {
             _ = try await NetworkRouteLibrary.ensureBuilt(in: directory, source: source)
         }
-        #expect(!FileManager.default.fileExists(atPath: NetworkRouteLibrary.libraryURL(in: directory, source: source).path))
+        #expect(!FileManager.default.fileExists(atPath: NetworkRouteLibrary.binaryURL(in: directory, source: source).path))
+    }
+}
+
+final class SimulatorNetworkRoutingTests: Sendable {
+    private let udid = "00000000-0000-0000-0000-00000000A001"
+    private let directory = temporaryDirectory()
+    private let commands = Mutex<[[String]]>([])
+    private var certificate: URL { directory.appending(path: "root.pem") }
+    private var helper: URL { NetworkRouteHelper.binaryURL(in: directory) }
+    private var library: URL { NetworkRouteLibrary.binaryURL(in: directory) }
+    private var route: NetworkRoute { NetworkRoute(proxyHost: " 127.0.0.1 ", proxyPort: 9091, certificateURL: certificate) }
+    private var trust: [String] { ["keychain", udid, "add-root-cert", certificate.path] }
+    private var setProxy: [String] { ["spawn", udid, helper.path, "set", "127.0.0.1", "9091"] }
+    private var clearProxy: [String] { ["spawn", udid, helper.path, "clear"] }
+    private var getLibraries: [String] { ["spawn", udid, "launchctl", "getenv", "DYLD_INSERT_LIBRARIES"] }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    private func stubBinary(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("stub".utf8).write(to: url)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+
+    private func routing(helperStatus: Int32 = 0, trustStatus: Int32 = 0, inserted: String = "") throws -> SimulatorNetworkRouting {
+        try Data().write(to: certificate)
+        try stubBinary(helper)
+        let simctl = Simctl(developerDirectory: URL(filePath: "/Developer")) { [self] _, arguments, _, _ in
+            #expect(arguments.first == "simctl")
+            let command = Array(arguments.dropFirst())
+            commands.withLock { $0.append(command) }
+            if command == getLibraries {
+                return ProcessOutput(status: inserted.isEmpty ? 1 : 0, standardOutput: inserted, standardError: "")
+            }
+            let status = command == trust ? trustStatus : command.contains(helper.path) ? helperStatus : 0
+            return ProcessOutput(status: status, standardOutput: "", standardError: status == 0 ? "" : "unavailable")
+        }
+        return SimulatorNetworkRouting(simctl: simctl, udid: udid, name: "Test iPhone", directory: directory)
+    }
+
+    @Test func trustsFirstAndUsesOnlyTheSimulatorProxy() async throws {
+        try await routing().setNetworkRoute(route)
+        #expect(commands.withLock { $0 } == [trust, setProxy])
+        #expect(!FileManager.default.fileExists(atPath: library.path))
+    }
+
+    @Test func trustFailureDoesNotAttemptEitherRoute() async throws {
+        let routing = try routing(trustStatus: 1)
+        await #expect(throws: DeviceError.self) { try await routing.setNetworkRoute(route) }
+        #expect(commands.withLock { $0 } == [trust])
+    }
+
+    @Test func helperFailureFallsBackToInjection() async throws {
+        try stubBinary(library)
+        try await routing(helperStatus: 1, inserted: "/lib/other.dylib").setNetworkRoute(route)
+        #expect(commands.withLock { $0 } == [trust, setProxy, getLibraries, [
+            "spawn", udid, "launchctl", "setenv", "DYLD_INSERT_LIBRARIES", "/lib/other.dylib:\(library.path)",
+            "TETHER_PROXY_HOST", "127.0.0.1", "TETHER_PROXY_PORT", "9091",
+        ]])
+    }
+
+    @Test(arguments: ["", "/lib/other.dylib"])
+    func clearWithoutOurLibraryNeverWritesLaunchd(inserted: String) async throws {
+        try await routing(inserted: inserted).setNetworkRoute(nil)
+        #expect(commands.withLock { $0 } == [clearProxy, getLibraries])
+    }
+
+    @Test func clearPreservesOtherLibraries() async throws {
+        try await routing(inserted: "\(library.path):/lib/other.dylib").setNetworkRoute(nil)
+        #expect(commands.withLock { $0 } == [clearProxy, getLibraries,
+            ["spawn", udid, "launchctl", "setenv", "DYLD_INSERT_LIBRARIES", "/lib/other.dylib"],
+            ["spawn", udid, "launchctl", "unsetenv", "TETHER_PROXY_HOST", "TETHER_PROXY_PORT"],
+        ])
+    }
+
+    @Test func clearRemovesFallbackEvenWhenHelperIsUnavailable() async throws {
+        try await routing(helperStatus: 1, inserted: library.path).setNetworkRoute(nil)
+        #expect(commands.withLock { $0 } == [clearProxy, getLibraries,
+            ["spawn", udid, "launchctl", "unsetenv", "TETHER_PROXY_HOST", "TETHER_PROXY_PORT", "DYLD_INSERT_LIBRARIES"],
+        ])
+    }
+
+    @Test func clearReportsFailureWhenThereIsNoFallback() async throws {
+        let routing = try routing(helperStatus: 1)
+        await #expect(throws: DeviceError.self) { try await routing.setNetworkRoute(nil) }
+        #expect(commands.withLock { $0 } == [clearProxy, getLibraries])
     }
 }

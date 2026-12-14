@@ -74,6 +74,11 @@ impl Pixels {
         let rows = unfilter(&raw, &header)?;
         header.to_rgb(&rows, &palette)
     }
+
+    /// Encodes the RGB buffer as an 8-bit RGB PNG with valid chunk CRCs.
+    pub fn to_png(&self) -> Vec<u8> {
+        encode_png_with_filter(self, 1)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -231,17 +236,15 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
-/// A PNG of `pixels` (8-bit RGB, every row filtered with `filter`), for tests here and in other
-/// modules.
-#[cfg(test)]
-pub(crate) fn encode_png(pixels: &Pixels, filter: u8) -> Vec<u8> {
+/// Encodes `pixels` as an 8-bit RGB PNG using row `filter` (0..=4) and IEEE CRC-32 chunk checksums.
+pub(crate) fn encode_png_with_filter(pixels: &Pixels, filter: u8) -> Vec<u8> {
     use std::io::Write;
 
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
 
     let stride = pixels.width as usize * 3;
-    let mut raw = Vec::new();
+    let mut raw = Vec::with_capacity((stride + 1) * pixels.height as usize);
     for row in 0..pixels.height as usize {
         raw.push(filter);
         let line = &pixels.rgb[row * stride..(row + 1) * stride];
@@ -266,12 +269,12 @@ pub(crate) fn encode_png(pixels: &Pixels, filter: u8) -> Vec<u8> {
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(&raw).unwrap();
     let compressed = encoder.finish().unwrap();
-    let chunk = |kind: &[u8], body: &[u8]| {
-        let mut out = (body.len() as u32).to_be_bytes().to_vec();
+    let chunk = |kind: &[u8; 4], body: &[u8]| {
+        let mut out = Vec::with_capacity(12 + body.len());
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
         out.extend_from_slice(kind);
         out.extend_from_slice(body);
-        // The decoder does not check CRCs.
-        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&png_crc(kind, body).to_be_bytes());
         out
     };
     let mut header = pixels.width.to_be_bytes().to_vec();
@@ -282,6 +285,26 @@ pub(crate) fn encode_png(pixels: &Pixels, filter: u8) -> Vec<u8> {
     png.extend(chunk(b"IDAT", &compressed));
     png.extend(chunk(b"IEND", &[]));
     png
+}
+
+/// IEEE 802.3 CRC-32 over a PNG chunk's type and data bytes.
+fn png_crc(kind: &[u8; 4], body: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &byte in kind.iter().chain(body.iter()) {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+/// A PNG of `pixels` (8-bit RGB, every row filtered with `filter`), for tests here and in other
+/// modules.
+#[cfg(test)]
+pub(crate) fn encode_png(pixels: &Pixels, filter: u8) -> Vec<u8> {
+    encode_png_with_filter(pixels, filter)
 }
 
 #[cfg(test)]

@@ -48,6 +48,10 @@ final class AppModel {
     private(set) var macProblems: [String: String] = [:]
     /// A pairing link that was scanned or opened, shown in a sheet over everything.
     var pendingLink: PairingLink?
+    /// The demo's made-up Mac is open (`DemoMac`): its devices are listed with no session, and
+    /// boots and shutdowns finish here.
+    private(set) var isDemo = false
+    private var demoTasks: [Task<Void, Never>] = []
 
     private var sessionTasks: [Task<Void, Never>] = []
     private var reconnectTask: Task<Void, Never>?
@@ -69,6 +73,7 @@ final class AppModel {
     // MARK: Discovery
 
     func start() {
+        if launch.demo, !started, !isDemo { startDemo() }
         guard !started, let credentials else { return }
         started = true
         browser.start()
@@ -242,6 +247,8 @@ final class AppModel {
     }
 
     private func adopt(_ session: RemoteSession) {
+        // A real Mac takes over from the demo, such as after a pairing link opened during it.
+        if isDemo { leaveDemo() }
         reconnectTask?.cancel()
         self.session = session
         currentMac = session.mac
@@ -314,6 +321,10 @@ final class AppModel {
     }
 
     func disconnect() {
+        if isDemo {
+            leaveDemo()
+            return
+        }
         reconnectTask?.cancel()
         session?.close()
         session = nil
@@ -325,6 +336,63 @@ final class AppModel {
     func forget(_ mac: PairedMac) {
         if currentMac?.id == mac.id { disconnect(); currentMac = nil }
         try? credentials?.forget(mac.id)
+    }
+
+    // MARK: Demo
+
+    /// Opens the demo's made-up Mac, as if it had connected. Nothing is paired or stored.
+    func startDemo() {
+        guard session == nil else { return }
+        if case .connecting = connection { return }
+        flowLog.log("demo opened")
+        reconnectTask?.cancel()
+        isDemo = true
+        currentMac = DemoMac.mac
+        macsNotice = nil
+        busyDevices = []
+        deviceFailures = [:]
+        devices = []
+        selectedDeviceID = nil
+        devicesChanged(DemoMac.devices)
+        connection = .connected
+    }
+
+    /// Back to the first screen, as if the made-up Mac had disconnected.
+    private func leaveDemo() {
+        demoTasks.forEach { $0.cancel() }
+        demoTasks = []
+        isDemo = false
+        currentMac = nil
+        connection = .disconnected
+        devices = []
+        selectedDeviceID = nil
+        busyDevices = []
+        deviceFailures = [:]
+    }
+
+    /// A boot or shutdown on a demo device: the device turns booting or shutting down, then
+    /// booted or shut down after `DemoMac.actionTime`, as the Mac would report it.
+    private func runInDemo(_ device: RemoteDevice, _ action: DeviceAction) {
+        busyDevices.insert(device.id)
+        deviceFailures[device.id] = nil
+        setDemoState(of: device.id, action == .boot ? .booting : .shuttingDown)
+        demoTasks.append(Task { [weak self] in
+            try? await Task.sleep(for: DemoMac.actionTime)
+            guard let self, !Task.isCancelled, self.isDemo else { return }
+            self.busyDevices.remove(device.id)
+            if self.launch.demoDeviceFailure {
+                self.setDemoState(of: device.id, device.state)
+                self.deviceFailures[device.id] = DeviceFailure(action: action, message: DemoFailure().localizedDescription)
+                self.deviceActionResult = DeviceActionResult(succeeded: false)
+                return
+            }
+            self.setDemoState(of: device.id, action == .boot ? .booted : .shutdown)
+            self.deviceActionResult = DeviceActionResult(succeeded: true)
+        })
+    }
+
+    private func setDemoState(of id: String, _ state: RemoteDeviceState) {
+        devices = devices.map { $0.id == id ? $0.with(state: state) : $0 }
     }
 
     // MARK: Devices
@@ -345,6 +413,10 @@ final class AppModel {
     func dismissFailure(of device: RemoteDevice) { deviceFailures[device.id] = nil }
 
     private func run(_ device: RemoteDevice, _ action: DeviceAction, _ operation: @escaping (RemoteSession) async throws -> Void) {
+        if isDemo {
+            runInDemo(device, action)
+            return
+        }
         guard let session else { return }
         busyDevices.insert(device.id)
         deviceFailures[device.id] = nil

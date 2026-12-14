@@ -1,6 +1,16 @@
 import CoreGraphics
 import Foundation
 
+public enum DeviceScreenState: Equatable, Sendable {
+    case available
+    case asleep(locked: Bool)
+    case locked
+}
+
+public protocol DeviceAudioPreview: AnyObject, Sendable {
+    func setAudioPreviewEnabled(_ enabled: Bool)
+}
+
 public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
@@ -94,6 +104,8 @@ public protocol DeviceSession: AnyObject, Sendable {
 
     /// Live framebuffer, or nil when this device has no display stream.
     var display: (any DeviceDisplay)? { get }
+
+    func screenStateUpdates() -> AsyncStream<DeviceScreenState>
 
     /// Lossless image of the screen at native resolution, in the native orientation.
     func screenshot() async throws -> Screenshot
@@ -202,7 +214,11 @@ public protocol DeviceSession: AnyObject, Sendable {
     /// Makes a call, a text message or a fingerprint touch reach an Android emulator.
     func send(_ event: EmulatorEvent) async throws
     func addMedia(_ fileURLs: [URL]) async throws
+    /// Puts UTF-8 text on the device's pasteboard (clipboard on Android) and, with `insert`,
+    /// pastes it into the focused field.
     func pasteText(_ text: String, insert: Bool) async throws
+    /// The text on the device's pasteboard (clipboard on Android), or nil when it holds none.
+    func pasteboardText() async throws -> String?
 
     // MARK: Clipboard
 
@@ -277,6 +293,10 @@ public enum CADebugOption: String, CaseIterable, Sendable, Codable {
 }
 
 extension DeviceSession {
+    public func screenStateUpdates() -> AsyncStream<DeviceScreenState> {
+        AsyncStream { $0.finish() }
+    }
+
     public func setCADebugOption(_ option: CADebugOption, enabled: Bool) async throws {
         throw DeviceError.unsupported("setting a Core Animation debug option")
     }
@@ -313,6 +333,10 @@ extension DeviceSession {
 
     public func copySelection(cut: Bool) async throws -> String? {
         throw DeviceError.operationFailed(clipboardUnavailable ?? "Tether cannot copy on this device.")
+    }
+
+    public func pasteboardText() async throws -> String? {
+        throw DeviceError.unsupported("reading the pasteboard")
     }
 
     public var display: (any DeviceDisplay)? { nil }

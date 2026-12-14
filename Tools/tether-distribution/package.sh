@@ -52,6 +52,14 @@ version="${BASH_REMATCH[1]}"
 # npm names a scoped package's archive after the scope and name: @scope/name -> scope-name-<version>.tgz.
 package_name="$(node -p "require('$root/Tools/tether-distribution/package.json').name")"
 archive="$(printf '%s' "${package_name#@}" | tr '/' '-')-$version.tgz"
+# The MCP Registry entry (server.json) names this package and version, and the registry checks
+# that the package's mcpName names the entry.
+registry_entry="$(node -p "const s = require('$root/server.json'); const p = s.packages.find((p) => p.identifier === '$package_name'); [s.name, s.version, p ? p.version : ''].join(' ')")"
+mcp_name="$(node -p "require('$root/Tools/tether-distribution/package.json').mcpName")"
+if [[ "$registry_entry" != "$mcp_name $version $version" ]]; then
+    echo "server.json ($registry_entry) does not match this package (mcpName $mcp_name, version $version). Number the release in server.json too." >&2
+    exit 1
+fi
 
 mkdir -p "$out/Formula"
 stage="$(mktemp -d "$out/.package.XXXXXX")"
@@ -61,6 +69,8 @@ mkdir "$package"
 cp "$root/Tools/tether-distribution/"{package.json,tether.sh} "$root/LICENSE" \
     "$root/Packages/TetherSimulator/NOTICE" "$package/"
 node "$root/Tools/tether-distribution/rust-notices.mjs" "$root/Core/Cargo.toml" > "$package/RUST-NOTICES.txt"
+# The page npm shows for the package.
+cp "$root/Tools/tether-distribution/npm-README.md" "$package/README.md"
 chmod +x "$package/tether.sh"
 cp -R "$source/bin" "$source/driver" "$source/web" "$package/"
 (

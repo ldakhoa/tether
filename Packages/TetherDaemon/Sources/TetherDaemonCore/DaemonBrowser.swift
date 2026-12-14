@@ -76,6 +76,11 @@ final class DaemonBrowser: AgentBrowserControl {
         try host()
     }
 
+    /// True while a paired browser client is authenticated and connected to this daemon.
+    var hasConnectedBrowser: Bool {
+        remote?.hasConnectedClients == true
+    }
+
     func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
         let added = BrowserHostList(parsing: request.allowHosts)
         if let bad = added.invalid.first {

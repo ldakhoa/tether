@@ -6,9 +6,9 @@ sections below it say how simulators, emulators and foldables are managed.
 
 | | iOS simulator | Real iPhone or iPad | Android emulator | Real Android device |
 | --- | --- | --- | --- | --- |
-| Mirror, screenshots | Yes | Yes | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
+| Mirror, screenshots | Yes | Yes (the Mac app also plays audio when the USB stream carries it) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
-| Touch, keys, buttons, the screen as text | Yes; the on-screen keyboard can also be shown and hidden | After Set Up Control…, or `tether control on` without the Mac app (below) | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
+| Touch, keys, buttons, the screen as text | Yes; the on-screen keyboard can also be shown and hidden | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text also needs your developer team | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
@@ -28,7 +28,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | Sound in the browser page (off until the host turns it on) | iOS, iPadOS and watchOS, after macOS allows System Audio Recording; silent on the Mac while recorded ([Sound](remote.md#sound)) | No | Yes, over gRPC; one Tether started is never heard on the Mac | No |
 | [Browser microphone](remote.md#browser-microphone) (opt-in) | Experimental on iOS and iPadOS with a dedicated virtual loopback | No | Yes, with gRPC `injectAudio` | No |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
-| Network capture | [App Metrics](../Packages/TetherNetworkMetrics/README.md) or automatically routed Proxy | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
+| Network capture | [App Metrics](../Packages/TetherNetworkMetrics/README.md) or [automatic proxy](standalone.md#capture-network-traffic-without-the-app), including Safari and web views when the simulator allows its proxy to be set | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
 | Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
 | Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
 | Restart (browser page, CLI and agents) | Yes | No | Yes, from cold | No |
@@ -37,32 +37,88 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Block new external connections](simulator-network.md) in a fleet browser session | iPhone and iPad simulators with the optional Mac filter | No | Use airplane mode | Use airplane mode over USB |
 | Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
-| Foldables | iPhone Duo, with Xcode 27 or later | No | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend | Live posture & Cover/Inner display tracking + 3D bend |
+| Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: read-only Cover/Inner tracking | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend; WebGL2 in the browser for book foldables | Live posture & Cover/Inner tracking, 3D bend; WebGL2 in the browser for book foldables |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
 | App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |
 | Camera feed | Yes (image, video, Mac camera, animated placeholder, preview mirroring, movie recording) | No | No | No |
 | Web view tools and Web Inspector | Yes | No | No | No |
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, once control is set up | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
+| Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
+
+## The clipboard
+
+A device's pasteboard is its own. While the mirror has the keyboard, Command-C, Command-X and
+Command-V reach the device as keystrokes, so copy and paste work within the device as they do on it.
+On a device Tether cannot type on, Command-C copies the screen as an image instead, as **Edit ▸ Copy
+Screen** always does. **Edit ▸ Send Clipboard** (Option-Command-V) puts the text on the Mac's
+clipboard on the device's pasteboard, without pasting it, and **Edit ▸ Get Clipboard**
+(Option-Command-C) puts the text on the device's pasteboard on the Mac's clipboard. Only text moves.
+
+| | How Tether reaches the pasteboard |
+| --- | --- |
+| iOS simulator | `devicectl device pasteboard copy` and `paste` |
+| Real iPhone or iPad | The same, over CoreDevice's connection: no runner and no Set Up Control… |
+| Android emulator | The emulator's gRPC `setClipboard` and `getClipboard` |
+| Real Android device | Tether's ADB agent, as the shell user |
+
+Agents use `paste_text` with `insert` false to write it and `get_pasteboard` to read it; the first
+read asks you, since a real device's pasteboard may hold a password. From a shell,
+`tether clipboard get`, `tether clipboard set <text>` and `tether clipboard send` (the Mac's
+clipboard) do the same. The browser page has **Send Clipboard** and **Get Clipboard** in More
+Actions, which use the browser's clipboard, and the clipboard of the computer it runs on.
 
 ## Real iPhones and iPads
 
 A real iPhone or iPad must be paired with the Mac, have Developer Mode on and be unlocked.
-Controlling one (touch, typing, reading its screen as text) uses a small UI-test runner that Tether
-builds with Xcode, signs with your own developer team and installs when you choose Set Up Control….
-The runner plays a touch once the last finger lifts, as the whole gesture with its path and timing,
-so a scroll keeps its speed and curve and flings when released fast, and a pinch moves both
-fingers; it lands a moment after it ends in the window, and a second gesture plays after the
-first. When an update of Tether changes the runner, it is built and installed again the next time
-control starts.
+Controlling one (touch, typing, buttons, reading its screen as text) starts with Set Up Control….
+Touches and hardware buttons (Home, lock, Siri, volume, the App Switcher) then go to the device's
+own input service, over the connection CoreDevice keeps to it on USB or Wi-Fi, and nothing is
+installed for them: each touch reaches the device while the finger is still down here, with up to
+two fingers. When the device offers that service, setting up asks only for your consent and
+checks that the service opens: no developer team, no Xcode and no Enable UI Automation.
+
+Reading the screen as text and the app in front use a small UI-test runner that Tether builds with
+Xcode, signs with your own developer team and installs on the device. On a device that takes live
+input it is an optional step of the same sheet (Test Runner): with a team, chosen then or before,
+Tether builds and installs it in the background once control is set up, and the Input row and the
+sheet show how far it got or why it failed; without one nothing is installed, and those requests
+fail at once, naming Control Settings…, where the runner can be added later. On a device without
+the input service the runner is required, and set-up builds and starts it before it finishes. The
+runner takes over touches, keys and buttons on a device whose input service cannot be reached.
+Keys go to the input service first, with or without a runner, so modifiers are held as on the Mac
+and shortcuts such as ⌘A reach whatever has focus; text is typed there key by key on the US
+layout, and the runner types the rest (any text the focused field accepts). The runner types only
+into the app it takes for the one in front, so with the input service unreachable, a text field
+may need a tap in the mirror first. The
+runner plays a touch once the last finger lifts, as the whole gesture with its path and timing, so
+a scroll keeps its speed and curve and flings when released fast, and a pinch moves both fingers;
+it lands a moment after it ends in the window, and a second gesture plays after the first. When an
+update of Tether changes the runner, it is built and installed again the next time it starts. The
+inspector's Input row says which way input goes ("Live · CoreDevice HID", the runner, or both).
 Over USB its mirror is the live screen stream macOS offers for connected iPhones and iPads, about
 60 frames a second, which macOS puts behind camera access and asks about once. Over Wi-Fi, or
 without that access, the mirror is a series of screenshots and much slower.
 
+If the USB stream includes sound, Tether plays it through the Mac's audio output while the device
+is open in a mirror window or on the canvas. Adjust the volume on the Mac. Screenshots carry no
+audio, and the preview doesn't add sound to recordings or remote streams.
+
+When the screen turns off, the Mac window and device canvas hide the last frame. **Wake** presses
+Home. Once a fresh lock screen arrives you can tap and swipe it. If USB video pauses, Tether tries
+screenshots instead. Audio playback is independent of the lock screen.
+
+On a device with control set up and live keyboard and button support, choose **Unlock…** to press
+Home and open a numeric keypad on the Mac, even if the mirror doesn't show the device's keypad.
+Click one digit at a time. Tether checks that the device still requires a passcode before sending
+each key. It doesn't save the passcode or retry it. The device decides whether to unlock, and the
+keypad closes when it does. If the device doesn't accept keys, requires the first unlock after
+a restart, or uses a passcode with letters, unlock it on the device itself.
+
 Without the Mac app, `tether serve` lists, mirrors and controls real iPhones and iPads the same way
 (see [Tether without the Mac app](standalone.md#real-iphones-and-ipads)). It only mirrors them until
-you name a device to `tether control on`, which installs the runner on that device alone; `tether
-control off` takes it away again. Camera access for the live USB mirror belongs to the app the
+you name a device to `tether control on`, which lets Tether control that device alone (and
+installs the runner on it only with `--team`, or where the input service cannot be reached); `tether control off` takes control away again. Camera access for the live USB mirror belongs to the app the
 host runs in, such as Terminal. `tether serve --no-real-devices` leaves real devices out, and a
 standalone Mac joined to a [fleet hub](fleet.md#real-devices) leaves them out unless `--real-devices`
 is given. In the Mac app, use **Settings ▸ Remote ▸ Fleet ▸ Share…** for one USB device at a time.
@@ -180,12 +236,27 @@ compact window have no canvas.
 
 ## iPhone Duo
 
+- On supported physical devices, **Device → Open in Device Hub** opens Apple's live viewer
+  in a separate Mac window. Connecting a cable does not launch it. Close that window to stop
+  the viewer. No iPhone app or extension is needed. This does not change Tether's video source.
+- Fold or unfold a physical Duo by hand. Tether follows the active built-in screen and reports
+  Closed or Open, not the exact hinge angle. On USB the Mac app and standalone `tether serve`
+  first request live HEVC video for that panel over the paired CoreDevice tunnel. This needs
+  compatible Xcode components, not an open Device Hub window. Connecting the cable alone
+  does not start a stream. Mirroring can temporarily interrupt camera or microphone use.
+  Tether releases its stream when the last viewer leaves or the active panel changes.
+  If live streaming is unavailable, Tether tries a matching Mac capture source, then driver
+  JPEGs or per-display screenshots. Explicit screenshots still use the original PNG.
 - An iPhone Duo simulator folds and unfolds from the bar under the mirror: Closed, Partially Open
   or Open, or any hinge angle with the slider that takes the buttons' place while Option is held.
 - With its frame shown, a Duo is drawn with Xcode's own model of the device, read from the Xcode
   the simulators run from, and folds, unfolds and turns between its screens as in Device Hub, at
   one scale open or closed. Without that model, an open Duo is drawn bent at its hinge. The
   mirror shows whichever screen is lit, the cover or the inner one, the right way up.
+- The simulator takes from a tenth of a second to about two seconds to draw on a screen it has
+  just turned on, more the longer that screen was off. Until it does, the Mac window shows that
+  screen dark, as Device Hub does. The browser page shows what the screen showed when it was last
+  on instead, once Tether has seen that screen on since it began showing the simulator.
 - Clicks, touches and the screen as text follow the screen that is lit, so a tap lands on the
   point drawn under the pointer on either half.
 - Agents and scripts fold it too (`tether fold half-open`, or a hinge angle in degrees) and are

@@ -36,6 +36,11 @@ public final class TetherAgentServer: AgentServer {
         /// The `build_history` tool's store, shared with the app's Build tab. Nil:
         /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
         public var buildHistoryStore: URL?
+        /// Where visual reviews are stored, shared with the app's Review tab. Nil:
+        /// `~/Library/Application Support/dev.tether.Tether/Reviews`.
+        public var reviewsFolder: URL?
+        /// Presents an agent's `request_review` in Tether's mirror window. Nil when headless.
+        public var reviews: (any ReviewHostProvider)?
         /// Serves the `lookin_*` view inspection tools: pass the app's one shared `LookinClient`
         /// (LookinServer accepts a single client per app). Nil: the tools are not offered.
         public var lookin: (any LookinService)?
@@ -97,7 +102,9 @@ public final class TetherAgentServer: AgentServer {
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil,
             temporarySimulators: TemporarySimulatorRecord = .standard,
-            buildHistoryStore: URL? = nil
+            buildHistoryStore: URL? = nil,
+            reviewsFolder: URL? = nil,
+            reviews: (any ReviewHostProvider)? = nil
         ) {
             self.approvalTimeout = approvalTimeout
             self.screenshotsFolder = screenshotsFolder
@@ -117,6 +124,8 @@ public final class TetherAgentServer: AgentServer {
             self.screenGate = screenGate
             self.temporarySimulators = temporarySimulators
             self.buildHistoryStore = buildHistoryStore
+            self.reviewsFolder = reviewsFolder
+            self.reviews = reviews
         }
     }
 
@@ -161,7 +170,8 @@ public final class TetherAgentServer: AgentServer {
             derivedDataRoot: options.derivedDataFolder?.filePath,
             cachesFolder: options.cachesFolder?.filePath,
             headless: options.headless,
-            buildHistoryStore: options.buildHistoryStore?.filePath
+            buildHistoryStore: options.buildHistoryStore?.filePath,
+            reviewsFolder: options.reviewsFolder?.filePath
         )
         self.socketURL = socketURL
         self.registry = registry
@@ -186,7 +196,10 @@ public final class TetherAgentServer: AgentServer {
             app: options.app.map(AppAdapter.init),
             // Remote control in a browser is for a Mac nobody sits at, so headless too.
             browser: options.browser.map(BrowserAdapter.init),
-            holds: options.deviceHolds.map(DeviceHoldsAdapter.init)
+            holds: options.deviceHolds.map(DeviceHoldsAdapter.init),
+            // Visual review requests: Tether's window, or headless (`tether serve`) a paired browser
+            // or the daemon's terminal.
+            reviews: options.reviews.map(ReviewHostAdapter.init)
         )
     }
 
@@ -219,6 +232,14 @@ public final class TetherAgentServer: AgentServer {
 
     public func activity() -> AsyncStream<AgentActivity> {
         observer.activities.stream()
+    }
+
+    /// Registers `tree` into the server's `ax_refs` store for `deviceID` and returns the visible
+    /// accessibility anchors with live `@e…` refs.
+    public func snapshotUIRefs(deviceID: DeviceID, tree: UIElement) -> [ReviewElementAnchor] {
+        let nodes = FfiUiNode.flatten(tree)
+        let json = core.snapshotUiRefs(deviceId: deviceID.rawValue, nodes: nodes)
+        return (try? JSONDecoder().decode([ReviewElementAnchor].self, from: Data(json.utf8))) ?? []
     }
 }
 

@@ -414,6 +414,8 @@ struct SessionState {
     clipboard_unavailable: Option<String>,
     clipboard: String,
     selection: Option<String>,
+    /// The device's pasteboard text, set by `paste_text` and `set_pasteboard`.
+    pasteboard: Option<String>,
     /// False for a device without the simulator camera.
     camera_supported: bool,
     /// What each app has saved, by bundle identifier: its own domain first, then its groups.
@@ -554,6 +556,7 @@ impl FakeSession {
                 clipboard_unavailable: None,
                 clipboard: String::new(),
                 selection: None,
+                pasteboard: None,
                 camera_supported: true,
                 user_defaults: HashMap::new(),
                 status_bar: None,
@@ -615,6 +618,11 @@ impl FakeSession {
     /// Each display token read advances the sequence until it reaches the last token.
     pub fn set_display_change_tokens(&self, tokens: &[u64]) {
         self.state().display_change_tokens = tokens.iter().copied().collect();
+    }
+
+    /// Puts text on the pasteboard as if something on the device had copied it.
+    pub fn set_pasteboard(&self, text: Option<&str>) {
+        self.state().pasteboard = text.map(str::to_owned);
     }
 
     pub fn set_ui_tree(&self, tree: UiElement) {
@@ -1491,11 +1499,17 @@ impl DeviceSession for FakeSession {
     }
 
     async fn paste_text(&self, text: &str, insert: bool) -> DeviceResult<()> {
-        self.state().events.push(FakeEvent::Paste {
+        let mut state = self.state();
+        state.pasteboard = Some(text.into());
+        state.events.push(FakeEvent::Paste {
             text: text.into(),
             insert,
         });
         Ok(())
+    }
+
+    async fn pasteboard_text(&self) -> DeviceResult<Option<String>> {
+        Ok(self.state().pasteboard.clone())
     }
 
     async fn list_emulator_snapshots(

@@ -18,8 +18,9 @@ brew install tether
 tether serve
 ```
 
-Or run the same package with Node.js, without installing it: `npx @ldakhoa1/tether` starts the
-host, and `npx @ldakhoa1/tether <command>` runs any other `tether` command.
+Or run [the same package from npm](https://www.npmjs.com/package/@tether-cli/tether) with Node.js,
+without installing it: `npx @tether-cli/tether` starts the host, and
+`npx @tether-cli/tether <command>` runs any other `tether` command.
 
 `tether serve` prints a pairing link for the browser page; add `--network` to open it from another
 computer or phone on the same network, or `--tailscale` from one on the Mac's Tailscale tailnet. The
@@ -195,9 +196,13 @@ tether network stop
 
 It signs HTTPS with a certificate of its own, kept in the daemon's state folder
 (`~/Library/Application Support/Tether/standalone`, or `--state-dir`), which starting a capture
-adds to a simulator's or a rooted emulator's trust store; the Mac's keychain is not touched. On a
-simulator, only apps launched after the capture started are routed, and Safari and web views never
-are. Stop the capture, or the daemon, before using the device without it.
+adds to a simulator's or a rooted emulator's trust store; the Mac's keychain is not touched.
+
+On iOS simulators, Tether first sets the proxy inside that simulator only, leaving the Mac's
+proxy unchanged. This captures new connections from apps that use the system proxy, including
+Safari and `WKWebView`. If a runtime does not allow that setting, Tether falls back to routing
+`URLSession` in apps launched after capture starts, without Safari or web views. Relaunch an app
+if its requests are missing. Stop capture or quit the daemon to restore the simulator's proxy.
 
 Paired browsers are not given capture unless the host is started with
 `--browser-network-capture`: what it records includes the passwords and tokens apps send.
@@ -277,22 +282,32 @@ a terminal, or one whose app was refused, mirrors with screenshots, which is muc
 so once when it starts; allow the app in System Settings ▸ Privacy & Security ▸ Camera and start the
 host again.
 
-A device is only mirrored until you set up control of it. Touching it, typing and reading its screen
-as text need Tether's test runner on the device, built with Xcode and signed with your Apple
-developer team, as the Mac app's Set Up Control… does. Name the device to install it on that device
-alone:
+A device is only mirrored until you set up control of it, naming the device:
 
 ```sh
-tether control on "Test iPhone" --team ABCDE12345   # build, install and start the runner
-tether control off "Test iPhone"                    # remove it, and stop controlling the device
+tether control on "Test iPhone"                     # let Tether control this device
+tether control on "Test iPhone" --team ABCDE12345   # and install the test runner, signed with your team
+tether control off "Test iPhone"                    # stop controlling it, and remove the runner
 ```
 
+- Touches, keys and buttons go to the device's own input service, live, as on the Mac app: nothing
+  is installed and no team is needed. `tether control on` opens that service once to check it, and
+  its answer says what works without a team.
+- Reading the screen as text (`describe_ui`), the foreground app and typing outside the US keyboard
+  layout need Tether's test runner on the device, built with Xcode and signed with your Apple
+  developer team, as the Mac app's optional Test Runner step does. With a team, `tether control on`
+  answers as soon as live input works and the host builds and installs the runner in the
+  background; those requests wait for it, or say why it failed. Without a team nothing is
+  installed and they fail at once, naming `tether control on <device> --team <team ID>`, which adds
+  the runner later. On a device whose input service cannot be reached, `tether control on` needs a
+  team, builds, installs and starts the runner before it answers, and the runner carries the input
+  too.
 - The team comes from `--team`, or from `TETHER_DEVELOPMENT_TEAM` where `tether serve` runs.
   `--bundle-prefix` changes the runner's bundle identifier prefix (`dev.tether.driver.<team>` by
   default). Both are remembered, with the devices that have control, in `DeviceControl.json` in the
   host's state folder.
-- The host asks in its terminal every time, even when started with `--allow all`. The first build
-  takes a few minutes, so raise the command's `--timeout` if it gives up first.
+- The host asks in its terminal every time, even when started with `--allow all`. The runner's
+  first build takes a few minutes, so raise the command's `--timeout` if it gives up first.
 - The runner's project comes with the tools, in `driver/` beside `bin/`; the host builds a copy of
   it in its state folder.
 - Until control is set up, a touch on the browser page shows why nothing happened, and `tether` and
@@ -320,6 +335,13 @@ Tether finds the Android SDK through `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
 for connected devices. The standalone binaries include the Android mirroring and input helper
 when the Android SDK build tools and a JDK are available at build time.
 
+Tether normally streams inline frames over gRPC. If the emulator exits when mirroring starts,
+run `TETHER_ANDROID_EMULATOR_TRANSPORT=adb tether serve --android-only --no-web`. This omits
+`-grpc` on launch and skips gRPC on attach, using the H.264 helper or `screencap` over ADB.
+Features that require gRPC, such as snapshots, are unavailable in this mode. Set the variable
+on the host, not the CLI client. The other values are `packet` (the default) and `mmap`
+(opt in to shared memory only on emulator builds known to support it reliably).
+
 ## 4. Connect an MCP agent without `Tether.app`
 
 Point your agent directly at the standalone `tether-mcp` binary. With Homebrew it is
@@ -337,8 +359,35 @@ claude mcp add --scope user tether -- "$PWD/build/standalone/bin/tether-mcp"
 codex mcp add tether -- "$PWD/build/standalone/bin/tether-mcp"
 ```
 
+With only Node.js, the npm package (version 0.4.2 and later) runs the same helper:
+
+```sh
+claude mcp add --scope user tether -- npx -y @tether-cli/tether@latest tether-mcp
+```
+
 Or pass `TETHER_MCP_SOCKET` (and optionally `TETHER_DAEMON`) in the MCP client environment to talk
 to a pre-started daemon.
+
+When nothing listens on the socket, the helper starts `tether-daemon` in the background, with no
+terminal to ask in, so it refuses the tools that ask first (installing an app, opening a URL and
+the like). Start `tether serve` in a terminal before the agent to answer them there.
+
+### From the plugin directories and the MCP Registry
+
+From version 0.4.2, the npm package is listed as `io.github.ldakhoa/tether` in the
+[MCP Registry](https://registry.modelcontextprotocol.io), from which MCP clients install it and
+run `npx @tether-cli/tether tether-mcp`. The repository is also a Claude Code plugin with the MCP
+server and the agent skill:
+
+```sh
+claude plugin install tether --marketplace ldakhoa/tether
+```
+
+These entries run the npm package, so they need Node.js. With the Mac app installed they reach
+`Tether.app` when it is running, since both use the same socket; to have the agent start the app
+rather than the standalone host, point it at `/Applications/Tether.app/Contents/MacOS/tether-mcp`
+instead (see [Connecting an agent](../README.md#connecting-an-agent)). With Homebrew,
+`tether-mcp` is on your PATH and needs no Node.js.
 
 ## 5. Use the CLI from another machine
 

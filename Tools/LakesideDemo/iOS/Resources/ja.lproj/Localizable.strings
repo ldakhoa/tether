@@ -1,0 +1,86 @@
+/* Lakeside's texts in Japanese, looked up by their English text (AppLanguage in Shared/). */
+
+/* Sign in */
+"Welcome back" = "おかえりなさい";
+"Email" = "メールアドレス";
+"Password" = "パスワード";
+"Sign in" = "サインイン";
+"Signing in…" = "サインイン中…";
+"Email or password is incorrect." = "メールアドレスまたはパスワードが正しくありません。";
+"Enter your email and password." = "メールアドレスとパスワードを入力してください。";
+
+/* The photos and the buttons over them */
+"Photo %lld of %lld" = "写真 %1$lld/%2$lld";
+"Wooden cabin on a lake below the mountains" = "山のふもとの湖に建つ木造のキャビン";
+"Rowing boat on a turquoise mountain lake" = "ターコイズ色の山の湖に浮かぶ手こぎボート";
+"Back" = "戻る";
+"Save to favorites" = "お気に入りに保存";
+"Saved" = "保存済み";
+"Not saved" = "未保存";
+
+/* The listing */
+"Lakeside Cabin" = "レイクサイド・キャビン";
+"Dolomites, Italy" = "イタリア、ドロミテ";
+"Rated 4.9 out of 5" = "5段階中4.9の評価";
+"Dates" = "日程";
+"Jun 12 – 15" = "6月12日〜15日";
+"Guests" = "人数";
+"2 adults" = "大人2名";
+"Total" = "合計";
+"Reserve" = "予約する";
+"Reserving…" = "予約中…";
+
+/* The outcome of Reserve */
+"You’re booked!" = "予約が完了しました";
+"View trip" = "予約を見る";
+"Booking failed" = "予約できませんでした";
+"We couldn’t confirm your stay." = "ご予約を確定できませんでした。";
+"The server answered %lld." = "サーバーが %lld を返しました。";
+"Try again" = "もう一度試す";
+"No connection" = "接続できません";
+"We saved your details." = "入力内容は保存しました。";
+
+/* Confirming with Face ID (-LakesideConfirm biometrics) */
+"Confirming…" = "確認中…";
+"Confirm your booking" = "予約を確認";
+"Cancel" = "キャンセル";
+"Not confirmed" = "確認できませんでした";
+"We couldn’t confirm it’s you." = "ご本人であることを確認できませんでした。";
+"Biometrics are not set up on this device." = "このデバイスでは生体認証が設定されていません。";
+
+/* Your trip */
+"Confirmed" = "確定済み";
+"Your trip" = "ご予約内容";
+"Confirmation" = "予約番号";
+"Paid" = "お支払い済み";
+"Done" = "完了";
+"Remind me" = "リマインドする";
+"Reminder set" = "リマインダーを設定しました";
+"Notifications are off" = "通知がオフです";
+"Show distance" = "距離を表示";
+"Locating…" = "現在地を確認中…";
+"%@ km away" = "%@ km先";
+"You’re here" = "到着しました";
+"Location is off" = "位置情報がオフです";
+
+/* The reminder notification */
+"Your stay is confirmed" = "ご予約が確定しました";
+"Lakeside Cabin, Jun 12 – 15. Confirmation LK-2048." = "レイクサイド・キャビン、6月12日〜15日。予約番号 LK-2048。";
+
+/* Stays */
+"Stays" = "滞在先";
+"One stay matches Jun 12 – 15 for 2 adults." = "6月12日〜15日、大人2名で1件の滞在先が見つかりました。";
+"$128 night · $384 total" = "1泊 $128 · 合計 $384";
+"Booked, %@" = "予約済み、%@";
+"House rules" = "ハウスルール";
+"Check in" = "チェックイン";
+"Sign out" = "サインアウト";
+
+/* Check in */
+"Point the camera at the code on your confirmation." = "予約確認のコードにカメラを向けてください。";
+"Checked in" = "チェックイン完了";
+"Camera" = "カメラ";
+"Camera preview" = "カメラのプレビュー";
+"Camera preview, code read" = "カメラのプレビュー、コード読み取り済み";
+"Camera access is off" = "カメラへのアクセスがオフです";
+"This device has no camera" = "このデバイスにはカメラがありません";

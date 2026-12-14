@@ -298,6 +298,29 @@ check('starts the stream again only when the shown size changes a lot', () => {
   assert.equal(resizedLongSide({ wanted: 1520, requested: 1520, encoded: 0 }), null);
 });
 
+check('sizes a foldable\'s stream for its larger screen once both have been shown', () => {
+  const { foldableLongSide } = mirrorModule;
+  // Connected folded: the stream was fitted to the cover screen (1456). The inner screen, shown
+  // after the first unfold, wants 1652: less than the usual margin above, asked for all the same.
+  assert.equal(foldableLongSide({ wanted: 1652, requested: 1456, encoded: 1456, sizedForBoth: false, screenShown: true }), 1652);
+  // ...but not before the inner screen has drawn its first picture of the unfold: a new stream
+  // then would make it wait for a first picture again.
+  assert.equal(foldableLongSide({ wanted: 1652, requested: 1456, encoded: 1456, sizedForBoth: false, screenShown: false }), 'later');
+  // Nothing to catch up on: no reason to wait either.
+  assert.equal(foldableLongSide({ wanted: 1652, requested: 1652, encoded: 1654, sizedForBoth: false, screenShown: false }), null);
+  // Asked for knowing both screens: the usual margins apply again.
+  assert.equal(foldableLongSide({ wanted: 1700, requested: 1652, encoded: 1652, sizedForBoth: true, screenShown: true }), null);
+  assert.equal(foldableLongSide({ wanted: 2000, requested: 1652, encoded: 1652, sizedForBoth: true, screenShown: true }), 2000);
+  // Connected open: the stream already fits the larger screen.
+  assert.equal(foldableLongSide({ wanted: 1652, requested: 1652, encoded: 1654, sizedForBoth: false, screenShown: true }), null);
+  // A pixel or two of rounding by the host is no reason for a new stream.
+  assert.equal(foldableLongSide({ wanted: 1458, requested: 1456, encoded: 1456, sizedForBoth: false, screenShown: true }), null);
+  // The device gave all it has: nothing sharper to ask for.
+  assert.equal(foldableLongSide({ wanted: 2400, requested: 2000, encoded: 1334, sizedForBoth: false, screenShown: true }), null);
+  // Shown much smaller: fewer pixels, as for any device.
+  assert.equal(foldableLongSide({ wanted: 760, requested: 1652, encoded: 1652, sizedForBoth: false, screenShown: true }), 760);
+});
+
 check('describes devices', () => {
   const device = {
     id: 'a', name: 'Test iPhone', kind: 'simulator', platform: 'ios', osVersion: '26.0',
@@ -857,9 +880,10 @@ async function withShellWorkers(answer, body) {
 check('uploads a shell its workers decoded as plain bytes', async () => {
   const answer = ({ id }) => ({ id, width: 2, height: 1, buffer: new ArrayBuffer(16), length: 8 });
   await withShellWorkers(answer, async ({ renderer, uploads, workers, browserDecodes }) => {
-    assert.equal(workers.length, 2);
+    assert.equal(workers.length, 0);
     const shellPng = new Uint8Array([1, 2, 3]);
     await renderer.applyFrame({ sequence: 1, activeDisplay: 'cover', previewingOpening: false, shellPng });
+    assert.equal(workers.length, 2);
     assert.equal(renderer.currentFrame.sequence, 1);
     assert.equal(workers[0].received[0].png, shellPng);
     // Width, height and the bytes themselves, not a picture the upload has to read back.

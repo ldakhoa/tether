@@ -16,7 +16,7 @@ struct DeviceControlTests {
     }
 
     private func consent(in folder: URL) -> DeviceControlConsent {
-        DeviceControlConsent(storage: DeviceControlFile(url: folder.appending(path: "State/DeviceControl.json")), setupHint: "run tether control on")
+        DeviceControlConsent(storage: DeviceControlFile(url: folder.appending(path: "State/DeviceControl.json")), setupHint: "run tether control on", runnerHint: "add a team")
     }
 
     @Test func aMissingFileMeansNothingWasChosen() throws {
@@ -77,7 +77,11 @@ struct DeviceControlTests {
 
     private func backend(consent: DeviceControlConsent, onlyUDIDs: Set<String>? = nil) -> PhysicalDeviceBackend {
         PhysicalDeviceBackend(
-            options: PhysicalBackendOptions(onlyUDIDs: onlyUDIDs, driverPolicy: .consented(consent), pollInterval: .seconds(3600), mirror: .screenshots),
+            options: PhysicalBackendOptions(
+                onlyUDIDs: onlyUDIDs, driverPolicy: .consented(consent),
+                driverConfiguration: { consent.configuration(projectURL: nil, environment: [:]) },
+                pollInterval: .seconds(3600), mirror: .screenshots
+            ),
             deviceCtl: DeviceCtl(runner: ConnectionSwitchTests.FakeDeviceCtl(transport: "wired").runner)
         )
     }
@@ -99,6 +103,13 @@ struct DeviceControlTests {
 
         let udid = try #require(await backend.hardwareUDID(for: phone))
         consent.grant(udid: udid, deviceID: phone)
+        // The runner needs a team as well: consent alone, on a phone without live input, gives
+        // nothing more.
+        let withoutTeam = try await backend.openSession(for: phone)
+        #expect(!withoutTeam.capabilities.contains(.touch))
+        await withoutTeam.invalidate()
+
+        consent.teamID = "ABCDE12345"
         let controlled = try await backend.openSession(for: phone)
         #expect(controlled.capabilities.isSuperset(of: [.display, .touch, .multiTouch, .keyboard, .hardwareButtons, .uiTree]))
         await controlled.invalidate()

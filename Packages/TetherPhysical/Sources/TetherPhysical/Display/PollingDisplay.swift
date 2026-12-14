@@ -13,7 +13,8 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     /// Takes one screenshot.
     public typealias Source = @Sendable () async throws -> CGImage
 
-    private let source: Source
+    private let source: @Sendable () async throws -> (CGImage, DeviceOrientation)
+    private let watch: (@Sendable (PollingDisplay) async -> Void)?
     private let interval: Duration
     private let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
 
@@ -22,6 +23,8 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
         var loop: Task<Void, Never>?
         var sequence: UInt64 = 0
         var lastError: String?
+        var lastVideo: ContinuousClock.Instant?
+        var liveStream = false
         var frameTimes: [ContinuousClock.Instant] = []
     }
 
@@ -30,10 +33,16 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     /// - Parameters:
     ///   - interval: The pause between screenshots. The rate is limited by how long one takes:
     ///     3–12 s over Wi-Fi with `devicectl`, about 0.1–0.3 s from the driver.
-    public init(info: DisplayInfo, interval: Duration = .milliseconds(100), source: @escaping Source) {
+    public convenience init(info: DisplayInfo, interval: Duration = .milliseconds(100), source: @escaping Source) {
+        self.init(info: info, interval: interval, orientedSource: { (try await source(), .portrait) })
+    }
+
+    init(info: DisplayInfo, interval: Duration, watch: (@Sendable (PollingDisplay) async -> Void)? = nil,
+        orientedSource: @escaping @Sendable () async throws -> (CGImage, DeviceOrientation)) {
+        self.watch = watch
         self.info = info
         self.interval = interval
-        self.source = source
+        self.source = orientedSource
     }
 
     deinit {
@@ -57,6 +66,14 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
 
     public var lastError: String? { state.withLock { $0.lastError } }
 
+    var receivingVideo: Bool {
+        state.withLock { $0.liveStream || ($0.lastVideo.map { ContinuousClock.now - $0 < .seconds(1) } ?? false) }
+    }
+
+    func setLiveStream(_ active: Bool) {
+        state.withLock { $0.liveStream = active }
+    }
+
     public func frames() -> AsyncStream<DisplayFrame> {
         let upstream = broadcaster.stream()
         subscribe()
@@ -75,17 +92,32 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     /// Takes one screenshot now and publishes it, whether or not anyone is subscribed.
     @discardableResult
     public func refresh() async throws -> DisplayFrame {
-        let image = try await source()
-        let surface = try SurfaceRenderer.surface(from: image, colorSpace: info.colorSpace)
-        let frame = state.withLock { state -> DisplayFrame in
+        let (image, orientation) = try await source()
+        try Task.checkCancellation()
+        if receivingVideo, let latestFrame { return latestFrame }
+        return try publish(image, orientation: orientation)
+    }
+
+    @discardableResult
+    func publish(_ image: CGImage, orientation: DeviceOrientation) throws -> DisplayFrame {
+        let surface = try SurfaceRenderer.surface(from: image, colorSpace: info.colorSpace, orientation: orientation)
+        return publish(surface, video: false)
+    }
+
+    @discardableResult
+    func publish(_ surface: IOSurface, video: Bool, pending: Bool = false) -> DisplayFrame {
+        state.withLock { state -> DisplayFrame in
+            if let last = state.lastVideo, state.liveStream || ContinuousClock.now - last < .seconds(1),
+                !video || pending, let latestFrame { return latestFrame }
+            if video { state.lastVideo = .now }
             state.sequence += 1
             state.lastError = nil
             state.frameTimes.append(.now)
             if state.frameTimes.count > 120 { state.frameTimes.removeFirst(state.frameTimes.count - 120) }
-            return DisplayFrame(surface: surface, sequence: state.sequence)
+            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
+            broadcaster.send(frame)
+            return frame
         }
-        broadcaster.send(frame)
-        return frame
     }
 
     private func subscribe() {
@@ -107,9 +139,26 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
     }
 
     private func run() async {
+        await withTaskGroup(of: Void.self) { group in
+            if let watch { group.addTask { await watch(self) } }
+            await poll()
+            group.cancelAll()
+        }
+    }
+
+    func stop() {
+        state.withLock { $0.loop?.cancel() }
+        broadcaster.finish()
+    }
+
+    private func poll() async {
         var failures = 0
         while !Task.isCancelled {
             do {
+                if receivingVideo {
+                    try await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
                 try await refresh()
                 failures = 0
                 try await Task.sleep(for: interval)
@@ -129,9 +178,10 @@ public final class PollingDisplay: DeviceDisplay, Sendable {
 /// Draws images into IOSurfaces, the form `DisplayFrame` carries.
 enum SurfaceRenderer {
     /// A BGRA IOSurface with the image's pixels, in `colorSpace` (the image's own when nil).
-    static func surface(from image: CGImage, colorSpace: CGColorSpace?) throws -> IOSurface {
-        let width = image.width
-        let height = image.height
+    static func surface(from image: CGImage, colorSpace: CGColorSpace?, orientation: DeviceOrientation = .portrait) throws -> IOSurface {
+        let turn = orientation.isLandscape == (image.width > image.height) ? orientation : .portrait
+        let width = turn.isLandscape ? image.height : image.width
+        let height = turn.isLandscape ? image.width : image.height
         let properties: [IOSurfacePropertyKey: any Sendable] = [
             .width: width,
             .height: height,
@@ -158,7 +208,10 @@ enum SurfaceRenderer {
         else {
             throw DeviceError.operationFailed("Could not draw into a frame.")
         }
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.translateBy(x: CGFloat(width) / 2, y: CGFloat(height) / 2)
+        context.rotate(by: CGFloat(turn.quarterTurnsToUpright) * .pi / 2)
+        context.translateBy(x: -CGFloat(image.width) / 2, y: -CGFloat(image.height) / 2)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return surface
     }
 

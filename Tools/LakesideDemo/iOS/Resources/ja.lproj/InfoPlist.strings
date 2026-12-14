@@ -1,0 +1,4 @@
+/* The reasons the system shows when Lakeside asks for a permission, in Japanese. */
+"NSCameraUsageDescription" = "Lakeside は予約確認のコードを読み取ってチェックインします。";
+"NSLocationWhenInUseUsageDescription" = "Lakeside はキャビンまでの距離を表示します。";
+"NSFaceIDUsageDescription" = "Lakeside は Face ID でご予約を確認します。";

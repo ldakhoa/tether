@@ -106,3 +106,35 @@ struct DeviceCtlTests {
         #expect(PhysicalMapping.developerModeStatus(text) == "disabled")
     }
 }
+
+@Suite("devicectl pasteboard")
+struct DeviceCtlPasteboardTests {
+    /// A runner that writes a successful envelope where devicectl would and prints `output`.
+    private func deviceCtl(printing output: Data, seen: @escaping @Sendable ([String]) -> Void = { _ in }) -> DeviceCtl {
+        DeviceCtl(runner: { _, arguments, _, _ in
+            seen(arguments)
+            if let index = arguments.firstIndex(of: "--json-output") {
+                try Data(#"{"info":{"outcome":"success","jsonVersion":2},"result":{}}"#.utf8)
+                    .write(to: URL(filePath: arguments[index + 1]))
+            }
+            return ProcessOutput(status: 0, standardOutput: output, standardError: Data())
+        })
+    }
+
+    @Test func pasteReturnsWhatDevicectlPrints() async throws {
+        let text = Data("café 👋\n".utf8)
+        let ctl = deviceCtl(printing: text) { arguments in
+            #expect(Array(arguments.prefix(6)) == ["devicectl", "device", "pasteboard", "paste", "--device", "00000000-0000-0000-0000-00000000A001"])
+            #expect(arguments.contains("--quiet"))
+        }
+        let output = try await ctl.standardOutput(
+            PhysicalDeviceSession.pasteboardPasteArguments(deviceID: "00000000-0000-0000-0000-00000000A001"), operation: "read the pasteboard")
+        #expect(output == text)
+    }
+
+    @Test func copyReadsTheTextFromAFile() {
+        let file = URL(filePath: "/tmp/pasteboard.txt")
+        #expect(PhysicalDeviceSession.pasteboardCopyArguments(deviceID: "D", file: file)
+            == ["device", "pasteboard", "copy", "--device", "D", "--file", "/tmp/pasteboard.txt"])
+    }
+}

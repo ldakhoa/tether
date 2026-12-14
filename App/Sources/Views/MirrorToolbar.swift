@@ -117,6 +117,15 @@ struct MirrorBottomBar: View {
                     Button("Copy Screen with Frame") { mirror.copyScreen(withFrame: true) }
                 }
             RecordButton(mirror: mirror)
+            iconButton("Review Screen", "pencil.and.outline", enabled: mirror.canCaptureScreen) {
+                Task {
+                    await model.reviews.startReview(for: mirror)
+                    if !window.isCompact {
+                        window.inspectorTab = .review
+                        window.showsInspector = true
+                    }
+                }
+            }
         }
     }
 

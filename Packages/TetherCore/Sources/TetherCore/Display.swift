@@ -16,11 +16,13 @@ public struct DisplayInfo: Hashable, Sendable, Codable {
     public var scale: Double
     /// `CGColorSpace` name the pixels are encoded in, e.g. `CGColorSpace.displayP3`. Nil means sRGB.
     public var colorSpaceName: String?
+    private var logicalPointSize: CGSize?
 
-    public init(pixelSize: CGSize, scale: Double, colorSpaceName: String? = nil) {
+    public init(pixelSize: CGSize, scale: Double, colorSpaceName: String? = nil, logicalPointSize: CGSize? = nil) {
         self.pixelSize = pixelSize
         self.scale = scale
         self.colorSpaceName = colorSpaceName
+        self.logicalPointSize = logicalPointSize
     }
 
     /// The colour space to show and save the pixels in. Nil means sRGB.
@@ -29,7 +31,7 @@ public struct DisplayInfo: Hashable, Sendable, Codable {
     }
 
     public var pointSize: CGSize {
-        CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
+        logicalPointSize ?? CGSize(width: pixelSize.width / scale, height: pixelSize.height / scale)
     }
 }
 
@@ -62,6 +64,17 @@ public protocol DeviceDisplay: AnyObject, Sendable {
     /// Yields the latest frame immediately (when there is one), then every later frame.
     /// Slow consumers skip to the newest frame; frames are never queued.
     func frames() -> AsyncStream<DisplayFrame>
+
+    /// A still picture to show while the display has none of its own yet: what its screen showed
+    /// when it was last on. A screen that was dark when the display opened (the inner screen of a
+    /// foldable just unfolded) can take a second or more to draw; a viewer that connected after
+    /// the screen was last on would otherwise show black until then. Nil when there is none, and
+    /// once `latestFrame` is set. It is never sent through `frames()`.
+    var standInFrame: DisplayFrame? { get }
+}
+
+extension DeviceDisplay {
+    public var standInFrame: DisplayFrame? { nil }
 }
 
 /// A still image of a device display.

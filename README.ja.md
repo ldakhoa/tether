@@ -5,7 +5,8 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  iOS と Android の実機、シミュレータ、エミュレータを Mac からミラーリングして操作。<br>
+  モバイル開発者とコーディングエージェントのためのオールインワン・デバイスアプリ。<br>
+  iOS と Android の実機、シミュレータ、エミュレータを Mac やブラウザからミラーリングして操作。<br>
   同じデバイスをコーディングエージェントに渡し、その作業を見守ることもできます。
 </p>
 
@@ -21,7 +22,7 @@
 
 <p align="center">
   <a href="https://github.com/ldakhoa/tether/releases/latest"><b>ダウンロード</b></a> ·
-  <a href="https://khoale.space/apps/tether/">ウェブサイト</a> ·
+  <a href="https://tethercli.space/">ウェブサイト</a> ·
   <a href="#インストール">インストール</a> ·
   <a href="#機能">機能</a> ·
   <a href="README.md#screenshots">スクリーンショット</a> ·
@@ -32,15 +33,18 @@
   <a href="README.md#building-from-source">ソースからビルド</a>
 </p>
 
-<p align="center">
-  <img src="App/Screenshots/agent-sign-in.webp" width="900" alt="iPhone シミュレータをミラーリングしている Tether のメインウインドウの録画。MCP で接続したエージェントがサインイン画面をテキストとして読み取り、メールアドレスとパスワードを入力して Sign In をタップし、メモの一覧が表示されるのを待ってスクリーンショットを撮ります。各呼び出しはミラーの隣の Agent タブに表示され、ミラー上のバナーにはエージェントの名前が示されます。">
-</p>
+https://github.com/user-attachments/assets/21def012-15cb-4d7b-94b2-e3908d4ac4c3
 
-Tether は無料でオープンソースの macOS アプリです。デバイスの画面を Mac のウインドウに表示し、そのままタッチや
-文字入力ができます。アプリ開発中によく使うツール（ログ、クラッシュレポート、ネットワーク通信、Build & Run、
-アクセシビリティのチェック、ビュー階層）は、隣のインスペクタにまとまっています。同じデバイスを、
+Tether は無料でオープンソースの、Mac 向けオールインワン・デバイスアプリです。デバイスの画面を Mac のウインドウに
+表示し、そのままタッチや文字入力ができます。アプリ開発中によく使うツール（ログ、クラッシュレポート、ネットワーク通信、
+Build & Run、アクセシビリティのチェック、ビュー階層）は、隣のインスペクタにまとまっています。同じデバイスを、
 Model Context Protocol（MCP）サーバを通じて Claude Code、Codex、Cursor などの AI コーディングエージェントから、
 `tether` コマンドを通じてスクリプトや CI からも利用できます。リスクのある操作は、あなたが承認します。
+
+自分の Mac では、Xcode の Device Hub の代わりとして使え、エージェントも同じデバイスを使えます。エージェントがアプリを
+ビルドしてテストするクラウド上の Mac では、`tether serve` が Mac アプリなしで動きます。Tailscale か SSH トンネルを
+通じて、手元のノートパソコンのブラウザでそのデバイスを開けるので、ブランチを手元に取ってきてビルドし直す必要は
+ありません（[スタンドアロンの CLI とブラウザ](README.md#standalone-cli-and-browser-ui-without-the-mac-app)を参照）。
 
 > Tether はまだ若いプロジェクトです。いちばん充実しているのはシミュレータで、実機と Android エミュレータは
 > 対応範囲がまだ狭くなっています（[デバイス別の対応状況](README.md#what-works-where)を参照）。
@@ -52,7 +56,8 @@ Model Context Protocol（MCP）サーバを通じて Claude Code、Codex、Curso
 ## インストール
 
 1. [最新リリース](https://github.com/ldakhoa/tether/releases/latest)からディスクイメージをダウンロードし、
-   Tether を「アプリケーション」フォルダにドラッグします。Apple シリコン搭載 Mac の macOS 26 が必要で、
+   Tether を「アプリケーション」フォルダにドラッグします（`brew install --cask ldakhoa/tether/tether`
+   でも入れられます）。Apple シリコン搭載 Mac の macOS 26 が必要で、
    以降は自動でアップデートされます。[ソースからビルド](README.md#building-from-source)することもできます。
 2. Tether を開き、サイドバーでシミュレータ、エミュレータ、または接続済みのデバイスを選びます。シミュレータには
    Xcode が必要です（[動作環境](README.md#requirements)を参照）。
@@ -65,12 +70,12 @@ Model Context Protocol（MCP）サーバを通じて Claude Code、Codex、Curso
 
    その他のエージェントについては[エージェントの接続](README.md#connecting-an-agent)を参照してください。
 
-何もインストールせずに試すには：macOS 26 を搭載した Apple シリコン Mac と Node.js があれば、次のコマンド 1 つで
+何もインストールせずに試すには：macOS 26 を搭載した Apple シリコン Mac と Node.js があれば、次のコマンド 1 つ（[npm パッケージ](https://www.npmjs.com/package/@tether-cli/tether)）で
 架空のデバイスを備えた Tether のホストが起動し、ブラウザページへのリンクが表示されます。Xcode もシミュレータも
 不要です。
 
 ```sh
-npx @ldakhoa1/tether serve --demo
+npx @tether-cli/tether serve --demo
 ```
 
 Mac アプリを使わず、`tether` コマンド、MCP サーバ、ブラウザページだけが必要な場合は、Homebrew で
@@ -104,6 +109,13 @@ tether serve
 - **ワンクリックでセットアップ。** Claude Code、Codex、Cursor、VS Code、Antigravity に対応し、その他の
   MCP クライアント向けには貼り付け用のスニペットがあります。エージェントスキルが、Claude Code と Codex に
   ツールの上手な使い方を教えます。
+- **エージェントが作った画面をレビュー。** 画面を止めて番号付きのメモを描き込み（各メモはその下の要素に
+  吸着します）、マーク付きのスクリーンショットと切り抜きを添えたテキストとしてエージェントに送ります。
+  エージェントはレビューを依頼して答えを待ち、直したメモを一つずつ閉じていけます。
+
+<p align="center">
+  <img src="App/Screenshots/agent-sign-in.webp" width="900" alt="サンプルの宿泊予約アプリを実行している iPhone シミュレータをミラーリングしている Tether のメインウインドウの録画。エージェントが tether コマンドを通じてサインイン画面をテキストとして読み取り、メールアドレスとパスワードを入力して Sign in をタップし、キャビンの詳細画面が表示されるのを待ちます。各呼び出しはミラーの隣の Agent タブに表示され、ミラー上のバナーにはエージェントの名前が示されます。">
+</p>
 
 ### `tether` コマンド
 
@@ -147,8 +159,8 @@ Linux や macOS の CI では、[`tether-fleet` をインストール](docs/flee
   Kitty グラフィックス対応のターミナルにも、本体フレームとツールバー、デバイス一覧、インスペクタ付きで表示でき、
   クリック、スクロール、文字入力、ズーム、画面収録で操作できます（`tether watch`）。
 - クリックでタップ、ドラッグでスワイプ、2 本指でピンチ、Mac のキーボードで文字入力（Capture Keyboard は、
-  ショートカットを含むすべてのキーをデバイスに送ります）。ブラウザページでは、⌘C と ⌘V で手元の
-  コンピュータとシミュレータまたはエミュレータの間でテキストをやり取りできます。
+  ショートカットを含むすべてのキーをデバイスに送ります）。Command-C、X、V はデバイス上でコピーとペーストを
+  行い、Send Clipboard と Get Clipboard はデバイスと Mac の間でテキストを受け渡します。
 - iPhone または iPad シミュレータのミラーの下端から上にドラッグするとホームに戻ります。iPhone Duo の
   内側の画面の下端からも同じです。
 - ホーム、ロック、音量、Siri、アプリスイッチャー。Apple Watch シミュレータの Digital Crown と
@@ -161,6 +173,13 @@ Linux や macOS の CI では、[`tether-fleet` をインストール](docs/flee
   実際の大きさの比率で 1 列に並べ、移動、サイズ変更、まとめての拡大縮小ができます。
 - スクリーンショットと画面収録（MPEG-4 または QuickTime）。本体フレームの有無を選べます。
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/canvas-light.png">
+    <img src="App/Screenshots/canvas-dark.png" width="900" alt="Tether のデバイスキャンバス：Apple Watch、iPad、iPhone、Android スマートフォンが実際の大きさの比率で並び、それぞれにサンプルの宿泊予約アプリが表示されています。Apple Watch が選択され、インスペクタにその詳細が表示されています。">
+  </picture>
+</p>
+
 ### iPhone Duo
 
 - iPhone Duo シミュレータは、ミラーの下のバーから折りたたみ・展開できます。Closed、Partially Open、Open の
@@ -171,7 +190,7 @@ Linux や macOS の CI では、[`tether-fleet` をインストール](docs/flee
   折りたたみには Xcode 27 以降が必要です。
 
 <p align="center">
-  <img src="App/Screenshots/duo-fold.webp" width="900" alt="iPhone Duo を選択した Tether のメインウインドウ：Duo がカバー画面から内側の画面へ向きを横に変えながら開き、再び閉じる様子">
+  <img src="App/Screenshots/duo-fold.webp" width="900" alt="サンプルの宿泊予約アプリを表示した iPhone Duo を選択した Tether のメインウインドウ：Duo がカバー画面から内側の画面へ向きを横に変えながら開き、再び閉じる様子">
 </p>
 
 ### すべてのデバイスを 1 つのリストに
@@ -228,7 +247,7 @@ Linux や macOS の CI では、[`tether-fleet` をインストール](docs/flee
 
 ### そのほか
 
-- **テーマ**：27 種類の内蔵カラーテーマに加え、自作のテーマも使えます。JSON ファイルとして読み込み・
+- **テーマ**：29 種類の内蔵カラーテーマに加え、自作のテーマも使えます。JSON ファイルとして読み込み・
   書き出しができます。ブラウザページでも同じ内蔵テーマを使えます。
 - **診断情報の書き出し**：バグ報告用です。名前、パス、デバイス識別子は取り除かれます。
 - アナリティクスもアカウントもありません。Tether が自分から通信するサーバは、アップデート確認のための

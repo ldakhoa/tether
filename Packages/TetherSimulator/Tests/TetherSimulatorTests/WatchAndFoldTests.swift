@@ -109,6 +109,31 @@ struct FoldableDisplayTests {
         #expect(TSBSurfaceShowsContent(surface))
     }
 
+    @Test func aStandInIsAStillCopyOfThePictureWithItsTags() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let ref = unsafeBitCast(surface, to: IOSurfaceRef.self)
+        IOSurfaceSetValue(ref, "IOSurfaceColorPrimaries" as CFString, "P3_D65" as CFString)
+        surface.lock(options: [], seed: nil)
+        memset(surface.baseAddress, 0xC0, surface.bytesPerRow * surface.height)
+        surface.unlock(options: [], seed: nil)
+
+        let copy = try #require(SimulatorDisplay.copy(of: surface))
+        #expect(copy !== surface)
+        #expect(copy.width == 120 && copy.height == 200 && copy.pixelFormat == surface.pixelFormat)
+        #expect(TSBSurfaceShowsContent(copy))
+        let tag = IOSurfaceCopyValue(unsafeBitCast(copy, to: IOSurfaceRef.self), "IOSurfaceColorPrimaries" as CFString)
+        #expect(tag as? String == "P3_D65")
+
+        // The guest blanks the screen it turns off; the copy keeps the picture.
+        surface.lock(options: [], seed: nil)
+        memset(surface.baseAddress, 0, surface.bytesPerRow * surface.height)
+        surface.unlock(options: [], seed: nil)
+        #expect(!TSBSurfaceShowsContent(surface))
+        #expect(TSBSurfaceShowsContent(copy))
+    }
+
     @Test func aScreenOpenedDuringAFoldPublishesItsFirstLitPictureWithoutANewSeed() throws {
         let surface = try #require(IOSurface(properties: [
             .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.ldakhoa/tether",
+  "title": "Tether",
+  "description": "The all-in-one device app: iOS simulators, Android emulators and real devices for coding agents.",
+  "repository": {
+    "url": "https://github.com/ldakhoa/tether",
+    "source": "github"
+  },
+  "websiteUrl": "https://tethercli.space/",
+  "version": "0.5.3",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@tether-cli/tether",
+      "version": "0.5.3",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "tether-mcp",
+          "description": "Runs the stdio MCP server, which starts Tether's host when it is not running."
+        }
+      ]
+    }
+  ]
+}

@@ -18,7 +18,8 @@ use crate::hosts::*;
 use crate::lookin::{FfiLookinHost, LookinHostAdapter};
 use crate::network::{FfiNetworkHost, NetworkHostAdapter};
 use crate::prompts::{FfiPromptHost, PromptHostAdapter};
-use crate::types::optional_path;
+use crate::review::{FfiReviewHost, ReviewHostAdapter, review_store_for_config};
+use crate::types::{FfiUiNode, optional_path, ui_tree_from_nodes};
 use crate::webinspector::{FfiWebInspectorHost, WebInspectorHostAdapter};
 use crate::window::{FfiWindowHost, WindowHostAdapter};
 use crate::{on_runtime, runtime};
@@ -50,6 +51,10 @@ pub struct FfiServerConfig {
     /// `~/Library/Application Support/dev.tether.Tether/BuildHistory/builds.jsonl`.
     #[uniffi(default = None)]
     pub build_history_store: Option<String>,
+    /// Where visual reviews are stored, shared with the app's Review tab. `None`:
+    /// `~/Library/Application Support/dev.tether.Tether/Reviews`.
+    #[uniffi(default = None)]
+    pub reviews_folder: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
@@ -112,6 +117,7 @@ impl FfiAgentServer {
         app: Option<Arc<dyn FfiAppHost>>,
         browser: Option<Arc<dyn FfiBrowserHost>>,
         holds: Option<Arc<dyn FfiDeviceHolds>>,
+        reviews: Option<Arc<dyn FfiReviewHost>>,
     ) -> Arc<Self> {
         let _runtime = runtime().enter();
         let registry = DeviceRegistry::new(vec![Arc::new(DeviceHostBackend(devices))]);
@@ -132,6 +138,7 @@ impl FfiAgentServer {
         host.app = app.map(|a| Arc::new(AppHostAdapter(a)) as _);
         host.browser = browser.map(|b| Arc::new(BrowserHostAdapter(b)) as _);
         host.holds = holds.map(|h| Arc::new(DeviceHoldsAdapter(h)) as _);
+        host.review_host = reviews.map(|r| Arc::new(ReviewHostAdapter(r)) as _);
         host.headless = config.headless;
         if let Some(timeout) = config.approval_timeout {
             host.approval_timeout = timeout;
@@ -157,6 +164,7 @@ impl FfiAgentServer {
             history.store = store;
         }
         host.build_history = Some(BuildHistory::shared(history));
+        host.reviews = review_store_for_config(config.reviews_folder, &host.paths.home);
         let server = AgentServer::new(
             host,
             PathBuf::from(config.socket_path),
@@ -192,6 +200,17 @@ impl FfiAgentServer {
 
     pub fn socket_path(&self) -> String {
         self.server.socket_path().to_string_lossy().into_owned()
+    }
+
+    /// Registers `nodes` into the server's `ax_refs` store for `device_id` and returns the
+    /// resulting accessibility elements (with live `@e…` refs) as a JSON array.
+    pub fn snapshot_ui_refs(&self, device_id: String, nodes: Vec<FfiUiNode>) -> String {
+        let Ok(tree) = ui_tree_from_nodes(nodes) else {
+            return "[]".into();
+        };
+        let host = self.server.host();
+        let anchors = host.snapshot_review_elements(&device_id, tree);
+        serde_json::to_string(&anchors).unwrap_or_else(|_| "[]".into())
     }
 }
 

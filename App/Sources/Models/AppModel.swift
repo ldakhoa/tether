@@ -16,6 +16,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     case actions
     case accessibility
     case agent
+    case review
 
     var id: String { rawValue }
 
@@ -30,6 +31,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .actions: "App Actions"
         case .accessibility: "Accessibility"
         case .agent: "Agent"
+        case .review: "Review"
         }
     }
 
@@ -44,6 +46,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
         case .actions: "bolt"
         case .accessibility: "accessibility"
         case .agent: "sparkle"
+        case .review: "pencil.and.outline"
         }
     }
 
@@ -51,7 +54,7 @@ enum InspectorTab: String, CaseIterable, Identifiable {
     var needsSession: Bool {
         switch self {
         case .settings, .apps, .reports, .network, .build, .actions, .accessibility: true
-        case .info, .agent: false
+        case .info, .agent, .review: false
         }
     }
 }
@@ -134,6 +137,12 @@ final class AppModel {
             service: environment.remoteControl, store: store, enabled: options.usesDemo && options.layout.remoteDemo != nil,
             fleet: fleet
         )
+        // The demo's Agent tab opens on an agent's test of Lakeside a few minutes ago.
+        if options.usesDemo, DemoContent.showsLakeside(options: options) {
+            for call in LakesideContent.agentActivity() {
+                activity.apply(call, receivedAt: call.finishedAt ?? call.startedAt)
+            }
+        }
         menuBar = MenuBarSetting(store: store, shown: options.layout.showsMenuBar ?? false)
         deviceCanvas = DeviceCanvasModel(
             devices: devices, store: store,
@@ -155,7 +164,13 @@ final class AppModel {
             NSPasteboard.general.setString(text, forType: .string)
         }
         demoAgent = (environment.agentServer as? FakeAgentServer).map {
-            DemoAgent(server: $0, registry: environment.registry, approvals: environment.approvals, recorder: environment.recording)
+            DemoAgent(
+                server: $0,
+                registry: environment.registry,
+                approvals: environment.approvals,
+                recorder: environment.recording,
+                reviews: environment.reviewCenter
+            )
         }
         handoffNotifier = HandoffNotifier(center: environment.handoffNotifications)
         attention = AttentionRequester(attention: environment.attention, defaults: store ?? .standard)
@@ -176,6 +191,7 @@ final class AppModel {
         loginItem = LoginItemModel(service: environment.loginItems)
         buildCache = BuildCacheModel(folder: environment.buildCacheFolder)
         connectHandoffs()
+        connectReviews()
         connectDeviceControl()
         environment.windowControl?.model = self
         environment.appControl?.model = self
@@ -187,6 +203,7 @@ final class AppModel {
 
     var approvals: ApprovalCenter { environment.approvals }
     var handoffs: HandoffCenter { environment.handoffs }
+    var reviews: ReviewCenter { environment.reviewCenter }
 
     func start() {
         guard tasks.isEmpty else { return }
@@ -240,6 +257,7 @@ final class AppModel {
         approvals.onCurrentChange = { [weak panel] request in panel?.present(request) }
         server.start()
         remote.start()
+        reviews.start()
         if !LaunchOptions.current.isTestHost { quitListener = QuitRequestListener() }
     }
 
@@ -309,7 +327,8 @@ final class AppModel {
             device: device,
             registry: environment.registry,
             recorder: environment.recording,
-            copiesScreenshotsToClipboard: { environment.copiesScreenshotsToClipboard() }
+            copiesScreenshotsToClipboard: { environment.copiesScreenshotsToClipboard() },
+            clipboard: environment.clipboard
         )
         mirror.recordingDidChange(recordings[device.id])
         return mirror
@@ -386,6 +405,21 @@ final class AppModel {
         if let deviceID, devices.device(deviceID) != nil { devices.selection = deviceID }
         LaunchHook.openMainWindow()
         NSApp?.activate()
+    }
+
+    private func connectReviews() {
+        let attention = attention
+        reviews.onRequestArrived = { [weak self, weak attention] request in
+            attention?.requestArrived()
+            guard let self else { return }
+            if self.devices.device(request.deviceID) != nil {
+                self.devices.selection = request.deviceID
+            }
+            if let device = self.devices.device(request.deviceID), device.isBooted {
+                let mirror = self.mirror(for: device)
+                Task { await self.reviews.startReview(for: mirror, request: request) }
+            }
+        }
     }
 
     // MARK: Device control

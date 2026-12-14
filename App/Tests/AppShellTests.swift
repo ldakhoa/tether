@@ -427,7 +427,7 @@ struct InspectorShortcutTests {
 
     @Test func tabsUseOptionCommandOneToNine() {
         let shortcuts = InspectorTab.allCases.indices.compactMap(InspectorShortcut.tab(at:))
-        #expect(shortcuts.count == InspectorTab.allCases.count)
+        #expect(shortcuts.count == min(9, InspectorTab.allCases.count))
         #expect(shortcuts.first == KeyboardShortcut("1", modifiers: [.command, .option]))
         #expect(!shortcuts.contains(InspectorShortcut.toggle))
         #expect(Set(shortcuts).count == shortcuts.count)

@@ -55,6 +55,19 @@ struct EmulatorBatteryAndLinkTests {
         #expect(ProtoReader.string(request, field: 1) == "héllo 👋")
     }
 
+    @Test func clipboardRepliesAreClipData() {
+        #expect(EmulatorController.clipboardText(reply: EmulatorController.clipboardRequest("日本 ✓")) == "日本 ✓")
+        #expect(EmulatorController.clipboardText(reply: Data()) == "")
+    }
+
+    @Test func agentClipboardAnswersAreParsed() throws {
+        let encoded = Data("héllo\n👋".utf8).base64EncodedString()
+        #expect(try AndroidAgentClient.parseClipboard("text:\(encoded)\n") == "héllo\n👋")
+        #expect(try AndroidAgentClient.parseClipboard("text:\n") == "")
+        #expect(try AndroidAgentClient.parseClipboard("empty\n") == nil)
+        #expect(throws: DeviceError.self) { try AndroidAgentClient.parseClipboard("Exception in thread main") }
+    }
+
     @Test func networkCommandsUsePresetsOrNumbers() {
         #expect(EmulatorConsoleCommands.speed(NetworkSpeed(uploadKbps: 58000, downloadKbps: 173000)) == "network speed lte")
         #expect(EmulatorConsoleCommands.speed(.unlimited) == "network speed full")

@@ -8,6 +8,8 @@
 import {
   Bell,
   ChevronLeft,
+  ClipboardCopy,
+  ClipboardPaste,
   Check,
   Copy,
   Fingerprint,
@@ -31,6 +33,8 @@ import {
   Volume1,
   Volume2,
   VolumeX,
+  ZoomIn,
+  ZoomOut,
   Eraser,
   RotateCcw,
 } from 'lucide-react';
@@ -88,6 +92,81 @@ export interface ZoomControlsState {
   mode: 'fit' | number;
   canZoomIn: boolean;
   canZoomOut: boolean;
+}
+
+/**
+ * How much of the title bar has moved into the More Actions menu for want of room, as a Mac
+ * toolbar moves the items that do not fit into its overflow menu: nothing, then the Zoom buttons,
+ * then also Capture Keyboard. Several Devices, the way to the canvas and the Grid, always stays.
+ */
+type Overflow = 0 | 1 | 2;
+
+/** The room the device's name keeps before buttons give way to it. */
+const TITLE_ROOM = 96;
+
+/**
+ * Watches the title bar and says how much of it must move into the More Actions menu to fit:
+ * the least that leaves the title `TITLE_ROOM` (or all it needs, when less). The widths of the
+ * buttons that moved are remembered from when they last showed, so they come back as soon as
+ * there is room for them again.
+ */
+function useOverflow(
+  header: React.RefObject<HTMLElement | null>,
+  title: React.RefObject<HTMLElement | null>,
+  tools: React.RefObject<HTMLElement | null>,
+  zoom: React.RefObject<HTMLElement | null>,
+  views: React.RefObject<HTMLElement | null>,
+): Overflow {
+  const [overflow, setOverflow] = useState<Overflow>(0);
+  const widths = useRef({ zoom: 0, views: 0 });
+  const current = useRef<Overflow>(0);
+  const refit = useRef<(() => void) | null>(null);
+  current.current = overflow;
+  useLayoutEffect(() => {
+    const headerElement = header.current;
+    const titleElement = title.current;
+    const toolsElement = tools.current;
+    if (!headerElement || !titleElement || !toolsElement || typeof ResizeObserver === 'undefined') return;
+    const fit = () => {
+      const style = getComputedStyle(headerElement);
+      const gap = parseFloat(style.columnGap) || 0;
+      const toolsGap = parseFloat(getComputedStyle(toolsElement).columnGap) || 0;
+      const shown = current.current;
+      const zoomWidth = zoom.current?.offsetWidth ?? 0;
+      const viewsWidth = views.current?.offsetWidth ?? 0;
+      if (shown < 1) widths.current.zoom = zoomWidth ? zoomWidth + toolsGap : 0;
+      if (shown < 2) widths.current.views = viewsWidth ? viewsWidth + toolsGap : 0;
+      const { zoom: zoomRoom, views: viewsRoom } = widths.current;
+      // The tools that always stay, and whatever sits left of the title.
+      const staying = toolsElement.offsetWidth - (shown < 1 ? zoomRoom : 0) - (shown < 2 ? viewsRoom : 0);
+      let left = 0;
+      for (const child of Array.from(headerElement.children) as HTMLElement[]) {
+        if (child === titleElement || child === toolsElement || !child.offsetWidth) continue;
+        left += child.offsetWidth + gap;
+      }
+      const inner = headerElement.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+      // The name's and the system's own widths: the title box itself shrinks with them cut short.
+      const titleWidth = Math.max(0, ...Array.from(titleElement.children, (child) => child.scrollWidth));
+      const titleNeeds = Math.min(TITLE_ROOM, titleWidth) + gap;
+      const room = inner - left - titleNeeds - staying;
+      const next: Overflow = room >= zoomRoom + viewsRoom ? 0 : room >= viewsRoom ? 1 : 2;
+      if (next !== current.current) {
+        current.current = next;
+        setOverflow(next);
+      }
+    };
+    const observer = new ResizeObserver(fit);
+    for (const element of [headerElement, titleElement, toolsElement]) observer.observe(element);
+    fit();
+    refit.current = fit;
+    return () => {
+      observer.disconnect();
+      refit.current = null;
+    };
+  }, [header, title, tools, zoom, views]);
+  // A new name or new buttons can change what fits without resizing anything observed.
+  useLayoutEffect(() => refit.current?.());
+  return overflow;
 }
 
 /** The two ways the page shows several devices at once. */
@@ -156,6 +235,10 @@ interface TitlebarProps {
   muting: boolean;
   onToggleMute: () => void;
   onCopyScreen: () => void;
+  /** Left out while the host does not let the browser write the device's pasteboard. */
+  onSendClipboard?: () => void;
+  /** Left out while the host does not let the browser read the device's pasteboard. */
+  onGetClipboard?: () => void;
   canInspectViews: boolean;
   onInspectViews: () => void;
   onPressButton: (button: HardwareButton) => void;
@@ -227,6 +310,8 @@ export function Titlebar({
   muting,
   onToggleMute,
   onCopyScreen,
+  onSendClipboard,
+  onGetClipboard,
   canInspectViews,
   onInspectViews,
   onPressButton,
@@ -262,14 +347,21 @@ export function Titlebar({
       ? <Check className="w-3.5 h-3.5" strokeWidth={2} aria-hidden />
       : <span className="inline-block w-3.5" aria-hidden />
   );
-  const bar = useRef<HTMLElement>(null);
-  const narrow = useCompactBar(bar);
   const subtitle = canvasActive ? canvasSubtitle : device
     ? [describeSystem(device), activeDisplayLabel].filter(Boolean).join(' · ')
     : '';
+  const headerRef = useRef<HTMLElement>(null);
+  const narrow = useCompactBar(headerRef);
+  const titleRef = useRef<HTMLDivElement>(null);
+  const toolsRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef<HTMLDivElement>(null);
+  const viewsRef = useRef<HTMLDivElement>(null);
+  const overflow = useOverflow(headerRef, titleRef, toolsRef, zoomRef, viewsRef);
+  const zoomInMenu = overflow >= 1 && !gridActive;
+  const viewsInMenu = overflow >= 2;
 
   return (
-    <header ref={bar} className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
+    <header ref={headerRef} className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
       <MacTooltip label="Show Sidebar" shortcut={SHORTCUTS.sidebar.symbols}>
         <button
           ref={showSidebarButtonRef}
@@ -286,7 +378,7 @@ export function Titlebar({
         </button>
       </MacTooltip>
 
-      <div className="min-w-0 flex flex-col justify-center">
+      <div ref={titleRef} className="min-w-0 flex flex-col justify-center">
         <h2
           id="device-title"
           className="text-[13px] font-semibold leading-tight text-primary truncate"
@@ -301,7 +393,8 @@ export function Titlebar({
         </p>
       </div>
 
-      <div className="flex flex-none items-center gap-2 ml-auto">
+      <div ref={toolsRef} className="flex flex-none items-center gap-2 ml-auto">
+        {/* The canvas and the Grid stay in reach however narrow the bar: other buttons give way first. */}
         <MacContextMenu
           trigger={(
             <span className="contents">
@@ -324,23 +417,26 @@ export function Titlebar({
           <MacMenuItem icon={chosen('canvas')} label="Canvas" onClick={() => onChooseView('canvas')} />
           <MacMenuItem icon={chosen('grid')} label="Grid" onClick={() => onChooseView('grid')} />
         </MacContextMenu>
-        <MacTooltip label={keyboardLabel}>
-          <button
-            id="button-capture-keyboard"
-            type="button"
-            className={`glass-button ${capturesKeyboard ? 'bg-accent! text-on-accent! border-accent!' : ''}`}
-            aria-label={keyboardLabel}
-            aria-pressed={capturesKeyboard}
-            hidden={gridActive}
-            disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
-            title={held ?? undefined}
-            onClick={onToggleCaptureKeyboard}
-          >
-            <Icon name="keyboard" className="icon w-4 h-4" />
-          </button>
-        </MacTooltip>
+        {!viewsInMenu && (
+          <div ref={viewsRef} className="flex flex-none items-center gap-2">
+            <MacTooltip label={keyboardLabel}>
+              <button
+                id="button-capture-keyboard"
+                type="button"
+                className={`glass-button ${capturesKeyboard ? 'bg-accent! text-on-accent! border-accent!' : ''}`}
+                aria-label={keyboardLabel}
+                aria-pressed={capturesKeyboard}
+                hidden={gridActive}
+                disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
+                onClick={onToggleCaptureKeyboard}
+              >
+                <Icon name="keyboard" className="icon w-4 h-4" />
+              </button>
+            </MacTooltip>
+          </div>
+        )}
 
-        <div className="capsule titlebar-capsule" role="group" aria-label="Zoom" hidden={gridActive || narrow}>
+        <div ref={zoomRef} className="capsule titlebar-capsule" role="group" aria-label="Zoom" hidden={gridActive || overflow >= 1}>
           <MacTooltip label="Zoom Out" shortcut="⌘−">
             <button
               id="button-zoom-out"
@@ -438,22 +534,45 @@ export function Titlebar({
             )}
           >
             {held && device && <MacMenuNote>{held}</MacMenuNote>}
-            {narrow && !gridActive && (
+            {zoomInMenu && (
               <>
                 <MacMenuItem
+                  icon={<ZoomIn className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label="Zoom In"
                   shortcut="⌘+"
                   disabled={!canZoom || !zoom.canZoomIn}
                   onClick={onZoomIn}
                 />
                 <MacMenuItem
+                  icon={<ZoomOut className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                   label="Zoom Out"
                   shortcut="⌘−"
                   disabled={!canZoom || !zoom.canZoomOut}
                   onClick={onZoomOut}
                 />
-                <MacMenuItem label="Zoom to Fit" shortcut="⌘0" disabled={!canZoom} onClick={onZoomFit} />
-                <MacMenuItem label="Actual Size" shortcut="⌘1" disabled={!canZoom} onClick={onZoomActual} />
+                <MacMenuCheckboxItem
+                  label="Zoom to Fit"
+                  checked={zoom.mode === 'fit'}
+                  disabled={!canZoom}
+                  onCheckedChange={onZoomFit}
+                />
+                <MacMenuCheckboxItem
+                  label="Actual Size"
+                  checked={zoom.mode === 1}
+                  disabled={!canZoom}
+                  onCheckedChange={onZoomActual}
+                />
+                <MacMenuSeparator />
+              </>
+            )}
+            {viewsInMenu && !gridActive && (
+              <>
+                <MacMenuCheckboxItem
+                  label="Capture Keyboard"
+                  checked={capturesKeyboard}
+                  disabled={!capabilities?.keyboard || !hasPicture || Boolean(held)}
+                  onCheckedChange={onToggleCaptureKeyboard}
+                />
                 <MacMenuSeparator />
               </>
             )}
@@ -499,6 +618,22 @@ export function Titlebar({
                   disabled={device.state !== 'booted'}
                   onClick={onCopyScreen}
                 />
+                {onSendClipboard && (
+                  <MacMenuItem
+                    icon={<ClipboardPaste className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Send Clipboard"
+                    disabled={device.state !== 'booted'}
+                    onClick={onSendClipboard}
+                  />
+                )}
+                {onGetClipboard && (
+                  <MacMenuItem
+                    icon={<ClipboardCopy className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
+                    label="Get Clipboard"
+                    disabled={device.state !== 'booted'}
+                    onClick={onGetClipboard}
+                  />
+                )}
                 {canInspectViews && (
                   <MacMenuItem
                     icon={<Layers3 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}

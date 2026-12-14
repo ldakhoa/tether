@@ -69,8 +69,8 @@ let project = Project(
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
                 "CFBundleDisplayName": "$(TETHER_DISPLAY_NAME)",
-                "CFBundleShortVersionString": "0.3.1",
-                "CFBundleVersion": "8",
+                "CFBundleShortVersionString": "0.5.3",
+                "CFBundleVersion": "14",
                 "LSApplicationCategoryType": "public.app-category.developer-tools",
                 // A connected device's screen arrives as an external capture device, which macOS
                 // files under camera access; without this text macOS ends the app when it asks.
@@ -93,7 +93,7 @@ let project = Project(
                 "SUEnableAutomaticChecks": true,
             ]),
             sources: ["App/Sources/**"],
-            resources: ["App/Resources/**"],
+            resources: ["App/Resources/**", "App/DemoScreens/*.heic", "App/DemoScreens/*.json"],
             scripts: [
                 // The Rust core: the static library TetherAgent links and the `tether-mcp` helper.
                 // The script checks its own inputs (cargo and a stamp file) and is a no-op in about
@@ -137,6 +137,26 @@ let project = Project(
                     name: "Embed tether command-line tool",
                     inputPaths: ["$(SRCROOT)/Core/build/tether"],
                     outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tether"]
+                ),
+                .post(
+                    script: """
+                    set -euo pipefail
+                    helper="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers/tether-panel-preview"
+                    mkdir -p "$(dirname "$helper")"
+                    if ! bash "${SRCROOT}/Tools/panel-preview/build.sh" "$helper"; then
+                        rm -f "$helper"
+                        echo "warning: CoreDevice preview unavailable; using devicectl"
+                        exit 0
+                    fi
+                    codesign --force --identifier dev.tether.panel-preview --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$helper"
+                    """,
+                    name: "Embed optional CoreDevice panel preview",
+                    inputPaths: [
+                        "$(SRCROOT)/Tools/panel-preview/build.sh", "$(SRCROOT)/Tools/panel-preview/Preview.swift",
+                        "$(SRCROOT)/Tools/panel-preview/CoreDeviceClientSupport.swift",
+                        "$(SRCROOT)/Tools/panel-preview/CoreDevice.swift", "$(SRCROOT)/Tools/panel-preview/CoreDeviceUtilities.swift"
+                    ],
+                    outputPaths: ["$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tether-panel-preview"]
                 ),
                 .pre(
                     script: """

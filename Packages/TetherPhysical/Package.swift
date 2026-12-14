@@ -13,13 +13,22 @@ let package = Package(
         .package(path: "../TetherCore"),
     ],
     targets: [
-        // Talks to physical devices only through Apple's supported tools and frameworks:
-        // `xcrun devicectl`, `xcodebuild`, `log`, AVFoundation/CoreMediaIO screen capture,
-        // IOKit USB notifications and Network.framework (to reach the driver, an XCUITest
-        // runner Tether builds and signs itself; see Driver/).
+        // Live input over the device's own HID service (dtuhidd), reached through the CoreDevice
+        // tunnel with RemoteXPC.framework, which it loads with dlopen. See the header.
+        .target(
+            name: "TetherPhysicalBridge",
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+            ]
+        ),
+        // Talks to physical devices through `xcrun devicectl`, `xcodebuild`, `log`,
+        // AVFoundation/CoreMediaIO screen capture, IOKit USB notifications, Network.framework
+        // (to reach the driver, an XCUITest runner Tether builds and signs itself; see Driver/)
+        // and, for live touch and buttons, the device's HID service (TetherPhysicalBridge).
         .target(
             name: "TetherPhysical",
             dependencies: [
+                "TetherPhysicalBridge",
                 .product(name: "TetherCore", package: "TetherCore"),
             ],
             linkerSettings: [
@@ -43,6 +52,7 @@ let package = Package(
             name: "TetherPhysicalTests",
             dependencies: [
                 "TetherPhysical",
+                "TetherPhysicalBridge",
                 .product(name: "TetherCore", package: "TetherCore"),
             ],
             resources: [.copy("Fixtures")]

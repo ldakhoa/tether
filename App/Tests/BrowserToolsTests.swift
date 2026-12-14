@@ -27,6 +27,8 @@ struct BrowserToolsTests {
         "get_camera_feed", "set_camera_feed", "get_foreground_app",
         "get_user_defaults", "list_app_files", "read_app_file",
         "list_emulator_snapshots", "save_emulator_snapshot",
+        "paste_text", "get_pasteboard",
+        "list_reviews", "get_review", "save_review",
     ]
     /// The tools that act on the Mac rather than a device (the New Simulator sheet), after `listed`.
     static let onTheMac = ["list_simulator_models", "create_simulator"]

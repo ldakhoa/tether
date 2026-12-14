@@ -2,8 +2,9 @@ import Foundation
 import Synchronization
 import TetherCore
 
-// Control of a real iPhone or iPad: the person's consent to install Tether's test runner on it,
-// the team that signs the runner, and the steps that set it up and remove it. The Mac app (Set Up
+// Control of a real iPhone or iPad: the person's consent to control it (over the device's own HID
+// service, or with Tether's test runner installed on it), the team that signs the runner, and the
+// steps that set it up and remove it. The Mac app (Set Up
 // Control…) and the standalone host (`tether control on`) keep the choices in different places
 // (the app's preferences, a file in the host's state folder) and share everything else here.
 
@@ -39,14 +40,19 @@ public final class DeviceControlConsent: DriverConsent, Sendable {
     /// Serializes read-modify-write, so two grants at once do not lose one.
     private let writing = Mutex(())
     public let setupHint: String
+    public let runnerHint: String
 
     /// - Parameters:
     ///   - storage: where the choices are kept.
     ///   - setupHint: the words after "This device does not support touch input" for a device
     ///     that is not set up, naming what the person does: "control is not set up; …".
-    public init(storage: any DeviceControlStorage, setupHint: String) {
+    ///   - runnerHint: the words after "This device does not support reading the UI tree" for a
+    ///     device set up for live input without a team, naming the optional step that adds the
+    ///     test runner.
+    public init(storage: any DeviceControlStorage, setupHint: String, runnerHint: String) {
         self.storage = storage
         self.setupHint = setupHint
+        self.runnerHint = runnerHint
     }
 
     // MARK: Consent
@@ -143,6 +149,9 @@ public struct DeviceControlFile: DeviceControlStorage {
 
 /// A step of setting up control, in order.
 public enum DeviceControlStage: Int, CaseIterable, Comparable, Sendable {
+    /// Opening the device's HID service, which carries touches, keys and buttons live. When it
+    /// opens, setting up ends here: nothing needs installing.
+    case connecting
     /// Building the runner and signing it with the team.
     case building
     /// Installing it on the device and starting it.
@@ -154,6 +163,7 @@ public enum DeviceControlStage: Int, CaseIterable, Comparable, Sendable {
 
     public var title: String {
         switch self {
+        case .connecting: "Connect to the device’s input service"
         case .building: "Build and sign the test runner"
         case .starting: "Install it and start it on the device"
         case .checking: "Read the screen, without touching it"
@@ -161,27 +171,77 @@ public enum DeviceControlStage: Int, CaseIterable, Comparable, Sendable {
     }
 }
 
+/// How a device set up for control takes its input.
+public enum DeviceControlRoute: Sendable, Equatable {
+    /// Over the device's own HID service, which installs nothing. `installsRunner`: a team is
+    /// known, so the test runner (for the UI tree, the foreground app and typing any text) is
+    /// being built and installed in the background; without one nothing is installed.
+    case live(installsRunner: Bool)
+    /// Through Tether's test runner, built, installed and started.
+    case driver
+}
+
+/// Where Tether's test runner is on a device controlled live, for the Input row and the set-up
+/// sheet's optional step.
+public enum DeviceControlRunnerState: Sendable, Equatable {
+    /// No runner: no team was given, so the UI tree, the foreground app and typing outside the
+    /// US layout are unavailable.
+    case notSetUp
+    /// It is built and starts the first time it is needed.
+    case startsOnFirstUse
+    case building
+    case starting
+    case running
+    /// Building or starting it failed; the message says why and what to do.
+    case failed(String)
+}
+
 /// Sets up control on a device whose consent was just granted, and removes it, through the
 /// device's shared session in the registry.
 public enum DeviceControlSetup {
-    /// Opens a fresh session (which has the driver, as consent was granted), builds the runner,
-    /// starts it and reads the UI tree once. `sessionReplaced` runs once the old session is
-    /// closed and the new one open, so whoever shows the device picks up the new one;
-    /// `progress` hears each stage as it begins.
+    /// Opens a fresh session (which may control the device, as consent was granted), then opens
+    /// the device's HID service. When that opens, control is set up: with a team, the session
+    /// then builds and starts the runner in the background (`runnerState(of:in:)` follows it);
+    /// without one nothing is installed. Otherwise it builds the runner, starts it and reads
+    /// the UI tree once, which needs a team. `sessionReplaced`
+    /// runs once the old session is closed and the new one open, so whoever shows the device
+    /// picks up the new one; `progress` hears each stage as it begins.
+    @discardableResult
     public static func setUp(
         _ device: DeviceDescriptor,
         in registry: DeviceRegistry,
         sessionReplaced: @Sendable () async -> Void = {},
         progress: @Sendable (DeviceControlStage) async -> Void = { _ in }
-    ) async throws {
-        await progress(.building)
-        // The old session was opened without the driver; the next one gets it.
+    ) async throws -> DeviceControlRoute {
+        // The old session was opened without control; the next one has it.
         await registry.closeSession(for: device.id)
         let session = try await registry.session(for: device.id)
         await sessionReplaced()
-        guard let physical = session as? PhysicalDeviceSession, let driver = physical.driver else {
+        guard let physical = session as? PhysicalDeviceSession else {
+            throw DeviceError.operationFailed("Tether could not open \(device.name). Try again.")
+        }
+        var liveFailure: (any Error)?
+        if let remoteHID = physical.remoteHID {
+            await progress(.connecting)
+            do {
+                try await remoteHID.connect()
+                // Live input works now; with a team, the runner follows without holding it up.
+                return .live(installsRunner: physical.prepareDriverInBackground())
+            } catch {
+                liveFailure = error
+            }
+        }
+        guard let driver = physical.driver else {
+            if let liveFailure {
+                // No team was given, so there is no runner to take over; say that one could.
+                throw DeviceError.operationFailed(
+                    "\(liveFailure.localizedDescription) With a development team, Tether can install its test runner and control \(device.name) through it instead."
+                )
+            }
             throw DeviceError.operationFailed("Tether could not give \(device.name) its test runner. Try again.")
         }
+        try Task.checkCancellation()
+        await progress(.building)
         // Always build: the team or prefix may have changed since the last build.
         try await driver.build()
         try Task.checkCancellation()
@@ -190,6 +250,14 @@ public enum DeviceControlSetup {
         try Task.checkCancellation()
         await progress(.checking)
         _ = try await physical.uiTree()
+        return .driver
+    }
+
+    /// Where the runner is on a device whose session is open, or nil when it has none open or
+    /// is not a real device.
+    public static func runnerState(of device: DeviceDescriptor, in registry: DeviceRegistry) async -> DeviceControlRunnerState? {
+        guard let physical = await registry.openedSession(for: device.id) as? PhysicalDeviceSession else { return nil }
+        return await physical.runnerState()
     }
 
     /// Closes the device's session, which stops its runner, so the next session follows consent

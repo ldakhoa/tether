@@ -79,6 +79,13 @@ struct DeviceControlFailure: Equatable, Sendable {
 
 /// Set Up Control… for one real iPhone or iPad: the checklist, the signing team, building and
 /// starting the runner, and Remove Control.
+///
+/// A device that offers live input over its own HID service needs only the person's consent:
+/// the team, Xcode and Enable UI Automation then belong to an optional step, the test runner,
+/// which reads the screen's elements and the foreground app and types any text. With a team,
+/// the runner builds and installs in the background once control is set up; the step can also
+/// be taken later, from the same sheet. A device without the service needs all of it, as the
+/// runner is then its only way to take input.
 @MainActor
 @Observable
 final class DeviceControlSetupModel: Identifiable {
@@ -101,6 +108,18 @@ final class DeviceControlSetupModel: Identifiable {
     private(set) var checklist: DeviceControlChecklist
     /// The person confirmed Settings › Developer › Enable UI Automation is on: Tether cannot read it.
     var confirmsUIAutomation = false
+    /// The device offers live input, so the test runner is optional. Read by `load()`.
+    private(set) var offersLiveInput = false
+    /// Where the test runner is, on a device controlled live; nil when unknown (no session open,
+    /// or no live input). Followed while control is set up.
+    private(set) var runner: DeviceControlRunnerState?
+    /// Adding the runner to a device already controlled live is under way.
+    private(set) var isAddingRunner = false
+    /// Why adding the runner later did not start.
+    private(set) var runnerFailure: String?
+    /// A team was stored before the sheet opened: the runner is then installed, not optional,
+    /// as the team applies to every device.
+    let hasStoredTeam: Bool
     /// The chosen team's ID, from the list or typed.
     var teamID: String = ""
     /// The person picked "Other…" to type a team ID.
@@ -112,6 +131,7 @@ final class DeviceControlSetupModel: Identifiable {
     @ObservationIgnored private let teams: any SigningTeamSource
     @ObservationIgnored private let consent: DriverConsentStore
     @ObservationIgnored private var work: Task<Void, Never>?
+    @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var udid: String?
     /// Called after consent was granted or removed, so the app can update what it shows.
     @ObservationIgnored var consentChanged: () -> Void = {}
@@ -124,22 +144,28 @@ final class DeviceControlSetupModel: Identifiable {
         phase = consent.isSetUp(device.id) ? .ready : .editing
         checklist = .make(device: device, isLocked: nil)
         teamID = consent.teamID ?? ""
+        hasStoredTeam = consent.teamID != nil
         customBundlePrefix = consent.customBundlePrefix ?? ""
     }
 
     isolated deinit {
         work?.cancel()
+        following?.cancel()
     }
 
     // MARK: Loading
 
     /// Reads the teams, the lock state and the UDID. Called when the sheet appears.
     func load() async {
+        offersLiveInput = await service.offersLiveInput(device)
         let loaded = await teams.listing()
         listing = loaded
         checklist = .make(device: device, isLocked: await service.isLocked(device))
         udid = await service.hardwareUDID(of: device)
-        if teamID.isEmpty {
+        if phase == .ready { followRunner() }
+        if teamID.isEmpty, offersLiveInput {
+            // The runner is optional: no team until the person picks one.
+        } else if teamID.isEmpty {
             // Xcode's last choice when it is one of the teams, else the only team.
             if let last = loaded.lastSelectedTeamID, loaded.teams.contains(where: { $0.id == last }) {
                 teamID = last
@@ -183,14 +209,35 @@ final class DeviceControlSetupModel: Identifiable {
         DriverConfiguration(projectURL: URL(filePath: "/"), derivedDataURL: URL(filePath: "/"), bundlePrefix: bundlePrefix).runnerBundleID
     }
 
+    /// Whether set-up includes the test runner: always without live input, else when a team
+    /// is chosen.
+    var includesRunner: Bool {
+        !offersLiveInput || !trimmedTeamID.isEmpty
+    }
+
     /// Why Set Up is unavailable, first problem first; nil when it can start.
     var blocker: String? {
-        guard let listing else { return "Looking for Xcode and your teams…" }
-        if !listing.isXcodeInstalled {
-            return "Xcode is not installed. Tether builds the test runner with Xcode: install it, open it once, and try again."
-        }
+        guard listing != nil else { return "Looking for Xcode and your teams…" }
+        if !offersLiveInput, let problem = xcodeProblem { return problem }
         if device.kind != .physical { return "Only real iPhones and iPads need setting up." }
         if device.state != .booted { return "\(device.name) is not available. \(UnavailabilityAdvice.advice(for: device))" }
+        if includesRunner, let problem = runnerBlocker { return problem }
+        if checklist.blocksSetUp { return "Finish the steps on the device first." }
+        return nil
+    }
+
+    private var xcodeProblem: String? {
+        guard let listing, !listing.isXcodeInstalled else { return nil }
+        return offersLiveInput
+            ? "Xcode is not installed. Tether builds the test runner with Xcode: install it and open it once, or choose no team."
+            : "Xcode is not installed. Tether builds the test runner with Xcode: install it, open it once, and try again."
+    }
+
+    /// Why the test runner cannot be built and installed with the choices as they are; nil when
+    /// it can. For a device controlled live, the optional step alone.
+    var runnerBlocker: String? {
+        guard let listing else { return "Looking for Xcode and your teams…" }
+        if let problem = xcodeProblem { return problem }
         if trimmedTeamID.isEmpty {
             return listing.teams.isEmpty
                 ? "Add your Apple Account in Xcode › Settings › Accounts, or type your team ID."
@@ -200,7 +247,6 @@ final class DeviceControlSetupModel: Identifiable {
         if !DriverConfiguration.isValidBundlePrefix(bundlePrefix) {
             return "The bundle ID prefix may use only letters, digits, hyphens and dots, like com.example."
         }
-        if checklist.blocksSetUp { return "Finish the steps on the device first." }
         if !confirmsUIAutomation { return "Turn on Enable UI Automation on the device, then turn it on here too." }
         return nil
     }
@@ -219,14 +265,13 @@ final class DeviceControlSetupModel: Identifiable {
 
     // MARK: Setting up
 
-    /// Saves the team and prefix, records consent for the device, then builds, installs, starts
-    /// and checks the runner. A failure takes the consent back.
+    /// Saves the team and prefix, records consent for the device, then connects to the device's
+    /// input service, or, when that cannot be opened, builds, installs, starts and checks the
+    /// runner. A failure takes the consent back.
     func setUp() {
         guard canSetUp, work == nil else { return }
-        consent.teamID = trimmedTeamID
-        let typed = customBundlePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
-        consent.customBundlePrefix = typed.isEmpty || typed == DriverConfiguration.defaultBundlePrefix(forTeam: trimmedTeamID) ? nil : typed
-        phase = .working(.building)
+        if includesRunner { saveSigning() }
+        phase = .working(.connecting)
         let device = device
         work = Task { [weak self] in
             await self?.run(device)
@@ -249,6 +294,7 @@ final class DeviceControlSetupModel: Identifiable {
             }
             try Task.checkCancellation()
             phase = .ready
+            followRunner()
         } catch {
             consent.revoke(udid: udid, deviceID: device.id)
             consentChanged()
@@ -259,6 +305,66 @@ final class DeviceControlSetupModel: Identifiable {
                 phase = .failed(.from(message: error.localizedDescription))
             }
         }
+    }
+
+    /// Keeps the team and the prefix the person chose for the runner.
+    private func saveSigning() {
+        consent.teamID = trimmedTeamID
+        let typed = customBundlePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        consent.customBundlePrefix = typed.isEmpty || typed == DriverConfiguration.defaultBundlePrefix(forTeam: trimmedTeamID) ? nil : typed
+    }
+
+    // MARK: The test runner, on a device controlled live
+
+    /// Whether the sheet offers adding the runner now: control is set up live, without one.
+    var offersAddingRunner: Bool {
+        phase == .ready && offersLiveInput && runner == .notSetUp && !isAddingRunner
+    }
+
+    /// The optional step, taken after control was set up without a team: saves the team, then
+    /// opens the device's session again with it, which builds and installs the runner in the
+    /// background while live input carries on. Control stays set up whatever happens.
+    func addRunner() {
+        guard offersAddingRunner, runnerBlocker == nil, work == nil else { return }
+        saveSigning()
+        isAddingRunner = true
+        runnerFailure = nil
+        let device = device
+        work = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.work = nil
+                self.isAddingRunner = false
+            }
+            do {
+                try await self.service.setUp(device) { _ in }
+                self.runner = await self.service.runnerState(device)
+            } catch {
+                self.runnerFailure = error.localizedDescription
+            }
+            self.followRunner()
+        }
+    }
+
+    /// Reads where the runner is every second while control is set up and the sheet is open.
+    private func followRunner() {
+        guard offersLiveInput, following == nil else { return }
+        let device = device
+        following = Task { [weak self] in
+            // The model is held only while it reads, so closing the sheet ends the loop.
+            while !Task.isCancelled, await self?.readRunner(device) == true {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            self?.following = nil
+        }
+    }
+
+    /// Reads the runner's state once; false once control is no longer set up.
+    private func readRunner(_ device: DeviceDescriptor) async -> Bool {
+        guard phase == .ready else { return false }
+        let state = await service.runnerState(device)
+        if !isAddingRunner, state != runner { runner = state }
+        return phase == .ready
     }
 
     /// Stops setting up; the device stays view only.
@@ -300,6 +406,8 @@ final class DeviceControlSetupModel: Identifiable {
     func startOver() {
         guard case .removed = phase else { return }
         confirmsUIAutomation = false
+        runner = nil
+        runnerFailure = nil
         phase = .editing
     }
 }

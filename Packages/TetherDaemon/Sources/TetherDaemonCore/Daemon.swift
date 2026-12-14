@@ -94,6 +94,9 @@ public enum Daemon {
         let browser = await DaemonBrowser(
             options: options, registry: registry, state: state, recency: recency, sessions: sessions
         )
+        let reviewHost = DaemonReviewHost(interactive: interactive, output: output) {
+            await browser.hasConnectedBrowser
+        }
         let server = TetherAgentServer(
             registry: registry, approvals: approvals, handoff: handoff, recording: recordings,
             rollingBuffer: rollingBuffer,
@@ -117,7 +120,8 @@ public enum Daemon {
                 lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
                 app: settings, browser: browser, deviceHolds: sessions.map(DaemonDeviceHolds.init),
                 headless: true, temporarySimulators: temporary,
-                buildHistoryStore: state.appending(path: "BuildHistory.json")
+                buildHistoryStore: state.appending(path: "BuildHistory.json"),
+                reviews: reviewHost
             )
         )
 
@@ -219,11 +223,13 @@ public enum Daemon {
                     stop.finish()
                     break
                 }
+                if await reviewHost.answer(command) { continue }
                 if await handoff.answer(command) { continue }
                 await approvals.answer(command)
             }
             await approvals.close()
             await handoff.close()
+            await reviewHost.close()
         } : nil
 
         for await _ in stops {}
@@ -236,6 +242,7 @@ public enum Daemon {
         await hubLink?.stop()
         await hubReport?.value
         await hubAwake?.value
+        await reviewHost.close()
         await server.stop()
         await browser.stop()
         // Nobody can reach the devices now: end every session, shutting down what one started.

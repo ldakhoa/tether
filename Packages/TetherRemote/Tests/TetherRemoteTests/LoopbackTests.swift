@@ -564,6 +564,51 @@ struct LoopbackTests {
         }
     }
 
+    @Test func aFoldableScreenThatHasNotDrawnYetStreamsItsStandIn() async throws {
+        let loop = try await Loopback()
+        defer { loop.server.stop() }
+        let deviceID = "FAKE-IPHONE"
+        let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
+        // The inner screen is dark after the unfold, as a simulator's is until its guest draws,
+        // but has what it showed when it was last on.
+        let size = CGSize(width: 320, height: 400)
+        let inner = FakeDisplay(pixelSize: size, scale: 1, startsDark: true)
+        let earlier = FakeDisplay(pixelSize: size, scale: 1)
+        inner.setStandIn(try #require(earlier.latestFrame).surface)
+        fake.makeTwoScreenFoldable(inner: inner, foldDuration: .zero)
+        let client = try await loop.pairCore()
+        defer { client.close(.closedByClient) }
+
+        let request = StreamRequest(deviceId: deviceID, maxFps: 30, maxLongSide: 320, codecs: [.h264])
+        let reply = try await client.request { .startStream(requestId: $0, request: request) }
+        guard case .streamStarted(let cover) = reply else { throw TestFailure("missing cover format") }
+        let stream = try #require(client.stream(cover.streamId))
+        var events = stream.events.makeAsyncIterator()
+
+        let unfolded = try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .posture(.open)) }
+        #expect(unfolded == .done)
+        // The screen draws later; a stream that waited for it fails the check at the end.
+        let draws = Task {
+            try? await Task.sleep(for: .seconds(2))
+            inner.render(touch: nil)
+        }
+        defer { draws.cancel() }
+        var sawFormat = false
+        var sawPicture = false
+        while let event = await events.next() {
+            if case .format(let format) = event, format.width == 256, format.height == 320 { sawFormat = true }
+            if sawFormat, case .frame(let frame) = event {
+                #expect(frame.keyframe)
+                let picture = try #require(try VideoDecoder().decode(frame))
+                #expect(picture.width == 256 && picture.height == 320)
+                sawPicture = true
+                break
+            }
+        }
+        #expect(sawFormat && sawPicture)
+        #expect(inner.latestFrame == nil, "the first picture should be the stand-in, sent before the screen drew")
+    }
+
     @Test func aNewerFoldTakesOverFromOneStillUnderWay() async throws {
         let loop = try await Loopback()
         defer { loop.server.stop() }

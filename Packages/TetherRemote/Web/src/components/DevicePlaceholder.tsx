@@ -21,10 +21,12 @@ const radius = (corners: readonly number[], inset = 0): string =>
 export function DevicePlaceholder({
   device,
   showsFrame,
+  standalone = true,
   children,
 }: {
   device: Device;
   showsFrame: boolean;
+  standalone?: boolean;
   children?: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -43,7 +45,7 @@ export function DevicePlaceholder({
     return () => observer.disconnect();
   }, []);
 
-  const layout = view ? placeholderLayout(device, showsFrame, view.width, view.height) : null;
+  const layout = view ? placeholderLayout(device, showsFrame, view.width, view.height, standalone) : null;
   const bodyCorners = layout ? layout.bodyCorners ?? [layout.bodyRadius] : [];
   return (
     <div ref={ref} className="device-placeholder">

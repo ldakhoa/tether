@@ -35,6 +35,10 @@ struct MacsView: View {
     /// The paired Mac the person asked to forget, until they confirm or cancel.
     @State private var forgetting: PairedMac?
 
+    private var isConnecting: Bool {
+        if case .connecting = model.connection { true } else { false }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -84,6 +88,18 @@ struct MacsView: View {
                         }
                     }
                     .foregroundStyle(.secondary)
+                }
+                Section {
+                    Button {
+                        model.startDemo()
+                    } label: {
+                        Label("Try the Demo", systemImage: "play.rectangle")
+                    }
+                    .disabled(isConnecting)
+                    .accessibilityIdentifier("tryDemo")
+                    .accessibilityHint("Shows a made-up Mac and its devices, without pairing.")
+                } footer: {
+                    Text("No Mac at hand? See how Tether works with a made-up Mac whose devices run a sample app. Nothing is paired or sent anywhere.")
                 }
             }
             .listStyle(.insetGrouped)

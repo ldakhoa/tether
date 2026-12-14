@@ -11,13 +11,21 @@ final class DemoAgent {
     private let registry: DeviceRegistry
     private let approvals: ApprovalCenter
     private let recorder: (any RecordingService)?
+    private let reviews: ReviewCenter?
     private let client = AgentClient(name: "Demo Agent", version: "1.0")
 
-    init(server: FakeAgentServer, registry: DeviceRegistry, approvals: ApprovalCenter, recorder: (any RecordingService)? = nil) {
+    init(
+        server: FakeAgentServer,
+        registry: DeviceRegistry,
+        approvals: ApprovalCenter,
+        recorder: (any RecordingService)? = nil,
+        reviews: ReviewCenter? = nil
+    ) {
         self.server = server
         self.registry = registry
         self.approvals = approvals
         self.recorder = recorder
+        self.reviews = reviews
     }
 
     /// Starts or stops a recording through the shared service, as an agent's tool call would.
@@ -62,19 +70,48 @@ final class DemoAgent {
     }
 
     func simulateApproval(on device: DeviceDescriptor) async {
+        let app = LaunchOptions.current.isTestHost ? "Notes Demo" : Lakeside.name
         var activity = AgentActivity(
-            client: client, tool: "uninstall_app", summary: "Remove Notes Demo", deviceID: device.id)
+            client: client, tool: "uninstall_app", summary: "Remove \(app)", deviceID: device.id)
         server.emit(activity)
         let decision = await approvals.decide(
             ApprovalRequest(
                 client: client,
                 tool: "uninstall_app",
-                title: "Remove Notes Demo from \(device.name)?",
+                title: "Remove \(app) from \(device.name)?",
                 detail: "The app and its data will be deleted from the device.",
                 deviceID: device.id
             )
         )
         activity.outcome = decision == .deny ? .denied : .succeeded
+        activity.finishedAt = .now
+        server.emit(activity)
+    }
+
+    func simulateReview(on device: DeviceDescriptor) async {
+        guard let reviews else { return }
+        let app = LaunchOptions.current.isTestHost ? "Notes Demo" : Lakeside.name
+        var activity = AgentActivity(
+            client: client,
+            tool: "request_review",
+            summary: "Ask for review on \(app)",
+            deviceID: device.id
+        )
+        server.emit(activity)
+        let outcome = await reviews.requestReview(
+            ReviewRequest(
+                client: client,
+                deviceID: device.id,
+                deviceName: device.name,
+                message: "Updated the \(app) layout. Please mark anything that looks off."
+            )
+        )
+        switch outcome {
+        case .approved, .submitted:
+            activity.outcome = .succeeded
+        case .declined, .cancelled, .nobodyThere:
+            activity.outcome = .denied
+        }
         activity.finishedAt = .now
         server.emit(activity)
     }

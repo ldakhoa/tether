@@ -48,6 +48,10 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     let builds = BuildCache.defaultFolder
     // The core's folders follow the running build, so a Debug build never writes the release's.
     let buildHistoryStore = LiveBuildHistoryService.defaultStoreURL(for: Tether.identity)
+    let reviewsFolder = Tether.identity.reviewsDirectory()
+    let clipboard = SystemClipboard()
+    let reviewService = LiveReviewService(folder: reviewsFolder)
+    let reviewCenter = ReviewCenter(service: reviewService, clipboard: clipboard)
     // select_device, the mirroring tools and remove_device_from_list act on the app's models.
     let window = AgentWindowRelay()
     // get_tether_settings, set_tether_setting and export_diagnostics act on the app's settings and
@@ -102,9 +106,12 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
             headless: LaunchOptions.current.headless != nil,
             screenGate: automation,
-            buildHistoryStore: buildHistoryStore
+            buildHistoryStore: buildHistoryStore,
+            reviewsFolder: reviewsFolder,
+            reviews: reviewCenter
         )
     )
+    reviewService.attach(server: server)
     // Settings ▸ Remote: serves the same devices to paired iPhones and iPads. Off until the person
     // turns it on; the Keychain is read only then. A paired browser's debugging panel calls the
     // core's short list of remote tools through the agent server (Settings ▸ Remote can turn it
@@ -148,6 +155,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         agentServer: server,
         serverAddress: server.socketURL,
         approvals: approvals,
+        reviews: reviewService,
+        reviewCenter: reviewCenter,
         handoffs: handoffs,
         automation: automation,
         secretStorage: secrets,
@@ -170,6 +179,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         agentConnections: LiveAgentConnectionService.live(),
         prepareToQuit: prepareToQuit,
         allowsAutomaticClipboard: true,
+        clipboard: clipboard,
         deviceControl: DeviceControlServices(consent: consent, teams: XcodeAccountTeams(), service: control),
         loginItems: SystemLoginItemService(),
         buildCacheFolder: builds,

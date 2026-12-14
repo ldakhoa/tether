@@ -27,6 +27,10 @@ final class MirrorSurface: UIView, UIKeyInput {
     private var orientation: RemoteOrientation = .portrait
     /// The finger number given to each touch while it is down.
     private var fingers: [ObjectIdentifier: Int] = [:]
+    /// The demo's still picture, where the stream's frames would be.
+    private let pictureLayer = CALayer()
+    /// In the demo, a dot under each finger, since the picture does not answer touches.
+    private var touchDots: [ObjectIdentifier: UIView] = [:]
 
     init(model: MirrorModel) {
         self.model = model
@@ -37,6 +41,12 @@ final class MirrorSurface: UIView, UIKeyInput {
         accessibilityLabel = "Device screen"
         accessibilityTraits = .allowsDirectInteraction
         layer.addSublayer(model.renderer.layer)
+        pictureLayer.contentsGravity = .resize
+        layer.addSublayer(pictureLayer)
+        // The demo's picture follows the phone's appearance.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (surface: MirrorSurface, _) in
+            surface.setNeedsLayout()
+        }
     }
 
     @available(*, unavailable)
@@ -52,20 +62,26 @@ final class MirrorSurface: UIView, UIKeyInput {
     override func layoutSubviews() {
         super.layoutSubviews()
         let video = model.renderer.layer
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        model.showsDarkPicture = dark
+        pictureLayer.contents = model.demoScreen?.picture(dark: dark)
         guard let info else {
             video.frame = .zero
+            pictureLayer.frame = .zero
             return
         }
         // The frames are always the portrait framebuffer; turn the layer to show them upright.
         let frame = MirrorGeometry.pictureFrame(in: bounds.size, info: info, orientation: orientation)
         let turns = MirrorGeometry.quarterTurns(orientation)
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        video.transform = CATransform3DIdentity
-        video.bounds = CGRect(origin: .zero, size: turns % 2 == 0 ? frame.size : CGSize(width: frame.height, height: frame.width))
-        video.position = CGPoint(x: frame.midX, y: frame.midY)
-        video.transform = CATransform3DMakeRotation(CGFloat(turns) * .pi / 2, 0, 0, 1)
-        CATransaction.commit()
+        for picture in [video, pictureLayer] {
+            picture.transform = CATransform3DIdentity
+            picture.bounds = CGRect(origin: .zero, size: turns % 2 == 0 ? frame.size : CGSize(width: frame.height, height: frame.width))
+            picture.position = CGPoint(x: frame.midX, y: frame.midY)
+            picture.transform = CATransform3DMakeRotation(CGFloat(turns) * .pi / 2, 0, 0, 1)
+        }
     }
 
     // MARK: Touch
@@ -88,6 +104,7 @@ final class MirrorSurface: UIView, UIKeyInput {
 
     private func send(_ touches: Set<UITouch>, phase: RemoteTouchPhase) {
         guard let info else { return }
+        if model.demoScreen != nil { showDots(for: touches, phase: phase, info: info) }
         var remote: [RemoteTouch] = []
         for touch in touches {
             let key = ObjectIdentifier(touch)
@@ -110,6 +127,38 @@ final class MirrorSurface: UIView, UIKeyInput {
             remote.append(MirrorGeometry.touch(finger: finger, phase: phase, at: point))
         }
         model.send(remote.sorted { $0.finger < $1.finger })
+    }
+
+    /// Draws the demo's touch dots: one appears where a finger lands on the picture, follows it
+    /// and fades when it lifts, as the Simulator shows touches.
+    private func showDots(for touches: Set<UITouch>, phase: RemoteTouchPhase, info: StreamInfo) {
+        for touch in touches {
+            let key = ObjectIdentifier(touch)
+            let point = touch.location(in: self)
+            switch phase {
+            case .began:
+                guard MirrorGeometry.normalizedPoint(point, in: bounds.size, info: info, orientation: orientation) != nil else { continue }
+                let dot = UIView(frame: CGRect(x: 0, y: 0, width: 40, height: 40))
+                dot.isUserInteractionEnabled = false
+                dot.layer.cornerRadius = 20
+                dot.backgroundColor = UIColor.white.withAlphaComponent(0.6)
+                dot.layer.borderColor = UIColor.black.withAlphaComponent(0.3).cgColor
+                dot.layer.borderWidth = 1.5
+                dot.center = point
+                addSubview(dot)
+                touchDots[key] = dot
+            case .moved:
+                touchDots[key]?.center = point
+            case .ended, .cancelled:
+                guard let dot = touchDots.removeValue(forKey: key) else { continue }
+                UIView.animate(withDuration: 0.25) {
+                    dot.alpha = 0
+                    dot.transform = CGAffineTransform(scaleX: 1.3, y: 1.3)
+                } completion: { _ in
+                    dot.removeFromSuperview()
+                }
+            }
+        }
     }
 
     // MARK: Keyboard

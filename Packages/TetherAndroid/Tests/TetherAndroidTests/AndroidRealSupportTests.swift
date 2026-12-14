@@ -213,7 +213,7 @@ struct AndroidFoldableTests {
         let parsed35 = AndroidFoldableSpec.fromAVDConfig(props)
         if case .displayRegion(let full, _, let cover) = parsed35?.layout {
             #expect(full == CGSize(width: 2076, height: 2152))
-            #expect(cover == CGRect(x: 0, y: 0, width: 1038, height: 2152))
+            #expect(cover == CGRect(x: 0, y: 0, width: 1080, height: 2424))
         } else {
             Issue.record("Expected displayRegion layout for Pixel 9 Pro Fold AVD")
         }
@@ -230,6 +230,49 @@ struct AndroidFoldableTests {
         #expect(supported == [.closed: 0, .halfOpen: 1, .open: 2])
         #expect(AndroidFoldableSpec.parseCurrentDeviceState("DeviceState{identifier=1, name='HALF_OPENED'}", supported: supported) == .halfOpen)
         #expect(AndroidFoldableSpec.parseCurrentDeviceState("0", supported: supported) == .closed)
+    }
+
+    @Test func agentPreservesLogicalAspectAndTouchBoundsAfterEncoderAlignment() {
+        for (width, height, encoded) in [(2076, 2152, 1856), (1080, 2424, 856), (1038, 2152, 928)] {
+            for rotation in 0...3 {
+                let turned = rotation % 2 == 1
+                let geometry = AndroidVideoDisplay.Geometry(
+                    logicalWidth: turned ? height : width, logicalHeight: turned ? width : height,
+                    videoWidth: turned ? 1920 : encoded, videoHeight: turned ? encoded : 1920,
+                    densityDpi: 390, rotation: rotation, displayID: 0)
+                let info = geometry.displayInfo
+                #expect(info.pixelSize == CGSize(width: encoded, height: 1920))
+                #expect(info.pointSize == CGSize(width: Double(width) / 2.4375, height: Double(height) / 2.4375))
+            }
+        }
+    }
+
+    @Test func regionFoldResizesOnlyWhenTheActiveScreenChanges() throws {
+        let inner = CGSize(width: 2076, height: 2152)
+        let cover = CGRect(x: 1038, y: 0, width: 1038, height: 2152)
+        let probe = "Physical size: 2076x2152\nDeviceState{identifier=0, name='DEFAULT'}"
+        var spec = AndroidFoldableSpec(
+            axis: .vertical, layout: .displayRegion(fullSize: inner, density: 390, coverRegion: cover),
+            deviceStateIDs: AndroidFoldableSpec.parseSupportedDeviceStates(probe))
+        var region = try #require(AndroidRegionSize(spec: spec, probe: probe, currentSize: inner))
+        #expect(region.command(showCover: false) == nil)
+        #expect(region.command(showCover: spec.showsCover(atAngle: 0)) == "wm size 1038x2152")
+        #expect(region.command(showCover: spec.showsCover(atAngle: 30)) == nil)
+        #expect(region.command(showCover: spec.showsCover(atAngle: 90)) == "wm size reset")
+        #expect(region.command(showCover: spec.showsCover(atAngle: 180)) == nil)
+        #expect(spec.isCoverSize(cover.size, scale: 1))
+        #expect(!spec.isCoverSize(inner, scale: 5))
+
+        var reconnected = try #require(AndroidRegionSize(spec: spec, probe: probe + "\nOverride size: 1038x2152", currentSize: cover.size))
+        #expect(reconnected.command(showCover: false) == "wm size reset")
+        var custom = try #require(AndroidRegionSize(spec: spec, probe: probe + "\nOverride size: 1800x1900", currentSize: CGSize(width: 1800, height: 1900)))
+        #expect(custom.command(showCover: true) == "wm size 1038x2152")
+        #expect(custom.command(showCover: false) == "wm size 1800x1900")
+        spec.deviceStateIDs = [.closed: 0, .open: 2]
+        #expect(AndroidRegionSize(spec: spec, probe: probe, currentSize: inner) == nil)
+        spec.deviceStateIDs = [:]
+        spec.layout = .dualDisplay(innerSize: inner, innerDensity: 390, coverSize: cover.size, coverDensity: 390)
+        #expect(AndroidRegionSize(spec: spec, probe: probe, currentSize: inner) == nil)
     }
 
     @Test func cropsSubRegionFromRGBAFrameIntoSurface() throws {

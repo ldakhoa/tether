@@ -375,6 +375,20 @@ import TetherCoreTesting
 }
 
 @Suite struct BroadcasterTests {
+    @Test func clearingLatestDropsOnlyTheReplay() async {
+        let frames = Broadcaster<Int>(delivery: .everyValue, replaysLatest: true)
+        frames.send(1)
+        var first = frames.stream().makeAsyncIterator()
+        frames.clearLatest()
+        #expect(frames.latest == nil)
+        var second = frames.stream().makeAsyncIterator()
+        frames.send(2)
+        frames.finish()
+        #expect(await first.next() == 1)
+        #expect(await first.next() == 2)
+        #expect(await second.next() == 2)
+    }
+
     @Test func replaysLatestToNewSubscribersAndDeliversEveryEvent() async {
         let snapshots = Broadcaster<Int>(delivery: .latestOnly, replaysLatest: true)
         snapshots.send(1)

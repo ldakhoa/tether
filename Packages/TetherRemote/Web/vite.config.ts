@@ -1,12 +1,42 @@
 // Builds the page Tether serves to a paired web browser, and serves it while it is being worked
 // on. See README.md beside this file.
 
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+
+const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+/**
+ * The demo build (`vite build --mode demo`, see README.md): the page's two modules that reach a
+ * Mac, `lib/protocol.ts` and `lib/transport.ts`, are replaced by the in-page demo host's, which
+ * have the same exports. Only imports from outside `src/demo/` are redirected.
+ */
+function demoHost(): Plugin {
+  const demo = source('./src/demo/');
+  const swaps = new Map([
+    [source('./src/lib/protocol.ts'), source('./src/demo/protocol.ts')],
+    [source('./src/lib/transport.ts'), source('./src/demo/transport.ts')],
+  ]);
+  return {
+    name: 'tether-demo-host',
+    enforce: 'pre',
+    async resolveId(id, importer, options) {
+      if (!importer || importer.startsWith(demo)) return null;
+      const resolved = await this.resolve(id, importer, { ...options, skipSelf: true });
+      const swap = resolved && swaps.get(resolved.id);
+      return swap ?? null;
+    },
+    // The entry is demo.html, so as not to be the page's own index.html; the built folder serves
+    // it as index.html.
+    writeBundle(options) {
+      if (options.dir) renameSync(join(options.dir, 'demo.html'), join(options.dir, 'index.html'));
+    },
+  };
+}
 
 /**
  * The port of a running host for the dev server to send `/ws` and `/config.json` to:
@@ -47,6 +77,25 @@ export default defineConfig(({ command, mode }) => {
         license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
         reportCompressedSize: false,
       },
+    };
+  }
+  if (mode === 'demo') {
+    return {
+      plugins: [tailwindcss(), react(), demoHost()],
+      // Relative addresses: the folder works from any path of any static host.
+      base: './',
+      publicDir: false,
+      build: {
+        outDir: source('../../../build/web-demo'),
+        emptyOutDir: true,
+        assetsInlineLimit: 0,
+        modulePreload: { polyfill: false },
+        license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
+        sourcemap: false,
+        reportCompressedSize: false,
+        rollupOptions: { input: { index: source('./demo.html') } },
+      },
+      server: { host: 'localhost', strictPort: true },
     };
   }
   const target = `http://localhost:${command === 'serve' ? hostPort() : 0}`;

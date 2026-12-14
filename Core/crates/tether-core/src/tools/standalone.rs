@@ -42,6 +42,11 @@ pub const NOT_STANDALONE: &[(Tool, Refusal, &str)] = &[
         "No one is there to hand over to unless a person watches the terminal.",
     ),
     (
+        Tool::RequestReview,
+        Refusal::WhenCalled,
+        "No one is watching Tether to annotate the screen unless a person watches the terminal.",
+    ),
+    (
         Tool::ExportDiagnostics,
         Refusal::NotListed,
         "It collects Tether.app's diagnostics: its logs, settings and the Mac's state.",

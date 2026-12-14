@@ -103,6 +103,15 @@ struct SimulatorPasteboard: Sendable {
         }
     }
 
+    /// The pasteboard's text, or nil when it holds none: `devicectl` prints nothing then.
+    /// Reading does not change the pasteboard, so nothing reaches the Mac clipboard.
+    func readPasteboard() async throws -> String? {
+        let output = try await command("paste", input: nil, operation: "read text from")
+        let data = output.standardOutputData
+        guard !data.isEmpty else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     private func command(_ action: String, input: Data?, operation: String) async throws -> ProcessOutput {
         let arguments = ["devicectl", "device", "pasteboard", action, "--device", udid, "--timeout", "10", "--quiet"]
         do {
@@ -259,5 +268,11 @@ extension SimulatorSession {
             throw DeviceError.unsupported("keyboard input")
         }
         try await pasteboard.paste(text, insert: insert) { try await self.press($0) }
+    }
+
+    /// The simulator pasteboard's text, read with `devicectl device pasteboard paste`.
+    public func pasteboardText() async throws -> String? {
+        try checkOpen()
+        return try await pasteboard.readPasteboard()
     }
 }

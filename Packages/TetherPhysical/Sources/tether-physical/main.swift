@@ -5,7 +5,8 @@ import TetherCore
 import TetherPhysical
 
 // tether-physical: a command-line way into the physical-device backend, for trying each piece
-// on its own. Everything it does to a device goes through devicectl, xcodebuild or the driver.
+// on its own. Everything it does to a device goes through devicectl, xcodebuild, the driver or
+// the device's own HID service.
 
 let usage = """
     usage: tether-physical <command> [options]
@@ -42,6 +43,22 @@ let usage = """
       driver button <device> home|volumeUp|volumeDown|action|camera
       driver orientation <device> [portrait|landscapeLeft|landscapeRight|portraitUpsideDown]
       driver screenshot <device> -o file.png
+
+    Live input (the device's own HID service; installs nothing, needs no team):
+      live check <device>                       Finds and opens the input service, then closes
+                                                it. Sends nothing.
+      live tap <device> X Y                     One tap.
+      live drag <device> X1 Y1 X2 Y2 [SECONDS]  A slow drag, sent as it moves (2 s by default).
+      live button <device> home|lock|siri|volumeUp|volumeDown|appSwitcher
+                                                X and Y are points on the display held upright
+                                                (info prints pixels and scale).
+      live key <device> NAME [--modifiers shift,command,…]
+                                                One key down, then up: a letter, a digit, a
+                                                modifier alone (shift changes nothing), or
+                                                return, escape, tab, space, delete, up, down…
+                                                Sent even when the device does not list its
+                                                keyboard feature, to find out whether it takes
+                                                keys.
 
     <device> is a devicectl identifier, a UDID or an exact device name. Simulators that
     devicectl sees are accepted too, for testing. Environment: TETHER_DEVELOPMENT_TEAM and
@@ -190,6 +207,35 @@ func screenshot(_ arguments: Arguments) async throws {
 func mirrorStats(_ arguments: Arguments) async throws {
     let backend = backend()
     let device = try await resolve(try arguments.positional(0, "device"), in: backend)
+    if device.kind == .physical, device.modelIdentifier == "iPhone19,4" {
+        let live = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never,
+            asksForCameraAccess: arguments.flags.contains("--request-access")))
+        let duration = Double(arguments.value("--seconds") ?? "15") ?? 15
+        guard duration.isFinite, duration >= 1, duration <= 3600 else { throw DeviceError.operationFailed("Use 1–3600 seconds.") }
+        let session = try await live.openSession(for: device.id)
+        let monitor = Task {
+            var consumer: Task<Void, Never>?
+            defer { consumer?.cancel() }
+            for await panel in session.activeDisplayUpdates() {
+                guard let display = session.display else { break }
+                consumer?.cancel()
+                print("Active display: \(panel.name)")
+                consumer = Task { for await _ in display.frames() {} }
+            }
+        }
+        defer { monitor.cancel() }
+        let start = ContinuousClock.now
+        while ContinuousClock.now - start < .seconds(duration) {
+            do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            guard let display = session.display as? PollingDisplay else { continue }
+            let diagnostics = await session.diagnostics()
+            let size = display.latestFrame?.pixelSize ?? .zero
+            print(String(format: "%.1f s: %@, %d×%d, %.2f fps", seconds(ContinuousClock.now - start), diagnostics.mirror ?? "—",
+                Int(size.width), Int(size.height), display.framesPerSecond))
+        }
+        await session.invalidate()
+        return
+    }
     let sources = ScreenCaptureSources.sources()
     print("Screen-capture sources (USB iOS screens): \(sources.isEmpty ? "none" : sources.map { "\($0.name) [\($0.modelID)]" }.joined(separator: ", "))")
     let authorization = ScreenCaptureSources.authorization
@@ -432,18 +478,7 @@ func driverCommand(_ sub: String, arguments: Arguments, client: DriverClient, ca
         try await client.typeText(try arguments.positional(1, "TEXT"))
         print("Typed.")
     case "key":
-        var modifiers: KeyModifiers = []
-        if arguments.positional.count > 2 {
-            for name in arguments.positional[2].split(separator: ",") {
-                switch name {
-                case "shift": modifiers.insert(.shift)
-                case "control": modifiers.insert(.control)
-                case "option": modifiers.insert(.option)
-                case "command": modifiers.insert(.command)
-                default: throw UsageError(description: "Unknown modifier \(name).")
-                }
-            }
-        }
+        let modifiers = arguments.positional.count > 2 ? try keyModifiers(arguments.positional[2]) : []
         try await client.key(try arguments.positional(1, "NAME"), modifiers: modifiers)
         print("Pressed the key.")
     case "button":
@@ -460,6 +495,106 @@ func driverCommand(_ sub: String, arguments: Arguments, client: DriverClient, ca
     default:
         throw UsageError(description: "Unknown driver command \(sub).")
     }
+}
+
+// MARK: Live input
+
+/// Consent to control whichever device is named: the person running the command chose it.
+struct CommandLineConsent: DriverConsent {
+    func allowsDriver(onDeviceWithUDID udid: String) -> Bool { true }
+    var setupHint: String { "" }
+    var runnerHint: String { "the live commands never use the test runner" }
+}
+
+/// `live …`: input over the device's HID service only. The driver is kept off (no team), so a
+/// device whose service cannot be opened gets an error, never a runner built and installed.
+func live(_ raw: ArraySlice<String>) async throws {
+    guard let sub = raw.first else { throw UsageError(description: "live needs a subcommand.") }
+    let arguments = try Arguments(raw.dropFirst(), valued: ["--modifiers"])
+    let backend = PhysicalDeviceBackend(options: PhysicalBackendOptions(
+        driverPolicy: .consented(CommandLineConsent()),
+        driverConfiguration: { DriverConfiguration.resolved(team: nil, bundlePrefix: nil, projectURL: nil, environment: [:]) },
+        mirror: .screenshots
+    ))
+    // A mistyped key fails before anything is opened.
+    if sub == "key" { _ = try liveKeystroke(arguments) }
+    let device = try await resolve(try arguments.positional(0, "device"), in: backend)
+    guard device.kind == .physical, !(await backend.isSimulator(device.id)) else {
+        throw UsageError(description: "live input is for real iPhones and iPads; \(device.name) is a simulator.")
+    }
+    if sub == "check" {
+        // Without a session: opening one asks devicectl to describe the display first.
+        let start = ContinuousClock.now
+        try await backend.checkLiveInput(on: device.id)
+        let elapsed = String(format: "%.2f", seconds(ContinuousClock.now - start))
+        print("\(device.name): its input service opened in \(elapsed) s and was closed again. Nothing was sent.")
+        return
+    }
+    let session = try await backend.openSession(for: device.id)
+    guard let physical = session as? PhysicalDeviceSession, physical.hasLiveInput else {
+        await session.invalidate()
+        throw DeviceError.unsupported("live input on \(device.name): it does not list the digitizer feature (is its Developer Disk Image mounted?)")
+    }
+    func point(_ first: Int) throws -> CGPoint {
+        CGPoint(x: try arguments.number(first, "X"), y: try arguments.number(first + 1, "Y"))
+    }
+    do {
+        try await liveCommand(sub, arguments: arguments, device: device, session: physical, point: point)
+    } catch {
+        // Closing lifts any finger still down.
+        await session.invalidate()
+        throw error
+    }
+    await session.invalidate()
+}
+
+func liveCommand(
+    _ sub: String, arguments: Arguments, device: DeviceDescriptor, session physical: PhysicalDeviceSession, point: (Int) throws -> CGPoint
+) async throws {
+    switch sub {
+    case "tap":
+        try await physical.tap(at: try point(1))
+    case "drag":
+        let seconds = arguments.positional.count > 5 ? try arguments.number(5, "SECONDS") : 2
+        try await physical.swipe(from: try point(1), to: try point(3), duration: .milliseconds(Int(seconds * 1000)))
+    case "button":
+        let name = try arguments.positional(1, "button")
+        guard let button = HardwareButton(rawValue: name) else { throw UsageError(description: "Unknown button \(name).") }
+        try await physical.pressButton(button)
+    case "key":
+        // Straight to the HID service, whether or not the device lists its keyboard feature:
+        // this is how to find out whether it takes keys at all.
+        try await physical.pressOverLiveInput(try liveKeystroke(arguments))
+        print("Sent \(try arguments.positional(1, "NAME")) down and up to \(device.name).")
+    default:
+        throw UsageError(description: "Unknown live command \(sub).")
+    }
+}
+
+/// The keystroke `live key` sends: a key name and `--modifiers`.
+func liveKeystroke(_ arguments: Arguments) throws -> Keystroke {
+    let name = try arguments.positional(1, "NAME")
+    // A modifier alone (shift, command, …) is the harmless key to try a device with.
+    let modifierKeys: [String: HIDKey] = ["shift": .leftShift, "control": .leftControl, "option": .leftOption, "command": .leftCommand]
+    guard let key = HIDKey(name: name) ?? modifierKeys[name.lowercased()] else {
+        throw UsageError(description: "Unknown key \(name): use a letter, a digit, a modifier (shift, control, option, command) or one of \(HIDKey.namedKeys.keys.sorted().joined(separator: ", ")).")
+    }
+    return Keystroke(key: key, modifiers: try arguments.value("--modifiers").map(keyModifiers) ?? [])
+}
+
+/// Modifiers named with commas, such as "shift,command".
+func keyModifiers(_ names: String) throws -> KeyModifiers {
+    var modifiers: KeyModifiers = []
+    for name in names.split(separator: ",") {
+        switch name {
+        case "shift": modifiers.insert(.shift)
+        case "control": modifiers.insert(.control)
+        case "option": modifiers.insert(.option)
+        case "command": modifiers.insert(.command)
+        default: throw UsageError(description: "Unknown modifier \(name).")
+        }
+    }
+    return modifiers
 }
 
 func printTree(_ element: UIElement, depth: Int) {
@@ -521,6 +656,7 @@ do {
     case "settings": try await settings(try Arguments(rest))
     case "orientation": try await orientation(try Arguments(rest))
     case "driver": try await driver(rest)
+    case "live": try await live(rest)
     case "help", "-h", "--help": print(usage)
     default: throw UsageError(description: "Unknown command \(command).")
     }

@@ -66,13 +66,33 @@ final class AndroidDisplay: DeviceDisplay {
         var isFolded: Bool
     }
 
+    struct ScreenshotStream {
+        private(set) var mmap: MmapFrameBuffer?
+        var receivedFrame = false
+        var receivedMMAPFrame = false
+
+        init(transport: EmulatorTransport, byteCount: Int) {
+            if transport == .mmap { mmap = MmapFrameBuffer.create(byteCount: byteCount) }
+        }
+
+        mutating func request(displayID: Int) -> Data {
+            receivedFrame = false
+            return EmulatorController.imageFormatRequest(.rgba8888, display: displayID, mmapPath: mmap?.resolvedPath)
+        }
+
+        mutating func fallBackToPacketIfRejected() -> Bool {
+            guard mmap != nil, !receivedFrame else { return false }
+            mmap = nil
+            receivedMMAPFrame = false
+            return true
+        }
+    }
+
     private struct State {
         var info: DisplayInfo
         var surfaces: [IOSurface]
         var scratch: FrameScratch
-        var mmap: MmapFrameBuffer?
-        var useMMAP: Bool
-        var receivedMMAPFrame = false
+        var transport: ScreenshotStream
         var stream: Stream?
         var retryDelay: TimeInterval = 0.5
         var latest: DisplayFrame?
@@ -96,13 +116,14 @@ final class AndroidDisplay: DeviceDisplay {
     private let onGeometryChange: (@Sendable (GeometryUpdate) -> Void)?
 
     /// True once frames are arriving over the zero-copy `ImageTransport.MMAP` shared-memory channel.
-    var isUsingMMAP: Bool { state.withLock { $0.receivedMMAPFrame } }
+    var isUsingMMAP: Bool { state.withLock { $0.transport.receivedMMAPFrame } }
 
     init(
         client: any AndroidDisplayClient,
         pixelSize: CGSize,
         scale: Double,
         displayID: Int = 0,
+        transport: EmulatorTransport = .selected(),
         scheduleRetry: @escaping RetryScheduler = { delay, retry in
             DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: retry)
         },
@@ -120,15 +141,13 @@ final class AndroidDisplay: DeviceDisplay {
         // Reserve at least 32 MB so even large unfolded displays (e.g. 2076×2152 RGBA = 17.9 MB)
         // fit in a single shared-memory region without reallocating when unfolding.
         let mmapBytes = max(width * height * 4, 32 * 1024 * 1024)
-        let mmap = MmapFrameBuffer.create(byteCount: mmapBytes)
         let info = DisplayInfo(pixelSize: pixelSize, scale: scale)
         self.state = Mutex(
             State(
                 info: info,
                 surfaces: surfaces,
                 scratch: scratch,
-                mmap: mmap,
-                useMMAP: mmap != nil,
+                transport: ScreenshotStream(transport: transport, byteCount: mmapBytes),
                 lastGeometry: GeometryUpdate(pixelSize: pixelSize, foldedOrigin: .zero, isFolded: false)
             ))
     }
@@ -139,8 +158,6 @@ final class AndroidDisplay: DeviceDisplay {
 
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
 
-    /// Starts streaming; uses zero-copy `ImageTransport.MMAP` when available and automatically
-    /// falls back to inline gRPC frames if the emulator rejects the MMAP stream.
     func start() throws {
         try start(replacing: nil)
     }
@@ -151,8 +168,7 @@ final class AndroidDisplay: DeviceDisplay {
         let request = state.withLock { state -> Data? in
             guard !state.invalidated, state.stream?.token == previous else { return nil }
             state.stream = stream
-            let path = state.useMMAP ? state.mmap?.resolvedPath : nil
-            return EmulatorController.imageFormatRequest(.rgba8888, display: displayID, mmapPath: path)
+            return state.transport.request(displayID: displayID)
         }
         guard let request else { return }
         let streamID: UInt32
@@ -186,9 +202,7 @@ final class AndroidDisplay: DeviceDisplay {
             guard let stream = state.stream, stream.token == token, !stream.ended else { return nil }
             state.stream?.id = nil
             state.stream?.ended = true
-            if state.useMMAP && !stream.receivedFrame {
-                state.useMMAP = false
-                state.receivedMMAPFrame = false
+            if state.transport.fallBackToPacketIfRejected() {
                 return 0
             }
             let delay = state.retryDelay
@@ -204,8 +218,7 @@ final class AndroidDisplay: DeviceDisplay {
     func invalidate() {
         let (streamID, mmap) = state.withLock { state -> (UInt32?, MmapFrameBuffer?) in
             state.invalidated = true
-            let buffer = state.mmap
-            state.mmap = nil
+            let buffer = state.transport.mmap
             let streamID = state.stream?.id
             state.stream = nil
             return (streamID, buffer)
@@ -245,7 +258,7 @@ final class AndroidDisplay: DeviceDisplay {
         guard image.width > 0, image.height > 0, image.width <= Int.max / 4 / image.height else { return }
         let byteCount = image.width * image.height * 4
         let usesInlinePixels = image.pixels.count >= byteCount
-        let mmapBuffer: MmapFrameBuffer? = usesInlinePixels ? nil : state.withLock { $0.useMMAP ? $0.mmap : nil }
+        let mmapBuffer: MmapFrameBuffer? = usesInlinePixels ? nil : state.withLock { $0.transport.mmap }
         if !usesInlinePixels {
             guard let mmapBuffer, image.pixels.isEmpty, byteCount <= mmapBuffer.byteCount else { return }
         }
@@ -357,7 +370,8 @@ final class AndroidDisplay: DeviceDisplay {
         let frame = state.withLock { state -> DisplayFrame? in
             guard state.stream?.token == token, state.stream?.ended == false else { return nil }
             state.stream?.receivedFrame = true
-            state.receivedMMAPFrame = !usesInlinePixels
+            state.transport.receivedFrame = true
+            state.transport.receivedMMAPFrame = !usesInlinePixels
             state.retryDelay = 0.5
             state.sequence += 1
             let frame = DisplayFrame(surface: surface, sequence: state.sequence)

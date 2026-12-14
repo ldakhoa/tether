@@ -66,7 +66,7 @@ let usage = """
       delete <device>                          shuts it down first
       diagnostics <device>                     how the session reaches the device
       network-route <device> --proxy <host:port> --cert <pem>
-                                               send apps launched from now on through a proxy and
+                                               route simulator traffic through a proxy and
                                                trust its root certificate
       network-route <device> --off             take the device off the proxy
 
@@ -560,7 +560,7 @@ func run(_ arguments: [String]) async throws {
         let query = try argument(1, arguments)
         if arguments.contains("--off") {
             try await withSession(query) { try await $0.setNetworkRoute(nil) }
-            print("took \(query) off the proxy; apps already running keep their route until relaunched")
+            print("took \(query) off the proxy")
             break
         }
         guard let proxyIndex = arguments.firstIndex(of: "--proxy"), let certIndex = arguments.firstIndex(of: "--cert") else { throw UsageError() }
@@ -571,7 +571,7 @@ func run(_ arguments: [String]) async throws {
         let certificate = URL(filePath: try argument(certIndex + 1, arguments))
         let route = NetworkRoute(proxyHost: String(proxy[..<colon]), proxyPort: port, certificateURL: certificate)
         try await withSession(query) { try await $0.setNetworkRoute(route) }
-        print("\(query) trusts \(certificate.lastPathComponent); apps launched from now on use the proxy at \(proxy)")
+        print("\(query) trusts \(certificate.lastPathComponent) and uses the proxy at \(proxy); relaunch apps if traffic is missing")
 
     case "install":
         let app = URL(filePath: try argument(2, arguments))

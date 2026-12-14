@@ -8,7 +8,10 @@ import TetherCore
 ///
 /// - devicectl: apps, files, crash reports, orientation, appearance settings, simulated location,
 ///   screenshots.
-/// - The XCUITest driver: touches, typing, hardware buttons, the UI tree, the foreground app.
+/// - The device's own HID service (`RemoteHIDInput`), on a real device the person allowed to be
+///   controlled: touches as they happen, hardware buttons, and keys when there is no driver.
+/// - The XCUITest driver: the UI tree and the foreground app, typing any text, and touches,
+///   keys and buttons when the HID service cannot be reached (it plays a gesture once it ends).
 /// - AVFoundation (USB) or repeated screenshots: the mirror.
 ///
 /// The session follows its device between Wi-Fi and USB. When the backend lists the device on
@@ -16,19 +19,30 @@ import TetherCore
 /// to screenshots. The switch is announced through `activeDisplayUpdates()`, the way a foldable
 /// announces a change of screen, so the Mac window and browser streams carry on with the new
 /// display instead of reconnecting, and the input driver keeps running.
-public final class PhysicalDeviceSession: DeviceSession {
+public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     public let capabilities: DeviceCapabilities
 
     let record: PhysicalMapping.DeviceRecord
     let deviceCtl: DeviceCtl
     /// Nil when the options do not allow a driver on this device.
     public let driver: DriverManager?
+    /// Live input over the device's HID service; nil on simulators, on devices the person has
+    /// not allowed to be controlled, and on devices that do not offer the service.
+    let remoteHID: RemoteHIDInput?
+    /// Whether keys go over the HID service first: it is there and the device lists its keyboard
+    /// feature. Kept apart from `capabilities`, which also lists the keyboard for the driver.
+    private let hidKeyboard: Bool
     /// Why there is no driver and how to get one, for the errors input gives without it.
     private let driverSetupHint: String
-    let displayInfo: DisplayInfo
+    private let initialInfo: DisplayInfo
+    var displayInfo: DisplayInfo { mirror.withLock { $0.panel?.info ?? initialInfo } }
     private let orientations: Broadcaster<DeviceOrientation>
+    private let screenStates = Broadcaster<DeviceScreenState>(delivery: .latestOnly, replaysLatest: true)
     /// Opens the live USB stream, or returns nil when the mirror has to use screenshots.
     private let openCapture: CaptureOpener
+    /// How long a mirror left on screenshots over USB waits before trying the live stream again.
+    private let captureRetry: Duration
+    private let mayCapture: Bool
     /// The display shown now, announced again whenever the mirror changes source.
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
 
@@ -36,24 +50,62 @@ public final class PhysicalDeviceSession: DeviceSession {
     /// access, or the device's screen is not offered).
     typealias CaptureOpener = @Sendable (_ record: PhysicalMapping.DeviceRecord, _ fallbackInfo: DisplayInfo) async -> (any DeviceDisplay)?
 
+    /// Which way the gesture in progress goes: a gesture stays on the route it started on.
+    enum TouchRoute: Sendable {
+        case hid
+        case driver
+    }
+
     private struct State {
         var touches: [Int: DriverInput.Track] = [:]
+        /// The route of the gesture in progress; nil between gestures.
+        var touchRoute: TouchRoute?
         /// Why the last gesture made with `sendLiveTouches` did not play, until the next live
         /// touch reports it.
         var livePlaybackFailure: (any Error)?
         /// When the last recorded gesture's last finger lifted here.
         var lastLift: ContinuousClock.Instant?
-        var orientationSubscribers = 0
-        var orientationPoll: Task<Void, Never>?
+        var displaySubscribers = 0
+        var screenStateSubscribers = 0
+        var displayPoll: Task<Void, Never>?
         var simulatedLocation: GeoLocation?
+        /// Keys that went down over HID and are not up yet, so each goes up the same way.
+        var keysDownOverHID: Set<HIDKey> = []
+        /// The modifier keys held now, whichever route they took: the driver presses a key with
+        /// them, as it cannot hold a key itself.
+        var heldModifiers: KeyModifiers = []
+        /// Building and starting the runner after live set-up (`prepareDriverInBackground`).
+        var driverPreparation: Task<Void, Never>?
+        /// Why that failed, in full: the driver's own status keeps only a short reason.
+        var driverPreparationFailure: String?
         var invalidated = false
     }
 
     /// Where the mirror's picture comes from, and the device as last listed.
     private struct Mirror {
         var device: DeviceDescriptor
+        var panel: ActiveDisplay?
+        var panelObservers = 0
+        var panelVideo: Task<Void, Never>?
+        var streamingPanel: Int?
+        var panelRelease: Task<Void, Never>?
+        var pendingPanelFrame: (frame: DisplayFrame, received: ContinuousClock.Instant)?
+        var previewUnavailable = false
         /// The live USB stream, when open.
-        var capture: (any DeviceDisplay)?
+        var capture: (any DeviceDisplay)? {
+            didSet {
+                guard previewsAudio, oldValue !== capture else { return }
+                (oldValue as? any DeviceAudioPreview)?.setAudioPreviewEnabled(false)
+                (capture as? any DeviceAudioPreview)?.setAudioPreviewEnabled(true)
+            }
+        }
+        var directCapture: (any DeviceDisplay)? { panel == nil ? capture : nil }
+        var previewsAudio = false {
+            didSet {
+                guard previewsAudio != oldValue else { return }
+                (capture as? any DeviceAudioPreview)?.setAudioPreviewEnabled(previewsAudio)
+            }
+        }
         /// Screenshots, when there is no live stream and the device has a display.
         var polling: PollingDisplay?
         /// Counts display switches, so each one is announced as a new `ActiveDisplay`.
@@ -61,6 +113,8 @@ public final class PhysicalDeviceSession: DeviceSession {
         /// The connection `follow(_:)` was last given, and the task moving the mirror to it.
         var wanted: DeviceConnection?
         var following: Task<Void, Never>?
+        /// When the live stream was last tried on USB and could not be opened.
+        var captureMissedAt: ContinuousClock.Instant?
         var invalidated = false
     }
 
@@ -79,22 +133,37 @@ public final class PhysicalDeviceSession: DeviceSession {
         record: PhysicalMapping.DeviceRecord,
         deviceCtl: DeviceCtl,
         driver: DriverManager?,
+        remoteHID: RemoteHIDInput?,
+        hidKeyboard: Bool,
         driverSetupHint: String,
         displayInfo: DisplayInfo,
+        panel: ActiveDisplay?,
         orientation: DeviceOrientation,
         captureDisplay: (any DeviceDisplay)?,
+        mayCapture: Bool,
         openCapture: @escaping CaptureOpener,
+        captureRetry: Duration,
         capabilities: DeviceCapabilities
     ) {
         self.record = record
         self.deviceCtl = deviceCtl
         self.driver = driver
+        self.remoteHID = remoteHID
+        self.hidKeyboard = hidKeyboard
         self.driverSetupHint = driverSetupHint
-        self.displayInfo = displayInfo
+        self.initialInfo = displayInfo
         self.orientations = Broadcaster(delivery: .latestOnly, replaysLatest: true, initial: orientation)
         self.openCapture = openCapture
+        self.mayCapture = mayCapture
+        self.captureRetry = captureRetry
         self.capabilities = capabilities
-        self.mirror = Mutex(Mirror(device: record.descriptor, capture: captureDisplay, wanted: record.descriptor.connection))
+        let missed = panel == nil && captureDisplay == nil && record.descriptor.connection == .usb
+        self.mirror = Mutex(
+            Mirror(
+                device: record.descriptor, panel: panel, capture: captureDisplay, wanted: record.descriptor.connection,
+                captureMissedAt: missed ? .now : nil
+            )
+        )
     }
 
     static func open(record: PhysicalMapping.DeviceRecord, backend: PhysicalDeviceBackend) async throws -> PhysicalDeviceSession {
@@ -105,7 +174,9 @@ public final class PhysicalDeviceSession: DeviceSession {
             ["device", "info", "displays", "--device", id], as: DisplaysResult.self,
             operation: "read the display", deviceName: name, timeout: .seconds(30)
         )
-        let info = PhysicalMapping.displayInfo(displays) ?? DisplayInfo(pixelSize: CGSize(width: 1179, height: 2556), scale: 3)
+        let panel = !record.isSimulator && displays.panels.count > 1
+            ? (displays.activePanel ?? displays.primary).flatMap(PhysicalMapping.panel) : nil
+        let info = panel?.info ?? PhysicalMapping.displayInfo(displays) ?? DisplayInfo(pixelSize: CGSize(width: 1179, height: 2556), scale: 3)
         let orientation = PhysicalMapping.orientation(displays.orientation?.currentDeviceNonFlatOrientation) ?? .portrait
 
         // A device whose connection was down when it was listed (a Wi-Fi device left idle) came
@@ -124,7 +195,18 @@ public final class PhysicalDeviceSession: DeviceSession {
             }
             : nil
 
+        // Live input needs only the person's consent: nothing is installed on the device.
+        let deviceID = record.descriptor.id
+        let remoteHID: RemoteHIDInput? =
+            !record.isSimulator && backend.allowsControl(on: record) && PhysicalMapping.offersLiveInput(features: record.features)
+            ? RemoteHIDInput(deviceName: name) { try await backend.openRemoteHID(for: deviceID, deviceName: name) }
+            : nil
+
         var capabilities = PhysicalMapping.capabilities(features: record.features)
+        if panel != nil { capabilities.insert(.foldable) }
+        if remoteHID != nil {
+            capabilities.formUnion(PhysicalMapping.liveInputCapabilities(features: record.features))
+        }
         if driver != nil {
             capabilities.formUnion([.touch, .keyboard, .hardwareButtons, .uiTree, .multiTouch, .systemActions])
         }
@@ -132,21 +214,29 @@ public final class PhysicalDeviceSession: DeviceSession {
         // The live stream needs USB and camera access; anything else falls back to screenshots.
         let mayCapture = backend.options.mirror == .automatic && !record.isSimulator && record.udid != nil
         let openCapture: CaptureOpener = mayCapture ? backend.captureOpener : { @Sendable _, _ in nil }
-        let capture = record.descriptor.connection == .usb ? await openCapture(record, info) : nil
+        let capture = panel == nil && record.descriptor.connection == .usb ? await openCapture(record, info) : nil
 
         let session = PhysicalDeviceSession(
             record: record,
             deviceCtl: deviceCtl,
             driver: driver,
-            driverSetupHint: backend.options.driverPolicy.setupHint,
+            remoteHID: remoteHID,
+            hidKeyboard: remoteHID != nil && PhysicalMapping.liveInputCapabilities(features: record.features).contains(.keyboard),
+            // A device set up for live input without a team lacks only the runner: name the
+            // optional step that adds it, not set-up as a whole.
+            driverSetupHint: remoteHID != nil && driver == nil
+                ? backend.options.driverPolicy.runnerHint : backend.options.driverPolicy.setupHint,
             displayInfo: info,
+            panel: panel,
             orientation: orientation,
             captureDisplay: capture,
+            mayCapture: mayCapture,
             openCapture: openCapture,
+            captureRetry: backend.timing.captureRetry,
             capabilities: capabilities
         )
         if capture == nil, capabilities.contains(.display) {
-            session.mirror.withLock { $0.polling = session.makePollingDisplay() }
+            session.mirror.withLock { $0.polling = session.makePollingDisplay(panel: panel) }
         }
         session.announceDisplay()
         return session
@@ -154,10 +244,164 @@ public final class PhysicalDeviceSession: DeviceSession {
 
     /// A display built from screenshots: the driver's when it runs, else devicectl's. It needs
     /// the session, so it is made after `init`.
-    private func makePollingDisplay() -> PollingDisplay {
-        PollingDisplay(info: displayInfo, interval: .milliseconds(50)) { [weak self] in
+    private func makePollingDisplay(panel: ActiveDisplay? = nil) -> PollingDisplay {
+        guard let panel else {
+            return PollingDisplay(info: initialInfo, interval: .milliseconds(50)) { [weak self] in
+                guard let self else { throw CancellationError() }
+                return try await self.mirrorImage()
+            }
+        }
+        return PollingDisplay(info: panel.info, interval: .milliseconds(50), watch: { [weak self] display in
+            await self?.watchPanel(panel, display: display)
+        }, orientedSource: { [weak self] in
             guard let self else { throw CancellationError() }
-            return try await self.mirrorImage()
+            return try await self.panelScreenshot(watching: panel)
+        })
+    }
+
+    private func watchPanel(_ panel: ActiveDisplay, display: PollingDisplay) async {
+        let watching = mirror.withLock { mirror in
+            guard !mirror.invalidated, mirror.polling === display else { return false }
+            mirror.panelRelease?.cancel()
+            mirror.panelRelease = nil
+            mirror.panelObservers += 1
+            if mayCapture, mirror.panelVideo == nil {
+                mirror.panelVideo = Task { [weak self] in await self?.streamPanels() }
+            }
+            return true
+        }
+        guard watching else { return }
+        defer { releasePanelVideo() }
+        for await _ in deviceCtl.displayChanges(deviceID: device.id.rawValue) {
+            guard !Task.isCancelled, self.display === display else { return }
+            try? await Task.sleep(for: .milliseconds(25))
+            await updatePanel(panel)
+        }
+        while !Task.isCancelled, self.display === display {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            await updatePanel(panel)
+        }
+    }
+
+    private func updatePanel(_ panel: ActiveDisplay) async {
+        if let current = try? await readPanel(), current.panel != panel {
+            switchPanel(from: panel, to: current.panel, display: makePollingDisplay(panel: current.panel))
+        }
+    }
+
+    private func releasePanelVideo() {
+        mirror.withLock { mirror in
+            mirror.panelObservers -= 1
+            guard mirror.panelObservers == 0, !mirror.invalidated else { return }
+            mirror.panelRelease = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                self?.mirror.withLock { mirror in
+                    guard !Task.isCancelled, mirror.panelObservers == 0 else { return }
+                    mirror.panelVideo?.cancel()
+                    mirror.panelVideo = nil
+                    mirror.pendingPanelFrame = nil
+                    mirror.panelRelease = nil
+                }
+            }
+        }
+    }
+
+    public var canOpenDeviceHub: Bool {
+        capabilities.contains(.foldable) && deviceCtl.panelPreview != nil &&
+            record.features.contains("com.apple.coredevice.feature.viewdevicescreen")
+    }
+
+    public func openDeviceHub() async throws {
+        guard canOpenDeviceHub, let helper = deviceCtl.panelPreview else {
+            throw DeviceError.unsupported("Device Hub screen viewing")
+        }
+        let output = try await deviceCtl.runner(helper, ["--view-screen", device.id.rawValue], deviceCtl.environment, .seconds(10))
+        guard output.succeeded else {
+            throw DeviceError.operationFailed("Check that Xcode is installed and the iPhone is connected and trusted.")
+        }
+    }
+
+    @discardableResult
+    func routePanelFrame(_ frame: DisplayFrame, selectedPanel: PollingDisplay? = nil) -> Bool {
+        let surface = frame.surface
+        let target = mirror.withLock { mirror -> PollingDisplay? in
+            guard !mirror.invalidated, mirror.device.connection == .usb, mirror.panel != nil, let display = mirror.polling else { return nil }
+            if let selectedPanel, selectedPanel !== display { return nil }
+            guard PanelVideo.matches(width: surface.width, height: surface.height, info: display.info) else {
+                mirror.pendingPanelFrame = (frame, .now)
+                return nil
+            }
+            mirror.pendingPanelFrame = nil
+            return display
+        }
+        guard let target, let native = PanelVideo.nativeSurface(surface, for: target.info, orientation: orientation,
+            allowBlack: selectedPanel != nil),
+            self.display === target else { return false }
+        target.publish(native, video: true)
+        return true
+    }
+
+    private func streamCoreDevice(_ panel: ActiveDisplay, helper: URL) async -> Bool {
+        guard let devices = try? await deviceCtl.run(["list", "devices"], as: DeviceListResult.self,
+            operation: "locate the video tunnel", timeout: .seconds(5)),
+            let listed = devices.devices.first(where: { $0.identifier == device.id.rawValue }),
+            PhysicalMapping.record(for: listed)?.descriptor.connection == .usb,
+            listed.featureIdentifiers.contains("com.apple.coredevice.feature.startmediastream"),
+            let address = PhysicalMapping.tunnelAddress(of: listed) else { return false }
+        let stream = PanelStream(helper: helper, identifier: device.id.rawValue, address: address, panel: panel.id)
+        guard let target = mirror.withLock({ $0.panel == panel ? $0.polling : nil }) else { return true }
+        mirror.withLock { $0.streamingPanel = panel.id }
+        defer {
+            target.setLiveStream(false)
+            mirror.withLock { $0.streamingPanel = nil }
+        }
+        let delivered = await stream.run(attached: {
+            self.mirror.withLock { !$0.invalidated && $0.device.connection == .usb && $0.polling === target }
+        }, receive: { frame in
+            guard self.routePanelFrame(frame, selectedPanel: target) else { return false }
+            target.setLiveStream(true)
+            return true
+        })
+        return delivered || mirror.withLock { $0.polling !== target || $0.device.connection != .usb }
+    }
+
+    private func streamPanels() async {
+        while !Task.isCancelled {
+            var listed = record
+            listed.descriptor = device
+            guard listed.descriptor.connection == .usb else {
+                try? await Task.sleep(for: .milliseconds(250))
+                continue
+            }
+            if let helper = deviceCtl.panelPreview, listed.descriptor.modelIdentifier == "iPhone19,4",
+                let panel = mirror.withLock({ $0.panel }), await streamCoreDevice(panel, helper: helper) {
+                continue
+            }
+            guard !Task.isCancelled else { return }
+            if let capture = await openCapture(listed, displayInfo) {
+                let attached = mirror.withLock { mirror in
+                    guard !Task.isCancelled, !mirror.invalidated, mirror.device.connection == .usb else { return false }
+                    mirror.capture = capture
+                    mirror.captureMissedAt = nil
+                    return true
+                }
+                guard attached else { continue }
+                await PanelVideo.forward(capture, attached: {
+                    self.mirror.withLock { $0.capture === capture && !$0.invalidated }
+                }, waitingForPicture: {
+                    (self.screenStates.latest ?? .available) == .available &&
+                        self.mirror.withLock { $0.polling?.receivingVideo == false }
+                }, receive: { self.routePanelFrame($0) })
+                mirror.withLock { mirror in
+                    if mirror.capture === capture { mirror.capture = nil }
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            } else {
+                mirror.withLock { mirror in
+                    if !Task.isCancelled, mirror.device.connection == .usb { mirror.captureMissedAt = .now }
+                }
+                try? await Task.sleep(for: min(.seconds(3), max(.seconds(1), captureRetry)))
+            }
         }
     }
 
@@ -166,12 +410,25 @@ public final class PhysicalDeviceSession: DeviceSession {
 
     /// The live stream on USB, else a display built from screenshots.
     public var display: (any DeviceDisplay)? {
-        mirror.withLock { $0.capture ?? $0.polling }
+        mirror.withLock { $0.directCapture ?? $0.polling }
+    }
+
+    public func setAudioPreviewEnabled(_ enabled: Bool) {
+        mirror.withLock { mirror in
+            mirror.previewsAudio = enabled && !mirror.invalidated
+        }
     }
 
     /// Where the mirror's picture comes from now, for the diagnostics.
     var mirrorDescription: String {
-        mirror.withLock { $0.capture != nil ? "Screen capture · USB" : "Screenshots" }
+        mirror.withLock {
+            if $0.streamingPanel != nil, $0.polling?.receivingVideo == true { return "HEVC · USB" }
+            if $0.directCapture != nil || $0.polling?.receivingVideo == true { return "Screen capture · USB" }
+            if $0.panel != nil, $0.device.connection == .usb, $0.captureMissedAt != nil {
+                return "Screenshots · USB video unavailable"
+            }
+            return "Screenshots"
+        }
     }
 
     /// The display now, then a new one each time the mirror changes source (the USB stream or
@@ -180,8 +437,14 @@ public final class PhysicalDeviceSession: DeviceSession {
         activeDisplays.stream()
     }
 
+    public func postureState() async throws -> PostureState {
+        guard let cover = mirror.withLock({ $0.panel?.isCover }) else { throw DeviceError.unsupported("folding") }
+        return PostureState(posture: cover ? .closed : .open, unsupportedReason: "Fold or unfold the device by hand.")
+    }
+
     private func announceDisplay() {
         let announcement = mirror.withLock { mirror -> ActiveDisplay? in
+            if let panel = mirror.panel { return panel }
             guard let current = mirror.capture ?? mirror.polling else { return nil }
             return ActiveDisplay(id: mirror.revision, name: mirror.capture != nil ? "Screen capture" : "Screenshots", info: current.info)
         }
@@ -197,7 +460,24 @@ public final class PhysicalDeviceSession: DeviceSession {
     func follow(_ listed: DeviceDescriptor) {
         guard listed.id == record.descriptor.id, let connection = listed.connection else { return }
         mirror.withLock { mirror in
-            guard !mirror.invalidated, mirror.wanted != connection else { return }
+            guard !mirror.invalidated else { return }
+            if mirror.panel != nil {
+                mirror.device.connection = connection
+                if connection != .usb {
+                    mirror.capture = nil
+                    mirror.captureMissedAt = nil
+                    mirror.pendingPanelFrame = nil
+                }
+                return
+            }
+            if mirror.wanted == connection {
+                // Still on USB with screenshots: camera access may have been granted since, or
+                // macOS may list the device's screen now.
+                guard connection == .usb, mirror.capture == nil, let missed = mirror.captureMissedAt,
+                    ContinuousClock.now - missed >= captureRetry
+                else { return }
+                mirror.captureMissedAt = nil
+            }
             mirror.device.connection = connection
             mirror.wanted = connection
             guard mirror.following == nil else { return }
@@ -223,6 +503,8 @@ public final class PhysicalDeviceSession: DeviceSession {
                         return true
                     }
                     if swapped { announceDisplay() }
+                } else {
+                    mirror.withLock { $0.captureMissedAt = .now }
                 }
             } else if wanted != .usb, hasCapture {
                 mirror.withLock { mirror in
@@ -256,6 +538,7 @@ public final class PhysicalDeviceSession: DeviceSession {
     /// From the driver when it is already running (about 0.1 s on a simulator), else devicectl
     /// (3–12 s over Wi-Fi). Both are lossless and at native resolution.
     func screenshotImage() async throws -> CGImage {
+        if capabilities.contains(.foldable) { return try await panelScreenshot().0 }
         if let client = await driver?.runningClient,
             let data = try? await client.screenshot(DriverWire.Screenshot(format: "png", quality: 1, scale: 1))
         {
@@ -268,19 +551,101 @@ public final class PhysicalDeviceSession: DeviceSession {
     /// compresses several times faster than PNG and which is a fraction of the size to send, so
     /// the mirror gets more frames a second; saved screenshots stay lossless.
     func mirrorImage() async throws -> CGImage {
-        if let client = await driver?.runningClient,
-            let data = try? await client.screenshot(DriverWire.Screenshot(format: "jpeg", quality: 0.8, scale: 1))
-        {
-            return try SurfaceRenderer.image(from: data)
-        }
+        if let image = await driverFrame() { return image }
         return try await deviceCtlScreenshot()
     }
 
-    func deviceCtlScreenshot() async throws -> CGImage {
+    private func driverFrame() async -> CGImage? {
+        if let client = await driver?.runningClient,
+            let data = try? await client.screenshot(DriverWire.Screenshot(format: "jpeg", quality: 0.8, scale: 1))
+        {
+            return try? SurfaceRenderer.image(from: data)
+        }
+        return nil
+    }
+
+    private func readDisplays() async throws -> DisplaysResult {
+        try await deviceCtl.run(
+            ["device", "info", "displays"] + deviceArguments, as: DisplaysResult.self,
+            operation: "read the display", deviceName: device.name, timeout: .seconds(15)
+        )
+    }
+
+    private func readPanel() async throws -> (panel: ActiveDisplay, uniqueID: String, rotation: DeviceOrientation) {
+        try await panelInfo(in: readDisplays())
+    }
+
+    private func panelInfo(in displays: DisplaysResult) throws -> (panel: ActiveDisplay, uniqueID: String, rotation: DeviceOrientation) {
+        let previous = mirror.withLock { $0.panel }
+        guard let selected = displays.activePanel ?? displays.panels.first(where: { $0.displayId == previous?.id }),
+            let uniqueID = selected.uniqueId, let panel = PhysicalMapping.panel(selected)
+        else { throw DeviceError.operationFailed("No built-in display available.") }
+        try Task.checkCancellation()
+        let rotation = PhysicalMapping.orientation(displays.orientation?.currentDeviceNonFlatOrientation) ?? orientation
+        if rotation != orientations.latest { orientations.send(rotation) }
+        return (panel, uniqueID, rotation)
+    }
+
+    private func switchPanel(from previous: ActiveDisplay?, to panel: ActiveDisplay, display: PollingDisplay) {
+        var pending: (frame: DisplayFrame, received: ContinuousClock.Instant)?
+        let old = mirror.withLock { mirror -> PollingDisplay? in
+            guard !mirror.invalidated, mirror.panel == previous else { return nil }
+            let old = mirror.polling
+            mirror.panel = panel
+            mirror.polling = display
+            pending = mirror.pendingPanelFrame
+            mirror.pendingPanelFrame = nil
+            return old
+        }
+        if let old {
+            if let pending, ContinuousClock.now - pending.received < .milliseconds(400),
+                let native = PanelVideo.nativeSurface(pending.frame.surface, for: panel.info, orientation: orientation) {
+                display.publish(native, video: true, pending: true)
+            }
+            announceDisplay()
+            old.stop()
+        }
+    }
+
+    private func panelScreenshot(watching: ActiveDisplay? = nil) async throws -> (CGImage, DeviceOrientation) {
+        if let watching, let image = await driverFrame(),
+            PanelVideo.matches(width: image.width, height: image.height, info: watching.info),
+            watching == mirror.withLock({ $0.panel }) {
+            return (image, orientation)
+        }
+        try Task.checkCancellation()
+        let previous = mirror.withLock { $0.panel }
+        let (panel, uniqueID, rotation) = try await readPanel()
+        let image: CGImage
+        if watching != nil, let preview = deviceCtl.panelPreview, !mirror.withLock({ $0.previewUnavailable }) {
+            do {
+                let output = try await deviceCtl.runner(preview, [device.id.rawValue, uniqueID], deviceCtl.environment, .seconds(5))
+                guard output.succeeded else { throw DeviceError.operationFailed("Panel preview unavailable.") }
+                image = try SurfaceRenderer.image(from: output.standardOutput)
+            } catch {
+                try Task.checkCancellation()
+                mirror.withLock { $0.previewUnavailable = true }
+                image = try await deviceCtlScreenshot(displayID: uniqueID)
+            }
+        } else {
+            image = try await deviceCtlScreenshot(displayID: uniqueID)
+        }
+        try Task.checkCancellation()
+        if previous != panel {
+            let next = makePollingDisplay(panel: panel)
+            try next.publish(image, orientation: rotation)
+            switchPanel(from: previous, to: panel, display: next)
+        }
+        if let watching, watching != panel || watching != mirror.withLock({ $0.panel }) { throw CancellationError() }
+        return (image, rotation)
+    }
+
+    func deviceCtlScreenshot(displayID: String? = nil) async throws -> CGImage {
         let file = Self.temporaryFile("screenshot", extension: "png")
         defer { try? FileManager.default.removeItem(at: file) }
+        let selection = displayID.map { ["--display-unique-id", $0] } ?? []
         try await deviceCtl.check(
-            ["device", "capture", "screenshot"] + deviceArguments + ["--destination", file.path],
+            ["device", "capture", "screenshot"] + deviceArguments + selection + ["--destination", file.path],
             operation: "take a screenshot", deviceName: device.name, timeout: .seconds(60)
         )
         return try SurfaceRenderer.image(from: try Data(contentsOf: file))
@@ -305,14 +670,24 @@ public final class PhysicalDeviceSession: DeviceSession {
         orientations.send(orientation)
     }
 
-    /// Polls `devicectl device orientation get` every two seconds while someone listens:
-    /// `info displays --stream` writes nothing until it is cancelled, so it cannot be followed.
     public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
-        let upstream = orientations.stream()
+        displayUpdates(orientations, watchesScreen: false)
+    }
+
+    public func screenStateUpdates() -> AsyncStream<DeviceScreenState> {
+        guard !record.isSimulator, device.platform == .iOS || device.platform == .iPadOS else {
+            return AsyncStream { $0.finish() }
+        }
+        return displayUpdates(screenStates, watchesScreen: true)
+    }
+
+    private func displayUpdates<Value: Sendable>(_ source: Broadcaster<Value>, watchesScreen: Bool) -> AsyncStream<Value> {
+        let upstream = source.stream()
         state.withLock { state in
-            state.orientationSubscribers += 1
-            guard state.orientationPoll == nil else { return }
-            state.orientationPoll = Task { [weak self] in await self?.pollOrientation() }
+            state.displaySubscribers += 1
+            if watchesScreen { state.screenStateSubscribers += 1 }
+            guard !state.invalidated, state.displayPoll == nil else { return }
+            state.displayPoll = Task { [weak self] in await self?.pollDisplay() }
         }
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let forward = Task {
@@ -322,22 +697,76 @@ public final class PhysicalDeviceSession: DeviceSession {
             continuation.onTermination = { [weak self] _ in
                 forward.cancel()
                 self?.state.withLock { state in
-                    state.orientationSubscribers = max(0, state.orientationSubscribers - 1)
-                    if state.orientationSubscribers == 0 {
-                        state.orientationPoll?.cancel()
-                        state.orientationPoll = nil
+                    if watchesScreen { state.screenStateSubscribers -= 1 }
+                    state.displaySubscribers -= 1
+                    if state.displaySubscribers == 0 {
+                        state.displayPoll?.cancel()
+                        state.displayPoll = nil
                     }
                 }
             }
         }
     }
 
-    private func pollOrientation() async {
+    private func pollDisplay() async {
         while !Task.isCancelled {
-            if let value = try? await currentOrientation(), value != orientations.latest {
+            let watchesScreen = state.withLock { $0.screenStateSubscribers > 0 }
+            if watchesScreen {
+                let previous = screenStates.latest ?? .available
+                await refreshScreenState()
+                if previous != .available, screenStates.latest == .available, let capture = mirror.withLock({ $0.directCapture }) {
+                    await checkCaptureAfterUnlock(capture)
+                    continue
+                }
+            } else if let panel = mirror.withLock({ $0.panel }) {
+                await updatePanel(panel)
+            } else if let value = try? await currentOrientation(), value != orientations.latest {
                 orientations.send(value)
             }
-            try? await Task.sleep(for: .seconds(2))
+            let waitingForUnlock = watchesScreen && (screenStates.latest ?? .available) != .available
+            try? await Task.sleep(for: .seconds(waitingForUnlock ? 1 : 2))
+        }
+    }
+
+    private func checkCaptureAfterUnlock(_ capture: any DeviceDisplay) async {
+        let sequence = capture.latestFrame?.sequence
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        guard capabilities.contains(.display), state.withLock({ $0.screenStateSubscribers > 0 }) else { return }
+        let switched = mirror.withLock { mirror in
+            guard !mirror.invalidated, mirror.wanted == .usb, mirror.capture === capture,
+                  capture.latestFrame?.sequence == sequence else { return false }
+            mirror.capture = nil
+            mirror.captureMissedAt = .now
+            mirror.polling = makePollingDisplay()
+            mirror.revision += 1
+            return true
+        }
+        if switched { announceDisplay() }
+    }
+
+    private func readLockState() async throws -> LockStateResult {
+        try await deviceCtl.run(
+            ["device", "info", "lockState"] + deviceArguments, as: LockStateResult.self,
+            operation: "read the lock state", deviceName: device.name, timeout: .seconds(5)
+        )
+    }
+
+    private func refreshScreenState() async {
+        async let lock = try? readLockState()
+        let panel = mirror.withLock { $0.panel }
+        let displays = try? await readDisplays()
+        guard !Task.isCancelled else { return }
+        if let panel, let displays, let current = try? panelInfo(in: displays) {
+            if panel != current.panel {
+                switchPanel(from: panel, to: current.panel, display: makePollingDisplay(panel: current.panel))
+            }
+        } else if let value = PhysicalMapping.orientation(displays?.orientation?.currentDeviceNonFlatOrientation)
+            ?? PhysicalMapping.orientation(displays?.orientation?.currentDeviceOrientation), value != orientations.latest {
+            orientations.send(value)
+        }
+        if let value = PhysicalMapping.screenState(displays: displays, lock: await lock),
+            !Task.isCancelled, value != screenStates.latest {
+            screenStates.send(value)
         }
     }
 
@@ -362,21 +791,144 @@ public final class PhysicalDeviceSession: DeviceSession {
         return driver
     }
 
+    /// The HID input when it should carry an input now, connected; nil when the driver should.
+    /// HID comes first whenever it can be opened. When it cannot, the driver takes over if there
+    /// is one, and HID is tried again after `RemoteHIDInput.retryInterval`; without a driver the
+    /// reason HID failed is thrown.
+    private func liveInput(for operation: String) async throws -> RemoteHIDInput? {
+        guard let remoteHID else { return nil }
+        if remoteHID.mayTry {
+            do {
+                try await remoteHID.connect()
+                return remoteHID
+            } catch {
+                guard driver != nil else { throw error }
+                Self.logger.notice("Live input is unavailable, using the driver: \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
+        }
+        guard driver != nil else {
+            throw DeviceError.operationFailed(
+                "\(operation.prefix(1).uppercased() + operation.dropFirst()) on \(device.name) is unavailable for now: \(remoteHID.failureMessage ?? "its input service did not answer"). Tether tries again in a few seconds."
+            )
+        }
+        return nil
+    }
+
+    /// The route for a batch of touches: the gesture in progress keeps its route, and a new
+    /// one goes over HID when that opens, else to the driver. Returns the HID input for the HID
+    /// route.
+    private func touchRoute(for touches: [TouchPoint]) async throws -> RemoteHIDInput? {
+        guard let remoteHID else { return nil }
+        if let route = state.withLock({ $0.touchRoute }) { return route == .hid ? remoteHID : nil }
+        let route: TouchRoute = try await liveInput(for: "touch input") != nil ? .hid : .driver
+        state.withLock { $0.touchRoute = route }
+        return route == .hid ? remoteHID : nil
+    }
+
+    /// Sends touches over HID; the route is free again once every finger is up (or the
+    /// connection dropped them).
+    private func deliverLive(_ touches: [TouchPoint], paced: Bool, on remoteHID: RemoteHIDInput) async throws {
+        defer {
+            if remoteHID.fingersDown == 0 { state.withLock { $0.touchRoute = nil } }
+        }
+        try await remoteHID.deliver(touches, paced: paced, geometry: hidGeometry)
+    }
+
+    /// Whether input may go over the device's HID service: the person allowed control and the
+    /// device offers the service.
+    public var hasLiveInput: Bool { remoteHID != nil }
+
+    /// Builds the runner and starts it on the device without waiting, so the UI tree, the
+    /// foreground app and typing any text are ready when first asked for, while live input
+    /// carries on. For a device just set up for live input with a team. Returns false, and
+    /// does nothing, when the session has no driver (no team). `runnerState()` and
+    /// `diagnostics()` follow it.
+    @discardableResult
+    public func prepareDriverInBackground() -> Bool {
+        guard let driver else { return false }
+        let name = device.name
+        let task = Task { [weak self] in
+            do {
+                // Always build: the team or prefix may have changed since the last build.
+                try await driver.build()
+                try Task.checkCancellation()
+                _ = try await driver.ensureRunning()
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                Self.logger.notice("The test runner for \(name, privacy: .public) did not start: \(error.localizedDescription, privacy: .public)")
+                self?.state.withLock { $0.driverPreparationFailure = error.localizedDescription }
+            }
+        }
+        let earlier = state.withLock { state -> Task<Void, Never>? in
+            defer {
+                state.driverPreparation = task
+                state.driverPreparationFailure = nil
+            }
+            return state.driverPreparation
+        }
+        earlier?.cancel()
+        return true
+    }
+
+    /// Where the runner is: nil without live input (the runner is then the only route and set-up
+    /// waits for it), `.notSetUp` without a team.
+    public func runnerState() async -> DeviceControlRunnerState? {
+        guard remoteHID != nil else { return nil }
+        guard let driver else { return .notSetUp }
+        let failure = state.withLock { $0.driverPreparationFailure }
+        switch await driver.status {
+        case .running: return .running
+        case .building: return .building
+        case .starting: return .starting
+        case .failed(let reason): return .failed(failure ?? reason)
+        case .stopped: return failure.map(DeviceControlRunnerState.failed) ?? .startsOnFirstUse
+        }
+    }
+
+    /// Opens the device's HID service now rather than on the first input, and returns the Input
+    /// row's status. Sends nothing.
+    public func connectLiveInput() async throws -> String {
+        guard let remoteHID else { throw DeviceError.unsupported("live input on \(device.name)") }
+        try await remoteHID.connect()
+        return remoteHID.status
+    }
+
+    /// The route of the gesture in progress (for tests).
+    var currentTouchRoute: TouchRoute? { state.withLock { $0.touchRoute } }
+
+    /// Where HID touches land: the display in native-portrait points, as the driver's touches.
+    private var hidGeometry: RemoteHIDInput.Geometry {
+        RemoteHIDInput.Geometry(pointSize: displayInfo.pointSize, orientation: orientation, homeGesture: true)
+    }
+
     public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
         try await sendTouches([TouchPoint(finger: 0, phase: phase, location: point)])
     }
 
-    /// Collects the touches and plays them as one gesture, with their path and timing, when
-    /// every finger has lifted. A gesture therefore plays out on the device after it ends here;
-    /// the call that lifts the last finger returns once it has played.
+    /// Over HID, sends each touch as it comes, paced like a simulator's scripted stroke. Through
+    /// the driver, collects the touches and plays them as one gesture, with their path and
+    /// timing, when every finger has lifted; the call that lifts the last finger returns once it
+    /// has played.
     public func sendTouches(_ touches: [TouchPoint]) async throws {
+        if let remoteHID = try await touchRoute(for: touches) {
+            try await deliverLive(touches, paced: true, on: remoteHID)
+            return
+        }
         try await record(touches)?.value
     }
 
-    /// Like `sendTouches`, but the last finger's lift returns as soon as the gesture is queued:
-    /// a person's next gesture must not wait for this one to play, or its own timing would be
-    /// lost. A gesture that fails to play is reported by the next live touch.
+    /// Over HID, sends each touch the moment it arrives, so the device follows the finger while
+    /// it is still down. Through the driver, like `sendTouches`, except that the last finger's
+    /// lift returns as soon as the gesture is queued: a person's next gesture must not wait for
+    /// this one to play, or its own timing would be lost. A gesture that fails to play is
+    /// reported by the next live touch.
     public func sendLiveTouches(_ touches: [TouchPoint]) async throws {
+        if let remoteHID = try await touchRoute(for: touches) {
+            try await deliverLive(touches, paced: false, on: remoteHID)
+            return
+        }
         let playback = try record(touches)
         let failure = state.withLock { state -> (any Error)? in
             defer { state.livePlaybackFailure = nil }
@@ -411,7 +963,10 @@ public final class PhysicalDeviceSession: DeviceSession {
                 state.touches[touch.finger] = track
             }
             guard !state.touches.isEmpty, state.touches.values.allSatisfy({ $0.ended || $0.cancelled }) else { return nil }
-            defer { state.touches.removeAll() }
+            defer {
+                state.touches.removeAll()
+                state.touchRoute = nil
+            }
             guard let touch = DriverInput.touch(for: state.touches) else { return nil }
             // How long after the last gesture's lift this one began, as the person made them.
             let began = state.touches.values.compactMap(\.times.first).min() ?? now
@@ -441,38 +996,210 @@ public final class PhysicalDeviceSession: DeviceSession {
     }
 
     public func tap(at point: CGPoint) async throws {
+        if try await liveInput(for: "touch input") != nil {
+            return try await liveStroke(from: point, to: point, duration: .milliseconds(60))
+        }
         try await play(DriverInput.tap(at: point))
     }
 
     public func longPress(at point: CGPoint, duration: Duration) async throws {
+        if try await liveInput(for: "touch input") != nil {
+            return try await liveStroke(from: point, to: point, duration: duration)
+        }
         try await play(DriverInput.press(at: point, seconds: DriverInput.seconds(of: duration)))
     }
 
     public func swipe(from start: CGPoint, to end: CGPoint, duration: Duration) async throws {
+        if try await liveInput(for: "touch input") != nil {
+            return try await liveStroke(from: start, to: end, duration: duration)
+        }
         try await play(DriverInput.swipe(from: start, to: end, seconds: DriverInput.seconds(of: duration)))
+    }
+
+    /// A scripted touch over HID, sent through `sendTouches` so it is paced like a simulator's:
+    /// down at `start`, moved to `end` in 16 ms steps over `duration` (held for `duration` when
+    /// they are the same point), then up. The finger is lifted when the wait is cancelled.
+    private func liveStroke(from start: CGPoint, to end: CGPoint, duration: Duration) async throws {
+        try await sendTouch(.began, at: start)
+        do {
+            if start == end {
+                try await Task.sleep(for: duration)
+            } else {
+                let interval = Duration.milliseconds(16)
+                let steps = max(2, Int(duration / interval))
+                for step in 1...steps {
+                    try await Task.sleep(for: interval)
+                    let progress = Double(step) / Double(steps)
+                    let point = CGPoint(x: start.x + (end.x - start.x) * progress, y: start.y + (end.y - start.y) * progress)
+                    try await sendTouch(.moved, at: point)
+                }
+            }
+        } catch {
+            try? await sendTouch(.cancelled, at: end)
+            throw error
+        }
+        try await sendTouch(.ended, at: end)
     }
 
     // MARK: Keyboard and buttons
 
+    public var supportsLockScreenKeypad: Bool {
+        hidKeyboard && PhysicalMapping.liveInputCapabilities(features: record.features).contains(.hardwareButtons)
+    }
+
+    public func sendLockScreenInput(_ input: LockScreenInput) async throws {
+        guard supportsLockScreenKeypad, let remoteHID, screenStates.latest == .locked else {
+            throw DeviceError.unsupported("lock screen input")
+        }
+        try await remoteHID.connect()
+        let lock = try await readLockState()
+        try Task.checkCancellation()
+        guard lock.passcodeRequired == true, lock.unlockedSinceBoot == true, screenStates.latest == .locked,
+              state.withLock({ !$0.invalidated && $0.screenStateSubscribers > 0 }) else {
+            throw DeviceError.operationFailed("The device is no longer ready for lock screen input.")
+        }
+        switch input {
+        case .showKeypad:
+            try await remoteHID.press(.home, hold: .milliseconds(60))
+        case .digit(let digit):
+            guard (0...9).contains(digit), let key = HIDKey(name: String(digit)) else {
+                throw DeviceError.unsupported("a non-numeric lock screen key")
+            }
+            try await Self.press(Keystroke(key: key), on: remoteHID)
+        case .delete: try await Self.press(Keystroke(key: .deleteBackward), on: remoteHID)
+        case .submit: try await Self.press(Keystroke(key: .returnKey), on: remoteHID)
+        }
+    }
+
+    public enum LockScreenInput: Sendable {
+        case showKeypad, digit(Int), delete, submit
+    }
+
+    /// Keys go over the HID service first, also when there is a driver: XCUITest types only into
+    /// the app it takes for the focused one, presses whole keystrokes and has no name for a
+    /// modifier alone, so held modifiers and ⌘ shortcuts need HID. The driver takes a key when
+    /// the service cannot be opened or a send fails, and text outside the US layout.
+    private func keyInput() async throws -> RemoteHIDInput? {
+        guard hidKeyboard else { return nil }
+        return try await liveInput(for: "keyboard input")
+    }
+
+    /// Whether a failed HID send should go to the driver instead of being reported.
+    private func fallsBack(after error: any Error) -> Bool {
+        guard driver != nil, !(error is CancellationError) else { return false }
+        Self.logger.notice("A key could not be sent over HID, using the driver: \(error.localizedDescription, privacy: .public)")
+        return true
+    }
+
     public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
-        // XCUITest presses whole keystrokes; there is no separate key-down and key-up.
-        guard phase == .down else { return }
-        try await press(Keystroke(key: key))
+        let modifier = KeyModifiers(modifierKey: key)
+        if let modifier {
+            state.withLock { state in
+                if phase == .down { state.heldModifiers.insert(modifier) } else { state.heldModifiers.remove(modifier) }
+            }
+        }
+        if phase == .up {
+            // A key goes up the way it went down; the driver has nothing to release.
+            guard state.withLock({ $0.keysDownOverHID.remove(key) }) != nil, let remoteHID else { return }
+            do {
+                try await remoteHID.sendKey(key, down: false)
+            } catch where fallsBack(after: error) {}
+            return
+        }
+        if let remoteHID = try await keyInput() {
+            do {
+                try await remoteHID.sendKey(key, down: true)
+                state.withLock { _ = $0.keysDownOverHID.insert(key) }
+                return
+            } catch where fallsBack(after: error) {}
+        }
+        // XCUITest presses a whole keystroke with the modifiers held now; a modifier alone waits
+        // for the key it modifies.
+        if modifier != nil, driver != nil { return }
+        let held = state.withLock { $0.heldModifiers }
+        try await pressWithDriver(Keystroke(key: key, modifiers: held))
     }
 
     public func press(_ keystroke: Keystroke) async throws {
-        let driver = try requireDriver("keyboard input")
-        guard let name = DriverInput.keyName(keystroke.key) else {
-            throw DeviceError.unsupported("the key with HID usage \(keystroke.key.rawValue)")
+        if let remoteHID = try await keyInput() {
+            do {
+                return try await Self.press(keystroke, on: remoteHID)
+            } catch where fallsBack(after: error) {}
         }
-        let request = DriverWire.Key(key: name, modifiers: DriverInput.modifierNames(keystroke.modifiers), bundleID: nil)
-        try await driver.withClient { try await $0.perform(.key, request) }
+        try await pressWithDriver(keystroke)
     }
 
-    /// XCUITest types any text the focused field accepts, not only the US layout.
+    private func pressWithDriver(_ keystroke: Keystroke) async throws {
+        let driver = try requireDriver("keyboard input")
+        guard let name = DriverInput.keyName(keystroke.key) else {
+            throw DeviceError.unsupported("the key with HID usage \(keystroke.key.rawValue) through the input driver")
+        }
+        let request = DriverWire.Key(key: name, modifiers: DriverInput.modifierNames(keystroke.modifiers), bundleID: nil)
+        try await withFocusHint { try await driver.withClient { try await $0.perform(.key, request) } }
+    }
+
+    /// The runner finds the focused field only in the app it takes for the foreground one, so
+    /// its "nothing has focus" says what to do instead.
+    private func withFocusHint(_ body: () async throws -> Void) async throws {
+        do {
+            try await body()
+        } catch let error as DeviceError {
+            guard case .operationFailed(let message) = error, message.contains("Nothing has keyboard focus") else { throw error }
+            throw DeviceError.operationFailed(
+                "The test runner sees no text field with keyboard focus on \(device.name). Tap a field in the mirror, then try again.")
+        }
+    }
+
+    /// Holds the modifiers, presses the key, and releases everything in reverse, also when a
+    /// send fails.
+    private static func press(_ keystroke: Keystroke, on remoteHID: RemoteHIDInput) async throws {
+        var held: [HIDKey] = []
+        do {
+            for key in keystroke.modifiers.keys + [keystroke.key] {
+                try await remoteHID.sendKey(key, down: true)
+                held.append(key)
+            }
+        } catch {
+            for key in held.reversed() { try? await remoteHID.sendKey(key, down: false) }
+            throw error
+        }
+        for key in held.reversed() { try await remoteHID.sendKey(key, down: false) }
+    }
+
+    /// Presses one keystroke over the HID service, whatever the device's listed features and
+    /// whether or not there is a driver: for `tether-physical live key`, which finds out whether
+    /// a device takes keys on this service. Input from agents and the window goes through
+    /// `press(_:)`.
+    public func pressOverLiveInput(_ keystroke: Keystroke) async throws {
+        guard let remoteHID else { throw DeviceError.unsupported("live input on \(device.name)") }
+        try await remoteHID.connect()
+        try await Self.press(keystroke, on: remoteHID)
+    }
+
+    /// Text on the US layout is typed key by key over HID, waiting before a Tab or a final Return
+    /// as on a simulator (`USKeyboardLayout.submitPause`). Other text, and whatever is left when
+    /// a send fails, goes to the driver, which types anything the focused field accepts.
     public func typeText(_ text: String) async throws {
+        var rest = Substring(text)
+        if let strokes = USKeyboardLayout.keystrokes(for: text) {
+            if let remoteHID = try await keyInput() {
+                do {
+                    for index in strokes.indices {
+                        if let pause = USKeyboardLayout.submitPause(before: index, in: strokes) { try await Task.sleep(for: pause) }
+                        try await Self.press(strokes[index], on: remoteHID)
+                        // One keystroke per character.
+                        rest = rest.dropFirst()
+                    }
+                    return
+                } catch where fallsBack(after: error) {}
+            }
+        } else if hidKeyboard, driver == nil {
+            throw DeviceError.unsupported(
+                "typing characters outside the US keyboard layout without the input driver (\(driverSetupHint))")
+        }
         let driver = try requireDriver("typing")
-        try await driver.withClient { try await $0.perform(.typeText, DriverWire.TypeText(text: text, bundleID: nil)) }
+        let request = DriverWire.TypeText(text: String(rest), bundleID: nil)
+        try await withFocusHint { try await driver.withClient { try await $0.perform(.typeText, request) } }
     }
 
     static let clipboardReason =
@@ -481,6 +1208,23 @@ public final class PhysicalDeviceSession: DeviceSession {
     public var clipboardUnavailable: String? { Self.clipboardReason }
 
     public func pressButton(_ button: HardwareButton) async throws {
+        if Self.hidButtons.contains(button), capabilities.contains(.hardwareButtons),
+            let remoteHID = try await liveInput(for: "the \(button.rawValue) button")
+        {
+            switch button {
+            case .appSwitcher:
+                // A double press of Home, as Simulator.app's App Switcher command.
+                try await remoteHID.press(.home, hold: .milliseconds(60))
+                try await Task.sleep(for: .milliseconds(120))
+                try await remoteHID.press(.home, hold: .milliseconds(60))
+            case .siri:
+                // Siri starts while the button is held.
+                try await remoteHID.press(.siri, hold: .milliseconds(800))
+            default:
+                try await remoteHID.press(button, hold: .milliseconds(60))
+            }
+            return
+        }
         let driver = try requireDriver("the \(button.rawValue) button")
         switch button {
         case .home, .volumeUp, .volumeDown:
@@ -500,6 +1244,20 @@ public final class PhysicalDeviceSession: DeviceSession {
         case .side, .action:
             throw DeviceError.unsupported("the \(button.rawValue) button (Apple Watch only)")
         }
+    }
+
+    /// The buttons of an iPhone or iPad that the HID service presses.
+    static let hidButtons: Set<HardwareButton> = [.home, .lock, .siri, .volumeUp, .volumeDown, .appSwitcher]
+
+    /// Only over HID: XCUITest presses buttons without holding them.
+    public func holdButton(_ button: HardwareButton, duration: Duration) async throws {
+        guard button != .appSwitcher, Self.hidButtons.contains(button), capabilities.contains(.hardwareButtons),
+            remoteHID != nil
+        else { throw DeviceError.unsupported("holding the \(button.rawValue) button") }
+        guard let remoteHID = try await liveInput(for: "holding the \(button.rawValue) button") else {
+            throw DeviceError.unsupported("holding the \(button.rawValue) button through the input driver")
+        }
+        try await remoteHID.press(button, hold: duration)
     }
 
     // MARK: UI tree
@@ -735,20 +1493,32 @@ public final class PhysicalDeviceSession: DeviceSession {
     }
 
     public func diagnostics() async -> SessionDiagnostics {
-        var input = "Not available"
+        var parts: [String] = []
+        if let remoteHID { parts.append(remoteHID.status) }
         if let driver {
+            let failure = state.withLock { $0.driverPreparationFailure }
             switch await driver.status {
-            case .running: input = "Ready · XCUITest driver"
-            case .building: input = "Building the input driver"
-            case .starting: input = "Starting the input driver"
-            case .stopped: input = "The input driver starts on first use"
-            case .failed(let reason): input = "Input driver failed: \(reason)"
+            case .running: parts.append("Ready · XCUITest driver")
+            case .building: parts.append("Building the input driver")
+            case .starting: parts.append("Starting the input driver")
+            case .stopped:
+                parts.append(failure.map { "Input driver failed: \($0)" } ?? "The input driver starts on first use")
+            case .failed(let reason): parts.append("Input driver failed: \(failure ?? reason)")
             }
+        } else if remoteHID != nil {
+            parts.append("No test runner: add a team for the UI tree")
+        }
+        let input = parts.isEmpty ? "Not available" : parts.joined(separator: "; ")
+        let quality: String
+        if let frame = mirror.withLock({ $0.panel == nil ? nil : $0.polling?.latestFrame }) {
+            quality = "\(frame.surface.width) × \(frame.surface.height) px"
+        } else {
+            quality = "Native resolution · \(displayInfo.colorSpaceName == (CGColorSpace.displayP3 as String) ? "Display P3" : "sRGB")"
         }
         return SessionDiagnostics(
             engine: record.isSimulator ? "devicectl (simulator)" : "devicectl · \(device.connection == .usb ? "USB" : "Wi-Fi")",
             mirror: mirrorDescription,
-            quality: "Native resolution · \(displayInfo.colorSpaceName == (CGColorSpace.displayP3 as String) ? "Display P3" : "sRGB")",
+            quality: quality,
             input: input
         )
     }
@@ -822,18 +1592,31 @@ public final class PhysicalDeviceSession: DeviceSession {
     public func invalidate() async {
         let poll = state.withLock { state -> Task<Void, Never>? in
             state.invalidated = true
-            defer { state.orientationPoll = nil }
-            return state.orientationPoll
+            defer { state.displayPoll = nil }
+            return state.displayPoll
         }
         poll?.cancel()
+        state.withLock { state in
+            state.driverPreparation?.cancel()
+            state.driverPreparation = nil
+        }
         orientations.finish()
-        let following = mirror.withLock { mirror -> Task<Void, Never>? in
+        screenStates.finish()
+        let (following, video) = mirror.withLock { mirror -> (Task<Void, Never>?, Task<Void, Never>?) in
             mirror.invalidated = true
-            defer { mirror.following = nil }
-            return mirror.following
+            mirror.pendingPanelFrame = nil
+            mirror.previewsAudio = false
+            mirror.panelVideo?.cancel()
+            mirror.panelRelease?.cancel()
+            mirror.panelRelease = nil
+            defer { mirror.following = nil; mirror.panelVideo = nil }
+            return (mirror.following, mirror.panelVideo)
         }
         following?.cancel()
+        mirror.withLock { $0.polling }?.stop()
         activeDisplays.finish()
+        remoteHID?.invalidate()
+        await video?.value
         await driver?.stop()
     }
 
@@ -926,5 +1709,18 @@ enum LogParsing {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSSSSSZ"
         return formatter.date(from: text)
+    }
+}
+
+extension KeyModifiers {
+    /// The modifier a modifier key gives, left or right; nil for any other key.
+    init?(modifierKey key: HIDKey) {
+        switch key.rawValue {
+        case 0xE0, 0xE4: self = .control
+        case 0xE1, 0xE5: self = .shift
+        case 0xE2, 0xE6: self = .option
+        case 0xE3, 0xE7: self = .command
+        default: return nil
+        }
     }
 }

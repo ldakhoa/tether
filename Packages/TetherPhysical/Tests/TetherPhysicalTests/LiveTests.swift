@@ -34,6 +34,25 @@ struct LiveTests {
         #expect(await backend().availability() == .available)
     }
 
+    @Test func physicalFoldableFrame() async throws {
+        let backend = PhysicalDeviceBackend(options: PhysicalBackendOptions(driverPolicy: .never))
+        let device = try pick(try await backend.devices())
+        guard device.kind == .physical, device.modelIdentifier == "iPhone19,4" else { return }
+        let session = try await backend.openSession(for: device.id)
+        let display = try #require(session.display as? PollingDisplay)
+        let consumer = Task { for await _ in display.frames() {} }
+        defer { consumer.cancel() }
+        try await Task.sleep(for: .seconds(12))
+        let frame = try #require(display.latestFrame)
+        var updates = session.activeDisplayUpdates().makeAsyncIterator()
+        let panel = try #require(await updates.next())
+        #expect(panel.isCover != nil)
+        #expect(abs(panel.info.pixelSize.width / panel.info.pixelSize.height - frame.pixelSize.width / frame.pixelSize.height) < 0.008)
+        #expect(try await session.postureState().settable.isEmpty)
+        print("\(panel.name): \(frame.surface.width)×\(frame.surface.height), \(session.orientation), \(display.framesPerSecond) fps, video: \(display.receivingVideo)")
+        await session.invalidate()
+    }
+
     @Test func readOnlySession() async throws {
         let backend = backend()
         let device = try pick(try await backend.devices())

@@ -17,7 +17,7 @@ enum NetworkFixtureApp {
     static let bundleID = "dev.tether.nettest"
     static let name = "TetherNetFixture"
 
-    /// What the app wrote after a round: whether a default configuration came with a proxy, the
+    /// What the app wrote after a round: whether a default configuration came with an explicit proxy, the
     /// round's number (1 for the first), and one entry per request, "200 ok" for a response or
     /// "error <code>" for a failure.
     struct Results: Decodable {
@@ -85,6 +85,7 @@ enum NetworkFixtureApp {
 
     static let source = #"""
         import UIKit
+        import WebKit
 
         @main
         final class AppDelegate: UIResponder, UIApplicationDelegate {
@@ -144,9 +145,17 @@ enum NetworkFixtureApp {
             func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
                 guard let scene = scene as? UIWindowScene else { return }
                 let window = UIWindow(windowScene: scene)
-                window.rootViewController = UIViewController()
+                let controller = UIViewController()
+                let webView = WKWebView()
+                controller.view = webView
+                window.rootViewController = controller
                 window.makeKeyAndVisible()
                 self.window = window
+                let arguments = ProcessInfo.processInfo.arguments
+                if let index = arguments.firstIndex(of: "--token"), index + 1 < arguments.count {
+                    let url = URL(string: "http://example.com/webview?t=\(arguments[index + 1])")!
+                    webView.load(URLRequest(url: url))
+                }
             }
         }
 

@@ -12,8 +12,9 @@ struct ApprovalCenterTests {
         while center.pendingCount < count { await Task.yield() }
     }
 
-    @Test func pasteTextHasAHumanReadableActionName() {
-        #expect(ApprovalPolicy.actionName(for: "paste_text") == "Paste text to simulator")
+    @Test func pasteboardToolsHaveHumanReadableActionNames() {
+        #expect(ApprovalPolicy.actionName(for: "paste_text") == "Write to the device's pasteboard")
+        #expect(ApprovalPolicy.actionName(for: "get_pasteboard") == "Read the device's pasteboard")
     }
 
     @Test func eachCallerGetsItsOwnDecision() async {

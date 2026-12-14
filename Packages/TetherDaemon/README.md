@@ -153,8 +153,8 @@ device was last used in `RecentDevices.json` in its state folder.
 ## Network capture
 
 The daemon runs the same capture proxy as the app, so the `network_*` tools and `tether network`
-work without it. Its root certificate and each device's last port are in `Network/`, and the library
-that routes a simulator's apps in `NetworkRouting/`, both in the state folder
+work without it. Its root certificate and each device's last port are in `Network/`, and the
+simulator proxy helper and fallback library in `NetworkRouting/`, both in the state folder
 (`~/Library/Application Support/Tether/standalone` unless `--state-dir` says otherwise), apart from
 the app's. Stopping the daemon takes routed devices off the proxy.
 

@@ -26,6 +26,7 @@ enum MenuShortcut: CaseIterable {
     case screenshot
     case screenshotOtherFrame
     case recording
+    case reviewScreen
     case reconnect
     case openInNewWindow
     // Device ▸ Design Tools
@@ -38,6 +39,8 @@ enum MenuShortcut: CaseIterable {
     // Edit
     case copyScreen
     case copyScreenOtherFrame
+    case sendClipboard
+    case getClipboard
     case filterDevices
     // View
     case zoomIn
@@ -64,6 +67,7 @@ enum MenuShortcut: CaseIterable {
         case .screenshot: KeyboardShortcut("s", modifiers: .command)
         case .screenshotOtherFrame: KeyboardShortcut("s", modifiers: [.command, .option])
         case .recording: KeyboardShortcut("r", modifiers: [.command, .option])
+        case .reviewScreen: KeyboardShortcut("a", modifiers: [.command, .shift])
         case .reconnect: KeyboardShortcut("r", modifiers: [.command, .shift])
         case .openInNewWindow: KeyboardShortcut("n", modifiers: [.command, .option])
         case .showGrid: KeyboardShortcut("g", modifiers: [.command, .control])
@@ -74,6 +78,9 @@ enum MenuShortcut: CaseIterable {
         case .showDesign: KeyboardShortcut("h", modifiers: [.command, .control])
         case .copyScreen: KeyboardShortcut("c", modifiers: [.command, .control])
         case .copyScreenOtherFrame: KeyboardShortcut("c", modifiers: [.command, .control, .option])
+        // Beside ⌘V and ⌘C, which paste and copy on the device itself.
+        case .sendClipboard: KeyboardShortcut("v", modifiers: [.command, .option])
+        case .getClipboard: KeyboardShortcut("c", modifiers: [.command, .option])
         case .filterDevices: KeyboardShortcut("f", modifiers: .command)
         case .zoomIn: KeyboardShortcut("=", modifiers: .command)
         case .zoomOut: KeyboardShortcut("-", modifiers: .command)

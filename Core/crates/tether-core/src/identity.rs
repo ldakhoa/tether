@@ -95,6 +95,11 @@ impl AppIdentity {
             .join(&self.bundle_identifier)
     }
 
+    /// `~/Library/Application Support/dev.tether.Tether/Reviews` for the release.
+    pub fn reviews_folder(&self, home: &Path) -> PathBuf {
+        self.bundle_support_folder(home).join("Reviews")
+    }
+
     /// `~/Library/Caches/dev.tether.Tether` for the release: builds and files kept for agents.
     pub fn caches_folder(&self, home: &Path) -> PathBuf {
         home.join("Library/Caches").join(&self.bundle_identifier)

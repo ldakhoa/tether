@@ -48,10 +48,10 @@ struct AndroidDisplayTests {
         var retries: [Retry] { state.withLock { $0.retries } }
         var isClosed: Bool { state.withLock { $0.closed } }
 
-        func makeDisplay() throws -> AndroidDisplay {
+        func makeDisplay(transport: EmulatorTransport = .mmap) throws -> AndroidDisplay {
             try AndroidDisplay(
                 client: self, pixelSize: CGSize(width: 2, height: 2), scale: 1, displayID: 1,
-                scheduleRetry: { [self] delay, run in
+                transport: transport, scheduleRetry: { [self] delay, run in
                     state.withLock { $0.retries.append(Retry(delay: delay, run: run)) }
                 })
         }
@@ -180,6 +180,23 @@ struct AndroidDisplayTests {
         first.message(Self.frame())
         #expect(display.latestFrame?.sequence == 2)
         #expect(display.isUsingMMAP)
+    }
+
+    @Test func packetStreamRetriesWithoutSwitchingToSharedMemory() throws {
+        let client = Client()
+        let display = try client.makeDisplay(transport: .packet)
+        defer { display.invalidate() }
+        try display.start()
+        let first = try #require(client.calls.first)
+        first.end()
+        let retry = try #require(client.retries.first)
+        #expect(retry.delay == 0.5)
+        retry.run()
+        #expect(client.calls.map(\.usesMMAP) == [false, false])
+        first.message(Self.frame())
+        #expect(display.latestFrame == nil)
+        client.calls.last?.message(Self.frame())
+        #expect(display.latestFrame?.sequence == 1)
     }
 
     @Test func emptyStreamsBackOffAndSuccessResetsTheDelay() throws {

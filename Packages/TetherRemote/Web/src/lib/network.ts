@@ -538,7 +538,7 @@ export function countLabel(shown: number, total: number, filtering: boolean): st
   return `${shown.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}`;
 }
 
-/** Whether to say that apps already running must be relaunched, as the Mac does. */
+/** Whether to suggest relaunching an app if its traffic is missing, as the Mac does. */
 export function showsRelaunchHint(status: NetworkStatus | null): boolean {
   return Boolean(status && status.capturing && status.routing === 'automatic' && !status.android && !status.seenTraffic);
 }

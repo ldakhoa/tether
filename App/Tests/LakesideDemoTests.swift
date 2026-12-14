@@ -1,0 +1,163 @@
+import CoreGraphics
+import Foundation
+import Testing
+import TetherCore
+import TetherCoreTesting
+import TetherInspector
+import TetherInspectorTesting
+import TetherViewInspector
+@testable import Tether
+
+/// The `--demo` app shows Lakeside: its devices are a person's, each mirror shows a picture of
+/// Lakeside, and every inspector tab shows Lakeside's data. The unit-test host keeps the fakes'.
+@MainActor
+struct LakesideDemoTests {
+    private static let app = LaunchOptions(arguments: ["Tether", "--demo"], environment: [:])
+    private static let host = LaunchOptions(arguments: ["Tether"], environment: ["XCTestConfigurationFilePath": "x"])
+
+    private func withDefaults(
+        _ values: [String: Any], _ body: @MainActor (UserDefaults) async throws -> Void
+    ) async throws {
+        let suite = "LakesideDemoTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for (key, value) in values { defaults.set(value, forKey: key) }
+        try await body(defaults)
+    }
+
+    // MARK: Devices
+
+    @Test func theDemoListsAPersonsDevicesAndTheTestHostKeepsTheFakes() async throws {
+        try await withDefaults([DemoContent.duoKey: true, DemoContent.canvasKey: true]) { defaults in
+            let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
+            #expect(devices.map(\.name) == [
+                "iPhone 17", "iPad (A16)", "Apple Watch Series 11 (46mm)", "Test iPhone", "iPhone Duo", "Pixel 9",
+            ])
+            for device in devices {
+                #expect(!device.name.localizedCaseInsensitiveContains("fake"))
+                #expect(!device.id.rawValue.localizedCaseInsensitiveContains("fake"))
+            }
+            // The canvas runs the iPad, the watch and the emulator.
+            #expect(devices.filter(\.isBooted).count == 5)
+
+            let hostDevices = try await DemoContent.backend(options: Self.host, defaults: defaults).devices()
+            #expect(hostDevices == FakeBackend.sampleDevices())
+        }
+    }
+
+    @Test(arguments: LakesideScreens.Screen.allCases)
+    func eachBundledPictureFitsItsScreen(_ screen: LakesideScreens.Screen) throws {
+        let screens = LakesideScreens.main
+        let layout = screens.layout(of: screen)
+        #expect(layout.pointSize.width > 0 && layout.pointSize.height > 0 && layout.scale >= 2)
+        let pixels = screens.pixelSize(of: screen)
+        #expect(pixels.width == pixels.width.rounded() && pixels.height == pixels.height.rounded())
+        // The watch has a dark picture only, as watchOS has one appearance; it stands for both.
+        let pictures = try #require(screens.pictures(of: screen))
+        for appearance in Appearance.allCases {
+            // The Duo's inner screen is held sideways: its picture is a landscape one.
+            let (image, fits) = try #require(pictures.picture(for: appearance, landscape: screen == .duoInner))
+            #expect(fits)
+            // The picture has the upright screen's shape, within a pixel's rounding.
+            let upright = screen == .duoInner ? CGSize(width: pixels.height, height: pixels.width) : pixels
+            let ratio = Double(image.width) / Double(image.height)
+            #expect(abs(ratio - upright.width / upright.height) < 0.02, "\(screen) \(appearance)")
+        }
+    }
+
+    @Test(arguments: LakesideScreens.Screen.allCases)
+    func eachElementLiesOnItsScreen(_ screen: LakesideScreens.Screen) {
+        let layout = LakesideScreens.main.layout(of: screen)
+        let bounds = CGRect(origin: .zero, size: layout.pointSize)
+        for element in layout.elements {
+            #expect(bounds.contains(element.rect), "\(screen): \(element.label ?? element.role)")
+            #expect(element.rect.width > 0 && element.rect.height > 0)
+        }
+        let tree = LakesideScreens.main.uiTree(of: screen)
+        #expect(tree.children.count == layout.elements.count)
+    }
+
+    @Test func eachDeviceOpensWithLakesideOnItsScreen() async throws {
+        try await withDefaults([DemoContent.duoKey: true, DemoContent.canvasKey: true, "DemoAppearance": "dark"]) { defaults in
+            let backend = DemoContent.backend(options: Self.app, defaults: defaults)
+            for device in try await backend.devices() where device.isBooted {
+                let session = try #require(try await backend.openSession(for: device.id) as? FakeSession)
+                let apps = try await session.installedApps()
+                #expect(apps.contains { $0.name == Lakeside.name && $0.isDeveloperApp }, "\(device.name)")
+                let screen = LakesideScreens.Screen(device: device)
+                let layout = LakesideScreens.main.layout(of: screen)
+                let size = try #require(session.display?.info.pointSize)
+                // Within the rounding of a screen whose points are not whole pixels (the Pixel's).
+                #expect(abs(size.width - layout.pointSize.width) < 0.01, "\(device.name)")
+                #expect(abs(size.height - layout.pointSize.height) < 0.01, "\(device.name)")
+                #expect(try await session.uiTree().label == Lakeside.name)
+            }
+        }
+    }
+
+    // MARK: Inspector tabs
+
+    @Test func reportsAndLogsAreLakesides() async throws {
+        let reports = LakesideContent.reports()
+        let crash = try #require(reports.first { $0.kind == .crash })
+        #expect(crash.processName == "LakesideDemo" && crash.bundleID == Lakeside.bundleID)
+        let contents = try #require(LakesideContent.reportContents(osVersion: "26.3")[crash.id])
+        let text = String(decoding: contents, as: UTF8.self)
+        #expect(text.contains("Lakeside demo crash (lakeside-demo://crash)"))
+        #expect(text.contains("DemoModel.open"))
+
+        let logs = LakesideContent.logs(platform: .iOS)
+        #expect(logs.contains { $0.message.hasPrefix("reserve booked id=LK-2048") })
+        #expect(logs.contains { $0.level == .error && $0.message.hasPrefix("reserve failed status=422") })
+        #expect(logs.contains { $0.subsystem == Lakeside.bundleID })
+    }
+
+    @Test func networkShowsLakesidesBookings() async throws {
+        let service = FakeNetworkCaptureService()
+        LakesideContent.loadTraffic(into: service, for: Lakeside.iPhoneID)
+        let requests = await service.requests(for: Lakeside.iPhoneID)
+        #expect(requests.count == 4)
+        #expect(requests.allSatisfy { $0.method == "POST" && $0.url.hasSuffix("/bookings") })
+        #expect(requests.compactMap(\.status) == [201, 422, 201])
+    }
+
+    @Test func buildAndAppActionsAreLakesides() async throws {
+        let build = LakesideContent.buildService()
+        #expect(try await build.schemes(for: LakesideContent.workspaceURL) == ["Lakeside", "Lakeside Watch"])
+        let settings = LakesideContent.buildSettings(for: Lakeside.devices())
+        #expect(settings.settings(for: Lakeside.iPhoneID)?.scheme == "Lakeside")
+
+        let actions = LakesideContent.appActions()
+        let payload = try #require(actions.savedPayloads().first)
+        #expect(payload.json.contains(#""Simulator Target Bundle": "com.example.LakesideDemo""#))
+        #expect(try JSONSerialization.jsonObject(with: Data(payload.json.utf8)) is [String: Any])
+        #expect(actions.savedLinks().map(\.url).contains("lakeside-demo://crash"))
+    }
+
+    @Test func accessibilityAndAgentActivityAreLakesides() async throws {
+        let session = FakeSession(device: Lakeside.devices()[0])
+        let service = LakesideContent.accessibility()
+        let stops = try await service.voiceOverStops(session)
+        #expect(stops.map(\.label).contains("Reserve"))
+        #expect(stops.contains { $0.isHeading && $0.label == "Lakeside Cabin" })
+
+        let activity = LakesideContent.agentActivity()
+        #expect(activity.map(\.tool).contains("launch_app"))
+        #expect(activity.first?.summary == "Launch \(Lakeside.bundleID)")
+        #expect(activity.allSatisfy { $0.deviceID == Lakeside.iPhoneID && $0.outcome == .succeeded })
+        // Reserve is tapped at its centre, written as Tether's core writes a point.
+        let reserve = try #require(LakesideScreens.main.layout(of: .iPhone).elements.first { $0.identifier == "reserve" })
+        #expect(activity.contains { $0.summary == "Tap (\(Int(reserve.rect.midX.rounded())), \(Int(reserve.rect.midY.rounded())))" })
+    }
+
+    @Test func theViewInspectorShowsLakesidesListing() async throws {
+        let source = try #require(Lakeside.viewSnapshotSource(appearance: .dark))
+        let target = try #require(try await source.targets().first)
+        let snapshot = try await source.snapshot(of: target)
+        #expect(snapshot.appName == Lakeside.name)
+        let all = snapshot.nodes
+        #expect(all.contains { $0.className.hasPrefix("_UIHostingView") })
+        let layers = all.filter { $0.image != nil }
+        #expect(layers.count >= LakesideScreens.main.layout(of: .iPhone).elements.count)
+    }
+}

@@ -42,6 +42,9 @@ extension FakeDisplay {
     /// at `n * animationBarStep` pixels from the left, wrapped at the display's width, and the
     /// rows scrolled `n * animationScrollStep` pixels, wrapped at their period.
     ///
+    /// A display that shows pictures (see `show(_:)`) keeps its picture still under the bar: the
+    /// picture of an app does not scroll on its own, and the bar alone tells the frames apart.
+    ///
     /// Drawing is a copy of a prepared picture and a few filled spans, not a CoreGraphics
     /// redraw, and frames go to a ring of surfaces so a consumer reading one is never drawn over
     /// by the next. A strict timer paces them, anchored at the start so that it does not drift.
@@ -58,7 +61,7 @@ extension FakeDisplay {
         let jitter = min(max(jitterMilliseconds.isFinite ? jitterMilliseconds : 0, 0), 0.8 * 1000 / rate)
         let animator = FakeDisplayAnimator(
             width: Int(info.pixelSize.width), height: Int(info.pixelSize.height), scale: info.scale,
-            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed
+            framesPerSecond: rate, jitterMicroseconds: Int(jitter * 1000), seed: seed, still: pictureImage()
         ) { [weak self] surface in
             guard let self else { return }
             let next = sequence.withLock { value -> UInt64 in
@@ -109,13 +112,15 @@ final class FakeDisplayAnimator: @unchecked Sendable {
     private let periodRows: Int
     private let barWidth: Int
     private let bandRows: Int
+    /// Whether the rows scroll and the band shows: not over a still picture of an app.
+    private let scrolls: Bool
     private var frameNumber = 0
     private let touch = Mutex<CGPoint?>(nil)
     private let counts = Mutex(FakeDisplayAnimationStatistics())
 
     init(
         width: Int, height: Int, scale: Double, framesPerSecond: Double, jitterMicroseconds: Int = 0, seed: UInt64 = 1,
-        publish: @escaping @Sendable (IOSurface) -> Void
+        still: CGImage? = nil, publish: @escaping @Sendable (IOSurface) -> Void
     ) {
         self.width = width
         self.height = height
@@ -129,10 +134,15 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         self.periodRows = max(Int((Double(FakeDisplay.animationRowPeriod) * scale).rounded()), 4)
         self.barWidth = max(Int((Double(FakeDisplay.animationBarWidth) * scale).rounded()), 1)
         self.bandRows = min(Int((54 * scale).rounded()), height)
+        self.scrolls = still == nil
         let rows = height + periodRows
         pattern = UnsafeMutableRawPointer.allocate(byteCount: stride * rows, alignment: 16384)
         pattern.initializeMemory(as: UInt8.self, repeating: 0, count: stride * rows)
-        drawPattern(rows: rows)
+        if let still {
+            drawStill(still)
+        } else {
+            drawPattern(rows: rows)
+        }
     }
 
     deinit {
@@ -177,12 +187,14 @@ final class FakeDisplayAnimator: @unchecked Sendable {
         let base = surface.baseAddress
 
         // The rows: a window onto the prepared pattern, scrolled.
-        let scroll = (number * FakeDisplay.animationScrollStep) % periodRows
+        let scroll = scrolls ? (number * FakeDisplay.animationScrollStep) % periodRows : 0
         memcpy(base, pattern + scroll * stride, height * stride)
 
         // The light band at the top, which makes an upside-down picture obvious.
-        var band: UInt32 = 0xFFF2_F2F2
-        for row in 0..<bandRows { memset_pattern4(base + row * stride, &band, width * 4) }
+        if scrolls {
+            var band: UInt32 = 0xFFF2_F2F2
+            for row in 0..<bandRows { memset_pattern4(base + row * stride, &band, width * 4) }
+        }
 
         // The bar, wrapping at the right edge.
         var bar = FakeDisplay.animationBarPixel
@@ -228,6 +240,18 @@ final class FakeDisplayAnimator: @unchecked Sendable {
             counts.slowestDrawMicros = max(counts.slowestDrawMicros, spent)
             counts.longestDelayMicros = max(counts.longestDelayMicros, delay)
         }
+    }
+
+    /// A still picture, as the display draws it, at the top of the pattern.
+    private func drawStill(_ image: CGImage) {
+        guard
+            let context = CGContext(
+                data: pattern, width: width, height: height, bitsPerComponent: 8, bytesPerRow: stride,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )
+        else { return }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     }
 
     /// The rows pattern once: a gradient that repeats every period, with a light rounded row in

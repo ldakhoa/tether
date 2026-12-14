@@ -18,6 +18,9 @@ public final class SimulatorSession: DeviceSession {
     let bridgeDevice: TSBDevice
     /// The display in use. A foldable swaps it when the guest lights its other screen.
     private let currentDisplay: Mutex<SimulatorDisplay?>
+    /// The last picture each screen of a foldable showed before it was switched away from, by
+    /// screen name, offered as the stand-in when that screen is shown again.
+    private let lastPictures = Mutex<[String: IOSurface]>([:])
     private var simulatorDisplay: SimulatorDisplay? { currentDisplay.withLock { $0 } }
     private let displayScale: Double
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
@@ -39,7 +42,7 @@ public final class SimulatorSession: DeviceSession {
     let bootTime: String?
     /// Where crash reports are looked for; tests point it at a folder of their own.
     let crashReportsDirectory: URL
-    /// Where the library that routes this simulator's apps through a capture proxy is built.
+    /// Where the simulator proxy helper and fallback library are built.
     let networkRouteDirectory: URL
     var guest: SimulatorGuest { SimulatorGuest(simctl: simctl, udid: device.id.rawValue) }
 
@@ -479,7 +482,8 @@ public final class SimulatorSession: DeviceSession {
             guard bridge.screenID != current.screenID, bridge.isLit, wanted == nil || bridge.deviceName == wanted,
                   let surface = bridge.framebufferSurface
             else { return nil }
-            return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, onPropertiesChanged: onChange)
+            return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale,
+                                        standIn: self.lastPicture(of: bridge.deviceName), onPropertiesChanged: onChange)
         }
         guard let next = opened else { return }
         replaceDisplay(current, with: next)
@@ -498,7 +502,7 @@ public final class SimulatorSession: DeviceSession {
                   let surface = bridge.framebufferSurface
             else { return nil }
             return try SimulatorDisplay(bridge: bridge, surface: surface, reportedScale: scale, waitsForLitPicture: true,
-                                        onPropertiesChanged: onChange)
+                                        standIn: self.lastPicture(of: name), onPropertiesChanged: onChange)
         }
         guard let next = opened else { return }
         replaceDisplay(current, with: next)
@@ -517,6 +521,17 @@ public final class SimulatorSession: DeviceSession {
         strokePacer.withLock { $0 = StrokePacer() }
         hid?.touchScreenID = Self.touchScreenID(screenName: next.screenName, screenID: next.screenID)
         activeDisplays.send(Self.activeDisplay(next))
+        // Keep what the screen being left showed, for a viewer that connects while it is off and
+        // then sees it turn on: the guest takes a moment to draw on a screen it lights (up to two
+        // seconds after a long time off).
+        if let name = current.screenName, let picture = current.copyOfPicture() {
+            lastPictures.withLock { $0[name] = picture }
+        }
+    }
+
+    private func lastPicture(of screenName: String?) -> IOSurface? {
+        guard let screenName else { return nil }
+        return lastPictures.withLock { $0[screenName] }
     }
 
     // MARK: Input
@@ -660,18 +675,9 @@ public final class SimulatorSession: DeviceSession {
         }
     }
 
-    /// How long to wait before the keystroke at `index`, so that a field has what was typed into
-    /// it before a Tab leaves it or a closing Return submits it. A simulator takes characters in
-    /// far more slowly than they can be sent (about one every 50 ms in Safari's address bar,
-    /// which submitted "re" of a longer search when Return followed at once), so the wait grows
-    /// with the length of the run. A Return with more text after it is a line break: no wait.
+    /// How long to wait before the keystroke at `index` (see `USKeyboardLayout.submitPause`).
     static func submitPause(before index: Int, in strokes: [Keystroke]) -> Duration? {
-        let submits: Set<HIDKey> = [.returnKey, .tab]
-        guard index > 0, submits.contains(strokes[index].key), !submits.contains(strokes[index - 1].key),
-              strokes[index].key == .tab || strokes[index...].allSatisfy({ submits.contains($0.key) })
-        else { return nil }
-        let run = strokes[..<index].reversed().prefix { !submits.contains($0.key) }.count
-        return .milliseconds(min(max(run * 100, 500), 5000))
+        USKeyboardLayout.submitPause(before: index, in: strokes)
     }
 
     public func pressButton(_ button: HardwareButton) async throws {

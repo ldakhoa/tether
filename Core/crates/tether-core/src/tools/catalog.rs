@@ -99,6 +99,7 @@ pub enum Tool {
     CopySelection,
     GetClipboard,
     SetClipboard,
+    GetPasteboard,
     GetCameraFeed,
     ListCameras,
     IncomingCall,
@@ -138,6 +139,11 @@ pub enum Tool {
     RemoveDeviceControl,
     StartBrowserPairing,
     ReleaseDevice,
+    RequestReview,
+    ListReviews,
+    GetReview,
+    ResolveNote,
+    SaveReview,
 }
 
 /// Annotations as MCP reports them. Read-only tools leave destructive and idempotent unset,
@@ -152,7 +158,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 131] = [
+    pub const ALL: [Self; 137] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -245,6 +251,7 @@ impl Tool {
         Self::CopySelection,
         Self::GetClipboard,
         Self::SetClipboard,
+        Self::GetPasteboard,
         Self::GetCameraFeed,
         Self::ListCameras,
         Self::IncomingCall,
@@ -284,6 +291,11 @@ impl Tool {
         Self::RemoveDeviceControl,
         Self::StartBrowserPairing,
         Self::ReleaseDevice,
+        Self::RequestReview,
+        Self::ListReviews,
+        Self::GetReview,
+        Self::ResolveNote,
+        Self::SaveReview,
     ];
 
     /// The frame buffer tools need the host’s display capture service.
@@ -427,6 +439,7 @@ impl Tool {
             | Self::SimulateMemoryWarning
             | Self::AddMedia
             | Self::PasteText
+            | Self::GetPasteboard
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::name(self),
             Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
@@ -468,6 +481,11 @@ impl Tool {
             }
             Self::StartBrowserPairing => super::browser::name(),
             Self::ReleaseDevice => "release_device",
+            Self::RequestReview
+            | Self::ListReviews
+            | Self::GetReview
+            | Self::ResolveNote
+            | Self::SaveReview => super::review::name(self),
         }
     }
 
@@ -578,6 +596,7 @@ impl Tool {
                 | Self::StartBrowserPairing
                 | Self::PasteText
                 | Self::GetClipboard
+                | Self::GetPasteboard
         )
     }
 
@@ -732,6 +751,7 @@ impl Tool {
             | Self::SimulateMemoryWarning
             | Self::AddMedia
             | Self::PasteText
+            | Self::GetPasteboard
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::title(self),
             Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
@@ -773,6 +793,11 @@ impl Tool {
             }
             Self::StartBrowserPairing => super::browser::title(),
             Self::ReleaseDevice => "Release device",
+            Self::RequestReview
+            | Self::ListReviews
+            | Self::GetReview
+            | Self::ResolveNote
+            | Self::SaveReview => super::review::title(self),
         }
     }
 
@@ -958,6 +983,7 @@ impl Tool {
             | Self::SimulateMemoryWarning
             | Self::AddMedia
             | Self::PasteText
+            | Self::GetPasteboard
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::description(self),
             Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
@@ -1001,6 +1027,11 @@ impl Tool {
             Self::ReleaseDevice => {
                 "Say you are done with a device, so that a person can use it at once. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running."
             }
+            Self::RequestReview
+            | Self::ListReviews
+            | Self::GetReview
+            | Self::ResolveNote
+            | Self::SaveReview => super::review::description(self),
         }
     }
 
@@ -1050,6 +1081,9 @@ impl Tool {
                 | Self::ListAppFiles
                 | Self::ReadAppFile
                 | Self::ListEmulatorSnapshots
+                | Self::GetPasteboard
+                | Self::ListReviews
+                | Self::GetReview
         );
         if read_only {
             return Annotations {
@@ -1843,6 +1877,7 @@ impl Tool {
             | Self::SimulateMemoryWarning
             | Self::AddMedia
             | Self::PasteText
+            | Self::GetPasteboard
             | Self::GetCameraFeed
             | Self::ListCameras => super::simulator_controls::input_schema(self),
             Self::CopySelection | Self::GetClipboard | Self::SetClipboard => {
@@ -2126,6 +2161,11 @@ impl Tool {
                 )])),
                 &["steps"],
             ),
+            Self::RequestReview
+            | Self::ListReviews
+            | Self::GetReview
+            | Self::ResolveNote
+            | Self::SaveReview => super::review::schema(self),
         }
     }
 }
@@ -2183,6 +2223,9 @@ pub fn instructions() -> &'static str {
      To try a code change, use build_and_run with the Xcode project; it returns compiler errors when the build fails. \
      When you reach something only a person can do (Face ID, a passcode, signing in, a purchase, a captcha), \
      call request_user and wait for them instead of trying to get around it. \
+     To ask the person to visually review a screen and annotate changes directly on it, call request_review; \
+     it returns numbered notes anchored to accessibility refs (@e…), coordinates, marked screenshots, and zoomed crops. \
+     Use list_reviews and get_review to read saved reviews, and close each addressed note with resolve_note (which captures a before/after crop for verification). \
      When a permission prompt or alert may be on screen (after launching an app or opening a camera, location or photo screen), read it with get_alert and answer it with handle_alert instead of tapping its buttons by coordinates; handle_alert never answers one that needs the person (needs_person), so ask them with request_user. \
      When the screen shows web content (Safari, a hybrid app, an in-app browser), the accessibility tree is thin inside it: list_webviews shows what a simulator can inspect, inspect_webview_element finds an element by CSS selector and gives the point to tap (then call tap with it instead of guessing from a screenshot), get_webview_html and get_webview_console read the markup and the page's console, and evaluate_webview_js runs a script in the page (the user is asked first). \
      To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
@@ -2196,7 +2239,7 @@ pub fn instructions() -> &'static str {
      To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
      To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad), hide_keyboard closes the on-screen keyboard and toggle_keyboard shows or hides it on an iPhone or iPad simulator; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are), rename_simulator changes the name a simulator or an emulator is listed under, and delete_simulator removes one with everything in it; restart_device turns a running simulator or emulator off and on again, and erase_device erases every app and all the data on one (it asks the person); wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. To come back to a running Android emulator's state later, save_emulator_snapshot saves it under a name, list_emulator_snapshots lists the saved ones, and load_emulator_snapshot and delete_emulator_snapshot (which ask the person) restore or remove one. \
      Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
-     A real iPhone or iPad mirrors as it is; touching, typing and reading its screen need Tether's test runner on it, which set_up_device_control installs (only when the user asks; remove_device_control takes it off). \
+     A real iPhone or iPad mirrors as it is; touching, typing and reading its screen need control set up, which set_up_device_control does (only when the user asks; remove_device_control takes it off): input then goes to the device live, and describe_ui uses Tether's test runner. \
      To get text off a device, select it and call copy_selection; set_clipboard puts text on a device's clipboard without pasting it, and get_clipboard reads what is on it (the user is asked). \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
      When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code that lasts a few minutes: give them to that person and do not call it otherwise. \

@@ -98,6 +98,10 @@ final class SessionAdapter: FfiSessionHost {
         return try await bridging { try await session.copySelection(cut: cut) }
     }
 
+    func pasteboardText() async throws -> String? {
+        try await bridging { try await session.pasteboardText() }
+    }
+
     func orientation() -> FfiOrientation { FfiOrientation(session.orientation) }
 
     func refreshOrientation() async throws -> FfiOrientation {

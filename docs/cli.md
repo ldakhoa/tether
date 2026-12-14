@@ -28,8 +28,7 @@ tether camera placeholder                     # animated test pattern, mirror mo
 tether ca-debug color-blended on              # Core Animation debug overlays & memory warnings
 tether add-media photo.png                    # import photos/videos into Photos or Android's gallery
 tether copy                                   # copy the device's selection and print it
-tether clipboard get                          # what is on the device's clipboard (asks first)
-tether clipboard set "SPRING24"               # put text there without pasting it
+tether clipboard get | pbcopy                 # the device's pasteboard text; `set` or `send` writes it
 tether fold half-open                         # an iPhone Duo simulator
 tether toggle-keyboard                        # show or hide a simulator's on-screen keyboard
 tether device-settings set appearance dark    # appearance, text size, accessibility options
@@ -119,15 +118,29 @@ start anything, and fail with status 3 instead, pass `--no-launch` or set `TETHE
 one of those only the standalone daemon is started, told to listen there; with no daemon nothing
 is started and the command says so.
 
+## The device's clipboard
+
+A device's pasteboard is its own. `tether clipboard get` prints its text (nothing, and a note on
+stderr, when it holds none), `tether clipboard set <text>` (or `--stdin`, `--file <path>`) puts
+text on it without pasting, and `tether clipboard send` puts the Mac's clipboard there. Reading
+asks the first time, since a real device's pasteboard may hold a password; writing asks every
+time. [Devices](devices.md#the-clipboard) says how each kind of device is reached.
+
 ## Controlling a real iPhone or iPad without the app
 
 `tether control on <device>` lets the [standalone host](standalone.md#real-iphones-and-ipads) touch,
-type on and read the screen of one real iPhone or iPad: it builds Tether's test runner with Xcode,
-signs it with the team from `--team` (or `TETHER_DEVELOPMENT_TEAM` where `tether serve` runs) and
-installs it on that device only. `--bundle-prefix <prefix>` changes the runner's bundle identifier
-prefix. The host asks in its terminal every time, even with `--allow all`, and the first build takes
-a few minutes, so a slow one may need a longer `--timeout`. `tether control off <device>` removes
-the runner and stops controlling the device. In the Mac app both are in Device ▸ Set Up Control… on the selected
+type on and read the screen of one real iPhone or iPad. Touches, keys and buttons go to the device's
+own input service, live, with nothing installed and no team. Reading the screen as text, the
+foreground app and typing outside the US keyboard layout need Tether's test runner, an optional
+step: with a team from `--team` (or `TETHER_DEVELOPMENT_TEAM` where `tether serve` runs), the host
+builds it with Xcode, signs it and installs it on that device only, in the background once control
+is set up, or before it answers on a device whose input service cannot be reached. Without a team
+nothing is installed, those requests fail at once, and `tether control on <device> --team <id>`
+adds the runner later. `--bundle-prefix
+<prefix>` changes the runner's bundle identifier prefix. The host asks in its terminal every time,
+even with `--allow all`, and the runner's first build takes a few minutes, so a slow one may need a
+longer `--timeout`. `tether control off <device>` stops controlling the device and removes the
+runner if it is there. In the Mac app both are in Device ▸ Set Up Control… on the selected
 device.
 
 ## The live screen in a terminal
@@ -466,6 +479,19 @@ with `--force`), frames reach it as files instead of through its input: a termin
 is spared the encoding and the bytes, and one on the other end of SSH, which cannot open them,
 gets the frames through its input as before. The files are in a folder of the command's own in the
 temporary directory, readable only by you, and it is removed when the view ends.
+
+## Visual reviews
+
+Ask the person at Tether to inspect the current screen and draw numbered annotations on it, or read
+and resolve saved reviews from a shell:
+
+```sh
+tether review request "Check the booking screen layout"
+tether review list --open-only
+tether review show latest
+tether review resolve r1 1 "Moved price onto the Reserve button"
+tether review resolve r1 2 "Sign in with Face ID to verify checkout" --needs-user
+```
 
 ## Approvals in a terminal
 

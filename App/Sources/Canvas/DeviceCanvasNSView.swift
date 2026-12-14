@@ -195,14 +195,18 @@ final class DeviceCanvasNSView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         positionDots(viewport)
+        var drawings: [DeviceID: (frame: CGRect, scale: CGFloat)] = [:]
         for id in order {
-            guard let item = items[id], let placement = model.placements[id] else {
+            guard items[id] != nil, let placement = model.placements[id] else {
                 items[id]?.hide()
                 continue
             }
             let size = model.drawingSize(of: id)
-            let frame = viewport.viewRect(forCanvas: placement.frame(for: size))
-            item.layout(in: frame, scale: viewport.zoom * placement.scale)
+            drawings[id] = (viewport.viewRect(forCanvas: placement.frame(for: size)), viewport.zoom * placement.scale)
+        }
+        for (id, drawing) in drawings {
+            let others = drawings.filter { $0.key != id }.map(\.value.frame)
+            items[id]?.layout(in: drawing.frame, scale: drawing.scale, neighbours: others, visible: visibleRect)
         }
         layoutSelection()
         showRemoveButtons()
@@ -641,7 +645,6 @@ extension DeviceCanvasNSView {
                 } else {
                     mirrorView.onInput = nil
                     mirrorView.onControl = nil
-                    mirrorView.onPaste = nil
                     mirrorView.onCopy = nil
                     mirrorView.acceptsAppDrop = nil
                     mirrorView.onDropApps = nil
@@ -675,7 +678,13 @@ extension DeviceCanvasNSView {
         /// not cut off at the drawing's edge.
         static let shadowRoom: CGFloat = 32
 
-        func layout(in drawing: CGRect, scale: CGFloat) {
+        /// View points kept clear between a device's name and the device beside it.
+        static let nameGap: CGFloat = 6
+
+        /// Lays the device out over `drawing`, its name above it. `neighbours` are the other
+        /// devices' drawings: a name wider than its device stops short of them, and of the edges
+        /// of `visible`, the part of the canvas on screen.
+        func layout(in drawing: CGRect, scale: CGFloat, neighbours: [CGRect], visible: CGRect) {
             mirrorView.isHidden = false
             label.isHidden = false
             let frame = drawing.insetBy(dx: -Self.shadowRoom, dy: -Self.shadowRoom)
@@ -692,19 +701,40 @@ extension DeviceCanvasNSView {
                     mirrorView.configure(configuration)
                 }
             }
-            // The name may be wider than a small device, up to a limit.
+            // The name may be wider than a small device, up to a limit and as far as the room
+            // left by the devices beside it, so that it never covers one.
             let labelSize = label.fittingSize
-            let labelWidth = min(labelSize.width, max(drawing.width, 220))
-            label.frame = CGRect(x: drawing.midX - labelWidth / 2, y: drawing.minY - labelSize.height - 8,
-                                 width: labelWidth, height: labelSize.height)
             let side = CanvasRemoveButton.size
+            let labelY = drawing.minY - labelSize.height - 8
+            let row = CGRect(x: -CGFloat.greatestFiniteMagnitude / 2, y: labelY,
+                             width: .greatestFiniteMagnitude, height: labelSize.height)
+            // The free stretch of the name's row: up to the nearest device on either side, and on
+            // the right also clear of the remove button beside the name.
+            // The canvas's edges count only while the device itself is inside them.
+            var leftEdge = drawing.minX >= visible.minX ? visible.minX + Self.nameGap : -CGFloat.greatestFiniteMagnitude
+            var rightEdge = drawing.maxX <= visible.maxX ? visible.maxX - Self.nameGap - side - 5 : CGFloat.greatestFiniteMagnitude
+            for other in neighbours where other.intersects(row) {
+                if other.minX >= drawing.maxX {
+                    rightEdge = min(rightEdge, other.minX - Self.nameGap - side - 5)
+                } else if other.maxX <= drawing.minX {
+                    leftEdge = max(leftEdge, other.maxX + Self.nameGap)
+                }
+            }
+            let labelWidth = min(labelSize.width, max(drawing.width, min(220, rightEdge - leftEdge)))
+            // Centred over the device, moved aside where a neighbour or the edge is close. A
+            // name cut to the device's own width, wider than the room, stays centred.
+            var labelX = drawing.midX - labelWidth / 2
+            if labelWidth <= rightEdge - leftEdge {
+                labelX = max(leftEdge, min(labelX, rightEdge - labelWidth))
+            }
+            label.frame = CGRect(x: labelX, y: labelY, width: labelWidth, height: labelSize.height)
             removeButton.frame = CGRect(x: label.frame.maxX + 5, y: label.frame.midY - side / 2, width: side, height: side)
             let overlaySize = hasOverlay ? overlayHost.fittingSize : .zero
             overlayHost.isHidden = overlaySize.width < 1 || overlaySize.height < 1
             if !overlayHost.isHidden {
-                // Over the screen's middle, no wider than the device.
                 let width = min(overlaySize.width, drawing.width)
-                overlayHost.frame = CGRect(x: drawing.midX - width / 2, y: drawing.midY - overlaySize.height / 2,
+                let top = mirrorView.configuration.lockPicture == nil ? drawing.midY - overlaySize.height / 2 : drawing.minY + 8
+                overlayHost.frame = CGRect(x: drawing.midX - width / 2, y: top,
                                            width: width, height: overlaySize.height)
             }
         }

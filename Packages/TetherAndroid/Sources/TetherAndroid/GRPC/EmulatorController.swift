@@ -392,9 +392,13 @@ struct EmulatorController: Sendable {
         String(decoding: ProtoReader.bytes(message, field: 1) ?? Data(), as: UTF8.self)
     }
 
-    /// The text on the guest's clipboard.
+    /// The guest clipboard's text; an empty clipboard reads as an empty string.
     func clipboard() async throws -> String {
-        Self.clipboardText(try await client.unary("getClipboard"))
+        Self.clipboardText(reply: try await client.unary("getClipboard"))
+    }
+
+    static func clipboardText(reply: Data) -> String {
+        ProtoReader.string(reply, field: 1) ?? ""
     }
 
     // MARK: Foldables (hinge & posture)

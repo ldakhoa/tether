@@ -662,6 +662,11 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("copying".into()))
     }
 
+    /// The text on the device's pasteboard (clipboard on Android), or `None` when it holds none.
+    async fn pasteboard_text(&self) -> DeviceResult<Option<String>> {
+        Err(DeviceError::Unsupported("reading the pasteboard".into()))
+    }
+
     // MARK: Emulator snapshots
 
     /// The snapshots of a running Android emulator, newest first, without its Quick Boot state.

@@ -1096,7 +1096,7 @@ impl Network {
             }
             if !status.manual && !context.is_android() && !status.seen_traffic {
                 lines.extend(paragraph(
-                    "Apps already running must be relaunched before their traffic shows here.",
+                    "If an app’s traffic is missing, try relaunching it.",
                     width,
                     "2",
                 ));

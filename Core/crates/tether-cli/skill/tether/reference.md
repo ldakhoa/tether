@@ -66,12 +66,16 @@ Tether may offer more tools than this file lists.
 - `set_up_device_control`: `device`*, `team` (an Apple developer team ID; else the one remembered
   or `TETHER_DEVELOPMENT_TEAM` where the host runs), `bundle_prefix` (the runner's bundle
   identifier prefix; `dev.tether.driver.<team>` by default). A paired real iPhone or iPad only, in
-  the standalone host (Tether.app sets up control from its window). Builds Tether's test runner with
-  Xcode, signs it with the team, installs it on that one device and starts it, so touches, typing,
-  buttons and `describe_ui` work there; the first build takes minutes. Asks the person every time;
-  no answer for the session or `--allow all` covers it. Only when the person asks.
-- `remove_device_control`: `device`*. Removes the runner from the device and stops controlling it;
-  the mirror stays. Asks the person first.
+  the standalone host (Tether.app sets up control from its window). Lets Tether control that one
+  device: touches, keys and buttons go to its own input service, live, with nothing installed and
+  no team needed. `describe_ui`, `get_foreground_app` and typing outside the US keyboard layout
+  need Tether's test runner, built with Xcode and signed with the team: with a team, set-up builds
+  and installs it in the background (minutes; those tools wait for it); without one they fail at
+  once, saying to call this again with `team`. On a device whose input service cannot be reached,
+  set-up builds, installs and starts the runner before it returns, and needs a team. Asks the person every
+  time; no answer for the session or `--allow all` covers it. Only when the person asks.
+- `remove_device_control`: `device`*. Stops controlling the device and removes the runner if it is
+  there; the mirror stays. Asks the person first.
 
 ## Tether's window (rarely needed; for the person watching)
 
@@ -289,14 +293,30 @@ tether buffer stop
 
 - `request_user`: `message`*, `device`, `reason` (`authentication` | `device_locked` | `other`).
 
+## Visual review
+
+- `request_review`: `message`*, `device`, `format` (`text` | `json`). Freezes the device's screen
+  in Tether for the person to approve or draw numbered notes, returning refs, coordinates, marked
+  screenshots and zoomed crops.
+- `list_reviews`: `device`, `open_only`, `limit`, `format` (`text` | `json`). Saved reviews and
+  pending review requests, newest first.
+- `get_review`: `id`* (a review id such as "r1", or "latest"), `device`, `include_images`,
+  `format` (`text` | `json`).
+- `resolve_note`: `review_id`*, `note`*, `summary`*, `needs_user`, `capture_after`, `device`.
+  Marks a note resolved (or needing the person) and captures a fresh after-crop by default.
+- `save_review`: `device`, `request_id`, `outcome` (`submitted` | `approved` | `declined`),
+  `prompt`, `title`, `notes`, `context`, `format` (`text` | `json`).
+
 ## Network capture (offered when Tether can record traffic)
 
 Simulators and Android emulators are routed automatically. On an emulator Tether puts its
 certificate in the system store when the image allows root (google_apis images do), so HTTPS is
 read in apps that trust system certificates; otherwise `network_status` gives the person one
 step, after which only apps that trust user certificates (such as Chrome) are read. On a
-simulator, only apps launched after `network_start` are routed, and Safari and web views never
-are. The standalone daemon records the same way, with a certificate of its own in its state
+simulator, Tether first sets the simulator's own proxy, which also captures Safari and web views.
+If the runtime disallows that, only URLSession traffic from apps launched after `network_start`
+is routed. Relaunch an app if its traffic is missing.
+The standalone daemon records the same way, with a certificate of its own in its state
 folder; its browser page is offered capture only with `tether serve --browser-network-capture`.
 
 - `network_start`, `network_stop`, `network_clear`.
@@ -388,10 +408,13 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 - `paste_text`: `text`*, `insert` (defaults to true). Requests approval every time before writing
   UTF-8 to the device's pasteboard or clipboard. Xcode pasteboard sync may copy a simulator's to
   the Mac clipboard; the headless Android emulators Tether starts keep theirs to themselves. With
-  insertion enabled, the device also receives Cmd+V (a simulator) or the Paste key (Android). A
-  real Android device can only paste, so `insert` false is refused there. An Android emulator takes
+  insertion enabled, the device also receives Cmd+V (a simulator or a real iPhone or iPad) or the
+  Paste key (Android). An Android emulator takes
   32 KiB at most here; `type_text` takes longer text. An emulator with a window of its own shares
   its clipboard with the Mac's, so there the text is typed instead (`insert` false is refused).
+- `get_pasteboard`: no arguments. Returns `{"text": ...}`, the text on the device's pasteboard or
+  clipboard, with null when it holds none. Asks the first time, since a real device's pasteboard
+  may hold something the person copied, such as a password.
 - `copy_selection`: `cut` (defaults to false), `format` ("text" or "json"). Presses Copy or Cut on
   the device and returns the text that put on its clipboard, never what was there before; says so
   when nothing was copied within about 3 seconds. Does not ask. "json" answers
@@ -459,6 +482,7 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether builds [--scheme s] [--project p] [--since 7d] [--result r] [--limit n]` | `build_history` |
 | `tether batch <file.json \| ->` | `batch` |
 | `tether ask <message> [--reason r]` | `request_user` |
+| `tether review request <message>`, `tether review [list] [--open-only] [--limit n]`, `tether review show [<id>] [--no-images]`, `tether review resolve <review-id> <note> <summary> [--needs-user] [--no-capture]`, `tether review save [--request-id id] [--outcome o] [--prompt p] [--title t] [--notes json]` | `request_review`, `list_reviews`, `get_review`, `resolve_note`, `save_review` |
 | `tether save-screenshot [file \| folder]` (kept on the Mac running Tether) | `save_screenshot` |
 | `tether settings`, `tether settings set <key> <value>`, `tether diagnostics [--output folder]` | `get_tether_settings`, `set_tether_setting`, `export_diagnostics` |
 | `tether remote browser [--network] [--tailscale] [--allow-host name] [--tunnel \| --public-origin <url>]` | `start_browser_pairing` |
@@ -467,8 +491,8 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether schemes <project>`, `tether build-run <project>` | `list_schemes`, `build_and_run` |
 | `tether permissions grant\|revoke\|reset <service> [<bundle-id>]`, `tether permissions list [<bundle-id>]` | `set_app_permission`, `list_app_permissions` |
 | `tether camera placeholder`, `tether camera mirror auto\|on\|off`, `tether camera list`, `tether camera status` | `set_camera_feed`, `list_cameras`, `get_camera_feed` |
-| `tether ca-debug <option> on\|off`, `tether memory-warning`, `tether add-media <path>...`, `tether paste [<text>] [--stdin \| --file <path>] [--no-insert]` | `set_ca_debug`, `simulate_memory_warning`, `add_media`, `paste_text` |
-| `tether copy [--cut]`, `tether clipboard get`, `tether clipboard set <text>` | `copy_selection`, `get_clipboard`, `set_clipboard` |
+| `tether copy [--cut]`, `tether call get_clipboard`, `tether call set_clipboard text=<text>` | `copy_selection`, `get_clipboard`, `set_clipboard` |
+| `tether ca-debug <option> on\|off`, `tether memory-warning`, `tether add-media <path>...`, `tether paste [<text>] [--stdin \| --file <path>] [--no-insert]`, `tether clipboard [get] \| set [<text>] [--stdin \| --file <path>] \| send` | `set_ca_debug`, `simulate_memory_warning`, `add_media`, `paste_text`, `get_pasteboard` |
 | `tether tools [<tool>]` | none: the list, or one tool's full description and arguments |
 | `tether call <tool> key=value …` | any tool, by name |
 | `tether app open [--hidden \| --headless]`, `tether app quit`, `tether headless`, `tether serve`, `tether hub …`, `tether mcp [status]`, `tether mcp on\|off`, `tether mcp setup claude\|codex [--print] [--headless]`, `tether mcp config` | no tool: they act on Tether itself, without its MCP server |
@@ -750,9 +774,10 @@ set` changes one, asking in the daemon's terminal like any change. `tether diagn
 Tether.app.
 
 The standalone host lists, mirrors and controls real iPhones and iPads too. It only mirrors one
-until the person runs `tether control on <device> --team <team ID>` (`set_up_device_control`),
-which installs Tether's test runner on that device alone; until then touches and `describe_ui` on it
-are refused with that advice. Over USB the live mirror needs camera access for the app the host
+until the person runs `tether control on <device>` (`set_up_device_control`), which lets Tether
+control that device alone: touches, keys and buttons go to it live, and with `--team <team ID>`
+Tether's test runner, for `describe_ui`, is built and installed there in the background. Until then touches and
+`describe_ui` on it are refused with that advice. Over USB the live mirror needs camera access for the app the host
 runs in; without it the mirror is slower screenshots.
 
 For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You can repeat

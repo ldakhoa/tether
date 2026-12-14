@@ -17,7 +17,8 @@
 #     Project.swift). The image holds Tether.app and a link to /Applications. The app is Apple
 #     silicon only, because the Rust core is built for arm64.
 #   - appcast.xml, the update feed with this version in it, signed for the updater.
-# and prints the `gh release create` command that publishes both. It never publishes anything.
+# and prints the `gh release create` command that publishes both, and the command that writes the
+# Homebrew cask (Tools/tether-distribution/update-cask.sh). It never publishes anything.
 #
 # Needs, once per Mac:
 #   - the generated workspace: Scripts/build-core.sh, Scripts/build-remote-core.sh, `tuist generate`
@@ -301,3 +302,5 @@ echo "To publish, check the image, then run:"
 printf '    gh release create %q %q' "$TAG" "$DMG"
 if [[ -n "$APPCAST" ]]; then printf ' %q' "$APPCAST"; fi
 printf ' --title %q --latest --generate-notes\n' "Tether $VERSION"
+echo "Then write the Homebrew cask into a clone of the tap and commit it there with the formula:"
+printf '    Tools/tether-distribution/update-cask.sh %q %q <tap clone>\n' "$VERSION" "$DMG"

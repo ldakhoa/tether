@@ -1,0 +1,17 @@
+{
+ "size": [466, 678],
+ "scale": 3,
+ "elements": [
+  {"role": "Image", "label": "Photo 1 of 2", "value": "Wooden cabin on a lake below the mountains", "identifier": "photo_pager", "frame": [0, 0, 466, 336]},
+  {"role": "Button", "label": "Back", "identifier": "back", "frame": [12, 4, 44, 44]},
+  {"role": "Button", "label": "Save to favorites", "value": "Not saved", "identifier": "save_favorite", "frame": [326, 4, 44, 44]},
+  {"role": "StaticText", "label": "Lakeside Cabin", "identifier": "listing_title", "frame": [20, 332, 186, 37.7], "traits": ["header"]},
+  {"role": "Image", "label": "Map Pin", "identifier": "mappin", "frame": [23.3, 379.3, 4.7, 12.7]},
+  {"role": "StaticText", "label": "Dolomites, Italy", "identifier": "location", "frame": [35.3, 375.7, 105.7, 20]},
+  {"role": "Other", "label": "Rated 4.9 out of 5", "identifier": "rating", "frame": [321, 375.7, 41, 20]},
+  {"role": "StaticText", "label": "Dates, Jun 12 – 15", "identifier": "dates", "frame": [20, 428.7, 88.3, 44]},
+  {"role": "StaticText", "label": "Guests, 2 adults", "identifier": "guests", "frame": [207.5, 428.7, 63.7, 44]},
+  {"role": "StaticText", "label": "Total, $384", "identifier": "total", "frame": [20, 503.7, 342, 26]},
+  {"role": "Button", "label": "Reserve", "identifier": "reserve", "frame": [20, 545.7, 342, 52]}
+ ]
+}

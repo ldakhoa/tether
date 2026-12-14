@@ -127,7 +127,7 @@ struct DeviceControlSetupModelTests {
         model.teamID = teamA.id
         model.confirmsUIAutomation = true
         model.setUp()
-        #expect(model.phase == .working(.building))
+        #expect(model.phase == .working(.connecting))
         #expect(!model.canSetUp)
         await settle(model)
         #expect(model.phase == .ready)
@@ -172,6 +172,96 @@ struct DeviceControlSetupModelTests {
         await settle(model)
         #expect(model.phase == .ready)
         #expect(consent.allowsDriver(onDeviceWithUDID: udid))
+    }
+
+    @Test func liveInputNeedsOnlyConsent() async {
+        let fake = FakeDeviceControlService(udids: [phone().id: udid])
+        fake.liveInput = true
+        fake.runner = .notSetUp
+        let (model, _, consent) = makeModel(lastSelected: teamA.id, xcode: false, service: fake)
+        await model.load()
+        // No team is picked for the person, even with Xcode's last choice, and nothing else is
+        // asked: no Xcode, no Enable UI Automation.
+        #expect(model.offersLiveInput)
+        #expect(model.trimmedTeamID.isEmpty)
+        #expect(!model.includesRunner)
+        #expect(model.blocker == nil)
+        model.setUp()
+        await settle(model)
+        #expect(model.phase == .ready)
+        #expect(fake.calls == ["setUp"])
+        #expect(consent.isSetUp(phone().id))
+        #expect(consent.teamID == nil)
+        // The optional step is offered once the runner's state is read.
+        for _ in 0..<200 where model.runner == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.runner == .notSetUp)
+        #expect(model.offersAddingRunner)
+        #expect(model.runnerBlocker?.contains("Xcode is not installed") == true)
+    }
+
+    @Test func choosingATeamForLiveInputAddsTheRunnersRequirements() async {
+        let fake = FakeDeviceControlService(udids: [phone().id: udid])
+        fake.liveInput = true
+        let (model, _, consent) = makeModel(service: fake)
+        await model.load()
+        model.teamID = teamA.id
+        #expect(model.includesRunner)
+        #expect(model.blocker?.contains("Enable UI Automation") == true)
+        model.confirmsUIAutomation = true
+        #expect(model.blocker == nil)
+        model.setUp()
+        await settle(model)
+        #expect(model.phase == .ready)
+        #expect(consent.teamID == teamA.id)
+        // Back to no team: the requirements go away again.
+        let (other, _, _) = makeModel(service: fake)
+        await other.load()
+        other.teamID = teamA.id
+        other.teamID = ""
+        #expect(other.blocker == nil)
+    }
+
+    @Test func aStoredTeamMeansTheRunnerIsInstalled() async {
+        let defaults = scratchDefaults()
+        DriverConsentStore(defaults: defaults).teamID = teamA.id
+        let fake = FakeDeviceControlService(udids: [phone().id: udid])
+        fake.liveInput = true
+        let (model, _, _) = makeModel(defaults: defaults, service: fake)
+        await model.load()
+        #expect(model.hasStoredTeam)
+        #expect(model.includesRunner)
+        #expect(model.blocker?.contains("Enable UI Automation") == true)
+    }
+
+    @Test func theRunnerCanBeAddedOnceControlIsSetUpLive() async {
+        let defaults = scratchDefaults()
+        let consent = DriverConsentStore(defaults: defaults)
+        consent.grant(udid: udid, deviceID: phone().id)
+        let fake = FakeDeviceControlService(udids: [phone().id: udid])
+        fake.liveInput = true
+        fake.runner = .notSetUp
+        let (model, _, _) = makeModel(defaults: defaults, service: fake)
+        #expect(model.phase == .ready)
+        await model.load()
+        for _ in 0..<200 where model.runner == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(model.offersAddingRunner)
+        #expect(model.runnerBlocker == "Choose the team to sign the test runner with.")
+        model.addRunner()
+        #expect(fake.calls.isEmpty)
+        model.teamID = teamA.id
+        model.confirmsUIAutomation = true
+        #expect(model.runnerBlocker == nil)
+        fake.runner = .building
+        model.addRunner()
+        #expect(model.isAddingRunner)
+        for _ in 0..<200 where model.isAddingRunner { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(fake.calls == ["setUp"])
+        #expect(model.runner == .building)
+        #expect(!model.offersAddingRunner)
+        #expect(consent.teamID == teamA.id)
+        // Control stays set up throughout.
+        #expect(model.phase == .ready)
+        #expect(consent.isSetUp(phone().id))
     }
 
     @Test func removeForgetsConsentAndTheRunner() async {
@@ -345,9 +435,36 @@ struct DeviceControlSnapshotTests {
         removed.remove()
         await settle(removed)
 
+        // A device that takes live input: nothing chosen, a team chosen, then set up with the
+        // runner building, and set up without one.
+        let live = FakeDeviceControlService(udids: [phone().id: udid])
+        live.liveInput = true
+        let (liveEditing, _, _) = makeModel(lastSelected: teamA.id, service: live)
+        await liveEditing.load()
+        let (liveTeam, _, _) = makeModel(lastSelected: teamA.id, service: live)
+        await liveTeam.load()
+        liveTeam.teamID = teamA.id
+        let liveDefaults = scratchDefaults()
+        DriverConsentStore(defaults: liveDefaults).grant(udid: udid, deviceID: phone().id)
+        let building = FakeDeviceControlService(udids: [phone().id: udid])
+        building.liveInput = true
+        building.runner = .building
+        let (liveBuilding, _, _) = makeModel(defaults: liveDefaults, service: building)
+        await liveBuilding.load()
+        let noRunner = FakeDeviceControlService(udids: [phone().id: udid])
+        noRunner.liveInput = true
+        noRunner.runner = .notSetUp
+        let (liveNoRunner, _, _) = makeModel(defaults: liveDefaults, service: noRunner)
+        await liveNoRunner.load()
+        for model in [liveBuilding, liveNoRunner] {
+            for _ in 0..<200 where model.runner == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        }
+
         let states: [(String, DeviceControlSetupModel)] = [
             ("editing", editing), ("confirmed", confirmed), ("no-team", noTeam),
             ("building", working), ("failed", failed), ("ready", ready), ("removed", removed),
+            ("live-editing", liveEditing), ("live-team", liveTeam), ("live-ready-building", liveBuilding),
+            ("live-ready-no-runner", liveNoRunner),
         ]
         for (name, model) in states {
             for scheme in [ColorScheme.light, .dark] {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  ARRANGE_GAP, ARRANGE_SCALE, CANVAS_LIMIT, CANVAS_SEED_LIMIT, CANVAS_STORAGE_KEY, MAX_LONG_SIDE, MAX_ZOOM, MIN_LONG_SIDE, MIN_ZOOM,
+  ARRANGE_GAP, ARRANGE_SCALE, FirstShapes, CANVAS_LIMIT, CANVAS_SEED_LIMIT, CANVAS_STORAGE_KEY, MAX_LONG_SIDE, MAX_ZOOM, MIN_LONG_SIDE, MIN_ZOOM,
   addCandidates, addRefusal, arrange, bodyPoints, canvasFrameRate, canvasSubtitle, fitViewport, hitTest,
   initialMembers, keepListed, memberBox, parseCanvasState, placeNew, readCanvasState, removeMember,
   resizeFromCorner, revealBox, saveCanvasState, selectionAfterRemoval, selectionOnEntering, sidebarChoice,
@@ -37,6 +37,27 @@ test('Arrange puts devices in one row centred on a common line, with even gaps a
   close(boxes[1].x - (boxes[0].x + boxes[0].width), ARRANGE_GAP);
   close(boxes[2].x - (boxes[1].x + boxes[1].width), ARRANGE_GAP);
   close(boxes[0].x + boxes[2].x + boxes[2].width, 0);
+});
+
+test('Devices the canvas laid out before their shapes were known are laid out again as each shape arrives, until someone changes the canvas', () => {
+  const duo = device('iPhone Duo', 'booted', { model: 'iPhone Duo' } as Partial<Device>);
+  const phone = device('iPhone 17');
+  // Laid out with a closed Duo's size, the Duo open on its inner display covers the next device.
+  const guessed = arrange([{ id: 'duo', body: bodyPoints(duo, null, true) }, { id: 'phone', body: bodyPoints(phone, null, true) }]);
+  const open = bodyPoints(duo, { pointWidth: 951, pointHeight: 669, turns: 0, foldable: true }, true);
+  const opened = memberBox(guessed[0], open);
+  const next = memberBox(guessed[1], bodyPoints(phone, null, true));
+  assert.ok(opened.x + opened.width > next.x, 'the open Duo overlaps its neighbour where it was first placed');
+  const again = arrange([{ id: 'duo', body: open }, { id: 'phone', body: bodyPoints(phone, null, true) }]);
+  close(memberBox(again[1], bodyPoints(phone, null, true)).x - (memberBox(again[0], open).x + memberBox(again[0], open).width), ARRANGE_GAP);
+
+  const shapes = new FirstShapes();
+  shapes.arranged(['duo', 'phone']);
+  assert.equal(shapes.shaped('duo'), true);
+  assert.equal(shapes.shaped('duo'), false, 'only the first shape counts');
+  assert.equal(shapes.shaped('elsewhere'), false);
+  shapes.touched();
+  assert.equal(shapes.shaped('phone'), false, 'after a move the layout is the person\'s');
 });
 
 test('A device added to the canvas goes a gap to the right of the furthest device', () => {

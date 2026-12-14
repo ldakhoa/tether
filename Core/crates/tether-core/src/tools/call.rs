@@ -16,6 +16,7 @@ use super::language::LanguageCall;
 use super::lookin::LookinCall;
 use super::navigation::NavigationCall;
 use super::network::NetworkCall;
+use super::review::ReviewCall;
 use super::settings::SettingsCall;
 pub use super::settle::SettleOptions;
 use super::settle::{DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
@@ -350,6 +351,8 @@ pub enum ToolCall {
     /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
     /// `evaluate_webview_js`.
     Web(super::webview::WebCall),
+    /// `request_review`, `list_reviews`, `get_review`, `resolve_note` and `save_review`.
+    Review(ReviewCall),
 }
 
 pub const BUTTON_NAMES: [(&str, HardwareButton); 8] = [
@@ -488,6 +491,21 @@ impl ParsedCall {
             | ToolCall::Simulators(SimulatorsCall::Create { .. })
             | ToolCall::Simulators(SimulatorsCall::ListModels { .. }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
+            ToolCall::Review(
+                ReviewCall::List { .. }
+                | ReviewCall::Get { .. }
+                | ReviewCall::ResolveNote { .. }
+                | ReviewCall::Save {
+                    review_id: Some(_), ..
+                },
+            ) => self.device.is_some(),
+            ToolCall::Review(ReviewCall::Save {
+                request_id: Some(_),
+                outcome:
+                    crate::review::ReviewOutcome::Approved | crate::review::ReviewOutcome::Declined,
+                ref notes,
+                ..
+            }) if notes.is_empty() => self.device.is_some(),
             _ => true,
         }
     }
@@ -1111,6 +1129,7 @@ impl ToolCall {
             | Tool::SimulateMemoryWarning
             | Tool::AddMedia
             | Tool::PasteText
+            | Tool::GetPasteboard
             | Tool::GetCameraFeed
             | Tool::ListCameras => {
                 Self::SimulatorControls(super::simulator_controls::Call::parse(tool, args, home)?)
@@ -1163,6 +1182,11 @@ impl ToolCall {
                 Self::Control(super::device_control::ControlCall::parse(tool, args)?)
             }
             Tool::StartBrowserPairing => Self::Browser(BrowserCall::parse(args)?),
+            Tool::RequestReview
+            | Tool::ListReviews
+            | Tool::GetReview
+            | Tool::ResolveNote
+            | Tool::SaveReview => Self::Review(ReviewCall::parse(tool, args)?),
             Tool::ListWebviews
             | Tool::InspectWebviewElement
             | Tool::GetWebviewHtml
@@ -1264,6 +1288,7 @@ impl ToolCall {
                         step_tool,
                         Tool::Batch
                             | Tool::RequestUser
+                            | Tool::RequestReview
                             | Tool::WatchFrame
                             | Tool::CreateSimulator
                             | Tool::RenameSimulator
@@ -1461,6 +1486,7 @@ impl ToolCall {
             Self::Tether(call) => call.summary(),
             Self::Control(call) => call.summary(),
             Self::Browser(call) => call.summary(),
+            Self::Review(call) => call.summary(),
             Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(
                 "List schemes of {}",

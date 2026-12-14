@@ -96,6 +96,33 @@ public final class Main {
                 System.exit(1);
             }
         }
+        if (args.length >= 2 && "--set-clipboard".equals(args[0])) {
+            try {
+                byte[] decoded = Base64.decode(args[1], Base64.DEFAULT);
+                setClipboardText(new String(decoded, StandardCharsets.UTF_8));
+                System.exit(0);
+            } catch (Throwable t) {
+                t.printStackTrace(System.err);
+                System.exit(1);
+            }
+        }
+        if (args.length >= 1 && "--get-clipboard".equals(args[0])) {
+            // Prints "text:" and the text in Base64, or "empty" when the clipboard holds no text,
+            // so the Mac can tell an empty clipboard from an empty string.
+            try {
+                String text = getClipboardText();
+                if (text == null) {
+                    System.out.println("empty");
+                } else {
+                    byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+                    System.out.println("text:" + Base64.encodeToString(bytes, Base64.NO_WRAP));
+                }
+                System.exit(0);
+            } catch (Throwable t) {
+                t.printStackTrace(System.err);
+                System.exit(1);
+            }
+        }
         if (args.length < 1 || args[0].isEmpty()) {
             System.err.println("usage: dev.tether.agent.Main <socket-name> [display-id]");
             System.exit(2);
@@ -768,6 +795,47 @@ public final class Main {
             }
         }
         throw new IllegalStateException("No matching IClipboard.setPrimaryClip method");
+    }
+
+    /**
+     * The primary clip's text as the shell user (UID 2000, package "com.android.shell"), which
+     * Android lets read the clipboard from the background; null when it holds no text.
+     */
+    private static String getClipboardText() throws Exception {
+        Class<?> sm = Class.forName("android.os.ServiceManager");
+        Object binder = sm.getMethod("getService", String.class).invoke(null, "clipboard");
+        if (binder == null) {
+            throw new IllegalStateException("clipboard service unavailable");
+        }
+        Class<?> stub = Class.forName("android.content.IClipboard$Stub");
+        Object clipboard = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+        ClipData clip = null;
+        boolean found = false;
+        // IClipboard.getPrimaryClip's overloads across Android 9..16.
+        for (Method m : clipboard.getClass().getMethods()) {
+            if (!"getPrimaryClip".equals(m.getName())) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length == 1 && p[0] == String.class) {
+                clip = (ClipData) m.invoke(clipboard, "com.android.shell");
+            } else if (p.length == 2 && p[0] == String.class && p[1] == int.class) {
+                clip = (ClipData) m.invoke(clipboard, "com.android.shell", 0);
+            } else if (p.length == 3 && p[0] == String.class && p[1] == String.class && p[2] == int.class) {
+                clip = (ClipData) m.invoke(clipboard, "com.android.shell", null, 0);
+            } else if (p.length == 4 && p[0] == String.class && p[1] == String.class && p[2] == int.class
+                    && p[3] == int.class) {
+                clip = (ClipData) m.invoke(clipboard, "com.android.shell", null, 0, 0);
+            } else {
+                continue;
+            }
+            found = true;
+            break;
+        }
+        if (!found) {
+            throw new IllegalStateException("No matching IClipboard.getPrimaryClip method");
+        }
+        if (clip == null || clip.getItemCount() == 0) return null;
+        CharSequence text = clip.getItemAt(0).getText();
+        return text == null ? null : text.toString();
     }
 
     private static void setStreamVolume(int stream, int index) throws Exception {

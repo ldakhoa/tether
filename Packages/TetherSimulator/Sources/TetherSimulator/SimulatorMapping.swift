@@ -140,11 +140,7 @@ enum SimulatorMapping {
 
     /// A display point as a 0…1 fraction of the display, clamped to its edges.
     static func ratio(for point: CGPoint, in pointSize: CGSize) -> CGPoint {
-        guard pointSize.width > 0, pointSize.height > 0 else { return .zero }
-        return CGPoint(
-            x: min(max(point.x / pointSize.width, 0), 1),
-            y: min(max(point.y / pointSize.height, 0), 1)
-        )
+        DigitizerFrame.ratio(for: point, in: pointSize)
     }
 
     /// The device has no cancel: a cancelled touch lifts the finger like an ended one.
@@ -165,19 +161,8 @@ enum SimulatorMapping {
     }
 
     /// A touch near the bottom of the upright picture can start the system Home gesture.
-    /// dtuhidd names that edge in native framebuffer coordinates, which rotate with the display.
     static func digitizerHomeEdge(for point: CGPoint, in size: CGSize, orientation: DeviceOrientation) -> TSBDigitizerEdge {
-        let uprightSize = orientation.uprightSize(for: size)
-        let uprightPoint = orientation.uprightPoint(for: point, in: size)
-        guard uprightPoint.x >= 0, uprightPoint.x <= uprightSize.width,
-              uprightPoint.y >= uprightSize.height - 8, uprightPoint.y <= uprightSize.height
-        else { return .none }
-        switch orientation {
-        case .portrait: return .bottom
-        case .landscapeLeft: return .left
-        case .portraitUpsideDown: return .top
-        case .landscapeRight: return .right
-        }
+        TSBDigitizerEdge(rawValue: UInt(DigitizerFrame.homeEdge(for: point, in: size, orientation: orientation).rawValue)) ?? .none
     }
 
     // MARK: Accessibility

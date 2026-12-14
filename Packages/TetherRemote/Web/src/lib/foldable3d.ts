@@ -3,6 +3,8 @@
 // time to show them at from version 7).
 
 import { bench } from './bench.ts';
+import { ANDROID_FOLD_FRAGMENT_SHADER, androidFoldFrame, interpolateFold } from './androidFold3d.ts';
+import type { AndroidFoldFrame, AndroidFoldPose } from './androidFold3d.ts';
 import { ShellClock } from './shellClock.ts';
 import { ShellDecoder } from './shellDecoder.ts';
 import type { ShellPixels } from './shellPng.ts';
@@ -11,6 +13,8 @@ import type { ElementHighlight, HardwareButton, Point, Rect, Size } from '../typ
 
 /** The first protocol version that carries host-rendered 3D foldable model frames. */
 export const FOLDABLE_3D_PROTOCOL_VERSION = 4;
+
+export type RenderedFoldFrame = FoldableModelFrame | AndroidFoldFrame;
 
 export interface FoldableScreenMesh {
   xs: readonly number[];
@@ -383,17 +387,17 @@ export function elementPolygon3D(
 }
 
 /** Builds interleaved `[posX, posY, u, v]` vertices and triangle indices for WebGL2 warping. */
-export function buildScreenGeometry(mesh: FoldableScreenMesh): { vertices: Float32Array; indices: Uint16Array } {
-  const c0 = mesh.screenColStart;
-  const c1 = mesh.screenColEnd;
-  const r0 = mesh.screenRowStart;
-  const r1 = mesh.screenRowEnd;
+export function buildScreenGeometry(mesh: FoldableScreenMesh, includeBody = false): { vertices: Float32Array; indices: Uint16Array } {
+  const c0 = includeBody ? 0 : mesh.screenColStart;
+  const c1 = includeBody ? mesh.xs.length - 1 : mesh.screenColEnd;
+  const r0 = includeBody ? 0 : mesh.screenRowStart;
+  const r1 = includeBody ? mesh.ys.length - 1 : mesh.screenRowEnd;
   const colCount = c1 - c0 + 1;
   const rowCount = r1 - r0 + 1;
-  const left = mesh.xs[c0];
-  const width = mesh.xs[c1] - left || 1;
-  const top = mesh.ys[r0];
-  const height = mesh.ys[r1] - top || 1;
+  const left = mesh.xs[mesh.screenColStart];
+  const width = mesh.xs[mesh.screenColEnd] - left || 1;
+  const top = mesh.ys[mesh.screenRowStart];
+  const height = mesh.ys[mesh.screenRowEnd] - top || 1;
   const gridCols = mesh.xs.length;
 
   const vertices = new Float32Array(colCount * rowCount * 4);
@@ -498,6 +502,20 @@ function compileProgram(gl: WebGL2RenderingContext, vsSource: string, fsSource: 
   return program;
 }
 
+function androidProgram(gl: WebGL2RenderingContext) {
+  const program = compileProgram(gl, VERTEX_SHADER, ANDROID_FOLD_FRAGMENT_SHADER);
+  return {
+    program,
+    viewSize: gl.getUniformLocation(program, 'u_viewSize'),
+    size: gl.getUniformLocation(program, 'u_size'),
+    insets: gl.getUniformLocation(program, 'u_insets'),
+    radii: gl.getUniformLocation(program, 'u_radii'),
+    details: gl.getUniformLocation(program, 'u_details'),
+    bend: gl.getUniformLocation(program, 'u_bend'),
+    video: gl.getUniformLocation(program, 'u_video'),
+  };
+}
+
 function makeTexture(
   gl: WebGL2RenderingContext,
   linearMipmap = false,
@@ -567,7 +585,7 @@ async function decodePremultipliedPNG(bytes: Uint8Array<ArrayBuffer>): Promise<I
 export class Foldable3DCanvas {
   #canvas: HTMLCanvasElement;
   #overlay: SVGSVGElement | null;
-  #onPaint: ((frame: FoldableModelFrame) => void) | null;
+  #onPaint: ((frame: RenderedFoldFrame) => void) | null;
   #gl: WebGL2RenderingContext;
   #screenProg: WebGLProgram;
   #shellProg: WebGLProgram;
@@ -593,10 +611,14 @@ export class Foldable3DCanvas {
   #outgoingMaskTex: WebGLTexture;
   #screenMaskKey = '';
   #outgoingMaskKey = '';
-  #frame: FoldableModelFrame | null = null;
+  #frame: RenderedFoldFrame | null = null;
+  #androidProgram: ReturnType<typeof androidProgram> | null = null;
+  #androidTarget: AndroidFoldPose | null = null;
+  #androidRaf = 0;
+  #onFoldEnd?: () => void;
   #pendingShells: PendingShell[] = [];
   /** Decodes the shells off the main thread; null where it cannot, and the browser's decoder is used. */
-  #decoder: ShellDecoder | null = null;
+  #decoder: ShellDecoder | null | undefined;
   #lastShellRefresh: number | undefined;
   /** Picks the shell each refresh shows from the presentation times the host stamps. */
   #clock = new ShellClock();
@@ -620,11 +642,13 @@ export class Foldable3DCanvas {
   constructor(
     canvas: HTMLCanvasElement,
     overlay: SVGSVGElement | null,
-    onPaint: ((frame: FoldableModelFrame) => void) | null = null,
+    onPaint: ((frame: RenderedFoldFrame) => void) | null = null,
+    onFoldEnd?: () => void,
   ) {
     this.#canvas = canvas;
     this.#overlay = overlay;
     this.#onPaint = onPaint;
+    this.#onFoldEnd = onFoldEnd;
     const gl = canvas.getContext('webgl2', {
       alpha: true,
       premultipliedAlpha: true,
@@ -676,11 +700,9 @@ export class Foldable3DCanvas {
     this.#shellTex = makeTexture(gl, false);
     this.#screenMaskTex = makeTexture(gl, false);
     this.#outgoingMaskTex = makeTexture(gl, false);
-    // Last, so that a canvas that could not be made leaves no workers running.
-    this.#decoder = ShellDecoder.create();
   }
 
-  get currentFrame(): FoldableModelFrame | null {
+  get currentFrame(): RenderedFoldFrame | null {
     return this.#frame ?? (this.#pendingShells[0]?.picture ? this.#pendingShells[0].frame : null);
   }
 
@@ -725,6 +747,45 @@ export class Foldable3DCanvas {
     this.#displaysWithVideo.delete(display);
   }
 
+  setAndroidPose(pose: AndroidFoldPose): void {
+    this.#androidProgram ??= androidProgram(this.#gl);
+    const previous = this.#androidTarget;
+    if (previous && previous.activeDisplay === pose.activeDisplay && previous.tilt === pose.tilt
+      && previous.layout.turns === pose.layout.turns && previous.layout.scale === pose.layout.scale
+      && previous.viewWidth === pose.viewWidth && previous.viewHeight === pose.viewHeight
+      && previous.layout.screen.width === pose.layout.screen.width && previous.layout.screen.height === pose.layout.screen.height) return;
+    this.setVideoDisplay(pose.activeDisplay);
+    this.#androidTarget = pose;
+    if (this.#androidRaf) cancelAnimationFrame(this.#androidRaf);
+    this.#androidRaf = 0;
+    if (!this.#frame || !('shape' in this.#frame) || !this.#visible
+      || !this.#displaysWithPicture.has(this.#frame.activeDisplay)) {
+      this.#frame = androidFoldFrame(pose);
+    } else if (this.#frame.activeDisplay === pose.activeDisplay || this.#displaysWithVideo.has(pose.activeDisplay)) {
+      this.#moveAndroidFold(pose);
+    }
+  }
+
+  #moveAndroidFold(target: AndroidFoldPose): void {
+    const from = this.#frame;
+    if (!from || !('shape' in from)) return;
+    const switching = from.activeDisplay !== target.activeDisplay;
+    if ((!switching && from.tilt === target.tilt) || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      this.#frame = androidFoldFrame(target);
+      return;
+    }
+    const start = performance.now();
+    const tick = (now: number) => {
+      const fraction = Math.min(1, Math.max(0, (now - start) / (switching ? 320 : 160)));
+      this.#frame = androidFoldFrame(fraction === 1 ? target : interpolateFold(from, target, fraction));
+      this.paint();
+      this.#updateHighlightSVG();
+      this.#androidRaf = fraction < 1 ? requestAnimationFrame(tick) : 0;
+      if (fraction === 1) this.#onFoldEnd?.();
+    };
+    this.#androidRaf = requestAnimationFrame(tick);
+  }
+
   /**
    * Uploads a decoded picture in native display orientation and paints at once. Call
    * it from the animation frame that presents the frame, once per refresh at most: the video and
@@ -738,6 +799,9 @@ export class Foldable3DCanvas {
     const uploaded = bench ? performance.now() : 0;
     this.#displaysWithVideo.add(display);
     this.#displaysWithPicture.add(display);
+    if (this.#androidTarget && !this.#androidRaf && this.#frame?.activeDisplay !== display) {
+      this.#moveAndroidFold(this.#androidTarget);
+    }
     if (this.#rafId && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = 0;
@@ -796,6 +860,7 @@ export class Foldable3DCanvas {
    * `DecompressionStream`) its image decoder takes every shell from the first that fails on.
    */
   async #decodeShell(png: Uint8Array<ArrayBuffer>): Promise<ShellPicture> {
+    if (this.#decoder === undefined) this.#decoder = ShellDecoder.create();
     const decoder = this.#decoder;
     if (decoder?.usable) {
       try {
@@ -906,6 +971,9 @@ export class Foldable3DCanvas {
   }
 
   clear(): void {
+    if (this.#androidRaf) cancelAnimationFrame(this.#androidRaf);
+    this.#androidRaf = 0;
+    this.#androidTarget = null;
     if (this.#rafId && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(this.#rafId);
       this.#rafId = 0;
@@ -939,6 +1007,7 @@ export class Foldable3DCanvas {
     gl.deleteVertexArray(this.#vao);
     gl.deleteProgram(this.#screenProg);
     gl.deleteProgram(this.#shellProg);
+    if (this.#androidProgram) gl.deleteProgram(this.#androidProgram.program);
   }
 
   paint(): void {
@@ -970,6 +1039,11 @@ export class Foldable3DCanvas {
     gl.bindVertexArray(this.#vao);
 
     const activeDisplay = frame.activeDisplay;
+    if ('shape' in frame) {
+      this.#drawAndroid(frame);
+      gl.bindVertexArray(null);
+      return;
+    }
     if (frame.screen) {
       const drawBlack = !this.#displaysWithPicture.has(activeDisplay);
       // While the picture leaving still covers the incoming screen, that screen is not seen.
@@ -1015,6 +1089,38 @@ export class Foldable3DCanvas {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas);
   }
 
+  #uploadMesh(mesh: FoldableScreenMesh, includeBody = false): number {
+    const gl = this.#gl;
+    const { vertices, indices } = buildScreenGeometry(mesh, includeBody);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.#ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STREAM_DRAW);
+    return indices.length;
+  }
+
+  #drawAndroid(frame: AndroidFoldFrame): void {
+    const uniforms = this.#androidProgram;
+    if (!uniforms || !this.#displaysWithPicture.has(frame.activeDisplay)) return;
+    const gl = this.#gl;
+    const { shape, screen } = frame;
+    const { left, top, right, bottom } = shape.insets;
+    const count = this.#uploadMesh(screen, true);
+    gl.useProgram(uniforms.program);
+    gl.uniform2f(uniforms.viewSize, frame.viewWidth, frame.viewHeight);
+    gl.uniform2f(uniforms.size, screen.displayWidth, screen.displayHeight);
+    gl.uniform4f(uniforms.insets, left, top, right, bottom);
+    gl.uniform4f(uniforms.radii, shape.screenCorners?.[0] ?? shape.screenRadius,
+      shape.screenRadius, shape.bodyCorners?.[0] ?? shape.bodyRadius, shape.bodyRadius);
+    const hole = (shape.cutout?.width ?? 0) / 2;
+    gl.uniform4f(uniforms.details, shape.band, shape.spine ?? 0, hole, (shape.cutout?.top ?? 0) + hole);
+    gl.uniform1f(uniforms.bend, Math.sin(frame.tilt));
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.#videoTextures[frame.activeDisplay]);
+    gl.uniform1i(uniforms.video, 0);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
+  }
+
   #drawMesh(
     mesh: FoldableScreenMesh,
     videoTex: WebGLTexture,
@@ -1024,12 +1130,7 @@ export class Foldable3DCanvas {
     viewH: number,
   ): void {
     const gl = this.#gl;
-    const { vertices, indices } = buildScreenGeometry(mesh);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.#vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STREAM_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.#ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STREAM_DRAW);
-
+    const count = this.#uploadMesh(mesh);
     gl.useProgram(this.#screenProg);
     gl.uniform2f(this.#screenLocs.viewSize, viewW, viewH);
     gl.uniform1f(this.#screenLocs.black, drawBlack ? 1.0 : 0.0);
@@ -1042,7 +1143,7 @@ export class Foldable3DCanvas {
     gl.bindTexture(gl.TEXTURE_2D, maskTex);
     gl.uniform1i(this.#screenLocs.mask, 1);
 
-    gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_SHORT, 0);
   }
 
   #drawShellQuad(frame: FoldableModelFrame): void {

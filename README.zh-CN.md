@@ -5,7 +5,8 @@
 <h1 align="center">Tether</h1>
 
 <p align="center">
-  在 Mac 上镜像并操控 iOS 和 Android 的设备与模拟器，<br>
+  面向移动开发者和编程智能体的一站式设备应用。<br>
+  在 Mac 或浏览器中镜像并操控 iOS 和 Android 的设备与模拟器，<br>
   还能把同一批设备交给你的编程智能体，你在一旁看着它干活。
 </p>
 
@@ -21,7 +22,7 @@
 
 <p align="center">
   <a href="https://github.com/ldakhoa/tether/releases/latest"><b>下载</b></a> ·
-  <a href="https://khoale.space/apps/tether/">网站</a> ·
+  <a href="https://tethercli.space/">网站</a> ·
   <a href="#安装">安装</a> ·
   <a href="#功能">功能</a> ·
   <a href="README.md#screenshots">截图</a> ·
@@ -32,14 +33,16 @@
   <a href="README.md#building-from-source">从源码构建</a>
 </p>
 
-<p align="center">
-  <img src="App/Screenshots/agent-sign-in.webp" width="900" alt="一段录屏：Tether 的主窗口正在镜像一台 iPhone 模拟器。通过 MCP 连接的智能体以文本形式读取登录界面，填写邮箱和密码，点按 Sign In，等待笔记列表出现，然后截图。每一次调用都显示在镜像旁的 Agent 标签页中，镜像上方的横幅标明该智能体的名称。">
-</p>
+https://github.com/user-attachments/assets/21def012-15cb-4d7b-94b2-e3908d4ac4c3
 
-Tether 是一款免费、开源的 macOS 应用。它把设备的屏幕显示在 Mac 的窗口里，让你直接点按和输入，并把开发应用时
-常用的工具（日志、崩溃报告、网络流量、Build & Run、无障碍检查、视图层级）放在旁边的检查器中。同一批设备还通过
-Model Context Protocol（MCP）服务器开放给 Claude Code、Codex、Cursor 等 AI 编程智能体，通过 `tether` 命令
-开放给脚本和 CI；凡是有风险的操作，都要先经你批准。
+Tether 是一款免费、开源的 Mac 一站式设备应用。它把设备的屏幕显示在 Mac 的窗口里，让你直接点按和输入，并把开发
+应用时常用的工具（日志、崩溃报告、网络流量、Build & Run、无障碍检查、视图层级）放在旁边的检查器中。同一批设备还
+通过 Model Context Protocol（MCP）服务器开放给 Claude Code、Codex、Cursor 等 AI 编程智能体，通过 `tether`
+命令开放给脚本和 CI；凡是有风险的操作，都要先经你批准。
+
+在自己的 Mac 上，Tether 可以作为 Xcode Device Hub 的替代品，你的智能体也能使用同一批设备。在智能体构建和测试应用的
+云端 Mac 上，`tether serve` 不需要 Mac 应用也能运行：通过 Tailscale 或 SSH 隧道，在笔记本电脑的浏览器里打开它的
+设备，不必把分支拉到本地再构建一次（见[独立 CLI 与浏览器](README.md#standalone-cli-and-browser-ui-without-the-mac-app)）。
 
 > Tether 还很年轻。模拟器的功能最完整；真机和 Android 模拟器支持的功能少一些
 > （见 [各类设备支持情况](README.md#what-works-where)）。
@@ -50,8 +53,8 @@ Model Context Protocol（MCP）服务器开放给 Claude Code、Codex、Cursor �
 ## 安装
 
 1. 从[最新发布](https://github.com/ldakhoa/tether/releases/latest)下载磁盘映像，把 Tether 拖进
-   “应用程序”文件夹。需要 macOS 26 和 Apple 芯片，之后会自动更新。也可以
-   [从源码构建](README.md#building-from-source)。
+   “应用程序”文件夹，或者运行 `brew install --cask ldakhoa/tether/tether`。需要 macOS 26 和
+   Apple 芯片，之后会自动更新。也可以[从源码构建](README.md#building-from-source)。
 2. 打开 Tether，在边栏中选择一台模拟器、Android 模拟器或已连接的设备。使用模拟器需要安装 Xcode，详见
    [系统要求](README.md#requirements)。
 3. 想把设备交给编程智能体，就打开 MCP 服务器，然后在 Settings ▸ Agents 中点击智能体旁边的 Connect，或者手动
@@ -63,11 +66,11 @@ Model Context Protocol（MCP）服务器开放给 Claude Code、Codex、Cursor �
 
    其他智能体的添加方法见[连接智能体](README.md#connecting-an-agent)。
 
-想在安装任何东西之前先看看：在装有 macOS 26 和 Node.js 的 Apple 芯片 Mac 上，一条命令即可启动带虚构设备的
+想在安装任何东西之前先看看：在装有 macOS 26 和 Node.js 的 Apple 芯片 Mac 上，一条命令（[npm 包](https://www.npmjs.com/package/@tether-cli/tether)）即可启动带虚构设备的
 Tether 主机，不需要 Xcode 或模拟器，并打印出浏览器页面的链接：
 
 ```sh
-npx @ldakhoa1/tether serve --demo
+npx @tether-cli/tether serve --demo
 ```
 
 不用 Mac 应用，只需要 `tether` 命令、MCP 服务器和浏览器页面？用 Homebrew 安装并启动主机：
@@ -94,6 +97,12 @@ tether serve
   （Face ID、密码、登录、购买）时，智能体会把设备交还给你并等待。两个智能体使用同一台设备时会轮流操作。
 - **一键完成配置**，支持 Claude Code、Codex、Cursor、VS Code 和 Antigravity，其他 MCP 客户端可以粘贴一段
   配置。还有一个智能体技能（skill），教 Claude Code 和 Codex 用好这些工具。
+- **审阅智能体做出的界面。** 冻结屏幕，在上面画带编号的批注（每条批注会吸附到其下方的元素），再以文本连同
+  标注后的截图和裁剪图发给智能体。智能体也可以请求审阅并等待你的答复，然后在修好每条批注后将其关闭。
+
+<p align="center">
+  <img src="App/Screenshots/agent-sign-in.webp" width="900" alt="一段录屏：Tether 的主窗口正在镜像一台运行示例订房应用的 iPhone 模拟器。智能体通过 tether 命令以文本形式读取登录界面，填写邮箱和密码，点按 Sign in，然后等待小屋的详情页出现。每一次调用都显示在镜像旁的 Agent 标签页中，镜像上方的横幅标明该智能体的名称。">
+</p>
 
 ### `tether` 命令
 
@@ -132,7 +141,7 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 - 设备的屏幕实时显示在 Mac 窗口里，并绘制在设备外框之中；
   也可以显示在支持 Kitty 图形协议的终端里（`tether watch`），同样带外框，并可用工具栏、设备列表、检查器、点击、滚动、输入、缩放和录屏来操控。
 - 点击即点按，拖动即滑动，双指捏合，用 Mac 的键盘输入（Capture Keyboard 会把每一次按键，包括快捷键，都发送
-  给设备）。在浏览器页面中，⌘C 和 ⌘V 可在你的电脑与模拟器或 Android 模拟器之间传递文本。
+  给设备）。Command-C、X 和 V 在设备上拷贝和粘贴；Send Clipboard 和 Get Clipboard 在设备和 Mac 之间传递文本。
 - 在 iPhone 或 iPad 模拟器的镜像上从底部边缘向上拖动即可回到主屏幕，在 iPhone Duo 内屏的底部同样适用。
 - 主屏幕、锁屏、音量、Siri 和应用切换器；Apple Watch 模拟器的数码表冠和侧边按钮；旋转；折叠和展开 iPhone
   Duo 模拟器和可折叠的 Android 设备；触摸 Android 模拟器的指纹传感器（需先设置屏幕锁并录入指纹）；只显示屏幕的
@@ -140,6 +149,13 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 - 就地缩放镜像、使其适应窗口，或按设备的实际物理尺寸显示。镜像超出画布时，按住 Option–Command 拖动即可平移。
 - 设备画布（Mac 应用和浏览器页面均可使用）：多台设备并排放在同一画布上，每台都实时显示并可就地操控；按实际尺寸比例排成一行，可移动、调整大小，并一起缩放。
 - 截图和屏幕录制（MPEG-4 或 QuickTime），可以带设备外框，也可以不带。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="App/Screenshots/canvas-light.png">
+    <img src="App/Screenshots/canvas-dark.png" width="900" alt="Tether 的设备画布：一块 Apple Watch、一台 iPad、一部 iPhone 和一部 Android 手机按实际尺寸比例并排摆放，每台都显示示例订房应用。手表处于选中状态，检查器显示它的详细信息。">
+  </picture>
+</p>
 
 ### iPhone Duo
 
@@ -151,7 +167,7 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
   版本。
 
 <p align="center">
-  <img src="App/Screenshots/duo-fold.webp" width="900" alt="Tether 的主窗口中选中了一台 iPhone Duo：Duo 从外屏展开到内屏，同时转为横向，然后再次合上">
+  <img src="App/Screenshots/duo-fold.webp" width="900" alt="Tether 的主窗口中选中了一台显示示例订房应用的 iPhone Duo：Duo 从外屏展开到内屏，同时转为横向，然后再次合上">
 </p>
 
 ### 所有设备一个列表
@@ -202,7 +218,7 @@ tether headless --device-set /tmp/sims        # 不显示窗口；在终端里�
 
 ### 更多
 
-- **主题**：内置 27 套配色主题，也可以用自己的主题，以 JSON 文件导入和导出。浏览器页面提供同样的内置主题。
+- **主题**：内置 29 套配色主题，也可以用自己的主题，以 JSON 文件导入和导出。浏览器页面提供同样的内置主题。
 - **导出诊断信息**用于报告问题，其中的姓名、路径和设备标识符都会被抹去。
 - 没有数据统计，不需要账号。Tether 唯一会主动访问的服务器是 GitHub，用来检查更新。
 

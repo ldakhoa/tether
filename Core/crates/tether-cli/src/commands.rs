@@ -41,7 +41,16 @@ const GESTURE_TIMEOUT: Opt = Opt::value(
 /// Tools that deliberately have no command of their own, each with why. Every other tool in the
 /// catalog has an entry in [`TOOL_COMMANDS`]; a test holds the two to that.
 #[cfg(test)]
-const NO_COMMAND: &[(&str, &str)] = &[];
+const NO_COMMAND: &[(&str, &str)] = &[
+    (
+        "get_clipboard",
+        "Use clipboard get for the cross-platform pasteboard.",
+    ),
+    (
+        "set_clipboard",
+        "Use clipboard set for the cross-platform pasteboard.",
+    ),
+];
 
 /// The command that calls each tool; the words are what to type after `tether`. A tool left out
 /// is reached with `tether call <tool>`.
@@ -56,8 +65,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("add_media", "add-media"),
     ("paste_text", "paste"),
     ("copy_selection", "copy"),
-    ("get_clipboard", "clipboard get"),
-    ("set_clipboard", "clipboard set"),
+    ("get_pasteboard", "clipboard"),
     ("list_devices", "devices"),
     ("select_device", "devices select"),
     ("remove_device_from_list", "devices remove"),
@@ -148,6 +156,11 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("rotate", "rotate"),
     ("batch", "batch"),
     ("request_user", "ask"),
+    ("request_review", "review request"),
+    ("list_reviews", "review list"),
+    ("get_review", "review show"),
+    ("resolve_note", "review resolve"),
+    ("save_review", "review save"),
     ("start_browser_pairing", "remote browser"),
     ("get_device_settings", "device-settings"),
     ("set_device_setting", "device-settings set"),
@@ -640,17 +653,71 @@ fn copy(p: &Parsed) -> Built {
     plan("copy_selection", args)
 }
 
+/// `tether clipboard`: reads the device's pasteboard, or puts text on it without pasting.
 fn clipboard(p: &Parsed) -> Built {
-    let text = p.positionals.get(1);
-    match (p.positionals.first().map(String::as_str), text) {
-        (None | Some("get"), None) => plan("get_clipboard", Map::new()),
-        (Some("set"), Some(text)) => plan(
-            "set_clipboard",
-            Map::from_iter([("text".into(), json!(text))]),
-        ),
-        (Some("set"), None) => Err("missing text: tether clipboard set <text>".into()),
-        _ => Err("expected clipboard get or clipboard set <text>".into()),
+    let verb = p.positionals.first().map_or("get", String::as_str);
+    let text_options = p.has("stdin") || p.value("file").is_some();
+    match verb {
+        "get" => {
+            if p.positionals.len() > 1 || text_options {
+                return Err("clipboard get takes no text".into());
+            }
+            plan("get_pasteboard", Map::new())
+        }
+        "set" => {
+            let text = match (p.positionals.get(1), p.has("stdin"), p.value("file")) {
+                (Some(text), false, None) => text.clone(),
+                (None, true, None) => {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                        .map_err(|e| format!("could not read UTF-8 text from stdin: {e}"))?;
+                    text
+                }
+                (None, false, Some(path)) => std::fs::read_to_string(path)
+                    .map_err(|e| format!("could not read UTF-8 text from {path}: {e}"))?,
+                _ => return Err("give exactly one of text, --stdin or --file".into()),
+            };
+            plan(
+                "paste_text",
+                Map::from_iter([
+                    ("text".into(), json!(text)),
+                    ("insert".into(), json!(false)),
+                ]),
+            )
+        }
+        "send" => {
+            if p.positionals.len() > 1 || text_options {
+                return Err("clipboard send takes its text from this Mac's clipboard".into());
+            }
+            let text = mac_clipboard_text()?;
+            plan(
+                "paste_text",
+                Map::from_iter([
+                    ("text".into(), json!(text)),
+                    ("insert".into(), json!(false)),
+                ]),
+            )
+        }
+        other => Err(format!(
+            "unknown clipboard action \"{other}\": use get, set or send"
+        )),
     }
+}
+
+/// The text on this Mac's clipboard, read with `pbpaste`.
+fn mac_clipboard_text() -> Result<String, String> {
+    let output = std::process::Command::new("/usr/bin/pbpaste")
+        .output()
+        .map_err(|e| format!("could not read this Mac's clipboard: {e}"))?;
+    if !output.status.success() {
+        return Err("could not read this Mac's clipboard".into());
+    }
+    let text = String::from_utf8(output.stdout)
+        .map_err(|_| "this Mac's clipboard does not hold UTF-8 text".to_owned())?;
+    if text.is_empty() {
+        return Err("this Mac's clipboard holds no text".into());
+    }
+    Ok(text)
 }
 
 fn headless(p: &Parsed) -> Built {
@@ -1082,8 +1149,9 @@ fn optional_device(p: &Parsed, index: usize) -> Map<String, Value> {
     args
 }
 
-/// `control on <device>` and `control off <device>`: the test runner that lets Tether control a
-/// real iPhone or iPad. The device must be named, so nothing is installed on a phone by chance.
+/// `control on <device>` and `control off <device>`: the consent (and, where needed, the test
+/// runner) that lets Tether control a real iPhone or iPad. The device must be named, so no phone
+/// is controlled, and nothing installed on one, by chance.
 fn control(p: &Parsed) -> Built {
     let verb = positional(p, 0, "action: on or off")?;
     let mut args = optional_device(p, 1);
@@ -2724,6 +2792,95 @@ fn ask(p: &Parsed) -> Built {
     plan("request_user", args)
 }
 
+fn review(p: &Parsed) -> Built {
+    let action = p.positionals.first().map(String::as_str).unwrap_or("list");
+    let mut args = Map::new();
+    match action {
+        "list" => {
+            if p.positionals.len() > 1 {
+                return Err("review list takes no arguments".into());
+            }
+            set_flag(&mut args, "open_only", p.has("open"));
+            set(&mut args, "limit", opt_whole(p, "limit")?);
+            if p.has("json") {
+                args.insert("format".into(), json!("json"));
+            }
+            plan("list_reviews", args)
+        }
+        "show" => {
+            let id = p.positionals.get(1).map(String::as_str).unwrap_or("latest");
+            args.insert("id".into(), json!(id));
+            if p.has("no-images") {
+                args.insert("include_images".into(), json!(false));
+            }
+            if p.has("json") {
+                args.insert("format".into(), json!("json"));
+            }
+            plan("get_review", args)
+        }
+        "request" => {
+            if p.positionals.len() < 2 {
+                return Err("missing message for the reviewer".into());
+            }
+            args.insert("message".into(), json!(p.positionals[1..].join(" ")));
+            if p.has("json") {
+                args.insert("format".into(), json!("json"));
+            }
+            plan("request_review", args)
+        }
+        "resolve" => {
+            let review_id = p
+                .positionals
+                .get(1)
+                .ok_or_else(|| "missing review id (e.g. r1)".to_owned())?;
+            let note_raw = p
+                .positionals
+                .get(2)
+                .ok_or_else(|| "missing note number (e.g. 1)".to_owned())?;
+            let note = note_raw
+                .parse::<u64>()
+                .ok()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| format!("note must be a positive integer, not \"{note_raw}\""))?;
+            if p.positionals.len() < 4 {
+                return Err("missing resolution summary".into());
+            }
+            args.insert("review_id".into(), json!(review_id));
+            args.insert("note".into(), json!(note));
+            args.insert("summary".into(), json!(p.positionals[3..].join(" ")));
+            set_flag(&mut args, "needs_user", p.has("needs-user"));
+            if p.has("no-after") {
+                args.insert("capture_after".into(), json!(false));
+            }
+            plan("resolve_note", args)
+        }
+        "save" => {
+            set_text(&mut args, "request_id", p.value("request"));
+            set_text(&mut args, "title", p.value("title"));
+            set_text(&mut args, "prompt", p.value("prompt"));
+            if p.has("approved") {
+                args.insert("outcome".into(), json!("approved"));
+            } else if p.has("declined") {
+                args.insert("outcome".into(), json!("declined"));
+            }
+            if let Some(text) = p.value("note") {
+                let kind = p.value("kind").unwrap_or("change");
+                args.insert(
+                    "notes".into(),
+                    json!([{"number": 1, "kind": kind, "text": text}]),
+                );
+            }
+            if p.has("json") {
+                args.insert("format".into(), json!("json"));
+            }
+            plan("save_review", args)
+        }
+        other => Err(format!(
+            "review takes request, list, show, resolve or save, not \"{other}\""
+        )),
+    }
+}
+
 /// The steps of a batch from a file or stdin: the list itself, or an object holding `steps`.
 fn batch(p: &Parsed) -> Built {
     let source = positional(p, 0, "file of steps (JSON), or - for stdin")?;
@@ -3141,12 +3298,15 @@ pub static COMMANDS: &[Cmd] = &[
     Cmd {
         name: "clipboard",
         group: Group::Control,
-        summary: "Read or set the text on the device's clipboard.",
-        usage: "get | set <text>",
-        options: &[],
+        summary: "Read the device's pasteboard, or put text on it without pasting.",
+        usage: "[get] | set [<text>] [--stdin | --file <path>] | send",
+        options: &[
+            Opt::flag("stdin", "With set, read UTF-8 text from stdin."),
+            Opt::value("file", "path", "With set, read UTF-8 text from a file."),
+        ],
         max_positionals: 2,
-        notes: "get asks for approval. set pastes nothing; on a simulator it needs Simulator's Automatically Sync Pasteboard turned off.",
-        example: "tether clipboard get",
+        notes: "get prints the text as it is (pipe it to pbcopy for this Mac's clipboard) and asks for approval once. set and send ask every time; send takes this Mac's clipboard text.",
+        example: "tether clipboard get | pbcopy",
         build: clipboard,
     },
     Cmd {
@@ -3604,6 +3764,30 @@ are left out unless --real-devices is given.",
         example: "tether ask \"Sign in with the test account, then press Done\" --reason authentication",
         build: ask,
     },
+    Cmd {
+        name: "review",
+        group: Group::Control,
+        summary: "Request a visual screen review, read saved reviews, or resolve notes.",
+        usage: "request <message> | list [--open] [--limit <n>] | show [<id>|latest] [--no-images] | resolve <id> <note> <summary> [--needs-user] [--no-after] | save [--note <text>] [--kind <bug|change|question>]",
+        options: &[
+            Opt::flag("open", "Only reviews with open or needs-user notes (list)."),
+            Opt::value("limit", "count", "Maximum reviews to list. Default 20."),
+            Opt::flag("no-images", "Omit inline screenshots and crops (show)."),
+            Opt::flag("needs-user", "Mark the note as waiting for the user (resolve)."),
+            Opt::flag("no-after", "Do not capture an after-screenshot crop (resolve)."),
+            Opt::value("note", "text", "Note text to save on the current screen (save)."),
+            Opt::value("kind", "kind", "bug, change or question. Default change (save)."),
+            Opt::value("title", "title", "Screen title (save)."),
+            Opt::value("prompt", "text", "Prompt context (save)."),
+            Opt::value("request", "id", "Pending request_review id to answer (save)."),
+            Opt::flag("approved", "Approve the screen with no notes (save)."),
+            Opt::flag("declined", "Decline a pending review request (save)."),
+        ],
+        max_positionals: usize::MAX,
+        notes: "request opens Tether's review mode on the device and waits until the person approves or sends annotated notes. list and show inspect saved reviews (with @e… refs, marked screenshots and per-note crops). resolve closes a note and captures a cropped after-screenshot for before/after verification.",
+        example: "tether review request \"Check the booking screen\"\n  tether review list --open\n  tether review show latest\n  tether review resolve r1 1 \"Added price to Reserve button\"",
+        build: review,
+    },
     // Devices
     Cmd {
         name: "devices",
@@ -3625,7 +3809,7 @@ are left out unless --real-devices is given.",
             Opt::value(
                 "team",
                 "id",
-                "The Apple developer team ID to sign the test runner with. Default: the one used last, else TETHER_DEVELOPMENT_TEAM.",
+                "The Apple developer team ID to sign the test runner with; optional when the device takes live input. Default: the one used last, else TETHER_DEVELOPMENT_TEAM.",
             ),
             Opt::value(
                 "bundle-prefix",
@@ -3634,7 +3818,7 @@ are left out unless --real-devices is given.",
             ),
         ],
         max_positionals: 2,
-        notes: "A real device mirrors with nothing installed; touches, typing, buttons and reading the screen need Tether's test runner on it. on builds the runner, signs it with your team, installs it on the named device only and starts it; the device must be connected, unlocked and in Developer Mode, and the first build takes a few minutes (raise --timeout if it needs more than five). It asks the person every time, even with --allow all. off uninstalls the runner and forgets the choice; the mirror keeps working. For the standalone host (tether serve), which remembers the choice in its state folder; in Tether.app, choose Set Up Control… on the device instead.",
+        notes: "A real device mirrors with nothing installed; touches, typing, buttons and reading the screen need control set up. on lets Tether control the named device only: touches, keys and buttons go to it live over its own input service, which installs nothing and needs no team. With a team, on then builds Tether's test runner, signs it with the team and installs it on the device in the background, for describe_ui, the foreground app and typing text outside the US keyboard layout; without one those are not available, and on with --team later adds them. Where the input service cannot be reached, on builds the runner, installs it and starts it before it returns, and needs a team (the first build takes a few minutes; raise --timeout if it needs more than five). The device must be connected, unlocked and in Developer Mode. It asks the person every time, even with --allow all. off forgets the choice and uninstalls the runner if it is there; the mirror keeps working. For the standalone host (tether serve), which remembers the choice in its state folder; in Tether.app, choose Set Up Control… on the device instead.",
         example: "tether control on \"Test iPhone\" --team ABCDE12345\n  tether control off \"Test iPhone\"",
         build: control,
     },
@@ -5102,6 +5286,29 @@ mod tests {
     }
 
     #[test]
+    fn clipboard_reads_or_sets_without_pasting() {
+        assert_eq!(
+            tool_and_args("clipboard", &[]),
+            ("get_pasteboard".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("clipboard", &["get"]),
+            ("get_pasteboard".into(), json!({}))
+        );
+        assert_eq!(
+            tool_and_args("clipboard", &["set", "Xin chào"]),
+            (
+                "paste_text".into(),
+                json!({"text": "Xin chào", "insert": false})
+            )
+        );
+        assert!(built("clipboard", &["get", "extra"]).is_err());
+        assert!(built("clipboard", &["set"]).is_err());
+        assert!(built("clipboard", &["send", "text"]).is_err());
+        assert!(built("clipboard", &["copy"]).is_err());
+    }
+
+    #[test]
     fn devices_lists_selects_and_removes() {
         assert_eq!(
             tool_and_args("devices", &[]),
@@ -6322,19 +6529,6 @@ mod tests {
     fn the_clipboard_commands_name_their_tool() {
         maps(&["copy"], "copy_selection", json!({}));
         maps(&["copy", "--cut"], "copy_selection", json!({"cut": true}));
-        maps(&["clipboard"], "get_clipboard", json!({}));
-        maps(&["clipboard", "get"], "get_clipboard", json!({}));
-        maps(
-            &["clipboard", "set", "Xin chào"],
-            "set_clipboard",
-            json!({"text": "Xin chào"}),
-        );
-        // An empty text empties the clipboard.
-        maps(
-            &["clipboard", "set", ""],
-            "set_clipboard",
-            json!({"text": ""}),
-        );
     }
 
     #[test]

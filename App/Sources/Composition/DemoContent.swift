@@ -13,6 +13,10 @@ import TetherSimulator
 /// folds as one does (`FakeBackend.sampleFoldable`), drawn with Xcode's model of it when this Mac
 /// has an Xcode that ships the model. For recording the fold (`-DemoFoldClip`).
 ///
+/// Outside the unit-test host every device is one of Lakeside's (`Lakeside`): its mirror shows
+/// Lakeside, and its apps, reports and log lines are Lakeside's. The names below are the test
+/// host's; the demo's are Lakeside's ("iPhone Duo", "Pixel 9", "Apple Watch Series 11 (46mm)").
+///
 /// `-DemoAndroid YES`: the demo also lists a stopped Android emulator, "Test Pixel", for its
 /// Edit… and Duplicate… sheets (`-DemoEmulatorSheet`). `-DemoAndroid running` lists it running,
 /// with two snapshots for the Settings tab's Snapshots card.
@@ -81,23 +85,47 @@ enum DemoContent {
         !options.isTestHost && defaults.bool(forKey: duoKey)
     }
 
+    /// Whether the demo shows Lakeside (`Lakeside`): always, except in the unit-test host, which
+    /// keeps `FakeBackend`'s own devices and content.
+    static func showsLakeside(options: LaunchOptions = .current) -> Bool {
+        !options.isTestHost
+    }
+
+    /// The appearance the demo's devices start in: `-DemoAppearance`'s, or the Mac's.
+    static func deviceAppearance(defaults: UserDefaults = .standard) -> Appearance {
+        switch defaults.string(forKey: "DemoAppearance")?.lowercased() {
+        case "dark": return .dark
+        case "light": return .light
+        default: return defaults.string(forKey: "AppleInterfaceStyle") == "Dark" ? .dark : .light
+        }
+    }
+
     /// The demo backend, with the long content and the iPhone Duo when the launch arguments ask
-    /// for them.
+    /// for them. Outside the test host its devices are Lakeside's, each showing Lakeside.
     static func backend(options: LaunchOptions = .current, defaults: UserDefaults = .standard) -> any DeviceBackend {
-        var devices = FakeBackend.sampleDevices()
-        if wantsDuo(options: options, defaults: defaults) { devices.append(FakeBackend.sampleFoldable()) }
+        let lakeside = showsLakeside(options: options)
+        var devices = lakeside ? Lakeside.devices() : FakeBackend.sampleDevices()
+        if wantsDuo(options: options, defaults: defaults) {
+            devices.append(lakeside ? Lakeside.duo() : FakeBackend.sampleFoldable())
+        }
         let canvas = wantsCanvas(options: options, defaults: defaults)
         let running = canvas || wantsRunningAndroid(options: options, defaults: defaults)
         if canvas {
             if let iPad = devices.firstIndex(where: { $0.platform == .iPadOS }) { devices[iPad].state = .booted }
-            devices.insert(watch(), at: min(2, devices.count))
+            devices.insert(lakeside ? Lakeside.watch() : watch(), at: min(2, devices.count))
         }
         if canvas || wantsAndroid(options: options, defaults: defaults) {
-            var emulator = androidEmulator()
+            var emulator = lakeside ? Lakeside.emulator() : androidEmulator()
             if running { emulator.state = .booted }
             devices.append(emulator)
         }
+        let appearance = deviceAppearance(defaults: defaults)
         let fake = FakeBackend(devices: devices, simulatorAppActions: appActions) { device in
+            if lakeside {
+                let session = Lakeside.session(for: device, appearance: appearance)
+                if device.platform == .android, running { session.setSnapshots(androidSnapshots) }
+                return session
+            }
             if device.platform == .watchOS {
                 return FakeSession(device: device, pixelSize: CGSize(width: 410, height: 502), scale: 2)
             }
@@ -109,7 +137,8 @@ enum DemoContent {
             session.setSnapshots(androidSnapshots)
             return session
         }
-        return wantsLongContent(options: options, defaults: defaults) ? LongContentBackend(base: fake) : fake
+        guard wantsLongContent(options: options, defaults: defaults) else { return fake }
+        return LongContentBackend(base: fake)
     }
 
     /// Lets the mirror draw the demo's iPhone Duo with Xcode's model of it, read from the Xcode
@@ -132,7 +161,7 @@ enum DemoContent {
             ("ExampleCompanionNotificationSvc", "com.example.companion.notifications", 21 * 3600),
             ("ExampleTravelPlannerWidgetsExt", "com.example.travel.planner.widgets", 27 * 3600),
             ("ExampleDesktopWidget", "com.example.desktop", 2 * 86_400),
-            ("NotesDemo", "com.example.Notes", 2 * 86_400 + 3600),
+            ("LakesideDemo", Lakeside.bundleID, 2 * 86_400 + 3600),
             ("ExampleFieldServiceCompanion", "com.example.enterprise.fieldservice", 3 * 86_400),
             ("ExampleDesktopWidgetExtension", "com.example.desktop.widgets", 4 * 86_400),
             ("Recipes", "com.example.Recipes", 5 * 86_400),
@@ -172,7 +201,7 @@ enum DemoContent {
     /// Four developer apps and about 76 others: Apple's apps and invented ones.
     static func apps() -> [AppInfo] {
         let developer = [
-            AppInfo(bundleID: "com.example.Notes", name: "Notes Demo", version: "1.2", isDeveloperApp: true),
+            AppInfo(bundleID: Lakeside.bundleID, name: Lakeside.name, version: Lakeside.version, isDeveloperApp: true),
             AppInfo(bundleID: "com.example.Recipes", name: "Recipes", version: "3.0", isDeveloperApp: true),
             AppInfo(
                 bundleID: "com.example.travel.planner.companion.internal-beta", name: "Example Travel Planner Companion",

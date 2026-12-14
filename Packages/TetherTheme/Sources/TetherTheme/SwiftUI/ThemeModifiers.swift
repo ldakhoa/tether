@@ -55,6 +55,9 @@ private struct ThemeRoot<Content: View>: View {
                     theme.color(.windowBackground)
                 }
             }
+            // The toolbar draws its own system background over each column, which stays white or
+            // grey whatever the theme. Hiding it lets the themed window background show through.
+            .toolbarBackgroundVisibility(theme.isSystem ? .automatic : .hidden, for: .windowToolbar)
             .background {
                 WindowThemeBridge(theme: theme, forcedScheme: store.forcedScheme)
                     .frame(width: 0, height: 0)

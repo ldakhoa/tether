@@ -40,6 +40,7 @@ export const TABS: readonly InspectorTab[] = [
   { id: 'webviews', title: 'Web Views', icon: 'globe', tool: 'list_webviews' },
   { id: 'accessibility', title: 'Accessibility', icon: 'accessibility', tool: 'accessibility_audit' },
   { id: 'network', title: 'Network', icon: 'network', tool: 'network_requests' },
+  { id: 'review', title: 'Review', icon: 'review', tool: 'save_review' },
 ];
 
 export interface DiagnosticReportSummary {

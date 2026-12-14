@@ -6,6 +6,8 @@ import TetherCore
 struct DeviceCtl: Sendable {
     /// Extra environment, e.g. `DEVELOPER_DIR`.
     var environment: [String: String] = [:]
+    var streamsDisplayChanges = false
+    var panelPreview: URL?
     /// Starts a process and waits for it. Tests replace it to see the arguments `xcrun` is given
     /// without running anything.
     var runner: Runner = DeviceCtl.runProcess
@@ -14,6 +16,23 @@ struct DeviceCtl: Sendable {
 
     static let runProcess: Runner = { executable, arguments, environment, timeout in
         try await Subprocess.run(executable, arguments: arguments, environment: environment, timeout: timeout)
+    }
+
+    func displayChanges(deviceID: String) -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            guard streamsDisplayChanges else { continuation.finish(); return }
+            let child = ChildProcess(Subprocess.xcrun, arguments: ["devicectl", "device", "info", "displays", "--device", deviceID, "--stream"],
+                environment: environment, outputLimit: 0) { _ in continuation.yield(()) }
+            do { try child.start() } catch { continuation.finish(); return }
+            let task = Task {
+                _ = await child.waitForExit()
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+                Task { await child.stop() }
+            }
+        }
     }
 
     /// Runs `devicectl <arguments>` and decodes the `result` object.
@@ -41,6 +60,12 @@ struct DeviceCtl: Sendable {
         _ = try await runEnvelope(arguments, as: IgnoredResult.self, operation: operation, deviceName: deviceName, timeout: timeout)
     }
 
+    /// Like `check`, for a command whose payload is what it prints on standard output (such as
+    /// `device pasteboard paste`); `--quiet` keeps devicectl's own messages out of it.
+    func standardOutput(_ arguments: [String], operation: String, deviceName: String? = nil, timeout: Duration = .seconds(60)) async throws -> Data {
+        try await runEnvelopeAndOutput(arguments, as: IgnoredResult.self, operation: operation, deviceName: deviceName, timeout: timeout).1.standardOutput
+    }
+
     private func runEnvelope<Result: Decodable>(
         _ arguments: [String],
         as type: Result.Type,
@@ -48,6 +73,16 @@ struct DeviceCtl: Sendable {
         deviceName: String?,
         timeout: Duration
     ) async throws -> Result? {
+        try await runEnvelopeAndOutput(arguments, as: type, operation: operation, deviceName: deviceName, timeout: timeout).0
+    }
+
+    private func runEnvelopeAndOutput<Result: Decodable>(
+        _ arguments: [String],
+        as type: Result.Type,
+        operation: String,
+        deviceName: String?,
+        timeout: Duration
+    ) async throws -> (Result?, ProcessOutput) {
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-physical", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let jsonURL = directory.appending(path: "devicectl-\(UUID().uuidString).json")
@@ -72,7 +107,7 @@ struct DeviceCtl: Sendable {
         if let outcome = envelope.info?.outcome, outcome != "success" {
             throw DeviceError.operationFailed("Could not \(operation): devicectl reported \"\(outcome)\".")
         }
-        return envelope.result
+        return (envelope.result, output)
     }
 
     static func failureWithoutJSON(_ output: ProcessOutput, operation: String) -> DeviceError {

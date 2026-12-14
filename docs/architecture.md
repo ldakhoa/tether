@@ -1,0 +1,328 @@
+# How Tether works
+
+This document describes Tether's architecture. It covers the host processes, the device backends, the local and remote video pipelines, the MCP server, and the build flow.
+
+This guide is also published as a [web page](https://claude.ai/artifact/MTouY21Sua8LkRVvsiSoC6) with drawn diagrams.
+
+## Contents
+
+- [1. Overview and process topology](#1-overview-and-process-topology)
+- [2. Core device layer (`TetherCore`)](#2-core-device-layer-tethercore)
+- [3. Device backends](#3-device-backends)
+  - [iOS and watchOS simulators](#ios-and-watchos-simulators)
+  - [Real iPhones and iPads](#real-iphones-and-ipads)
+  - [Android emulators and real Android devices](#android-emulators-and-real-android-devices)
+- [4. Local mirroring, input and 3D rendering](#4-local-mirroring-input-and-3d-rendering)
+- [5. Remote streaming and control](#5-remote-streaming-and-control)
+  - [Protocol and security](#protocol-and-security)
+  - [Host transports and video pipeline](#host-transports-and-video-pipeline)
+  - [iOS companion and browser clients](#ios-companion-and-browser-clients)
+- [6. Rust core, UniFFI bridge, MCP server and CLI](#6-rust-core-uniffi-bridge-mcp-server-and-cli)
+- [7. Supporting subsystems](#7-supporting-subsystems)
+- [8. Build and bundling pipeline](#8-build-and-bundling-pipeline)
+
+---
+
+## 1. Overview and process topology
+
+Tether runs as one of two macOS host processes. Both hosts use the same Swift packages and Rust core.
+
+- **[`Tether.app`](../App/Sources/Composition/LiveEnvironment.swift)** is a macOS 26 desktop app (SwiftUI, AppKit, Swift 6). It runs without a sandbox so it can load Xcode simulator frameworks, run `xcrun` and `xcodebuild`, and open local sockets.
+- **[`tether-daemon`](../Packages/TetherDaemon/Sources/TetherDaemonCore/Daemon.swift)** is a headless host. `tether serve` or the standalone `tether-mcp` starts it. It runs the same device backends, MCP server, proxy, recorder, and browser server without `Tether.app`.
+
+All clients share the host's live [`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift) and open device sessions.
+
+```text
+     AI Agents (Claude Code, Codex, …)            Shell / CI / tether watch
+                  │  MCP over stdio                            │  MCP tool calls
+                  ▼                                            ▼
+     ┌─────────────────────────┐                 ┌───────────────────────────┐
+     │ tether-mcp (Rust)       │                 │ tether CLI (Rust)         │
+     │ stdio ↔ socket relay    │                 │ 1 conn/cmd; `watch` uses  │
+     │ auto-starts host        │                 │ parallel client conns     │
+     └────────────┬────────────┘                 └─────────────┬─────────────┘
+                  └─────────────────────┬──────────────────────┘
+                                        │  Unix socket (<state>/mcp.sock)
+                                        │  or HTTP tunnel
+                                        ▼
+  ┌────────────────────────────────────────────────────────────────────────────┐
+  │         Host Process: Tether.app  OR  tether-daemon (`tether serve`)       │
+  │                                                                            │
+  │  ┌──────────────────────┐   UniFFI traits   ┌───────────────────────────┐  │
+  │  │ Rust Core (Core/)    │◄─────────────────►│ Swift Host Services       │  │
+  │  │ • tether-core (rmcp, │   (TetherAgent)   │ • DeviceRegistry (actor)  │  │
+  │  │   tools, locks,      │                   │ • MirrorNSView / Canvas   │  │
+  │  │   approvals, builds) │                   │ • SurfaceRecorder / Buffer│  │
+  │  │ • tether-net (proxy) │                   │ • ViewProbe / WebInspector│  │
+  │  │ • tether-remote      │◄─────────────────►│ • RemoteControlServer     │  │
+  │  │   (Noise/SPAKE2/ABR) │  (TetherRemote)   │ • WebClientServer / Relay │  │
+  │  └──────────────────────┘                   └─────────────┬─────────────┘  │
+  │                                                           │                │
+  │                     DeviceBackends (IOSurface + HID)      │                │
+  │           ┌───────────────────────┬───────────────────────┴─┐              │
+  │           ▼                       ▼                         ▼              │
+  │  ┌───────────────────┐  ┌─────────────────────┐  ┌──────────────────────┐  │
+  │  │ TetherSimulator   │  │ TetherPhysical      │  │ TetherAndroid        │  │
+  │  │ CoreSimulator /   │  │ devicectl, USB      │  │ Pure-Swift ADB, gRPC │  │
+  │  │ SimulatorKit /    │  │ AVFoundation,       │  │ (inline), Console,   │  │
+  │  │ dtuhidd XPC       │  │ RemoteXPC, XCUITest │  │ TetherAndroidAgent   │  │
+  │  └───────────────────┘  └─────────────────────┘  └──────────────────────┘  │
+  └─────────────────────────┬──────────────────────────────┬───────────────────┘
+                            │ TCP + Bonjour                │ HTTP / HTTPS + /ws
+                            │ (Noise KK / XXpsk3)          │ (Noise KK / XXpsk3)
+                            ▼                              ▼
+              ┌───────────────────────────┐  ┌───────────────────────────┐
+              │ iOS Companion App (iOS/)  │  │ Browser SPA (React)       │
+              │ SwiftUI + Rust FFI +      │  │ tether-remote-wasm +      │
+              │ AVSampleBufferDisplayLayer│  │ WebCodecs/MJPEG + WebGL2  │
+              └───────────────────────────┘  └───────────────────────────┘
+```
+
+The diagram shows `Tether.app`. `tether-daemon` (`tether serve`) runs the same core, backends, recorder, proxy, and browser page, with three differences:
+
+- It has no window, so it has no `MirrorNSView` or canvas. Approvals appear in the terminal.
+- It does not announce itself over Bonjour, so the iOS companion app does not find it. Remote clients use the browser page.
+- It does not run the `TetherViewProbe` client. Only the app's View Inspector window uses that client.
+
+### Repository layout
+
+| Folder | Contents |
+| --- | --- |
+| [`App/`](../App) | Mac app UI, [`LiveEnvironment.swift`](../App/Sources/Composition/LiveEnvironment.swift), `MirrorNSView`, `DeviceCanvasNSView`, 3D foldable renderer, input pipeline. |
+| [`Packages/`](../Packages) | Swift packages for core types, device backends, agent bridge, daemon, remote host/client, recording, inspectors, prompts, diagnostics, and themes. |
+| [`Core/`](../Core) | Rust workspace: `tether-core`, `tether-ffi`, `tether-mcp`, `tether-cli`, `tether-net`, `tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`, `uniffi-bindgen-swift`. See [`Core/README.md`](../Core/README.md). |
+| [`iOS/`](../iOS) | Native iOS/iPadOS 26 companion app (`TetherMobile`). |
+| [`Scripts/`](../Scripts) | Build scripts for Rust libraries, WASM, browser assets, injected helpers, standalone bundles, and releases. |
+
+### Release and Debug isolation
+
+Swift ([`TetherIdentity`](../Packages/TetherCore/Sources/TetherCore/Tether.swift)) and Rust (`AppIdentity`) compute paths, sockets, Keychain services, and default ports from the bundle identifier.
+
+- **Release (`dev.tether.Tether`)** uses `~/Library/Application Support/Tether`, its own MCP socket, and port `48632` for the local browser page.
+- **Debug (`dev.tether.Tether.debug`)** runs as **Tether Debug** with separate folders, sockets, keys, and ports. A Debug build can run beside a Release build.
+
+---
+
+## 2. Core device layer (`TetherCore`)
+
+[`Packages/TetherCore`](../Packages/TetherCore/Sources/TetherCore) defines the shared abstractions for all backends, views, recorders, streams, and MCP tools.
+
+- **[`DeviceBackend`](../Packages/TetherCore/Sources/TetherCore/DeviceBackend.swift)** manages one device family (`SimulatorBackend`, `PhysicalDeviceBackend`, `AndroidBackend`, `AndroidPhysicalBackend`, or `FakeBackend` for `--demo`). It reports `availability()`, streams `deviceChanges()`, boots or shuts down devices, manages lifecycle actions, and opens a `DeviceSession`.
+- **[`DeviceRegistry`](../Packages/TetherCore/Sources/TetherCore/DeviceRegistry.swift)** (Swift `actor`) merges all backends into one `deviceUpdates()` stream. It keeps **one shared `DeviceSession` per booted device**. The Mac window, browser stream, recorder, and MCP tools all use that session. When a device stops or changes control mode, the registry closes the session and sends `sessionClosings()` so active streams open a new one.
+- **[`DeviceSession`](../Packages/TetherCore/Sources/TetherCore/DeviceSession.swift)** connects to one booted device. `DeviceCapabilities` lists what the device supports (mirror, touch, keys, buttons, Digital Crown, UI tree, fold, snapshots, camera, proxy route). The session gives access to `display`, `activeDisplayUpdates()`, orientation and posture updates, input calls, `uiTree()`, apps, logs, settings, and location.
+- **[`DeviceDisplay` and `DisplayFrame`](../Packages/TetherCore/Sources/TetherCore/Display.swift)** move video without pixel copies. Each `DisplayFrame` holds a GPU-backed `IOSurface` and a monotonic `sequence: UInt64`. `frames()` uses a [`Broadcaster`](../Packages/TetherCore/Sources/TetherCore/Broadcaster.swift) with `delivery: .latestOnly` and `replaysLatest: true`. Slow consumers skip old frames and never block capture. Foldables also keep a `standInFrame` to show while a newly opened display is still dark.
+
+### Coordinates and orientation
+
+Every backend sends frames and takes coordinates in **display points, top-left origin, native portrait orientation**. Rotation happens only at the edges:
+
+- `MirrorNSView`, `iOS/Sources/MirrorSurface.swift`, and the browser UI rotate the view and map pointer events back to portrait.
+- Rust's [`UprightSession`](../Core/crates/tether-core/src/upright.rs) rotates screenshots and UI trees upright for agents and CLI callers, then maps incoming taps back to portrait.
+
+---
+
+## 3. Device backends
+
+### iOS and watchOS simulators
+
+[`Packages/TetherSimulator`](../Packages/TetherSimulator/Sources/TetherSimulator) and the Objective-C bridge `TetherSimulatorBridge` implement simulator support.
+
+- **Private frameworks ([`TSBPrivate.h`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBPrivate.h))**: Tether loads `CoreSimulator`, `SimulatorKit`, and `AccessibilityPlatformTranslation` at runtime with `dlopen` from the active Xcode path. It does not link private frameworks.
+- **Display capture ([`TSBDisplay.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBDisplay.m), [`SimulatorDisplay.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorDisplay.swift))**: Tether finds class-0 display ports on `SimDevice.io.ioPorts` and registers `SimScreen` callbacks (or legacy damage and surface callbacks on older runtimes). CoreSimulator writes into the same `IOSurface` in place. Tether checks `IOSurfaceGetSeed(surface)` so an idle screen emits zero frames.
+- **iPhone Duo foldables**: CoreSimulator exposes two screens: `"primary"` (screenID 1, cover) and `"primary-1"` (screenID 3, inner). Because backlight flags do not always update on fold, `TSBSurfaceShowsContent` samples a 48×48 pixel grid to find the lit screen.
+- **Input ([`TSBHID.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBHID.m))**: On CoreSimulator ≥ 1155.4 (Xcode 27+), Tether talks over XPC directly to guest `dtuhidd` services (`digitizer`, `scroll`, `vendordefined`). It sends Indigo keys and buttons, Digital Crown scroll, per-screenID touches, and vendor-defined hinge reports (`usagePage 0xFF61`, `usage 0x5B`). On older runtimes, it uses `SimDeviceLegacyHIDClient` (adapted from `idb`).
+- **Simulator helpers**:
+  - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
+  - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.
+  - **[`SimulatorSlimBoot.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorSlimBoot.swift)**: Temporarily adds unused background jobs to `disabled.plist` before boot, then restores the file after `launchd_sim` reads it. A backup file recovers from interrupted boots.
+  - **[`NetworkRouteHelper.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteHelper.swift)**: Runs inside the simulator through `simctl spawn`, saves and sets its `SCDynamicStore` proxy, checks what CFNetwork sees and restores the previous settings on stop. If the runtime disallows this, [`NetworkRouteLibrary.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/NetworkRouteLibrary.swift) routes `NSURLSession` in newly launched apps instead. Both binaries are built on demand and cached by SHA-256.
+
+### Real iPhones and iPads
+
+[`Packages/TetherPhysical`](../Packages/TetherPhysical/Sources/TetherPhysical) and `TetherPhysicalBridge` implement real Apple device support.
+
+- **Management**: Tether calls `xcrun devicectl` for discovery, apps, crash reports, settings, pasteboard, location, and fallback screenshots.
+- **Display ([`ScreenCaptureDisplay.swift`](../Packages/TetherPhysical/Sources/TetherPhysical/Display/ScreenCaptureDisplay.swift), [`PhysicalDeviceSession.swift`](../Packages/TetherPhysical/Sources/TetherPhysical/PhysicalDeviceSession.swift))**:
+  - Over **USB**, Tether enables `kCMIOHardwarePropertyAllowScreenCaptureDevices` and opens the device as an `AVCaptureDevice` (`.external`, `.muxed`, excluding Continuity Camera). `AVCaptureVideoDataOutput` outputs `32BGRA` `IOSurface` buffers at ~60 fps.
+  - Over **Wi-Fi** (or without camera permission), Tether uses `PollingDisplay` on a 50 ms screenshot loop. `activeDisplayUpdates()` switches between USB and Wi-Fi live.
+- **Two-layer control**:
+  1. **CoreDevice Live HID ([`RemoteHIDInput.swift`](../Packages/TetherPhysical/Sources/TetherPhysical/RemoteHID/RemoteHIDInput.swift), [`TPBRemoteHID.m`](../Packages/TetherPhysical/Sources/TetherPhysicalBridge/TPBRemoteHID.m))**: Connects over TCP (`TCP_NODELAY`) through CoreDevice's tunnel to `com.apple.coredevice.hid.indigo` and wraps the socket with `RemoteXPC`. Sends live touches (up to 2 fingers), hardware buttons, and US keys. Installs nothing on the device.
+  2. **XCUITest Driver (`Packages/TetherPhysical/Driver/TetherDriverUITests/`)**: Optional runner signed with the user's Apple team. Supplies `uiTree()`, foreground app info, Unicode text entry, and `GestureQueue` replay when CoreDevice HID is unavailable.
+
+### Android emulators and real Android devices
+
+[`Packages/TetherAndroid`](../Packages/TetherAndroid/Sources/TetherAndroid) and `TetherAndroidAgent.dex` implement Android support.
+
+- **Pure-Swift clients**: Tether speaks the ADB wire protocol (`AdbConnection`, `AdbServerClient`, `AdbKey`), the Emulator Console, and HTTP/2 gRPC + Protobuf (`GRPCClient`, `EmulatorController`, `SnapshotService`) directly. Emulators need no `adb` binary or Java install. Real devices connect through the ADB server over USB or Wireless Debugging.
+- **Emulator display ([`AndroidDisplay.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidDisplay.swift))**: Calls gRPC `streamScreenshot` with inline pixels by default. Shared memory is opt-in because some emulator builds crash before they can reject an MMAP request. Converts RGBA8888 into a 3-`IOSurface` BGRA ring, removes emulator rotation, and handles both dual-display and sub-region foldables.
+- **Sub-region foldables**: Emulators with `hw.displayRegion.0.1` prefer the agent for video and touches in the logical display's coordinates, avoiding letterboxing in the gRPC screenshot stream. gRPC still controls the hinge and supplies video if the agent cannot start or deliver its first frame. On system images without foldable device states, Tether uses `wm size` for the configured cover when closed and restores the previous size when opened or partly opened.
+- **On-device agent ([`Main.java`](../Packages/TetherAndroid/Agent/src/dev/tether/agent/Main.java), [`AndroidAgentClient.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Agent/AndroidAgentClient.swift), [`H264Decoder.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Display/H264Decoder.swift))**: Real Android devices and emulators without gRPC also use this agent. Tether pushes `TetherAndroidAgent.dex` to `/data/local/tmp/tether-agent.dex` (cached by SHA-256) and starts it with `app_process`. It accepts two `localabstract:` streams over ADB:
+  1. **Video**: `VirtualDisplay` feeds Android `MediaCodec` H.264 (≤ 1920 px long edge, 8 Mbps, 60 fps, Annex-B). On macOS, `H264AnnexB` converts NAL units to AVCC. VideoToolbox `VTDecompressionSession` decodes directly into `IOSurface`s and reconfigures on rotation or fold.
+  2. **Control**: Binary multi-touch, key, text, and wake commands go through `InputManager`. One-shot CLI modes also set volume (`IAudioService`) and paste Unicode text (`IClipboard` and `KEYCODE_PASTE`).
+- **Fallback**: Without gRPC or the agent, [`AndroidSession.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidSession.swift) falls back to `AdbPollingDisplay` (`adb screencap` and `adb input`).
+
+---
+
+## 4. Local mirroring, input and 3D rendering
+
+Inside [`App/`](../App/Sources):
+
+- **[`MirrorNSView.swift`](../App/Sources/Views/MirrorNSView.swift)**: Assigns `DisplayFrame.surface` directly to `CALayer.contents`. WindowServer composites the GPU `IOSurface` without a CPU pixel copy.
+- **Frames and 3D Duo**: `DeviceFrameLayers` draws standard bezels and buttons. `HingeBendLayers` draws 2D fold shading. For the iPhone Duo, [`FoldableRenderer.swift`](../App/Sources/DeviceFrame/FoldableModel/FoldableRenderer.swift) loads Xcode's `V68.usdz` into RealityKit `RealityRenderer`. It replaces screen meshes with `OcclusionMaterial` holes so video shows through, and renders into a 3-`IOSurface` Metal ring.
+- **`DeviceCanvasNSView`**: Places multiple live `MirrorNSView` instances on one zoomable, pannable canvas at relative physical sizes.
+- **[`InputPipeline.swift`](../App/Sources/Input/InputPipeline.swift)**: One detached consumer task per device serializes input through `InputCoalescer`. Consecutive single-touch moves, matching multi-touch moves, and Digital Crown deltas merge before send so input never lags.
+
+---
+
+## 5. Remote streaming and control
+
+Remote streaming uses three Rust crates (`tether-remote`, `tether-remote-ffi`, `tether-remote-wasm`), [`Packages/TetherRemote`](../Packages/TetherRemote), the browser SPA ([`Packages/TetherRemote/Web`](../Packages/TetherRemote/Web)), and the iOS app ([`iOS/`](../iOS)).
+
+```text
+                ┌───────────────────────────────────────────┐
+                │  DeviceDisplay (IOSurface, event-driven)  │
+                └─────────────────────┬─────────────────────┘
+                                      ▼
+                ┌───────────────────────────────────────────┐
+                │  FramePacer (token bucket + min spacing   │
+                │              + latest-pending slot)       │
+                └─────────────────────┬─────────────────────┘
+                     ┌────────────────┴────────────────┐
+                     ▼                                 ▼
+      ┌──────────────────────────────┐  ┌──────────────────────────────┐
+      │ VideoEncoder (H.264)         │  │ MjpegEncoder (fallback)      │
+      │ VTCompressionSession 4:2:0   │  │ CIContext + Lanczos JPEG     │
+      │ ConstrainedHigh, no B-frames │  │ adaptive quality 0.42–0.72   │
+      │ restingEncoder for Duo       │  │                              │
+      └──────────────┬───────────────┘  └──────────────┬───────────────┘
+                     └────────────────┬────────────────┘
+                                      │  Rust BitrateController
+                                      ▼  (skips encode if send queue full)
+                ┌───────────────────────────────────────────┐
+                │  tether-remote (Rust sans-I/O framing +   │
+                │  Noise KK / XXpsk3 ChaCha20-Poly1305)     │
+                └────┬─────────────────────────────────┬────┘
+       TCP + Bonjour │                                 │ HTTP/HTTPS + /ws
+ RemoteControlServer │                                 │ WebClientServer / Relay
+                     ▼                                 ▼
+      ┌──────────────────────────────┐  ┌──────────────────────────────┐
+      │ iOS App (tether-remote-ffi)  │  │ Browser (tether-remote-wasm) │
+      │ AVSampleBufferDisplayLayer   │  │ WebCodecs or MJPEG           │
+      │                              │  │ → Presenter → 2D / WebGL2    │
+      └──────────────────────────────┘  └──────────────────────────────┘
+```
+
+### Protocol and security
+
+[`Core/crates/tether-remote`](../Core/crates/tether-remote/src) is a sans-I/O Rust crate with no OS or network dependencies. Native Swift (through `tether-remote-ffi`) and the browser (through `tether-remote-wasm`) run the same state machine.
+
+- **Framing ([`framing.rs`](../Core/crates/tether-remote/src/framing.rs))**: Wire records use `[kind: u8][length: u32 BE][body]` with fixed caps (`Hello` ≤ 4 KiB, Noise frames ≤ 65,535 bytes). Large messages split across chunks with a `FINAL_CHUNK` byte and reassemble up to 64 MiB.
+- **Cryptography ([`crypto.rs`](../Core/crates/tether-remote/src/crypto.rs))**:
+  - **Pairing**: Runs SPAKE2 (Ed25519) on the 6-digit code so the code never crosses the wire. HKDF-SHA-256 mixes the shared secret and Hello transcript into a PSK for `Noise_XXpsk3_25519_ChaChaPoly_SHA256`, which exchanges long-term X25519 keys. `PairingGate` enforces cooldowns and attempt limits.
+  - **Sessions**: Reconnects use `Noise_KK_25519_ChaChaPoly_SHA256` for mutual authentication and forward secrecy. The Noise prologue binds both Hello messages to block downgrade attacks.
+- **Versions ([`version.rs`](../Core/crates/tether-remote/src/version.rs))**:
+  - **v1**: Device list, video streams, input, screenshots.
+  - **v2**: Tool calls (`ListTools`, `CallTool`).
+  - **v3**: Foldable posture and display-revision-scoped touches.
+  - **v4**: Host-rendered 3D Duo shells (`FoldableModelFrame` + `FoldableModelAck`).
+  - **v5**: MJPEG fallback and chunked media uploads.
+  - **v6**: Live MCP agent activity feed (`SubscribeAgents` / `Agents`).
+  - **v7**: Animation timestamps (`presentationUs`) on 3D shells.
+  - **v8**: Explicit `InputRefused` responses.
+
+### Host transports and video pipeline
+
+- **Transports ([`RemoteControlServer.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/RemoteControlServer.swift), [`WebClientServer.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/WebClientServer.swift))**:
+  - Paired iOS apps connect over TCP + Bonjour (and Tailscale if enabled).
+  - `WebClientServer` serves the SPA and `/ws` on loopback HTTP (`localhost:48632`). If LAN or Tailscale access is on, it also serves HTTPS with a self-signed certificate (refreshed every 10 s when hostnames change). Strict `Host` and `Origin` checks block DNS rebinding. `/ws` relays bytes through a local `ByteRelay` authenticated by a per-launch `Tether-Relay-Token`.
+- **Pipeline ([`StreamPipeline.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/StreamPipeline.swift))**:
+  - Consumes `DeviceDisplay.frames()` on demand. An idle screen sends zero frames.
+  - **[`FramePacer.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/FramePacer.swift)** uses a token bucket (`burst = max(fps/4, 2)`) and a minimum half-interval gap. One `pending` slot makes sure the last frame of a burst always sends.
+  - **[`VideoEncoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/VideoEncoder.swift)** encodes H.264 with `VTCompressionSession` (`ConstrainedHigh`, `RealTime: true`, no B-frames, low-latency rate control, 10 s max keyframe). `VTPixelTransferSession` converts frames to 4:2:0 video range. Foldables keep a `restingEncoder` for the inactive screen so cover ↔ inner switches stay fast.
+  - **[`MjpegEncoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteHost/MjpegEncoder.swift)** encodes scaled JPEGs with `CIContext` (`0.42`–`0.72` quality) when the browser lacks WebCodecs.
+  - **[`bitrate.rs`](../Core/crates/tether-remote/src/bitrate.rs)** starts near `0.06` bpp (500 kbps – 16 Mbps, ceiling 80 Mbps). Every 250 ms it multiplies by `0.75` if the send queue or client backlog exceeds 3 frame budgets or drops frames. When clear for 1 s, it probes by `×1.25`. While the send queue is full, the pipeline skips encoding.
+  - **3D Duo**: `Foldable3DAnimator` sends cropped RealityKit shell PNGs, projected screen meshes, and button hit polygons. `FoldableModelAck` paces delivery.
+
+### iOS companion and browser clients
+
+- **iOS Companion ([`FrameRenderer.swift`](../iOS/Sources/FrameRenderer.swift), [`MirrorSurface.swift`](../iOS/Sources/MirrorSurface.swift), [`VideoDecoder.swift`](../Packages/TetherRemote/Sources/TetherRemoteClient/VideoDecoder.swift))**: Uses `TetherRemoteClient` (`tether-remote-ffi`). Wraps H.264 frames in `CMSampleBuffer` and enqueues them directly onto an `AVSampleBufferDisplayLayer` off the main thread. `MirrorSurface` rotates the layer upright and sends multi-touch and keyboard input back.
+- **Browser SPA ([`Packages/TetherRemote/Web/README.md`](../Packages/TetherRemote/Web/README.md), [`mirror.ts`](../Packages/TetherRemote/Web/src/lib/mirror.ts), [`presenter.ts`](../Packages/TetherRemote/Web/src/lib/presenter.ts), [`foldable3d.ts`](../Packages/TetherRemote/Web/src/lib/foldable3d.ts))**:
+  - Runs `tether-remote-wasm` for end-to-end Noise encryption over `/ws`.
+  - Decodes H.264 with WebCodecs `VideoDecoder`, or switches automatically to MJPEG.
+  - `Presenter` fits a smooth timeline to host capture times and adds a small jitter buffer. During active touch or key input (plus 1 s after), it lowers that delay to keep control fast.
+  - Two Web Workers (`shellDecoder.ts`, `shellPng.ts`) decode 3D Duo shell PNGs off the main thread. `foldable3d.ts` warps live video onto the 3D screen mesh in WebGL2.
+  - For Android book foldables, [`androidFold3d.ts`](../Packages/TetherRemote/Web/src/lib/androidFold3d.ts) generates the mesh and renders the shell locally. Layout and input use the logical Android screen size even when the H.264 encoder rounds the video to multiples of eight pixels.
+  - Hidden tabs release their stream after 10 s (`HIDDEN_RELEASE_MS`). Swapping `protocol.ts` and `transport.ts` produces a standalone static demo build.
+
+---
+
+## 6. Rust core, UniFFI bridge, MCP server and CLI
+
+Platform-independent logic lives in [`Core/`](../Core/README.md) so `Tether.app`, `tether-daemon`, and `tether` share the same tools, locking, approvals, and error handling.
+
+### Swift ↔ Rust bridge (`tether-ffi` and `TetherAgent`)
+
+[`Core/crates/tether-ffi/src/lib.rs`](../Core/crates/tether-ffi/src/lib.rs) generates UniFFI bindings that [`TetherAgentServer.swift`](../Packages/TetherAgent/Sources/TetherAgent/TetherAgentServer.swift) wraps.
+
+- **Swift implements foreign traits**: Core traits cover devices (`FfiDeviceHost`, `FfiSessionHost`), approvals (`FfiApprovalHost`), handoffs (`FfiHandoffHost`), recording (`FfiRecordingHost`), and observation (`FfiServerObserver`). Optional hosts add network, Lookin, prompts, web inspector, window/app settings, browser pairing, and rolling buffer.
+- **Rust exports services**: `FfiAgentServer`, `FfiXcodeBuilder`, `FfiBuildHistory`, `FfiNetworkEngine`, accessibility audit, VoiceOver order, and crash summaries.
+- **Runtime and cancellation**: Rust runs its async work on one 4-thread Tokio runtime in `tether-ffi`. The network engine has its own runtime. Dropping a Rust future cancels its Swift task. Because UniFFI does not propagate Swift cancellation into Rust, long Rust operations expose an explicit `cancel()` method.
+
+### MCP server, `tether-mcp`, CLI and `tether watch`
+
+- **[`AgentServer`](../Core/crates/tether-core/src/server/mod.rs)** serves MCP (`rmcp`) on a Unix domain socket with one Tokio task per client and per-call cancellation. An adjacent `<socket>.state` file (mode `0600`) stores PID, start time, and on/off state.
+- **[`tether-mcp`](../Core/crates/tether-mcp/src/lib.rs)** relays agent stdio to the Unix socket. If no host runs (unless `TETHER_MCP_NO_LAUNCH=1`), it starts `Tether.app --launched-by-agent` (hidden) or `tether-daemon`.
+- **`tether` CLI and `tether tunnel`** call the same tools over the Unix socket or over HTTP from another machine. Each failure kind returns its own exit code. See [`docs/cli.md`](./cli.md).
+- **[`tether watch`](../Core/crates/tether-cli/src/watch.rs)** is a CLI client that draws a live device mirror in Kitty-protocol terminals. It sends normal MCP tool calls over separate client connections to the same host socket (or `--url`) so slow calls never block video or taps:
+  1. **Frames**: Calls `watch_frame` in a loop with the last frame hash and target box size. Still screens return `"unchanged"`.
+  2. **Control**: Opens lazily for mouse taps, drags, scrolls, keystrokes, and device menu actions.
+  3. **Inspector**: Opens lazily for inspector tab queries. A `build_and_run` call uses its own temporary connection so Stop can close it to cancel the build.
+
+### Tool execution pipeline
+
+Every `tools/call` in [`Core/crates/tether-core/src/tools/`](../Core/crates/tether-core/src/tools/mod.rs) follows seven steps:
+
+```text
+  tools/call
+    → 1. Validate arguments (tools/call.rs)
+    → 2. Resolve target device
+    → 3. Approval gate (auto-allow safe reads; prompt for sensitive calls)
+    → 4. DeviceLocks (fair per-device Mutex; `batch` holds one turn)
+    → 5. UprightSession (rotate outputs upright; map taps back to native)
+    → 6. Run on DeviceSession / host (resolve @eN refs, optional settle)
+    → 7. Emit activity event to ServerObserver (Agent tab & v6 web feed)
+```
+
+- **Human handoff (`request_user`)**: Pauses the tool and prompts the user when Face ID, a passcode, sign-in, or purchase needs a person.
+- **Temporary simulators**: Tether tracks each temporary simulator by connection `Owner` and deletes it when that connection closes.
+
+---
+
+## 7. Supporting subsystems
+
+- **Network capture ([`tether-net`](../Core/crates/tether-net/src/lib.rs))**: Pure-Rust MITM HTTP/HTTPS proxy on its own Tokio runtime, one listener per device. It creates a per-state-directory root CA (`rcgen`) and signs leaf certificates per host. For pinned or refused hosts, it falls back to raw TCP pass-through. It exports HAR/cURL and shapes latency, bandwidth, and failures.
+- **App Metrics ([`TetherNetworkMetrics`](../Packages/TetherNetworkMetrics/README.md))**: Opt-in Debug package that logs `URLSessionTaskMetrics` summaries to the simulator unified log. It reports method, status, duration, and byte totals with no proxy or CA.
+- **Recording ([`SurfaceRecorder.swift`](../Packages/TetherRecording/Sources/TetherRecording/SurfaceRecorder.swift), [`RecordingEngine.swift`](../Packages/TetherRecording/Sources/TetherRecording/RecordingEngine.swift), [`IndexedRecordingService.swift`](../Packages/TetherRecording/Sources/TetherRecording/IndexedRecordingService.swift))**: One actor per recording writes `DisplayFrame` surfaces with `AVAssetWriter`. It sets rotation on `AVAssetWriterInput.transform` and selects `.hevcWithAlpha` for transparent device frames. `--index` writes a `.index.jsonl` frame-and-input timeline; `tether-recording-inspect` reads it offline.
+- **Rolling buffer ([`RollingFrameBuffer.swift`](../Packages/TetherRecording/Sources/TetherRecording/RollingFrameBuffer.swift))**: Samples `DeviceDisplay` into an in-memory ring of JPEG frames aligned with input events. Callers inspect recent frames without a movie recording.
+- **View inspection ([`TetherViewProbe`](../Packages/TetherViewProbe/PROTOCOL.md), [`TetherLookin`](../Packages/TetherLookin/Sources/TetherLookin/LookinService.swift))**: On simulators, `simctl launch` injects `TetherViewProbe.dylib` with no app SDK. It listens on a mode-`0600` Unix socket, checks `getpeereid`, and redacts secure text fields. It serves UIKit views, Auto Layout constraints, SwiftUI hosting/drawing layers, and per-layer PNGs. `TetherLookin` talks to apps that embed `LookinServer`.
+- **Web Inspector ([`TetherWebInspector`](../Packages/TetherWebInspector/PROTOCOL.md))**: Connects to each simulator's `webinspectord_sim` socket (`RWI_LISTEN_SOCKET`). It speaks 4-byte-length binary plist RPC and target-wrapped WebKit Inspector JSON. `WebScreenMapping` maps CSS rectangles to screen points.
+- **Prompts ([`TetherPrompts`](../Packages/TetherPrompts/README.md))**: Detects iOS permission alerts and app sheets from `uiTree()`, answers by role or label, and refuses prompts that need a person (`needsPerson`).
+- **Audit, Build & Run, Diagnostics, Themes**: `tether-core` runs accessibility audits, VoiceOver order, `xcodebuild`/Gradle Build & Run, and build history. `TetherDiagnostics` scrubs names, paths, and IDs from bug archives. `TetherTheme` shares 29 built-in themes and JSON import/export between Mac and browser.
+
+---
+
+## 8. Build and bundling pipeline
+
+[`Makefile`](../Makefile) runs [`Scripts/`](../Scripts) through `Scripts/heavy.sh` (a Mac-wide lock at low priority so concurrent builds stay safe).
+
+1. **Rust core (`Scripts/build-core.sh`)**: Builds `TetherCoreRust.xcframework`, generates UniFFI Swift bindings, and builds `Core/build/{tether,tether-mcp}`.
+2. **Remote & web (`Scripts/build-remote-core.sh`)**: Builds `TetherRemoteRust.xcframework` (macOS, iOS, iOS Simulator), compiles `tether-remote-wasm`, and runs the Vite build into `Packages/TetherRemote/Sources/TetherRemoteHost/Web/`.
+3. **Helpers**:
+   - `Scripts/build-sim-camera.sh` → `TetherSimCamera.dylib` (universal iOS Simulator)
+   - `Scripts/build-duo-angle-watcher.sh` → `TetherDuoAngleWatcher` (universal iOS Simulator)
+   - `Scripts/build-view-probe.sh` → `TetherViewProbe.dylib` (universal iOS Simulator)
+   - `Scripts/build-android-agent.sh` → `TetherAndroidAgent.dex` (`javac` + `d8`)
+   - `Scripts/build-recording-inspect.sh` → `tether-recording-inspect`
+4. **Packaging**:
+   - **Mac app (`make setup && make run`)**: Tuist generates `Tether.xcworkspace` from [`Project.swift`](../Project.swift) and embeds all CLI binaries, helpers, the agent skill, and `DriverProject/` inside `Tether.app`.
+   - **Standalone (`make standalone` / [`Scripts/build-standalone.sh`](../Scripts/build-standalone.sh))**: Builds `tether-daemon` with SwiftPM and packages `build/standalone/{bin,driver,web}` without `Tether.app`.

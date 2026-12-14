@@ -199,7 +199,7 @@ async fn a_declined_set_up_installs_nothing() {
     {
         Err(ToolFailure::Denied(message)) => assert_eq!(
             message,
-            "The user declined to install Tether's test runner on Test iPhone."
+            "The user declined to let Tether control Test iPhone."
         ),
         other => panic!("expected a denial, got {other:?}"),
     }

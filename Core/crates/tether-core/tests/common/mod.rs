@@ -163,6 +163,7 @@ pub fn host(
     let mut host = ToolHost::new(registry, approvals, feed);
     let home = scratch_dir("home");
     host.paths = HostPaths::for_home(home.clone());
+    host.reviews = Arc::new(tether_core::review::ReviewStore::new(home.join("reviews")));
     host.recording = Some(Arc::new(FakeRecorder::default()));
     host.handoff = Some(Arc::new(FixedHandoff(HandoffOutcome::Done)));
     (host, home)

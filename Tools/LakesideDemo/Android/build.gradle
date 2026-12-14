@@ -1,0 +1,87 @@
+// Lakeside for Android, built with the Android Gradle Plugin. One module, at the root of this
+// folder, laid out like ../build-android.sh expects: the manifest, src (Java, framework only) and
+// res here, and the photos and house-rules.html in ../Assets, shared with the iOS app and copied
+// into the build by the two tasks below. The app has no dependencies beyond the Android SDK.
+//
+//   ./gradlew assembleDebug    # build/outputs/apk/debug/LakesideDemo-debug.apk
+//   ./gradlew installDebug     # onto the one running emulator or device
+
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+android {
+    namespace = 'com.example.lakeside'
+    compileSdk = 35
+    buildToolsVersion = '35.0.0'
+
+    defaultConfig {
+        applicationId = 'com.example.lakeside'
+        minSdk = 29
+        targetSdk = 35
+        versionCode = 1
+        versionName = '1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['src']
+            res.srcDirs = ['res']
+        }
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:all,-deprecation,-options', '-Werror']
+}
+
+/** Copies some of ../Assets into a folder of generated sources (into `subfolder` of it). */
+abstract class CopySharedFiles extends DefaultTask {
+    @InputFiles
+    @PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract ConfigurableFileCollection getFiles()
+
+    @Input
+    abstract Property<String> getSubfolder()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @Inject
+    abstract FileSystemOperations getFileSystem()
+
+    @TaskAction
+    void copy() {
+        String subfolder = getSubfolder().get()
+        getFileSystem().sync { spec ->
+            spec.into(getOutputDir())
+            spec.from(getFiles()) { child ->
+                if (!subfolder.isEmpty()) child.into(subfolder)
+            }
+        }
+    }
+}
+
+def shared = file('../Assets')
+def photos = tasks.register('lakesidePhotos', CopySharedFiles) {
+    files.from(new File(shared, 'cabin.webp'), new File(shared, 'lake.webp'))
+    subfolder = 'drawable-nodpi'
+}
+def pages = tasks.register('lakesidePages', CopySharedFiles) {
+    files.from(new File(shared, 'house-rules.html'))
+    subfolder = ''
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.sources.res.addGeneratedSourceDirectory(photos) { it.outputDir }
+        variant.sources.assets.addGeneratedSourceDirectory(pages) { it.outputDir }
+    }
+}

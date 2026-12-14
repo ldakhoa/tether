@@ -179,6 +179,8 @@ struct DCLegacyConnectionProperties: Decodable, Hashable, Sendable {
     var pairingState: String?
     var transportType: String?
     var tunnelState: String?
+    /// The device's address on the CoreDevice tunnel, while the tunnel is up.
+    var tunnelIPAddress: String?
 }
 
 // MARK: - device info …
@@ -190,6 +192,15 @@ struct LockStateResult: Decodable, Hashable, Sendable {
 
 struct DisplaysResult: Decodable, Hashable, Sendable {
     struct Display: Decodable, Hashable, Sendable {
+        struct Kind: Decodable, Hashable, Sendable {
+            struct Integrated: Decodable, Hashable, Sendable {}
+            var integrated: Integrated?
+        }
+
+        var type: Kind?
+        var active: Bool?
+        var backlightState: String?
+        var bounds: [[Double]]?
         var displayId: Int?
         var uniqueId: String?
         var name: String?
@@ -206,10 +217,22 @@ struct DisplaysResult: Decodable, Hashable, Sendable {
         var currentDeviceOrientationLocked: Bool?
     }
 
+    var backlightState: String?
     var displays: [Display]?
     var orientation: Orientation?
 
     var primary: Display? { displays?.first { $0.primary == true } ?? displays?.first }
+
+    var panels: [Display] {
+        (displays ?? []).filter { $0.type?.integrated != nil && $0.uniqueId != nil }
+    }
+
+    var activePanel: Display? {
+        let builtIn = panels
+        return builtIn.first { $0.active == true && $0.backlightState == "activeOn" }
+            ?? builtIn.first { $0.active == true }
+            ?? builtIn.first { $0.backlightState == "activeOn" }
+    }
 }
 
 struct AppearanceResult: Decodable, Hashable, Sendable {

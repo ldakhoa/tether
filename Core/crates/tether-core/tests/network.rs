@@ -310,7 +310,8 @@ fn the_catalog_describes_each_tool() {
     let description = Tool::NetworkSetConditions.description();
     for words in [
         "Only traffic through Tether's proxy",
-        "relaunch others",
+        "system proxy",
+        "fallback route",
         "Conditions end when capture stops",
     ] {
         assert!(description.contains(words), "{words}");
@@ -402,7 +403,7 @@ async fn start_on_a_simulator_explains_relaunching() {
         "Started network capture on Fake iPhone.\n\
          Network capture on Fake iPhone is on: proxy 127.0.0.1:9091. No requests recorded yet.\n\
          Tether sends this simulator's traffic through the proxy and trusts its certificate itself, so there is nothing to set up on the device.\n\
-         Apps that were already running when capture started must be relaunched to be captured (launch_app with terminate_running). Safari and web views are not captured."
+         The simulator's system proxy also captures Safari and web views. If the runtime blocks that setting, only newly launched apps using URLSession are captured. Relaunch an app if its traffic is missing (launch_app with terminate_running)."
     );
 }
 
@@ -431,7 +432,7 @@ async fn stop_keeps_what_was_recorded() {
     let text = s.h.text("network_stop", json!({})).await;
     assert_eq!(
         text,
-        "Stopped network capture on Fake iPhone. The 8 recorded requests are kept until network_clear. Apps launched during the capture keep working without it, and are captured again if it is started again."
+        "Stopped network capture on Fake iPhone. The 8 recorded requests are kept until network_clear. The simulator is off Tether's proxy."
     );
     assert!(s.network.calls().contains(&"stop FAKE-IPHONE".to_owned()));
     // Nothing was cleared.
@@ -478,8 +479,8 @@ async fn status_in_each_state() {
         lines[0],
         "Network capture on Fake iPhone is on: proxy 127.0.0.1:9100. 8 requests recorded."
     );
-    assert!(lines[2].contains("must be relaunched to be captured"));
-    assert!(lines[2].contains("Safari and web views are not captured."));
+    assert!(lines[2].contains("captures Safari and web views"));
+    assert!(lines[2].contains("newly launched apps using URLSession"));
     assert_eq!(lines.len(), 3);
 
     // Manual, step by step.
@@ -1396,7 +1397,7 @@ async fn a_preset_is_applied_and_reported_by_status() {
         text.contains("only HTTP and HTTPS traffic through Tether's proxy"),
         "{text}"
     );
-    assert!(text.contains("relaunch others"), "{text}");
+    assert!(text.contains("relaunch it"), "{text}");
     assert!(
         s.network
             .calls()

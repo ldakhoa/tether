@@ -188,7 +188,7 @@ public final class NetworkModel {
         }
     }
 
-    /// True for a simulator that has not sent anything yet: apps already running need a relaunch.
+    /// True for a simulator that has not sent anything yet: a relaunch can help with existing connections or fallback routing.
     /// An Android emulator's apps follow the proxy setting without one.
     public var showsRelaunchHint: Bool {
         status.routing == .automatic && status.isCapturing && !status.hasSeenTraffic

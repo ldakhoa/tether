@@ -36,9 +36,11 @@ struct DeviceSidebar: View {
                     if let physical = sections.first(where: { $0.group == .devices }) {
                         ForEach(physical.devices) { device in
                             DeviceRow(device: device).tag(device.id).draggableToDeviceCanvas(device)
+                            .themedSelection(devices.selection == device.id)
                         }
                     } else {
                         NoDevicesRow().tag(DeviceID.noDevicesRow)
+                            .themedSelection(devices.selection == DeviceID.noDevicesRow)
                     }
                 }
             }
@@ -49,6 +51,7 @@ struct DeviceSidebar: View {
                     let shown = limited ? Array(section.devices.prefix(Self.simulatorLimit)) : section.devices
                     ForEach(shown) { device in
                         DeviceRow(device: device).tag(device.id).draggableToDeviceCanvas(device)
+                            .themedSelection(devices.selection == device.id)
                     }
                     if limited {
                         Button("Show \(section.devices.count - Self.simulatorLimit) More") { showsAllSimulators = true }
@@ -63,6 +66,7 @@ struct DeviceSidebar: View {
                 Section("Unavailable", isExpanded: expansion(SidebarArrangement.unavailableKey)) {
                     ForEach(arrangement.unavailable) { device in
                         DeviceRow(device: device).tag(device.id).draggableToDeviceCanvas(device)
+                            .themedSelection(devices.selection == device.id)
                     }
                 }
             }
@@ -584,10 +588,14 @@ struct DeviceRow: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.isThemedSelection) private var isThemedSelection
+    @Environment(\.theme) private var theme
 
-    /// The theme's secondary text, or the system's on a selected row so it stays legible there.
+    /// The theme's secondary text, moved toward the primary text on a themed selection and the
+    /// system's on AppKit's, so it stays legible on either.
     private var secondary: AnyShapeStyle {
-        prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(.theme.secondaryText)
+        if isThemedSelection { return AnyShapeStyle(theme.secondaryTextOnSelection) }
+        return prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(.theme.secondaryText)
     }
 
     var body: some View {
@@ -655,9 +663,12 @@ struct NoDevicesRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("No devices")
                     .fontWeight(.medium)
+                // On two lines when the sidebar is too narrow for one, instead of cut short.
                 Text("Connect an iPhone, iPad or Android")
                     .font(.subheadline)
                     .foregroundStyle(.theme.secondaryText)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 5)

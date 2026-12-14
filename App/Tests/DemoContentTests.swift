@@ -140,17 +140,17 @@ struct DemoDuoTests {
     @Test func theDuoIsListedOnlyWhenAskedFor() async throws {
         try await withDefaults(duo: true) { defaults in
             let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
-            let duo = try #require(devices.first { $0.id == "FAKE-IPHONE-DUO" })
-            #expect(duo.isBooted && DeviceShapeCatalog.isFoldable(duo))
+            let duo = try #require(devices.first { $0.id == Lakeside.duoID })
+            #expect(duo.isBooted && DeviceShapeCatalog.isFoldable(duo) && duo.name == "iPhone Duo")
             // The other demo devices stay as they are.
-            #expect(devices.filter { $0.id != duo.id } == FakeBackend.sampleDevices())
+            #expect(devices.filter { $0.id != duo.id } == Lakeside.devices())
             // The test host never lists it.
             let host = LaunchOptions(arguments: ["Tether"], environment: ["XCTestConfigurationFilePath": "x"])
             #expect(try await DemoContent.backend(options: host, defaults: defaults).devices() == FakeBackend.sampleDevices())
         }
         try await withDefaults(duo: false) { defaults in
             let devices = try await DemoContent.backend(options: Self.app, defaults: defaults).devices()
-            #expect(devices == FakeBackend.sampleDevices())
+            #expect(devices == Lakeside.devices())
         }
     }
 
@@ -158,7 +158,7 @@ struct DemoDuoTests {
         try await withDefaults(duo: true) { defaults in
             let registry = DeviceRegistry(backends: [DemoContent.backend(options: Self.app, defaults: defaults)])
             _ = await registry.refresh()
-            let mirror = MirrorModel(device: FakeBackend.sampleFoldable(), registry: registry)
+            let mirror = MirrorModel(device: Lakeside.duo(), registry: registry)
             mirror.connect()
             try await waitUntil { mirror.phase == .live && mirror.posture != nil }
             #expect(mirror.activeDisplayName == "Cover")

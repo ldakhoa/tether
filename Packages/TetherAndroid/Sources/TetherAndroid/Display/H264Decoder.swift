@@ -107,7 +107,9 @@ final class AndroidVideoDisplay: DeviceDisplay {
         }
 
         var displayInfo: DisplayInfo {
-            DisplayInfo(pixelSize: nativeVideoPixelSize, scale: effectiveScale)
+            let density = AndroidParsing.scale(density: densityDpi)
+            let points = CGSize(width: nativePixelSize.width / density, height: nativePixelSize.height / density)
+            return DisplayInfo(pixelSize: nativeVideoPixelSize, scale: effectiveScale, logicalPointSize: points)
         }
     }
 
@@ -122,7 +124,6 @@ final class AndroidVideoDisplay: DeviceDisplay {
     private struct State {
         var info: DisplayInfo
         var geometry: Geometry?
-        var latest: DisplayFrame?
         var sequence: UInt64 = 0
         var sps: Data?
         var pps: Data?
@@ -147,7 +148,9 @@ final class AndroidVideoDisplay: DeviceDisplay {
 
     var info: DisplayInfo { state.withLock { $0.info } }
 
-    var latestFrame: DisplayFrame? { state.withLock { $0.latest } }
+    var geometry: Geometry? { state.withLock { $0.geometry } }
+
+    var latestFrame: DisplayFrame? { broadcaster.latest }
 
     func frames() -> AsyncStream<DisplayFrame> { broadcaster.stream() }
 
@@ -181,6 +184,7 @@ final class AndroidVideoDisplay: DeviceDisplay {
         if let oldSession {
             VTDecompressionSessionInvalidate(oldSession.raw)
         }
+        broadcaster.clearLatest()
     }
 
     /// Feeds one Annex-B H.264 access unit from the agent into the hardware decoder.
@@ -342,9 +346,7 @@ final class AndroidVideoDisplay: DeviceDisplay {
         let frame = state.withLock { state -> DisplayFrame? in
             guard !state.invalidated else { return nil }
             state.sequence += 1
-            let frame = DisplayFrame(surface: surface, sequence: state.sequence)
-            state.latest = frame
-            return frame
+            return DisplayFrame(surface: surface, sequence: state.sequence)
         }
         if let frame {
             broadcaster.send(frame)

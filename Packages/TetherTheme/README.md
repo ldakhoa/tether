@@ -114,8 +114,13 @@ exactly as before until the user picks another theme.
   `panel.appearance = theme.nsAppearance` for panels the app creates itself.
 - **`preferredColorScheme`** is not used: it does not reliably return to "follow system" on macOS
   after being forced. The bridge sets `NSWindow.appearance` (nil to follow the system) instead.
-- **List selection** in a `.sidebar` list is drawn by AppKit in the system's selection colour. Rows
-  that draw their own selection (the device sidebar's) should use `.theme.selection`.
+- **List selection** in a `.sidebar` list is drawn by AppKit in the system accent, which ignores the
+  theme. Give each selectable row `.themedSelection(isSelected)`: with any theme but System it turns
+  AppKit's highlight off for that table and draws the browser page's selection, a rounded
+  `pressedFill` with the row drawn as any other. Secondary text on it uses
+  `theme.secondaryTextOnSelection` (read `\.isThemedSelection`).
+- **Toolbar toggles** (`.toggleStyle(.button)`) draw their "on" state in the system accent unless
+  they carry `.tint(ThemeStyle(.accent))`.
 - **Single-appearance themes** (Ayu, Dracula, Lobster, Material, Matrix, Monokai, Night Owl, Nord,
   OG, Oscurange, Sentry, Temple, Tokyo Night: dark only; Proof: light only) force their appearance
   while selected. `ThemeSettingsView` disables the appearance control and says why.

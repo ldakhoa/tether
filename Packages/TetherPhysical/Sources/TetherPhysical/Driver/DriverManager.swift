@@ -173,6 +173,10 @@ public actor DriverManager {
     private var process: ChildProcess?
     private var client: DriverClient?
     private var starting: Task<DriverClient, any Error>?
+    /// The build in progress, which a second `build()` (the runner built in the background after
+    /// set-up, and the first UI tree asked for meanwhile) waits for instead of starting another
+    /// xcodebuild in the same folder.
+    private var building: Task<URL, any Error>?
     private var restarts: [ContinuousClock.Instant] = []
     private var lastOutput: String?
     private var resultBundle: URL?
@@ -262,9 +266,20 @@ public actor DriverManager {
         return arguments
     }
 
-    /// Builds the driver for this destination and returns the `.xctestrun` file.
+    /// Builds the driver for this destination and returns the `.xctestrun` file. A call made
+    /// while a build runs waits for that build; cancelling any caller stops it.
     @discardableResult
     public func build() async throws -> URL {
+        if let building {
+            return try await withTaskCancellationHandler { try await building.value } onCancel: { building.cancel() }
+        }
+        let task = Task { try await self.performBuild() }
+        building = task
+        defer { building = nil }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    private func performBuild() async throws -> URL {
         guard FileManager.default.fileExists(atPath: configuration.projectURL.path) else {
             throw DeviceError.operationFailed("The driver project is missing at \(configuration.projectURL.path). Set \(DriverConfiguration.projectVariable) to its path.")
         }

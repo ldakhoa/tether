@@ -75,3 +75,34 @@ async fn an_android_emulator_is_asked_about_its_clipboard_not_a_simulator_pasteb
         }]
     );
 }
+
+#[tokio::test]
+async fn reading_the_pasteboard_asks_once_and_returns_its_text_or_null() {
+    let h = Harness::new(vec![Some(ApprovalDecision::AllowForSession)]);
+    h.phone().set_pasteboard(Some("Résumé 👋\n"));
+    let first = h.text("get_pasteboard", json!({})).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&first).unwrap(),
+        json!({"text": "Résumé 👋\n"})
+    );
+    h.phone().set_pasteboard(None);
+    let second = h.text("get_pasteboard", json!({})).await;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&second).unwrap(),
+        json!({"text": null})
+    );
+    assert_eq!(
+        h.approvals.asked_titles(),
+        vec!["Read the pasteboard on Fake iPhone?"]
+    );
+}
+
+#[tokio::test]
+async fn a_declined_read_returns_nothing_of_the_pasteboard() {
+    let h = Harness::new(vec![Some(ApprovalDecision::Deny)]);
+    h.phone().set_pasteboard(Some("secret"));
+    assert!(matches!(
+        h.call("get_pasteboard", json!({})).await,
+        Err(ToolFailure::Denied(_))
+    ));
+}

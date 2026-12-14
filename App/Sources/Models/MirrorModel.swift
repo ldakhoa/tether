@@ -1,9 +1,11 @@
 import AppKit
 import Foundation
+import IOSurface
 import Observation
 import OSLog
 import TetherCore
 import TetherInspector
+import TetherPhysical
 
 /// One booted device's live connection: display, input, buttons, rotation, screenshots,
 /// and recording. Shared by every window that shows the device.
@@ -32,7 +34,18 @@ final class MirrorModel {
     private(set) var device: DeviceDescriptor
     private(set) var phase: Phase = .idle
     private(set) var session: (any DeviceSession)?
-    private(set) var display: (any DeviceDisplay)?
+    private(set) var display: (any DeviceDisplay)? {
+        didSet {
+            if screenState == .locked, oldValue !== display { watchLockPicture() }
+        }
+    }
+    enum LockPicture: Equatable {
+        case live
+        case still(IOSurface)
+    }
+    private(set) var lockPicture: LockPicture?
+    private(set) var screenState: DeviceScreenState = .available
+    var hidesScreen: Bool { screenState != .available && lockPicture == nil }
     private(set) var capabilities: DeviceCapabilities = []
     private(set) var orientation: DeviceOrientation = .portrait
     /// Which built-in display is shown, on a device with more than one ("Cover", "Inner").
@@ -57,6 +70,9 @@ final class MirrorModel {
     private let recorder: (any RecordingService)?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var orientationTask: Task<Void, Never>?
+    @ObservationIgnored private var screenStateTask: Task<Void, Never>?
+    @ObservationIgnored private var lockPictureTask: Task<Void, Never>?
+    @ObservationIgnored private var lockScreenshotTask: Task<Void, Never>?
     @ObservationIgnored private var activeDisplayTask: Task<Void, Never>?
     @ObservationIgnored private var foldTask: Task<Void, Never>?
     @ObservationIgnored private var input: InputPipeline?
@@ -66,13 +82,17 @@ final class MirrorModel {
 
     /// Read each time a screenshot is saved.
     private let copiesScreenshotsToClipboard: @MainActor () -> Bool
+    /// What Send Clipboard reads and Get Clipboard writes.
+    private let clipboard: any TextClipboard
 
     init(
         device: DeviceDescriptor,
         registry: DeviceRegistry,
         recorder: (any RecordingService)? = nil,
-        copiesScreenshotsToClipboard: @escaping @MainActor () -> Bool = { false }
+        copiesScreenshotsToClipboard: @escaping @MainActor () -> Bool = { false },
+        clipboard: (any TextClipboard)? = nil
     ) {
+        self.clipboard = clipboard ?? MemoryClipboard()
         self.deviceID = device.id
         self.device = device
         self.registry = registry
@@ -83,6 +103,7 @@ final class MirrorModel {
     isolated deinit {
         connectTask?.cancel()
         orientationTask?.cancel()
+        stopViewing()
         activeDisplayTask?.cancel()
         noticeTask?.cancel()
         input?.stop()
@@ -105,11 +126,95 @@ final class MirrorModel {
     /// A window started showing the device. The first one connects.
     func addViewer() {
         viewerCount += 1
+        if viewerCount == 1 { startViewing() }
         if phase == .idle { connect() }
     }
 
     func removeViewer() {
         viewerCount = max(0, viewerCount - 1)
+        if viewerCount == 0 {
+            stopViewing()
+        }
+    }
+
+    var canOpenDeviceHub: Bool {
+        (session as? PhysicalDeviceSession)?.canOpenDeviceHub == true
+    }
+
+    func openDeviceHub() {
+        guard let physical = session as? PhysicalDeviceSession else { return }
+        Task { [weak self] in
+            do {
+                try await physical.openDeviceHub()
+            } catch {
+                self?.show(Notice(title: "Couldn’t open Device Hub", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    private func startViewing() {
+        guard isShown, let session, device.kind == .physical,
+              device.platform == .iOS || device.platform == .iPadOS else { return }
+        (session as? any DeviceAudioPreview)?.setAudioPreviewEnabled(true)
+        let updates = session.screenStateUpdates()
+        screenStateTask = Task { [weak self] in
+            for await state in updates {
+                guard !Task.isCancelled, let self else { return }
+                self.screenState = state
+                self.watchLockPicture()
+            }
+        }
+    }
+
+    private func stopViewing() {
+        (session as? any DeviceAudioPreview)?.setAudioPreviewEnabled(false)
+        screenStateTask?.cancel()
+        screenStateTask = nil
+        stopLockPicture()
+    }
+
+    private func stopLockPicture() {
+        lockPictureTask?.cancel()
+        lockPictureTask = nil
+        lockScreenshotTask?.cancel()
+        lockScreenshotTask = nil
+        lockPicture = nil
+    }
+
+    private func watchLockPicture() {
+        stopLockPicture()
+        guard screenState == .locked, isShown, let display, let session else { return }
+        var sequence = display.latestFrame?.sequence
+        let fallback = display is ScreenCaptureDisplay ? PollingDisplay(info: display.info) {
+            try await session.screenshot().image
+        } : nil
+        lockPictureTask = Task { [weak self] in
+            var lastUpdate = ContinuousClock.now
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                if let frame = display.latestFrame, frame.sequence != sequence {
+                    self.lockScreenshotTask?.cancel()
+                    self.lockScreenshotTask = nil
+                    sequence = frame.sequence
+                    lastUpdate = .now
+                    if self.lockPicture != .live { self.lockPicture = .live }
+                    continue
+                }
+                let age = ContinuousClock.now - lastUpdate
+                if age > .seconds(5), self.lockPicture != nil { self.lockPicture = nil }
+                guard age >= .milliseconds(750), let fallback, self.lockScreenshotTask == nil else { continue }
+                self.lockScreenshotTask = Task { [weak self, sequence] in
+                    while !Task.isCancelled {
+                        let still = try? await fallback.refresh()
+                        guard !Task.isCancelled, display.latestFrame?.sequence == sequence else { return }
+                        lastUpdate = .now
+                        self?.lockPicture = still.map { .still($0.surface) }
+                        do { try await Task.sleep(for: .milliseconds(750)) } catch { return }
+                    }
+                }
+            }
+        }
     }
 
     func connect() {
@@ -173,6 +278,7 @@ final class MirrorModel {
         capabilities = session.capabilities
         orientation = session.orientation
         phase = .live
+        startViewing()
         let updates = session.orientationUpdates()
         orientationTask?.cancel()
         orientationTask = Task { [weak self] in
@@ -238,6 +344,8 @@ final class MirrorModel {
         connectTask = nil
         orientationTask?.cancel()
         orientationTask = nil
+        stopViewing()
+        screenState = .available
         activeDisplayTask?.cancel()
         activeDisplayTask = nil
         foldTask?.cancel()
@@ -270,7 +378,19 @@ final class MirrorModel {
     // MARK: Input
 
     func send(_ event: InputEvent) {
-        if let reason = inputUnavailableReason {
+        if screenState == .locked {
+            switch event {
+            case .key(_, .down), .text: return
+            default: break
+            }
+        }
+        if hidesScreen {
+            switch event {
+            case .key(_, .up), .touch(.cancelled, _): break
+            case .touches(let touches) where touches.allSatisfy({ $0.phase == .cancelled }): break
+            default: return
+            }
+        } else if let reason = inputUnavailableReason {
             // Say why once per click rather than dropping it silently.
             switch event {
             case .touch(.began, _): show(Notice(title: "Input Unavailable", message: reason, isError: true))
@@ -286,6 +406,7 @@ final class MirrorModel {
     /// Why clicks and keys cannot reach the device, while connected.
     var inputUnavailableReason: String? {
         guard session != nil else { return nil }
+        if hidesScreen { return "Waiting for the device’s screen." }
         return Self.inputUnavailableReason(kind: device.kind, capabilities: capabilities)
     }
 
@@ -298,15 +419,51 @@ final class MirrorModel {
             : "This device doesn’t accept input."
     }
 
-    /// Types the Mac clipboard's text.
-    func pasteText(_ text: String) {
-        guard !text.isEmpty, capabilities.contains(.keyboard) else { return }
-        input?.send(.text(text))
+    /// Send Clipboard and Get Clipboard work on any connected device; one without a pasteboard
+    /// says so when asked.
+    var canTransferClipboard: Bool { session != nil }
+
+    /// Edit ▸ Send Clipboard: puts the Mac clipboard's text on the device's pasteboard, so that
+    /// pasting on the device pastes it.
+    func sendClipboard() {
+        guard let session else { return }
+        let clipboard = clipboard
+        Task {
+            do {
+                switch try await ClipboardTransfer.send(from: clipboard, to: session) {
+                case .nothingToSend:
+                    show(Notice(title: "Nothing to Send", message: "The Mac’s clipboard holds no text.", isError: true))
+                default:
+                    show(Notice(title: "Clipboard Sent", message: "Paste on \(device.name) to use it."))
+                }
+            } catch {
+                show(Notice(title: "Could not send the clipboard", message: error.localizedDescription, isError: true))
+            }
+        }
+    }
+
+    /// Edit ▸ Get Clipboard: puts the text on the device's pasteboard on the Mac's clipboard.
+    func getClipboard() {
+        guard let session else { return }
+        let clipboard = clipboard
+        Task {
+            do {
+                switch try await ClipboardTransfer.receive(from: session, into: clipboard) {
+                case .nothingToReceive:
+                    show(Notice(title: "Nothing to Get", message: "\(device.name)’s pasteboard holds no text.", isError: true))
+                default:
+                    show(Notice(title: "Clipboard Received", message: "Paste on this Mac to use it."))
+                }
+            } catch {
+                show(Notice(title: "Could not get the clipboard", message: error.localizedDescription, isError: true))
+            }
+        }
     }
 
     /// Types `text` and returns why it failed, if it did.
     func typeText(_ text: String) async -> String? {
         guard let session else { return "\(device.name) is not connected." }
+        guard screenState == .available else { return "Unlock the device before typing text." }
         do {
             try await session.typeText(text)
             return nil
@@ -318,6 +475,22 @@ final class MirrorModel {
     func press(_ button: HardwareButton) {
         guard canPressButtons else { return }
         input?.send(.button(button))
+    }
+
+    var canWake: Bool {
+        if case .asleep = screenState { return canPressButtons }
+        return false
+    }
+
+    var unlockSession: PhysicalDeviceSession? {
+        guard screenState == .locked, isShown, let physical = session as? PhysicalDeviceSession,
+              physical.supportsLockScreenKeypad else { return nil }
+        return physical
+    }
+
+    func wake() {
+        guard canWake else { return }
+        press(.home)
     }
 
     func perform(_ action: SystemAction) {
@@ -430,14 +603,14 @@ final class MirrorModel {
     /// Android has a system Back; iPhone and iPad go back inside the app.
     var canGoBack: Bool { canPressButtons && device.platform == .android }
     var canRotate: Bool { session != nil && capabilities.contains(.rotation) }
-    var canType: Bool { session != nil && capabilities.contains(.keyboard) }
-    var canMultiTouch: Bool { capabilities.contains(.multiTouch) }
+    var canType: Bool { screenState == .available && session != nil && capabilities.contains(.keyboard) }
+    var canMultiTouch: Bool { !hidesScreen && capabilities.contains(.multiTouch) }
     var hasDigitalCrown: Bool { capabilities.contains(.digitalCrown) }
     var canCaptureScreen: Bool { session != nil && (capabilities.contains(.display) || display != nil) }
     var canRecord: Bool { recorder != nil && display != nil && session != nil }
 
     func canPerform(_ action: SystemAction) -> Bool {
-        guard session != nil else { return false }
+        guard session != nil, !hidesScreen else { return false }
         switch action {
         // Ring/silent is a switch on the device; a backend reports it with the buttons.
         case .toggleMute: return capabilities.contains(.systemActions) || capabilities.contains(.hardwareButtons)
@@ -484,6 +657,28 @@ final class MirrorModel {
                 show(Notice(title: "Could not copy the screen", message: error.localizedDescription, isError: true))
             }
         }
+    }
+
+    /// Upright screen capture with raw PNG bytes, used when freezing a screen for visual review.
+    struct UprightSnapshot {
+        let image: CGImage
+        let pngData: Data
+        let pointSize: CGSize
+        let scale: Double
+    }
+
+    func captureUprightSnapshot() async throws -> UprightSnapshot {
+        guard let session else {
+            throw DeviceError.operationFailed("No active display session.")
+        }
+        let screenshot = try await uprightScreenshot(from: session, orientation: orientation, framed: false)
+        let png = try screenshot.encoded(.png)
+        return UprightSnapshot(
+            image: screenshot.image,
+            pngData: png,
+            pointSize: screenshot.pointSize,
+            scale: screenshot.scale
+        )
     }
 
     /// The screen as a person holding the device sees it, inside the drawn device when `framed`.

@@ -14,10 +14,11 @@ import type {
   ReactNode, Ref,
 } from 'react';
 import {
-  DEVICE_DRAG_TYPE, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, addCandidates, addRefusal, canvasFrameRate, fitViewport, memberBox, moveMember,
+  DEVICE_DRAG_TYPE, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, addCandidates, addRefusal, bodyPoints, canvasFrameRate, fitViewport, memberBox, moveMember,
   panBy, resizeFromCorner, revealBox, sameViewport, stageMargin, toCanvas, wheelZoomFactor, zoomAbout, zoomTo,
 } from '../lib/canvas.ts';
 import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canvas.ts';
+import { foldableDisplayKind } from '../lib/frame.ts';
 import type { Connection } from '../lib/connection.ts';
 import { describeState, describeSystem, startingText, unavailabilityAdvice } from '../lib/devices.ts';
 import { InputController } from '../lib/input.ts';
@@ -701,6 +702,8 @@ const CanvasDevice = memo(function CanvasDevice({
   const engineRef = useRef<CanvasEngine | null>(null);
   const [touches] = useState(() => new TouchStore(showTouches));
   const [view, setView] = useState<{ status: MirrorStatus; reason: string }>({ status: 'idle', reason: '' });
+  /** The closed foldable's shape while its box keeps the open body's place, for the selection. */
+  const [outlineShape, setOutlineShape] = useState<DeviceShapeHint | null>(null);
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   const deviceRef = useRef(device);
@@ -719,6 +722,11 @@ const CanvasDevice = memo(function CanvasDevice({
     if (!stage || !canvas || !connection || !protocol) return undefined;
     let mounted = true;
     let input: InputController | null = null;
+    // A foldable drawn in 3D keeps the place of its open body on the canvas, closed or open: the
+    // model folds inside it, and a box that changed size as the display switched, partway through
+    // the fold, drew the turning model at another size and threw it about.
+    let openShape: DeviceShapeHint | null = null;
+    let coverShape: DeviceShapeHint | null = null;
     const mirror: Mirror = new Mirror({
       protocol,
       connection,
@@ -740,14 +748,24 @@ const CanvasDevice = memo(function CanvasDevice({
         input?.syncDisplay();
         const { status, reason, info } = mirror;
         setView((old) => (old.status === status && old.reason === reason ? old : { status, reason }));
-        callbacks.current.onShape(id, info && info.pointWidth > 0 && status !== 'ended' && status !== 'idle'
+        const shape: DeviceShapeHint | null = info && info.pointWidth > 0 && status !== 'ended' && status !== 'idle'
           ? {
             pointWidth: info.pointWidth,
             pointHeight: info.pointHeight,
             turns: protocol.quarterTurns(mirror.orientation),
             foldable: Boolean(mirror.posture),
           }
-          : null);
+          : null;
+        if (shape?.foldable) {
+          if (foldableDisplayKind(shape.pointWidth, shape.pointHeight) === 'inner') openShape = shape;
+          else coverShape = shape;
+        }
+        const heldOpen = Boolean(shape?.foldable && openShape && mirror.isModel3D && deviceRef.current.platform === 'ios');
+        callbacks.current.onShape(id, heldOpen ? openShape : shape);
+        // The selection outlines the body as it is now: the closed one inside the open body's box.
+        // The cover display takes over as a fold begins, so the outline closes in with the fold.
+        const closed = heldOpen && shape && coverShape === shape ? coverShape : null;
+        setOutlineShape((old) => (sameShape(old ?? undefined, closed) ? old : closed));
         if (selectedRef.current) callbacks.current.onSelectedMirrorChange();
       },
     });
@@ -877,13 +895,18 @@ const CanvasDevice = memo(function CanvasDevice({
   };
 
   const label = `${name}${selected ? ', selected' : ''}`;
+  const outlined = outlineShape ? bodyPoints(device, outlineShape, showsFrame) : body;
+  const outlineX = Math.max(0, (box.width - outlined.width * member.scale) / 2);
+  const outlineY = Math.max(0, (box.height - outlined.height * member.scale) / 2);
   const style = {
     left: `${box.x - margin}px`,
     top: `${box.y - margin}px`,
     width: `${box.width + 2 * margin}px`,
     height: `${box.height + 2 * margin}px`,
     '--box-width': `${box.width}px`,
-    '--outline-radius': showsFrame ? body.corners.map((radius) => `${radius * member.scale}px`).join(' ') : '4px',
+    '--outline-radius': showsFrame ? outlined.corners.map((radius) => `${radius * member.scale}px`).join(' ') : '4px',
+    '--outline-x': `${outlineX}px`,
+    '--outline-y': `${outlineY}px`,
     '--margin': `${margin}px`,
   } as CSSProperties;
 
@@ -938,7 +961,7 @@ const CanvasDevice = memo(function CanvasDevice({
           />
         )}
         {(!live || message) && (
-          <DevicePlaceholder device={device} showsFrame={showsFrame}>
+          <DevicePlaceholder device={device} showsFrame={showsFrame} standalone={false}>
             {message && <CanvasMessage message={message} />}
           </DevicePlaceholder>
         )}

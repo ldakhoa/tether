@@ -113,6 +113,9 @@ impl World {
         host.rolling_buffer = Some(Arc::new(FakeBuffer));
         // Anything a tool writes without being told where goes into the scratch folder.
         host.paths = HostPaths::for_home(socket.parent().unwrap().to_path_buf());
+        host.reviews = Arc::new(tether_core::review::ReviewStore::new(
+            socket.parent().unwrap().join("reviews"),
+        ));
         adjust(&mut host);
         let server = AgentServer::new(host, socket.clone(), "0.1.0");
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -4266,4 +4269,53 @@ while :; do /bin/sleep 0.05; done
     assert_eq!(std::fs::read_to_string(&token_file).unwrap(), token);
     child.interrupt();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn review_cli_save_list_show_and_resolve() {
+    let world = allow();
+
+    let saved = world.tether(&[
+        "review",
+        "save",
+        "--note",
+        "Increase contrast on Reserve button",
+        "--kind",
+        "bug",
+        "--title",
+        "Booking",
+    ]);
+    assert_eq!(saved.code, 0, "{}", saved.stderr);
+    assert!(saved.stdout.contains("Review r1"), "{}", saved.stdout);
+
+    let listed = world.tether(&["review", "list", "--open", "--json"]);
+    assert_eq!(listed.code, 0, "{}", listed.stderr);
+    let parsed: Value =
+        serde_json::from_str(listed.json()["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(parsed["reviews"][0]["id"], "r1");
+    assert_eq!(parsed["reviews"][0]["openNotes"], 1);
+
+    let shown = world.tether(&["review", "show", "latest", "--no-images"]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(
+        shown.stdout.contains("Increase contrast on Reserve button"),
+        "{}",
+        shown.stdout
+    );
+
+    let resolved = world.tether(&[
+        "review",
+        "resolve",
+        "r1",
+        "1",
+        "Adjusted button foreground contrast",
+    ]);
+    assert_eq!(resolved.code, 0, "{}", resolved.stderr);
+    assert!(
+        resolved
+            .stdout
+            .contains("All notes in this review are now addressed."),
+        "{}",
+        resolved.stdout
+    );
 }

@@ -67,6 +67,18 @@ struct SimulatorPasteboardTests {
         #expect(calls.withLock { $0 } == ["copy", "paste"])
     }
 
+    @Test func readsTextAndTreatsNoOutputAsAnEmptyPasteboard() async throws {
+        let output = Mutex(Data("こんにちは\n".utf8))
+        let pasteboard = SimulatorPasteboard(udid: "test-device") { arguments, input in
+            #expect(arguments == ["devicectl", "device", "pasteboard", "paste", "--device", "test-device", "--timeout", "10", "--quiet"])
+            #expect(input == nil)
+            return ProcessOutput(status: 0, standardOutputData: output.withLock { $0 }, standardError: "")
+        }
+        #expect(try await pasteboard.readPasteboard() == "こんにちは\n")
+        output.withLock { $0 = Data() }
+        #expect(try await pasteboard.readPasteboard() == nil)
+    }
+
     @Test func subprocessPreservesStandardInputAndOutputBytes() async throws {
         let bytes = Data(repeating: 0xff, count: 256 * 1024)
         let output = try await Subprocess.run(URL(filePath: "/bin/cat"), arguments: [], standardInput: bytes)

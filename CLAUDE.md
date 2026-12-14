@@ -12,9 +12,11 @@ the current state, open work and the rules for this machine.
 
 - `App/`: the macOS app (SwiftUI, Swift 6 with complete strict concurrency, macOS 26). `Sources/`,
   `Tests/` (the app's unit and snapshot tests), `Scripts/` (`snapshot.sh` renders one window of the
-  demo app to a PNG, `screenshots.sh` retakes the whole set), `Screenshots/` (demo-mode images,
-  and `agent-sign-in.webp`, the recording `Tools/NotesDemo/record.sh` makes of a simulator created
-  for it; `README.md` shows them and the landing page shows crops of them).
+  demo app to a PNG, `screenshots.sh` retakes the whole set), `DemoScreens/` (pictures of the
+  Lakeside sample app, `Tools/LakesideDemo`, that the demo's devices show, and the accessibility
+  elements on them), `Screenshots/` (demo-mode images, whose devices all show Lakeside, and
+  `agent-sign-in.webp`, the recording `Tools/LakesideDemo/record.sh` makes of a simulator
+  created for it; `README.md` shows them and the landing page shows crops of them).
 - `Packages/`: Swift packages the app links, one per concern: `TetherCore` (device model, sessions,
   identity), `TetherSimulator`, `TetherAndroid`, `TetherPhysical` (real devices and the input
   driver), `TetherAgent` (the bridge to the Rust core), `TetherInspector` (the inspector column),
@@ -90,6 +92,9 @@ means something was not rebuilt.
   Application Support and Caches folders, socket and Keychain items. Release builds are
   `dev.tether.Tether`. All names come from `TetherIdentity` (Swift) and `AppIdentity` (Rust,
   `tether-core/src/identity.rs`); never hard-code them.
+- The project signs ad hoc, so macOS takes each rebuilt app for a new one and asks again for
+  camera access (the live mirror of a device on USB). With `TETHER_DEVELOPMENT_TEAM` set, `make`
+  signs the app with that team's Apple Development certificate and the permissions stay.
 - The app's test host is the Debug app in demo mode. Snapshot tests write PNGs to the folder in
   `TEST_RUNNER_TETHER_SNAPSHOT_DIR` when it is set.
 - Do not run a Release build live on a machine where someone uses Tether: it shares their real

@@ -381,7 +381,7 @@ public final class FakeBackend: DeviceBackend {
 }
 
 /// Records everything it is asked to do and draws touches on its fake screen.
-public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
+public final class FakeSession: DeviceSession, DeviceMicrophoneProvider, DeviceAudioPreview {
     private let microphoneFactory = Mutex<(@Sendable () async throws -> any DeviceMicrophone)?>(nil)
 
     public func setMicrophone(_ factory: @escaping @Sendable () async throws -> any DeviceMicrophone) {
@@ -438,10 +438,13 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
         case snapshotSaved(String)
         case snapshotLoaded(String)
         case snapshotDeleted(String)
+        /// Text put on the pasteboard, and whether it was pasted too.
+        case pasteboard(String, inserted: Bool)
     }
 
     private struct State {
         var events: [Event] = []
+        var previewsAudio = false
         /// The app actions on offer (see `setAppActions`).
         var appActions: AppActionKinds = []
         var statusBar: StatusBarOverride?
@@ -450,6 +453,8 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
         var foregroundBundleID: String?
         var isInvalidated = false
         var reports: [DiagnosticReport] = FakeSession.sampleReports
+        /// What `readDiagnosticReport` returns for a report; `sampleCrashReport` for the others.
+        var reportContents: [DiagnosticReport.ID: Data] = [:]
         var logs: [LogEntry] = FakeSession.sampleLogs
         var orientation: DeviceOrientation = .portrait
         /// Whether the keyboard is up, for `hideKeyboard`.
@@ -471,6 +476,8 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
         var unsupportedSettings: [DeviceSettingKey: String] = [:]
         /// An emulator's snapshots, newest first.
         var snapshots: [EmulatorSnapshot] = []
+        /// The device's pasteboard text, for `pasteText` and `pasteboardText`.
+        var pasteboard: String?
         var settings = DeviceSettingsState(
             appearance: .light, contentSize: .large, increaseContrast: false, reduceMotion: false,
             reduceTransparency: false, showBorders: false, voiceOver: false, slowAnimations: false, colorFilter: ColorFilter.none,
@@ -505,6 +512,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
     private let state: Mutex<State>
     private let liveLogs = Broadcaster<LogEntry>(delivery: .everyValue, replaysLatest: false)
     private let orientations = Broadcaster<DeviceOrientation>(delivery: .latestOnly, replaysLatest: true, initial: .portrait)
+    public let screenStates = Broadcaster<DeviceScreenState>(delivery: .latestOnly, replaysLatest: true, initial: .available)
     /// The screen shown, for a foldable with two (see `makeTwoScreenFoldable`).
     private let activeDisplays = Broadcaster<ActiveDisplay>(delivery: .latestOnly, replaysLatest: true)
 
@@ -619,6 +627,26 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
         }
         activeDisplays.send(cover)
     }
+    /// Shows pictures of an app on the screen in place of the test pattern: `pictures` on
+    /// `fakeDisplay` (a foldable's cover) and `inner` on a two-screen foldable's inner screen. From
+    /// then on the pictures follow the device's appearance setting and the way it is held or
+    /// folded (see `FakeScreenPictures`).
+    public func showPictures(_ pictures: FakeScreenPictures?, inner: FakeScreenPictures? = nil) {
+        fakeDisplay.show(pictures)
+        state.withLock { $0.innerScreen?.display }?.show(inner)
+        refreshPictureScenes()
+    }
+
+    /// Tells each display that shows pictures the appearance and orientation to draw them for.
+    private func refreshPictureScenes() {
+        let (appearance, cover, inner) = state.withLock { state -> (Appearance, DeviceOrientation, FakeDisplay?) in
+            (state.settings.appearance ?? .light, state.orientation, state.innerScreen?.display)
+        }
+        fakeDisplay.setPictureScene(appearance: appearance, orientation: cover)
+        // The inner panel draws its picture a quarter turn from the device (see `orientation`).
+        inner?.setPictureScene(appearance: appearance, orientation: cover.turned(by: .landscapeRight))
+    }
+
     /// Animates the cover and, on a two-screen foldable, the inner screen (see `FakeDisplay.startAnimating`).
     public func animateDisplays(framesPerSecond: Double = 60, jitterMilliseconds: Double = 0) {
         fakeDisplay.startAnimating(framesPerSecond: framesPerSecond, jitterMilliseconds: jitterMilliseconds, seed: 1)
@@ -641,6 +669,18 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
     public func setRunningApps(_ ids: [String]?) { state.withLock { $0.running = ids } }
     public func setApps(_ apps: [AppInfo]) { state.withLock { $0.apps = apps } }
     public func setReports(_ reports: [DiagnosticReport]) { state.withLock { $0.reports = reports } }
+    /// What reading each of these reports returns; any other report reads as `sampleCrashReport`.
+    public func setReportContents(_ contents: [DiagnosticReport.ID: Data]) {
+        state.withLock { $0.reportContents = contents }
+    }
+    /// Replaces the lines `recentLogs` reads; open `logStream`s are not told.
+    public func setLogs(_ logs: [LogEntry]) { state.withLock { $0.logs = logs } }
+    /// Sets the appearance setting without recording an event, as the device had it before the
+    /// session opened; pictures shown on the screen follow it.
+    public func setAppearance(_ appearance: Appearance) {
+        state.withLock { $0.settings.appearance = appearance }
+        refreshPictureScenes()
+    }
     /// Adds a line to the log; open `logStream`s deliver it.
     public func appendLog(_ entry: LogEntry) {
         state.withLock { $0.logs.append(entry) }
@@ -757,11 +797,22 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
             state.events.append(.orientation(orientation))
             state.orientation = orientation.turnedBack(by: state.innerScreen?.isShown == true ? .landscapeRight : .portrait)
         }
+        refreshPictureScenes()
         orientations.send(orientation)
     }
 
     public func orientationUpdates() -> AsyncStream<DeviceOrientation> {
         orientations.stream()
+    }
+
+    public func screenStateUpdates() -> AsyncStream<DeviceScreenState> {
+        screenStates.stream()
+    }
+
+    public var previewsAudio: Bool { state.withLock { $0.previewsAudio } }
+
+    public func setAudioPreviewEnabled(_ enabled: Bool) {
+        state.withLock { $0.previewsAudio = enabled }
     }
 
     public func diagnostics() async -> SessionDiagnostics {
@@ -817,6 +868,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
             state.events.append(.setting(setting))
             state.settings = state.settings.applying(setting)
         }
+        if setting.key == .appearance { refreshPictureScenes() }
     }
 
     public func setSimulatedLocation(_ location: GeoLocation?) async throws {
@@ -1034,6 +1086,22 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
         record(.openURL(url))
     }
 
+    public func pasteText(_ text: String, insert: Bool) async throws {
+        state.withLock { state in
+            state.pasteboard = text
+            state.events.append(.pasteboard(text, inserted: insert))
+        }
+    }
+
+    public func pasteboardText() async throws -> String? {
+        state.withLock { $0.pasteboard }
+    }
+
+    /// Puts text on the pasteboard as if something on the device had copied it.
+    public func setPasteboard(_ text: String?) {
+        state.withLock { $0.pasteboard = text }
+    }
+
     public func downloadAppData(bundleID: String, to directory: URL) async throws -> URL {
         let app = try state.withLock { state -> AppInfo in
             guard let app = state.apps.first(where: { $0.bundleID == bundleID }) else {
@@ -1075,10 +1143,11 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
     }
 
     public func readDiagnosticReport(_ id: DiagnosticReport.ID) async throws -> Data {
-        guard state.withLock({ $0.reports.contains { $0.id == id } }) else {
+        let (exists, contents) = state.withLock { ($0.reports.contains { $0.id == id }, $0.reportContents[id]) }
+        guard exists else {
             throw DeviceError.operationFailed("There is no report named \(id).")
         }
-        return Data(Self.sampleCrashReport.utf8)
+        return contents ?? Data(Self.sampleCrashReport.utf8)
     }
 
     public func deleteDiagnosticReport(_ id: DiagnosticReport.ID) async throws {
@@ -1110,6 +1179,7 @@ public final class FakeSession: DeviceSession, DeviceMicrophoneProvider {
         state.withLock { $0.isInvalidated = true }
         liveLogs.finish()
         orientations.finish()
+        screenStates.finish()
         activeDisplays.finish()
     }
 
@@ -1166,7 +1236,8 @@ extension FakeSession: AppActionsSession {
     }
 }
 
-/// A display backed by a real `IOSurface` with a drawn test pattern.
+/// A display backed by a real `IOSurface` with a drawn test pattern, or pictures of an app's
+/// screen (see `show(_:)`).
 public final class FakeDisplay: DeviceDisplay {
     /// What the display shows.
     public enum Picture: Sendable {
@@ -1186,13 +1257,19 @@ public final class FakeDisplay: DeviceDisplay {
     let broadcaster = Broadcaster<DisplayFrame>(delivery: .latestOnly, replaysLatest: true)
     /// Set while the picture animates (see `startAnimating`).
     let animator = Mutex<FakeDisplayAnimator?>(nil)
+    /// The pictures shown in place of the test pattern, and how they are drawn (see `show(_:)`).
+    let scene = Mutex(Scene())
+    private let standIn = Mutex<IOSurface?>(nil)
 
-    public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard, pictureOrientation: DeviceOrientation = .portrait) {
+    /// A display that `startsDark` has no picture until `render(touch:)` draws one, like a
+    /// foldable's screen the guest has not drawn on since it turned on.
+    public init(pixelSize: CGSize, scale: Double, picture: Picture = .standard, pictureOrientation: DeviceOrientation = .portrait,
+                startsDark: Bool = false) {
         self.pictureOrientation = pictureOrientation
         self.info = DisplayInfo(pixelSize: pixelSize, scale: scale)
         self.picture = picture
         self.surface = Self.makeSurface(width: Int(pixelSize.width), height: Int(pixelSize.height))
-        render(touch: nil)
+        if !startsDark { render(touch: nil) }
     }
 
     deinit { animator.withLock { $0?.stop() } }
@@ -1220,7 +1297,16 @@ public final class FakeDisplay: DeviceDisplay {
         broadcaster.stream()
     }
 
-    /// Redraws the test pattern, with a touch indicator at `touch` (display points) when set.
+    public var standInFrame: DisplayFrame? {
+        guard latestFrame == nil, let surface = standIn.withLock({ $0 }) else { return nil }
+        return DisplayFrame(surface: surface, sequence: 0)
+    }
+
+    /// Offers `surface` as the stand-in picture until the display has one of its own.
+    public func setStandIn(_ surface: IOSurface?) { standIn.withLock { $0 = surface } }
+
+    /// Redraws the test pattern or the shown picture, with a touch indicator at `touch` (display
+    /// points) when set. Each call publishes a frame, so a swipe's moves are frames of their own.
     ///
     /// While the display animates, this only moves the touch indicator: the next animated frame
     /// shows it, and no still picture replaces the moving one.
@@ -1244,25 +1330,9 @@ public final class FakeDisplay: DeviceDisplay {
             // Draw in display points with a top-left origin, like the device does.
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: info.scale, y: -info.scale)
-            context.saveGState()
-            let nativeSize = info.pointSize
-            let size = pictureOrientation.uprightSize(for: nativeSize)
-            context.translateBy(x: nativeSize.width / 2, y: nativeSize.height / 2)
-            context.rotate(by: -CGFloat(pictureOrientation.quarterTurnsToUpright) * .pi / 2)
-            context.translateBy(x: -size.width / 2, y: -size.height / 2)
-
-            switch picture {
-            case .standard:
-                Self.drawScreen(in: context, size: size)
-            case .twoPanesSideways:
-                // Upright point (u, v) lands at panel point (v, height - u).
-                context.saveGState()
-                context.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.height))
-                Self.drawTwoPanes(in: context, size: CGSize(width: size.height, height: size.width))
-                context.restoreGState()
+            if !drawPicture(in: context, nativeSize: info.pointSize) {
+                drawTestPattern(in: context)
             }
-
-            context.restoreGState()
             if let touch {
                 context.setFillColor(CGColor(red: 1, green: 0.62, blue: 0.04, alpha: 0.9))
                 context.fillEllipse(in: CGRect(x: touch.x - 18, y: touch.y - 18, width: 36, height: 36))
@@ -1275,6 +1345,30 @@ public final class FakeDisplay: DeviceDisplay {
             return value
         }
         broadcaster.send(DisplayFrame(surface: surface, sequence: next))
+    }
+
+    /// `picture`, turned by `pictureOrientation`, in a context that draws in display points with
+    /// a top-left origin.
+    private func drawTestPattern(in context: CGContext) {
+        context.saveGState()
+        let nativeSize = info.pointSize
+        let size = pictureOrientation.uprightSize(for: nativeSize)
+        context.translateBy(x: nativeSize.width / 2, y: nativeSize.height / 2)
+        context.rotate(by: -CGFloat(pictureOrientation.quarterTurnsToUpright) * .pi / 2)
+        context.translateBy(x: -size.width / 2, y: -size.height / 2)
+
+        switch picture {
+        case .standard:
+            Self.drawScreen(in: context, size: size)
+        case .twoPanesSideways:
+            // Upright point (u, v) lands at panel point (v, height - u).
+            context.saveGState()
+            context.concatenate(CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: size.height))
+            Self.drawTwoPanes(in: context, size: CGSize(width: size.height, height: size.width))
+            context.restoreGState()
+        }
+
+        context.restoreGState()
     }
 
     /// The background and the light band at the top, which makes an upside-down image obvious.

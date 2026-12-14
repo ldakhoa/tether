@@ -4,7 +4,9 @@ import TetherPhysical
 import TetherTheme
 
 /// Set Up Control… for a real iPhone or iPad: what happens, the steps on the device, the signing
-/// team, then building and starting the test runner with progress, or Remove Control.
+/// team, then building and starting the test runner with progress, or Remove Control. On a device
+/// that takes live input, the team and the runner are a separate, optional section (Test Runner),
+/// also offered once control is set up.
 struct DeviceControlSheet: View {
     @Bindable var setup: DeviceControlSetupModel
     @Environment(\.dismiss) private var dismiss
@@ -27,11 +29,22 @@ struct DeviceControlSheet: View {
                 case .working(let stage):
                     progress(stage)
                 case .ready:
-                    outcome(
-                        symbol: "checkmark.circle.fill", style: .theme.success,
-                        title: "Tether can control \(setup.device.name)",
-                        message: "Agents can now tap, type and read the screen’s elements on this \(deviceWord). Tether starts the test runner when it’s needed and stops it when Tether quits. Remove Control takes the runner off the \(deviceWord)."
-                    )
+                    if setup.offersLiveInput {
+                        outcome(
+                            symbol: "checkmark.circle.fill", style: .theme.success,
+                            title: "Tether can control \(setup.device.name)",
+                            message: "You and agents can now tap, swipe, press buttons and type on this \(deviceWord). Touches go to it live, over its own input service. Remove Control stops this and takes the test runner off the \(deviceWord) if it’s there."
+                        )
+                        if setup.runner != nil || setup.isAddingRunner || setup.runnerFailure != nil {
+                            runnerForm
+                        }
+                    } else {
+                        outcome(
+                            symbol: "checkmark.circle.fill", style: .theme.success,
+                            title: "Tether can control \(setup.device.name)",
+                            message: "Agents can now tap, type and read the screen’s elements on this \(deviceWord). Tether starts the test runner when it’s needed and stops it when Tether quits. Remove Control takes the runner off the \(deviceWord)."
+                        )
+                    }
                 case .removing:
                     outcome(symbol: nil, style: .theme.secondaryText, title: "Removing control…",
                             message: "Stopping the test runner and removing it from \(setup.device.name).")
@@ -67,7 +80,9 @@ struct DeviceControlSheet: View {
                 Text(title)
                     .font(.headline)
                 if isSettingUp {
-                    Text("Tether builds a small UI test runner signed with your Apple developer team, installs it on this \(deviceWord) and runs it while Tether controls the \(deviceWord). Agents can then tap and type on it. You can remove it at any time.")
+                    Text(setup.offersLiveInput
+                         ? "Tether sends touches, keys and buttons to this \(deviceWord) over its own input service, as they happen. Nothing is installed for that, and you can remove control at any time."
+                         : "Tether builds a small UI test runner signed with your Apple developer team, installs it on this \(deviceWord) and runs it while Tether controls the \(deviceWord). Agents can then tap and type on it. You can remove it at any time.")
                         .font(.callout)
                         .foregroundStyle(.theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -96,7 +111,7 @@ struct DeviceControlSheet: View {
                     failureView(failure)
                 }
             }
-            if let listing = setup.listing, !listing.isXcodeInstalled {
+            if let listing = setup.listing, !listing.isXcodeInstalled, setup.includesRunner {
                 Section {
                     Label("Xcode is not installed. Tether builds the test runner with Xcode: install it, open it once, and try again.", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.theme.warning)
@@ -106,14 +121,8 @@ struct DeviceControlSheet: View {
                 ChecklistRow(title: "Trusted and paired with this Mac", mark: setup.checklist.paired)
                 ChecklistRow(title: "Developer Mode on", mark: setup.checklist.developerMode)
                 ChecklistRow(title: "Unlocked", mark: setup.checklist.unlocked)
-                Toggle(isOn: $setup.confirmsUIAutomation) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Enable UI Automation is on")
-                        Text("On the \(deviceWord): Settings › Developer › Enable UI Automation, which needs a passcode on the \(deviceWord). Tether can’t read this switch. Without it, iOS asks for the passcode every time the runner starts and gives up after a minute.")
-                            .font(.caption)
-                            .foregroundStyle(.theme.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                if !setup.offersLiveInput {
+                    uiAutomationToggle
                 }
             } header: {
                 HStack {
@@ -124,27 +133,143 @@ struct DeviceControlSheet: View {
                         .font(.caption)
                 }
             }
-            Section("Signing") {
-                teamPicker
-                if setup.typesTeamID || setup.listing?.teams.isEmpty == true {
-                    TextField("Team ID", text: $setup.teamID, prompt: Text("10 letters and digits"))
+            if setup.offersLiveInput {
+                Section {
+                    signingRows
+                    if setup.includesRunner { uiAutomationToggle }
+                } header: {
+                    Text("Test Runner (Optional)")
+                } footer: {
+                    runnerFooter
                 }
-                if let team = setup.selectedTeam, team.isPersonal {
-                    Text("A Personal Team’s runner expires after 7 days; set up control again then.")
-                        .font(.caption)
-                        .foregroundStyle(.theme.secondaryText)
-                }
-                DisclosureGroup("Bundle ID Prefix", isExpanded: $showsPrefix) {
-                    TextField("Prefix", text: $setup.customBundlePrefix, prompt: Text(setup.bundlePrefix))
-                    Text("The runner is installed as \(setup.runnerBundleID). Use a prefix your team may register.")
-                        .font(.caption)
-                        .foregroundStyle(.theme.secondaryText)
-                        .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Section("Signing") {
+                    signingRows
                 }
             }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
+    }
+
+    /// The team, a typed team ID, and the bundle ID prefix.
+    @ViewBuilder
+    private var signingRows: some View {
+        teamPicker
+        if setup.typesTeamID || (setup.listing?.teams.isEmpty == true && !setup.offersLiveInput) {
+            TextField("Team ID", text: $setup.teamID, prompt: Text("10 letters and digits"))
+        }
+        if let team = setup.selectedTeam, team.isPersonal {
+            Text("A Personal Team’s runner expires after 7 days; set up control again then.")
+                .font(.caption)
+                .foregroundStyle(.theme.secondaryText)
+        }
+        if setup.includesRunner {
+            DisclosureGroup("Bundle ID Prefix", isExpanded: $showsPrefix) {
+                TextField("Prefix", text: $setup.customBundlePrefix, prompt: Text(setup.bundlePrefix))
+                Text("The runner is installed as \(setup.runnerBundleID). Use a prefix your team may register.")
+                    .font(.caption)
+                    .foregroundStyle(.theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var uiAutomationToggle: some View {
+        Toggle(isOn: $setup.confirmsUIAutomation) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Enable UI Automation is on")
+                Text("On the \(deviceWord): Settings › Developer › Enable UI Automation, which needs a passcode on the \(deviceWord). Tether can’t read this switch. Without it, iOS asks for the passcode every time the runner starts and gives up after a minute.")
+                    .font(.caption)
+                    .foregroundStyle(.theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var runnerFooter: some View {
+        Text("Lets agents read the screen’s elements, see which app is in front and type any text, not only the US keyboard layout. With a team, Tether builds a small UI test runner signed with it and installs it on the \(deviceWord) in the background, after control is set up. Without one, nothing is installed.")
+            .font(.caption)
+            .foregroundStyle(.theme.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: Test runner, once control is set up live
+
+    private var runnerForm: some View {
+        Form {
+            Section {
+                if setup.offersAddingRunner {
+                    signingRows
+                    if setup.includesRunner { uiAutomationToggle }
+                    HStack {
+                        if let blocker = setup.runnerBlocker, setup.listing != nil {
+                            Text(blocker)
+                                .font(.caption)
+                                .foregroundStyle(.theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 12)
+                        Button("Install Test Runner") { setup.addRunner() }
+                            .disabled(setup.runnerBlocker != nil)
+                    }
+                    if let failure = setup.runnerFailure {
+                        Label(failure, systemImage: "xmark.octagon.fill")
+                            .foregroundStyle(.theme.error)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    runnerStatus
+                }
+            } header: {
+                Text(setup.offersAddingRunner ? "Test Runner (Optional)" : "Test Runner")
+            } footer: {
+                if setup.offersAddingRunner { runnerFooter }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+    }
+
+    @ViewBuilder
+    private var runnerStatus: some View {
+        if setup.isAddingRunner {
+            runnerRow(symbol: nil, style: .theme.secondaryText, text: "Setting up…")
+        } else if let failure = setup.runnerFailure {
+            runnerRow(symbol: "xmark.octagon.fill", style: .theme.error, text: failure)
+        } else {
+            switch setup.runner {
+            case .building:
+                runnerRow(symbol: nil, style: .theme.secondaryText, text: "Building and signing it. This can take a few minutes the first time.")
+            case .starting:
+                runnerRow(symbol: nil, style: .theme.secondaryText, text: "Installing it and starting it on the \(deviceWord).")
+            case .running:
+                runnerRow(symbol: "checkmark.circle.fill", style: .theme.success, text: "Running. Agents can read the screen’s elements and type any text.")
+            case .startsOnFirstUse:
+                runnerRow(symbol: "checkmark.circle", style: .theme.secondaryText, text: "Installed. It starts when an agent first reads the screen’s elements.")
+            case .failed(let message):
+                runnerRow(symbol: "xmark.octagon.fill", style: .theme.error, text: message)
+            case .notSetUp, nil:
+                EmptyView()
+            }
+        }
+    }
+
+    private func runnerRow(symbol: String?, style: some ShapeStyle, text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Group {
+                if let symbol {
+                    Image(systemName: symbol).foregroundStyle(style)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .frame(width: 16)
+            Text(text)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
     }
 
     @ViewBuilder
@@ -156,6 +281,10 @@ struct DeviceControlSheet: View {
                 get: { setup.typesTeamID ? "" : (setup.trimmedTeamID.isEmpty ? "-" : setup.trimmedTeamID) },
                 set: { choice in
                     if choice == "-" {
+                        if setup.offersLiveInput {
+                            setup.typesTeamID = false
+                            setup.teamID = ""
+                        }
                         return
                     } else if choice.isEmpty {
                         setup.typesTeamID = true
@@ -165,7 +294,10 @@ struct DeviceControlSheet: View {
                     }
                 }
             )) {
-                if setup.trimmedTeamID.isEmpty && !setup.typesTeamID {
+                if setup.offersLiveInput && !setup.hasStoredTeam {
+                    // The runner is optional: no team installs nothing.
+                    Text("None").tag("-")
+                } else if setup.trimmedTeamID.isEmpty && !setup.typesTeamID {
                     Text("Choose…").tag("-")
                 }
                 ForEach(teams) { team in
@@ -178,6 +310,10 @@ struct DeviceControlSheet: View {
             LabeledContent("Team") {
                 Text("No teams in Xcode › Settings › Accounts")
                     .foregroundStyle(.theme.secondaryText)
+            }
+            if setup.offersLiveInput && !setup.typesTeamID {
+                Button("Type a Team ID…") { setup.typesTeamID = true }
+                    .buttonStyle(.link)
             }
         } else {
             LabeledContent("Team") {
@@ -217,7 +353,9 @@ struct DeviceControlSheet: View {
     private func progress(_ current: DeviceControlStage) -> some View {
         Form {
             Section {
-                ForEach(DeviceControlStage.allCases, id: \.self) { stage in
+                // Live input stops after connecting; the runner's stages show only when it is the
+                // way in.
+                ForEach(setup.offersLiveInput && current == .connecting ? [.connecting] : DeviceControlStage.allCases, id: \.self) { stage in
                     HStack(spacing: 10) {
                         Group {
                             if stage < current {

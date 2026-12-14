@@ -58,6 +58,34 @@ import { UserDefaultsView } from './UserDefaultsView.tsx';
 import { AppFilesView } from './AppFilesView.tsx';
 import { AgentPanel, useAgents } from './AgentTab.tsx';
 import type { AgentStore } from '../lib/agents.ts';
+import { ReviewTab } from './ReviewTab.tsx';
+import type {
+  DraftReviewNote,
+  PendingReviewRequest,
+  ReviewContextOptions,
+  SavedReviewRecord,
+} from '../lib/review.ts';
+
+export interface ToolsPanelReviewProps {
+  isReviewing: boolean;
+  editingReviewId: string | null;
+  notes: readonly DraftReviewNote[];
+  selectedNoteId: string | null;
+  context: ReviewContextOptions;
+  pendingRequest: PendingReviewRequest | null;
+  submitting: boolean;
+  submitError: string | null;
+  onStartReview: (request?: PendingReviewRequest | null) => void;
+  onEditSavedReview: (reviewId: string, initialNoteNumber?: number) => Promise<void>;
+  onCancelReview: () => void;
+  onSelectNote: (id: string, openEditor?: boolean) => void;
+  onDeleteNote: (id: string) => void;
+  onContextChange: (next: ReviewContextOptions) => void;
+  onSubmit: () => Promise<SavedReviewRecord | null>;
+  onApprove: (requestId?: string | null) => Promise<void>;
+  onCopyText: (text: string) => Promise<void>;
+  onPendingUpdated: (pending: PendingReviewRequest | null) => void;
+}
 
 const TAB_KEY = 'tether.remote.toolsTab';
 
@@ -151,6 +179,8 @@ interface ToolsPanelProps {
   agents?: AgentStore | null;
   /** A tab to show now (the MCP pill's Show All Activity); a new object each time. */
   tabRequest?: { id: string } | null;
+  /** Visual review session & callbacks for the Review inspector tab. */
+  review?: ToolsPanelReviewProps | null;
 }
 
 interface InstalledApp {
@@ -191,6 +221,7 @@ export function ToolsPanel({
   onResizeStart,
   agents = null,
   tabRequest = null,
+  review = null,
 }: ToolsPanelProps) {
   const agentsAvailable = useAgents(agents).available;
   const toolTabIds = useMemo(() => availableTabs(offeredTools), [offeredTools]);
@@ -221,8 +252,9 @@ export function ToolsPanel({
     pushTool('accessibility');
     pushTool('webviews');
     pushTool('network');
-    // Last, as on the Mac.
+    // Last, as on the Mac (Agent, then Review).
     if (agentsAvailable) list.push({ id: 'agent', title: 'Agent', icon: 'sparkle' });
+    pushTool('review');
     return list;
   }, [toolTabIds, hasReports, selectedDevice, agentsAvailable, reviewBuildId]);
 
@@ -904,6 +936,41 @@ export function ToolsPanel({
               android={device?.platform === 'android'}
               onTap={onTapScreen}
               onHighlightChange={onHighlightChange}
+            />
+          </section>
+        )}
+
+        {/* Visual Review tab */}
+        {shown && activeTab === 'review' && device && deviceId && review && (
+          <section
+            id="panel-review"
+            className="inspector-panel flex flex-1 flex-col gap-2 min-h-0 px-3"
+            role="tabpanel"
+            aria-labelledby="tab-review"
+          >
+            <ReviewTab
+              key={deviceId}
+              device={device}
+              callTool={callTool}
+              active={shown && activeTab === 'review'}
+              isReviewing={review.isReviewing}
+              editingReviewId={review.editingReviewId}
+              notes={review.notes}
+              selectedNoteId={review.selectedNoteId}
+              context={review.context}
+              pendingRequest={review.pendingRequest}
+              submitting={review.submitting}
+              submitError={review.submitError}
+              onStartReview={review.onStartReview}
+              onEditSavedReview={review.onEditSavedReview}
+              onCancelReview={review.onCancelReview}
+              onSelectNote={review.onSelectNote}
+              onDeleteNote={review.onDeleteNote}
+              onContextChange={review.onContextChange}
+              onSubmit={review.onSubmit}
+              onApprove={review.onApprove}
+              onCopyText={review.onCopyText}
+              onPendingUpdated={review.onPendingUpdated}
             />
           </section>
         )}

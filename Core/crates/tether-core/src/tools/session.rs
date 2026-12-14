@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use super::call::{BatchStep, ParsedCall, ToolCall, last_component};
 use super::catalog::Asking;
 use super::exec::Executor;
+use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
 use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
@@ -23,6 +24,7 @@ use crate::host::{
     HandoffRequest,
 };
 use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use crate::review::{ReviewHostOutcome, ReviewRequest, build_review_tool_output};
 use crate::settings::{DeviceSetting, SettingKey};
 use crate::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
 use crate::window::WindowAction;
@@ -570,6 +572,12 @@ impl ToolSession {
             ToolCall::RequestUser { message, reason } => {
                 self.request_user(message, *reason, device.as_ref()).await
             }
+            ToolCall::Review(ReviewCall::Request { message, json }) => {
+                self.request_review(message, *json, device.as_ref()).await
+            }
+            ToolCall::Review(call) => {
+                super::review::run(&self.host, &self.client(), device.as_ref(), call).await
+            }
             ToolCall::Batch { steps } => self.batch(steps, device.as_ref()).await,
             call => {
                 let recorder = Mutex::new(&mut recorder);
@@ -1006,6 +1014,15 @@ impl ToolSession {
                         ),
                         what: "write text to the device's clipboard".into(),
                     }
+                } else if device_descriptor.kind == DeviceKind::Physical {
+                    let insertion = if *insert { " and press Cmd+V" } else { "" };
+                    Approval {
+                        title: format!("Write to the pasteboard on {device}?"),
+                        detail: format!(
+                            "{client} wants to put UTF-8 text on the device’s pasteboard{insertion}, replacing what was copied there."
+                        ),
+                        what: "write text to the device's pasteboard".into(),
+                    }
                 } else {
                     let insertion = if *insert { " and press Cmd+V" } else { "" };
                     Approval {
@@ -1031,6 +1048,15 @@ impl ToolSession {
                     title: format!("Read the clipboard of {device}?"),
                     detail: format!("{client} wants the text on the device’s clipboard.{shared}"),
                     what: "read the device's clipboard".into(),
+                }
+            }
+            ToolCall::SimulatorControls(super::simulator_controls::Call::ReadPasteboard) => {
+                Approval {
+                    title: format!("Read the pasteboard on {device}?"),
+                    detail: format!(
+                        "{client} wants to read the text on the device’s pasteboard, which may hold something copied there, such as a password."
+                    ),
+                    what: "read the device's pasteboard".into(),
                 }
             }
             ToolCall::Camera(call) => {
@@ -1271,6 +1297,98 @@ impl ToolSession {
             }
             HandoffOutcome::NobodyThere => Err(ToolFailure::Failed(format!(
                 "{NOBODY_HERE_PREFIX}take over: nobody is watching Tether, and this connection has no terminal to ask in. Ask the person yourself, or have them run `tether serve` in a terminal they watch."
+            ))),
+        }
+    }
+
+    // MARK: Visual review
+
+    async fn request_review(
+        &self,
+        message: &str,
+        as_json: bool,
+        device: Option<&DeviceDescriptor>,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let device = device.ok_or_else(|| {
+            ToolFailure::Failed("No device is booted to review. Boot one first.".into())
+        })?;
+        let request = ReviewRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            client: Some(self.client()),
+            device_id: device.id.clone(),
+            device_name: device.name.clone(),
+            message: message.to_owned(),
+            created_at: SystemTime::now(),
+        };
+        let mut pending_rx = self.host.reviews.register_pending(&request);
+        struct PendingGuard<'a> {
+            store: &'a crate::review::ReviewStore,
+            id: String,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                self.store.clear_pending(&self.id);
+            }
+        }
+        let _guard = PendingGuard {
+            store: &self.host.reviews,
+            id: request.id.clone(),
+        };
+
+        // Wait on the Mac app UI (`review_host`) while also letting a paired browser answer the
+        // pending request through `save_review(request_id=...)`.
+        let mut outcome = match self.host.review_host.as_ref() {
+            Some(review_host) => {
+                let host_fut = review_host.request_review(request);
+                let raced = async {
+                    tokio::select! {
+                        out = host_fut => out,
+                        Ok(out) = &mut pending_rx => out,
+                    }
+                };
+                unless_cancelled(raced).await?
+            }
+            None => ReviewHostOutcome::NobodyThere,
+        };
+
+        let terminal = locked(&self.terminal).clone();
+        if outcome == ReviewHostOutcome::NobodyThere
+            && let Some(terminal) = terminal
+        {
+            let question = Question::HandOver {
+                client: self.client().name,
+                device: Some(device.name.clone()),
+                message: format!("Review screen: {message}"),
+            };
+            outcome = match unless_cancelled(terminal.ask(question)).await? {
+                Some(Reply::Yes) => ReviewHostOutcome::Approved,
+                Some(Reply::No) => ReviewHostOutcome::Declined,
+                None => ReviewHostOutcome::NobodyThere,
+            };
+        }
+
+        match outcome {
+            ReviewHostOutcome::Approved => Ok(ToolOutput::text(
+                "The user approved the screen with no notes.",
+            )
+            .with_summary("Approved screen")),
+            ReviewHostOutcome::Submitted { review_id } => {
+                let review = self.host.reviews.get(&review_id, None).ok_or_else(|| {
+                    ToolFailure::Failed(format!(
+                        "Review \"{review_id}\" was submitted but could not be read from disk."
+                    ))
+                })?;
+                let folder = self.host.reviews.review_dir(&review.id);
+                Ok(build_review_tool_output(&review, &folder, as_json, true))
+            }
+            ReviewHostOutcome::Declined => Err(ToolFailure::Denied(
+                "The user declined to review the screen.".into(),
+            )),
+            ReviewHostOutcome::Cancelled => Err(ToolFailure::Failed(
+                "The review request was withdrawn before the user answered.".into(),
+            )),
+            ReviewHostOutcome::NobodyThere => Err(ToolFailure::Failed(format!(
+                "{NOBODY_HERE_PREFIX}review the screen: nobody is watching Tether, and this connection has no terminal to ask in. Open Tether's window to review visually, or use screenshot and describe_ui."
             ))),
         }
     }

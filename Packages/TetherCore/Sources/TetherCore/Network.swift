@@ -441,11 +441,10 @@ public protocol NetworkRoutingSession: DeviceSession {
     /// route's proxy. Nil takes the device off the proxy; the certificate stays trusted.
     ///
     /// Which apps follow the route, and what happens when the proxy stops, depends on the platform:
-    /// - Simulators: apps launched while the route is on are routed. They use the proxy while it
-    ///   accepts connections and connect directly while it does not, so stopping the proxy does not
-    ///   cut them off; new connections use the proxy again once it listens on the same address. An
-    ///   open HTTPS connection that was made directly stays direct until it closes. Apps that were
-    ///   already running when the route was set are not routed until they are relaunched.
+    /// - Simulators: the simulator's system proxy covers new connections from apps that follow it,
+    ///   including Safari and web views. Clearing the route restores the previous proxy settings.
+    ///   If the runtime disallows the change, only URLSession in newly launched apps is routed;
+    ///   those apps connect directly when the proxy stops listening.
     /// - Android emulators: the route is Android's global HTTP proxy setting, which every app that
     ///   follows the system proxy uses from its next connection, also apps already running. Android
     ///   does not fall back to a direct connection, so the session takes the setting off whenever

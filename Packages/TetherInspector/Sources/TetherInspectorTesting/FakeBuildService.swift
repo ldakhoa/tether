@@ -16,7 +16,19 @@ public final class FakeBuildService: BuildService {
         var stepDelay: Duration
         var linesPerStep: Int
         var drivesDevice: Bool
+        var products: [String: Product]
         var requests: [BuildRequest] = []
+    }
+
+    /// What building a scheme makes: the app's bundle ID and the name of its `.app`.
+    public struct Product: Hashable, Sendable {
+        public var bundleID: String
+        public var name: String
+
+        public init(bundleID: String, name: String) {
+            self.bundleID = bundleID
+            self.name = name
+        }
     }
 
     private let state: Mutex<State>
@@ -25,9 +37,12 @@ public final class FakeBuildService: BuildService {
         schemes: [String] = ["NotesDemo", "NotesDemoWidgets"],
         stepDelay: Duration = .milliseconds(120),
         linesPerStep: Int = 3,
-        drivesDevice: Bool = false
+        drivesDevice: Bool = false,
+        products: [String: Product] = [:]
     ) {
-        state = Mutex(State(schemes: schemes, stepDelay: stepDelay, linesPerStep: max(0, linesPerStep), drivesDevice: drivesDevice))
+        state = Mutex(State(
+            schemes: schemes, stepDelay: stepDelay, linesPerStep: max(0, linesPerStep), drivesDevice: drivesDevice,
+            products: products))
     }
 
     // MARK: Test control
@@ -73,8 +88,10 @@ public final class FakeBuildService: BuildService {
         let start = clock.now
         let scheme = request.scheme ?? config.schemes.first ?? request.projectURL.deletingPathExtension().lastPathComponent
         let pause = config.stepDelay / max(1, config.linesPerStep)
-        let bundleID = "com.example.\(scheme)"
-        let productURL = URL(filePath: "/tmp/Build/Products/\(request.configuration)-iphonesimulator/\(scheme).app")
+        // A scheme without a product given builds `<scheme>.app`, `com.example.<scheme>`.
+        let product = config.products[scheme] ?? Product(bundleID: "com.example.\(scheme)", name: scheme)
+        let bundleID = product.bundleID
+        let productURL = URL(filePath: "/tmp/Build/Products/\(request.configuration)-iphonesimulator/\(product.name).app")
 
         for step in BuildStep.allCases {
             try Task.checkCancellation()
@@ -100,7 +117,7 @@ public final class FakeBuildService: BuildService {
             }
             for index in 0..<config.linesPerStep {
                 try await Task.sleep(for: pause)
-                events(.log(Self.logLine(step: step, index: index, scheme: scheme, configuration: request.configuration)))
+                events(.log(Self.logLine(step: step, index: index, scheme: scheme, product: product, configuration: request.configuration)))
             }
             if config.holdAt == step {
                 while true { try await Task.sleep(for: .seconds(3600)) }
@@ -119,12 +136,12 @@ public final class FakeBuildService: BuildService {
         )
     }
 
-    private static func logLine(step: BuildStep, index: Int, scheme: String, configuration: String) -> String {
+    private static func logLine(step: BuildStep, index: Int, scheme: String, product: Product, configuration: String) -> String {
         switch step {
         case .openingProject: "Resolving build settings for \(scheme) (\(configuration)) [\(index + 1)]"
         case .building: "CompileSwift normal arm64 \(scheme)/Source\(index + 1).swift"
-        case .installing: "Installing \(scheme).app [\(index + 1)]"
-        case .launching: "Launching com.example.\(scheme) [\(index + 1)]"
+        case .installing: "Installing \(product.name).app [\(index + 1)]"
+        case .launching: "Launching \(product.bundleID) [\(index + 1)]"
         }
     }
 }

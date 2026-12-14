@@ -48,6 +48,10 @@ if [[ "$mode" != --web-only ]]; then
     recording_bin="$("${recording[@]}" --show-bin-path)"
 
     mkdir "$staging/bin"
+    if ! bash Tools/panel-preview/build.sh "$staging/bin/tether-panel-preview"; then
+        rm -f "$staging/bin/tether-panel-preview"
+        echo 'warning: CoreDevice preview unavailable; using devicectl' >&2
+    fi
     cp Core/build/{tether,tether-mcp} "$daemon_bin/tether-daemon" "$recording_bin/tether-recording-inspect" "$staging/bin/"
     cp Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib \
        Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher "$staging/bin/"

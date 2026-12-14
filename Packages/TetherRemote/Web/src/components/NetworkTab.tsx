@@ -468,7 +468,7 @@ export function NetworkTab({ callTool, device, active, canRelaunch }: NetworkTab
           <p className="flex-1 min-w-0 text-[11px] text-secondary" role="note">
             {relaunched
               ? `Relaunched ${relaunched}. Its requests show here as it makes them.`
-              : 'Apps already running must be relaunched before their traffic shows here.'}
+              : 'If an app’s traffic is missing, try relaunching it.'}
           </p>
           {canRelaunch && (
             <MacTooltip label="Quit the app in front and open it again">

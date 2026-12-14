@@ -4,13 +4,16 @@ import Network
 
 /// Launch arguments for automation (UI tests, the live check). None are needed for normal use.
 ///
+///   -TetherDemo                  open the demo's made-up Mac (`DemoMac`) at once, as Try the Demo
+///                                does; with -TetherDevice, open that device of it
 ///   -TetherHost <host:port>      connect to this address instead of the Mac found over Bonjour
 ///   -TetherPairCode <code>       pair with that Mac (or the only one found) using this code
 ///   -TetherDevice <name or id>   open this device once connected
 ///   -TetherResetPairings         forget every paired Mac and this device's key first
 ///   -TetherShowStats             show frame rate and latency over the mirror
 ///   -TetherDemoDeviceFailure     make every boot and shutdown fail after a second, without asking
-///                                the Mac, to show how a failure looks (pictures, UI tests)
+///                                the Mac (in the demo, after its usual wait), to show how a
+///                                failure looks (pictures, UI tests)
 ///
 /// The self-check (`SelfCheck.swift`) is for Scripts/live-check-ios.sh and starts only with
 /// `-TetherSelfCheck`. It pairs with -TetherPairCode (or reconnects when there is none), opens
@@ -26,6 +29,7 @@ struct LaunchOptions: Sendable {
     var host: NWEndpoint?
     var pairCode: String?
     var device: String?
+    var demo = false
     var resetPairings = false
     var showStats = false
     var demoDeviceFailure = false
@@ -47,6 +51,7 @@ struct LaunchOptions: Sendable {
         }
         pairCode = value("-TetherPairCode")
         device = value("-TetherDevice")
+        demo = arguments.contains("-TetherDemo")
         resetPairings = arguments.contains("-TetherResetPairings")
         showStats = arguments.contains("-TetherShowStats")
         demoDeviceFailure = arguments.contains("-TetherDemoDeviceFailure")

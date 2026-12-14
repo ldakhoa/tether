@@ -1239,10 +1239,12 @@
   }
 
   /* Hugs the selected device's body; its width stays the same on screen at any zoom. */
+  /* The selection follows a foldable's body as it closes and opens inside its box (--outline-x/y). */
   .canvas-outline {
     position: absolute;
-    inset: var(--margin);
+    inset: calc(var(--margin) + var(--outline-y, 0px)) calc(var(--margin) + var(--outline-x, 0px));
     border-radius: var(--outline-radius);
+    transition: inset 0.6s ease-in-out, border-radius 0.6s ease-in-out;
     outline: calc(2px / var(--canvas-zoom)) solid var(--accent);
     outline-offset: calc(3px / var(--canvas-zoom));
     pointer-events: none;
@@ -1251,8 +1253,9 @@
   /* The name above each device, drawn the same size at any zoom. */
   .canvas-label-row {
     position: absolute;
-    left: var(--margin);
-    bottom: calc(100% - var(--margin) + 6px / var(--canvas-zoom));
+    left: calc(var(--margin) + var(--outline-x, 0px));
+    bottom: calc(100% - var(--margin) - var(--outline-y, 0px) + 6px / var(--canvas-zoom));
+    transition: left 0.6s ease-in-out, bottom 0.6s ease-in-out;
     display: flex;
     align-items: center;
     gap: 4px;
@@ -1319,8 +1322,9 @@
   /* The selected device's resize handle, at its body's bottom-right corner. */
   .canvas-handle {
     position: absolute;
-    right: var(--margin);
-    bottom: var(--margin);
+    right: calc(var(--margin) + var(--outline-x, 0px));
+    bottom: calc(var(--margin) + var(--outline-y, 0px));
+    transition: right 0.6s ease-in-out, bottom 0.6s ease-in-out;
     width: 14px;
     height: 14px;
     border: 2px solid var(--on-accent);

@@ -2,6 +2,26 @@ import CoreGraphics
 import Foundation
 import TetherCore
 
+struct AndroidRegionSize: Sendable {
+    private let cover: CGSize
+    private let innerOverride: CGSize?
+    var showingCover: Bool
+
+    init?(spec: AndroidFoldableSpec, probe: String, currentSize: CGSize) {
+        guard let cover = spec.regionCoverSize, spec.deviceStateIDs.isEmpty else { return nil }
+        self.cover = cover
+        showingCover = currentSize == cover
+        innerOverride = !showingCover && probe.contains("Override size:") ? currentSize : nil
+    }
+
+    mutating func command(showCover: Bool) -> String? {
+        guard showingCover != showCover else { return nil }
+        showingCover = showCover
+        guard let size = showCover ? cover : innerOverride else { return "wm size reset" }
+        return "wm size \(Int(size.width))x\(Int(size.height))"
+    }
+}
+
 /// Describes how a foldable Android device (emulator AVD or physical device) folds and maps its
 /// cover and inner screens.
 public struct AndroidFoldableSpec: Sendable, Hashable {
@@ -41,6 +61,20 @@ public struct AndroidFoldableSpec: Sendable, Hashable {
 
     public var formFactor: DeviceFormFactor {
         axis == .horizontal ? .flip : .foldable
+    }
+
+    var regionCoverSize: CGSize? {
+        guard case .displayRegion(_, _, let cover) = layout else { return nil }
+        return cover.size
+    }
+
+    func isCoverSize(_ size: CGSize, scale: Double) -> Bool {
+        if case .displayRegion(let full, _, let cover) = layout, cover.size != full {
+            let distanceToCover = abs(size.width - cover.width) + abs(size.height - cover.height)
+            let distanceToInner = abs(size.width - full.width) + abs(size.height - full.height)
+            return distanceToCover < distanceToInner
+        }
+        return axis == .vertical ? min(size.width, size.height) / scale < 520 : max(size.width, size.height) / scale < 550
     }
 
     /// Classifies an angle in degrees according to this foldable's posture bands.

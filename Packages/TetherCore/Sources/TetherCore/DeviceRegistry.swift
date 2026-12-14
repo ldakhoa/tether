@@ -263,6 +263,13 @@ public actor DeviceRegistry {
         }
     }
 
+    /// The device's shared session when one is open or opening, without opening one: for
+    /// reading its state.
+    public func openedSession(for id: DeviceID) async -> (any DeviceSession)? {
+        guard let task = sessions[id] else { return nil }
+        return try? await task.value
+    }
+
     public func closeSession(for id: DeviceID) async {
         guard let task = sessions.removeValue(forKey: id) else { return }
         notifyListeners(closing: id)

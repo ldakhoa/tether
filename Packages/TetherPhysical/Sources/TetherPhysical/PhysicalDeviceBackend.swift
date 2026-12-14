@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import TetherCore
+import TetherPhysicalBridge
 
 /// Options for the physical-device backend.
 public struct PhysicalBackendOptions: Sendable {
@@ -46,6 +47,16 @@ public struct PhysicalBackendOptions: Sendable {
                 "it needs the Tether input driver installed on the device; set \(DriverConfiguration.teamVariable) and allow the driver"
             }
         }
+
+        /// What an agent is told when the UI tree, the foreground app or typing outside the US
+        /// layout is asked for on a device that takes live input but has no test runner,
+        /// because no team was given when control was set up.
+        var runnerHint: String {
+            switch self {
+            case .consented(let consent): consent.runnerHint
+            case .never, .simulatorsOnly, .onDemand: setupHint
+            }
+        }
     }
 
     public enum MirrorPolicy: Sendable, Hashable {
@@ -84,6 +95,10 @@ public protocol DriverConsent: Sendable {
     /// The words after "This device does not support touch input" for a device without
     /// consent, naming what the person does to give it: "control is not set up; …".
     var setupHint: String { get }
+    /// The words after "This device does not support reading the UI tree" for a device set up
+    /// for live input without a signing team, naming the optional step that adds the test
+    /// runner: "it needs Tether's test runner, which is not set up; …".
+    var runnerHint: String { get }
 }
 
 /// Physical iPhones and iPads, through `xcrun devicectl` and an XCUITest driver.
@@ -125,21 +140,44 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var settleWindow: Duration = .seconds(15)
         /// How often the loop checks for a USB notification.
         var tick: Duration = .milliseconds(500)
+        /// How long a session left on screenshots over USB waits before a listing makes it try
+        /// the live stream again.
+        var captureRetry: Duration = .seconds(20)
     }
 
     let timing: WatchTiming
     /// Opens a device's live USB stream for a session; tests replace it.
     let captureOpener: PhysicalDeviceSession.CaptureOpener
+    /// Opens a device's HID service for live input in tests; nil opens the real one.
+    let remoteHIDOpener: RemoteHIDOpener?
+    /// Finds devices' HID services, remembering the ports found per tunnel.
+    private let hidLocator = RemoteHIDLocator()
+
+    /// Opens the HID service of the device a session is for.
+    typealias RemoteHIDOpener = @Sendable (_ id: DeviceID, _ deviceName: String) async throws -> any RemoteHIDChannel
 
     private let state = Mutex(State())
     private static let lockStateLifetime = Duration.seconds(30)
     private static let unpairedOverrideLifetime = Duration.seconds(60)
 
+    static func panelPreview(bundle: URL, executable: URL?) -> URL? {
+        let directory: URL
+        if let executable = executable?.resolvingSymlinksInPath(), ["tether-daemon", "tether-physical"].contains(executable.lastPathComponent) {
+            directory = executable.deletingLastPathComponent()
+        } else {
+            directory = bundle.appending(path: "Contents/Helpers")
+        }
+        let helper = directory.appending(path: "tether-panel-preview")
+        return FileManager.default.isExecutableFile(atPath: helper.path) ? helper : nil
+    }
+
     public init(options: PhysicalBackendOptions = PhysicalBackendOptions()) {
         self.options = options
-        self.deviceCtl = DeviceCtl(environment: options.environment)
+        self.deviceCtl = DeviceCtl(environment: options.environment, streamsDisplayChanges: true,
+            panelPreview: Self.panelPreview(bundle: Bundle.main.bundleURL, executable: Bundle.main.executableURL))
         self.timing = WatchTiming()
         self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.remoteHIDOpener = nil
     }
 
     /// For tests: the same backend with devicectl, the timing and the live stream replaced.
@@ -147,12 +185,14 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         options: PhysicalBackendOptions = PhysicalBackendOptions(),
         deviceCtl: DeviceCtl,
         timing: WatchTiming = WatchTiming(),
-        captureOpener: PhysicalDeviceSession.CaptureOpener? = nil
+        captureOpener: PhysicalDeviceSession.CaptureOpener? = nil,
+        remoteHIDOpener: RemoteHIDOpener? = nil
     ) {
         self.options = options
         self.deviceCtl = deviceCtl
         self.timing = timing
         self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
+        self.remoteHIDOpener = remoteHIDOpener
     }
 
     static func screenCaptureOpener(asksForAccess: Bool) -> PhysicalDeviceSession.CaptureOpener {
@@ -415,6 +455,13 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         (try? await record(for: id).isSimulator) ?? false
     }
 
+    /// Whether a listed real device offers live input over its HID service, which needs no
+    /// signing team and installs nothing.
+    public func offersLiveInput(_ id: DeviceID) async -> Bool {
+        guard let record = try? await record(for: id), !record.isSimulator else { return false }
+        return PhysicalMapping.offersLiveInput(features: record.features)
+    }
+
     /// The listed device whose hardware UDID is `udid`.
     public func device(withUDID udid: String) async -> DeviceDescriptor? {
         state.withLock { state in
@@ -485,12 +532,96 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         }
     }
 
+    /// Whether a real device on a consented policy may be controlled without the driver, over its
+    /// own HID service. A device the person set up may lack a team, so control does not imply
+    /// the driver.
+    func allowsControl(on record: PhysicalMapping.DeviceRecord) -> Bool {
+        guard let udid = record.udid else { return false }
+        return Self.allowsControl(policy: options.driverPolicy, udid: udid, isSimulator: record.isSimulator)
+    }
+
+    /// Whether the driver may be built and run on a device. On a real device it needs a signing
+    /// team as well as consent: the person can set a device up for live input without one.
     static func allowsDriver(policy: PhysicalBackendOptions.DriverPolicy, udid: String, isSimulator: Bool, hasTeam: () -> Bool) -> Bool {
         switch policy {
         case .never: false
         case .simulatorsOnly: isSimulator
         case .onDemand: isSimulator || hasTeam()
+        case .consented(let consent): isSimulator || (consent.allowsDriver(onDeviceWithUDID: udid) && hasTeam())
+        }
+    }
+
+    /// Whether a device may be controlled at all: what the person agreed to, whatever carries
+    /// the input. Live input over the device's HID service installs nothing, so it needs no team.
+    static func allowsControl(policy: PhysicalBackendOptions.DriverPolicy, udid: String, isSimulator: Bool) -> Bool {
+        switch policy {
+        case .never: false
+        case .simulatorsOnly: isSimulator
+        case .onDemand: true
         case .consented(let consent): isSimulator || consent.allowsDriver(onDeviceWithUDID: udid)
         }
+    }
+
+    // MARK: Live input
+
+    /// Opens the HID service of a real device over its CoreDevice tunnel (see `RemoteHIDLocator`).
+    /// When the first attempt fails the device is listed again, since its tunnel may have come up
+    /// again on another address or with other ports, and the attempt is made once more.
+    func openRemoteHID(for id: DeviceID, deviceName: String) async throws -> any RemoteHIDChannel {
+        if let remoteHIDOpener { return try await remoteHIDOpener(id, deviceName) }
+        var address = state.withLock { $0.records[id]?.tunnelAddress }
+        if address == nil { address = try await tunnelAddress(of: id) }
+        guard var address else {
+            throw DeviceError.operationFailed("\(deviceName) has no CoreDevice tunnel open. Unlock it, or reconnect its cable.")
+        }
+        do {
+            return try await openRemoteHID(at: address, deviceName: deviceName)
+        } catch {
+            hidLocator.forget(address)
+            guard let fresh = try await tunnelAddress(of: id) else { throw error }
+            address = fresh
+            return try await openRemoteHID(at: address, deviceName: deviceName)
+        }
+    }
+
+    /// Opens the device's HID service and closes it again, sending nothing: whether live input
+    /// works now. Needs no session, so it answers even while devicectl is slow to describe the
+    /// display.
+    public func checkLiveInput(on id: DeviceID) async throws {
+        let record = try await record(for: id)
+        guard !record.isSimulator, PhysicalMapping.offersLiveInput(features: record.features) else {
+            throw DeviceError.unsupported("live input on \(record.descriptor.name): it does not list the digitizer feature")
+        }
+        let channel = try await openRemoteHID(for: id, deviceName: record.descriptor.name)
+        channel.invalidate()
+    }
+
+    private func openRemoteHID(at address: String, deviceName: String) async throws -> any RemoteHIDChannel {
+        let endpoint = try await hidLocator.endpoint(tunnelAddress: address, deviceName: deviceName)
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                TPBHIDConnection.open(
+                    address: endpoint.address, port: endpoint.port, timeout: Self.hidOpenTimeout
+                ) { connection, error in
+                    if let connection {
+                        continuation.resume(returning: connection)
+                    } else {
+                        continuation.resume(throwing: error ?? DeviceError.operationFailed("The input service did not answer."))
+                    }
+                }
+            }
+        } catch {
+            hidLocator.forget(address)
+            throw DeviceError.operationFailed("Tether could not open \(deviceName)'s input service: \(error.localizedDescription)")
+        }
+    }
+
+    /// How long opening the HID service may take, including its handshake.
+    static let hidOpenTimeout: TimeInterval = 5
+
+    /// The device's current address on its CoreDevice tunnel, from a fresh listing.
+    private func tunnelAddress(of id: DeviceID) async throws -> String? {
+        let records = try await refreshRecords()
+        return records.first { $0.descriptor.id == id }?.tunnelAddress
     }
 }

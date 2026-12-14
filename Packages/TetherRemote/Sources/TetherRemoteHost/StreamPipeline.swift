@@ -202,6 +202,13 @@ actor StreamPipeline {
         frameTask?.cancel()
         let frames = display.frames()
         let revision = displayRevision
+        if display.latestFrame == nil, let standIn = display.standInFrame {
+            // A screen just turned on that has not drawn yet: show what it showed last until it does.
+            if reportsFoldableModel {
+                statisticsLog?("fold \(streamID) \(RemoteClock.nowMicros()) stand-in")
+            }
+            submit(standIn, arrivedMicros: RemoteClock.nowMicros())
+        }
         frameTask = Task { [weak self] in
             for await frame in frames {
                 guard let self, !Task.isCancelled else { return }
@@ -437,7 +444,7 @@ actor StreamPipeline {
         if let pending {
             pacer.reset()
             submit(pending.frame, arrivedMicros: pending.arrivedMicros, heldSeed: pending.seed)
-        } else if let latest = display.latestFrame {
+        } else if let latest = display.latestFrame ?? display.standInFrame {
             pacer.reset()
             submit(latest, arrivedMicros: RemoteClock.nowMicros())
         }
@@ -487,15 +494,12 @@ actor StreamPipeline {
     }
 
     private func info() -> StreamInfo {
-        // Derive point dimensions from the encoder's actual source pixel size when available so
-        // `pointWidth / pointHeight` always matches the encoded video frame's exact aspect ratio,
-        // even during Android foldable display switches before `DisplayView` swaps.
-        let scale = display.info.scale
+        let geometry = display.info
         let points: CGSize
-        if sourceSize.width > 0, sourceSize.height > 0, scale > 0 {
-            points = CGSize(width: sourceSize.width / scale, height: sourceSize.height / scale)
+        if sourceSize != geometry.pixelSize, sourceSize.width > 0, sourceSize.height > 0, geometry.scale > 0 {
+            points = CGSize(width: sourceSize.width / geometry.scale, height: sourceSize.height / geometry.scale)
         } else {
-            points = display.info.pointSize
+            points = geometry.pointSize
         }
         return StreamInfo(
             streamId: streamID,

@@ -1,13 +1,7 @@
-import CryptoKit
-import Foundation
-import TetherCore
-
 /// The library Tether injects into a simulator's apps to send their URL loading through a proxy.
 ///
-/// A simulator shares the Mac's network and has no proxy setting of its own, so the route is set
-/// per process: the library is loaded into every app launched in the simulator (see
-/// `SimulatorSession.setNetworkRoute`) and points NSURLSession at the proxy. Source, builder and
-/// the limits of the approach are here; the launchd side is in `SimulatorNetworkRouting.swift`.
+/// Only used when the simulator cannot set its own proxy with `NetworkRouteHelper`. This fallback
+/// points NSURLSession at the proxy in each newly launched app.
 ///
 /// Limits:
 /// - Only apps launched while the route is on carry the library; apps already running when it is
@@ -21,22 +15,8 @@ import TetherCore
 /// - WKWebView and Safari are not routed: WebKit's networking process does not load the library.
 /// - Background URLSession configurations run in another process and are left alone.
 /// - Sockets opened without NSURLSession (raw sockets, some third-party stacks) are not routed.
-enum NetworkRouteLibrary {
+enum NetworkRouteLibrary: NetworkRouteBinary {
     static let fileName = "libTetherNetworkRoute.dylib"
-
-    /// Where built libraries live: `~/Library/Application Support/dev.tether.Tether/NetworkRouting`
-    /// for the release; a Debug build has its own.
-    /// Not in Caches: if the file vanished while a simulator still pointed at it, apps launched
-    /// there could fail to start.
-    static var defaultDirectory: URL {
-        let support = (try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false))
-            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support")
-        return directory(for: Tether.identity, support: support)
-    }
-
-    static func directory(for identity: TetherIdentity, support: URL) -> URL {
-        identity.bundleSupportDirectory(base: support).appending(path: "NetworkRouting", directoryHint: .isDirectory)
-    }
 
     /// Both simulator slices, so the library loads into any simulator process; a low minimum so
     /// old runtimes load it too.
@@ -45,72 +25,6 @@ enum NetworkRouteLibrary {
         "-arch", "arm64", "-arch", "x86_64", "-mios-simulator-version-min=15.0",
         "-framework", "Foundation",
     ]
-
-    /// The folder name of one version of the library: a hash of what goes into it, so changing the
-    /// source builds a new file and never replaces one a simulator may be loading.
-    static func versionName(source: String = Self.source) -> String {
-        let digest = SHA256.hash(data: Data((source + compilerArguments.joined(separator: " ")).utf8))
-        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// Where the library for `source` lives in `directory`, built or not.
-    static func libraryURL(in directory: URL, source: String = Self.source) -> URL {
-        directory.appending(path: versionName(source: source), directoryHint: .isDirectory).appending(path: fileName)
-    }
-
-    /// The library's path, building it first when it is not there. Safe to call from several
-    /// tasks and processes: each builds in a folder of its own and moves the result into place.
-    static func ensureBuilt(in directory: URL = defaultDirectory, developerDirectory: URL? = nil, source: String = Self.source) async throws -> URL {
-        let destination = libraryURL(in: directory, source: source)
-        if isUsable(destination) { return destination }
-
-        let fileManager = FileManager.default
-        let versionDirectory = destination.deletingLastPathComponent()
-        let scratch = versionDirectory.appending(path: ".build-\(UUID().uuidString)", directoryHint: .isDirectory)
-        do {
-            try fileManager.createDirectory(at: scratch, withIntermediateDirectories: true)
-        } catch {
-            throw DeviceError.operationFailed("Could not create \(scratch.path) to build the network routing library: \(error.localizedDescription)")
-        }
-        defer { try? fileManager.removeItem(at: scratch) }
-
-        let sourceURL = scratch.appending(path: "TetherNetworkRoute.m")
-        let output = scratch.appending(path: fileName)
-        do {
-            try Data(source.utf8).write(to: sourceURL)
-        } catch {
-            throw DeviceError.operationFailed("Could not write the network routing library source: \(error.localizedDescription)")
-        }
-        let environment = developerDirectory.map { ["DEVELOPER_DIR": $0.path] }
-
-        let compile = try await Subprocess.run(
-            URL(filePath: "/usr/bin/xcrun"),
-            arguments: compilerArguments + [sourceURL.path, "-o", output.path],
-            environment: environment,
-            timeout: .seconds(120)
-        )
-        guard compile.succeeded else {
-            throw DeviceError.operationFailed("Could not build the network routing library. Check that Xcode and its iOS Simulator SDK are installed. \(compile.failureMessage)")
-        }
-        let sign = try await Subprocess.run(URL(filePath: "/usr/bin/codesign"), arguments: ["--force", "--sign", "-", output.path], timeout: .seconds(30))
-        guard sign.succeeded else {
-            throw DeviceError.operationFailed("Could not sign the network routing library: \(sign.failureMessage)")
-        }
-
-        do {
-            try fileManager.moveItem(at: output, to: destination)
-        } catch {
-            // Another build finished first: its file is as good as ours.
-            if isUsable(destination) { return destination }
-            throw DeviceError.operationFailed("Could not save the network routing library to \(destination.path): \(error.localizedDescription)")
-        }
-        return destination
-    }
-
-    private static func isUsable(_ url: URL) -> Bool {
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
-        return size > 0
-    }
 
     /// Objective-C, because it runs inside any app and must not depend on a Swift runtime.
     ///

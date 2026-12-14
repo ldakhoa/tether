@@ -1,0 +1,4 @@
+/* The reasons the system shows when Lakeside asks for a permission. */
+"NSCameraUsageDescription" = "Lakeside reads the code on your confirmation to check you in.";
+"NSLocationWhenInUseUsageDescription" = "Lakeside shows how far you are from the cabin.";
+"NSFaceIDUsageDescription" = "Lakeside confirms your booking with Face ID.";

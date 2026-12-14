@@ -2,17 +2,22 @@ import AppKit
 import SwiftUI
 import TetherTheme
 import TetherCore
+import TetherPhysical
 
 /// One booted device: the mirror in its drawn frame, the bar under it, and banners. The rest of
 /// its controls are in the title bar (`CanvasToolbar`).
 struct MirrorView: View {
     let mirror: MirrorModel
     let window: WindowState
+    @Environment(AppModel.self) private var model
     @AppStorage(Preferences.hideMirrorPanHint) private var hidesPanHint = false
 
     var body: some View {
         @Bindable var window = window
         let barHeight = CompactWindowSizing.actionBarHeight
+        let activeReview = model.reviews.session(for: mirror.device.id)
+        let pendingReview = activeReview?.request ?? model.reviews.pendingRequest(for: mirror.device.id)
+        let isCapturingReview = model.reviews.capturingDevices.contains(mirror.device.id)
         ZStack {
             MirrorSurface(mirror: mirror, window: window,
                           bottomFitInset: window.isCompact ? 0 : barHeight)
@@ -21,18 +26,62 @@ struct MirrorView: View {
                 .ignoresSafeArea(.container, edges: window.isCompact ? [] : .top)
 
             VStack(spacing: 0) {
-                ZStack {
+                ZStack(alignment: mirror.lockPicture == nil ? .center : .top) {
                     Color.clear.allowsHitTesting(false)
                     MirrorStateOverlay(mirror: mirror)
                 }
                     .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .top) {
                         VStack(spacing: 8) {
+                            if let pendingReview {
+                                ReviewAgentBanner(
+                                    request: pendingReview,
+                                    noteCount: activeReview?.notes.count ?? 0,
+                                    isSubmitting: activeReview?.isSubmitting ?? false,
+                                    onApprove: { model.reviews.approve(deviceID: mirror.device.id) },
+                                    onSend: {
+                                        Task {
+                                            _ = await model.reviews.submit(
+                                                deviceID: mirror.device.id,
+                                                mirror: mirror,
+                                                networkCapture: model.environment.networkCapture
+                                            )
+                                        }
+                                    },
+                                    onDecline: { model.reviews.decline(deviceID: mirror.device.id) },
+                                    onStartAnnotating: activeReview == nil ? {
+                                        Task {
+                                            await model.reviews.startReview(for: mirror, request: pendingReview)
+                                            if !window.isCompact {
+                                                window.inspectorTab = .review
+                                                window.showsInspector = true
+                                            }
+                                        }
+                                    } : nil
+                                )
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                            }
+                            if let activeReview, !activeReview.isNavigatingLive {
+                                ReviewFloatingToolbar(
+                                    session: activeReview,
+                                    onDone: { model.reviews.endReview(for: mirror.device.id) },
+                                    onSave: activeReview.editingReviewID != nil ? {
+                                        Task {
+                                            _ = await model.reviews.submit(
+                                                deviceID: mirror.device.id,
+                                                mirror: mirror,
+                                                networkCapture: model.environment.networkCapture
+                                            )
+                                        }
+                                    } : nil
+                                )
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                            }
                             // The main window also shows requests that name no device.
                             HandoffBannerSlot(
                                 deviceID: mirror.device.id,
                                 includesUnassigned: !window.isDeviceWindow,
-                                takesKeys: !window.capturesKeyboard
+                                takesKeys: !window.capturesKeyboard && activeReview == nil
                             )
                             AgentDrivingBanner(deviceID: mirror.device.id, window: window)
                             if case .installing(let name)? = mirror.currentApps?.installState {
@@ -58,8 +107,16 @@ struct MirrorView: View {
                         .padding(.top, 12)
                         .padding(.horizontal, 16)
                     }
+                    .overlay(alignment: .bottomTrailing) {
+                        if let activeReview, !activeReview.isNavigatingLive, let editingID = activeReview.editingNoteID {
+                            ReviewNoteEditorCard(session: activeReview, noteID: editingID)
+                                .padding(.trailing, 16)
+                                .padding(.bottom, 12)
+                                .transition(.scale(scale: 0.96).combined(with: .opacity))
+                        }
+                    }
                     .overlay(alignment: .bottom) {
-                        if !window.isCompact, window.zoom != .fit, window.isZoomedBeyondFit,
+                        if activeReview == nil, !window.isCompact, window.zoom != .fit, window.isZoomedBeyondFit,
                            mirror.phase == .live, mirror.display != nil, !hidesPanHint {
                             ViewThatFits(in: .horizontal) {
                                 MirrorPanHint { hidesPanHint = true }
@@ -71,18 +128,56 @@ struct MirrorView: View {
                     }
                     .animation(.smooth(duration: 0.25), value: mirror.notice)
                     .animation(.smooth(duration: 0.25), value: window.capturesKeyboard)
+                    .animation(.smooth(duration: 0.2), value: activeReview != nil)
+                    .animation(.smooth(duration: 0.2), value: activeReview?.editingNoteID)
 
-                MirrorBottomBar(mirror: mirror, window: window)
-                    .padding(.horizontal, 8)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: barHeight - 22)
-                    .padding(.top, 8)
-                    .padding(.bottom, 14)
+                Group {
+                    if let activeReview {
+                        ReviewScreenStrip(
+                            session: activeReview,
+                            isCapturing: isCapturingReview,
+                            onAddScreen: {
+                                if activeReview.isNavigatingLive {
+                                    Task { await model.reviews.addScreen(from: mirror) }
+                                } else {
+                                    activeReview.isNavigatingLive = true
+                                    activeReview.editingNoteID = nil
+                                    activeReview.bumpRevision()
+                                }
+                            },
+                            onResumeLive: {
+                                activeReview.isNavigatingLive = true
+                                activeReview.editingNoteID = nil
+                                activeReview.bumpRevision()
+                            },
+                            onReturnToReview: {
+                                activeReview.isNavigatingLive = false
+                                activeReview.bumpRevision()
+                            }
+                        )
+                    } else {
+                        MirrorBottomBar(mirror: mirror, window: window)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity)
+                .frame(height: barHeight - 22)
+                .padding(.top, 8)
+                .padding(.bottom, 14)
             }
         }
         .onAppear { mirror.addViewer() }
         .onDisappear { mirror.removeViewer() }
+        .reviewKeyShortcuts(session: activeReview) {
+            model.reviews.endReview(for: mirror.device.id)
+        }
         .onChange(of: window.designTools.comparison?.url) { warnIfDesignDoesNotFit() }
+        .onChange(of: activeReview != nil) { _, isReviewing in
+            if isReviewing && !window.isCompact {
+                window.inspectorTab = .review
+                window.showsInspector = true
+            }
+        }
         .sheet(isPresented: $window.isTypingText) {
             TypeTextSheet(mirror: mirror)
         }
@@ -166,8 +261,35 @@ struct MirrorStateOverlay: View {
         Group {
             switch mirror.phase {
             case .live:
-                if mirror.display == nil {
-                    message("No Picture", detail: "\(mirror.device.name) does not stream its screen.")
+                switch mirror.screenState {
+                case .available:
+                    if mirror.display == nil {
+                        message("No Picture", detail: "\(mirror.device.name) does not stream its screen.")
+                    }
+                case .asleep:
+                    VStack(spacing: 12) {
+                        Image(systemName: "moon.fill")
+                            .font(.title)
+                            .accessibilityHidden(true)
+                        message("Screen Off", detail: "Wake \(mirror.device.name) to resume mirroring.")
+                        if mirror.canWake {
+                            Button("Wake") { mirror.wake() }
+                                .buttonStyle(.themeProminent)
+                        }
+                    }
+                case .locked:
+                    VStack(spacing: 10) {
+                        if mirror.hidesScreen {
+                            message("Device Locked", detail: mirror.unlockSession == nil
+                                ? "Unlock the device to resume mirroring."
+                                : "The lock screen may not appear in the mirror.")
+                        }
+                        if let session = mirror.unlockSession {
+                            UnlockButton(session: session)
+                                .id(ObjectIdentifier(session))
+                        }
+                    }
+                    .padding(.top, 8)
                 }
             case .idle, .connecting:
                 ProgressView()
@@ -200,6 +322,92 @@ struct MirrorStateOverlay: View {
     }
 }
 
+private struct UnlockButton: View {
+    let session: PhysicalDeviceSession
+    @State private var showsKeypad = false
+
+    var body: some View {
+        Button("Unlock…", systemImage: "lock.open") { showsKeypad = true }
+            .buttonStyle(.themeProminent)
+            .popover(isPresented: $showsKeypad) {
+                UnlockKeypad(session: session)
+            }
+    }
+}
+
+private struct UnlockKeypad: View {
+    let session: PhysicalDeviceSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var sending: Task<Void, Never>?
+    @State private var failed = false
+    @State private var digitsSent = 0
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Text("Unlock \(session.device.name)").font(.headline)
+            Text(failed ? "Couldn’t send the key. Unlock the device itself."
+                 : "Click one digit at a time. Only the device can confirm your passcode.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                ForEach(0..<3, id: \.self) { row in
+                    GridRow {
+                        ForEach(1...3, id: \.self) { column in
+                            digit(row * 3 + column)
+                        }
+                    }
+                }
+                GridRow {
+                    Button { send(.delete) } label: {
+                        Image(systemName: "delete.backward").frame(width: 36, height: 24)
+                    }
+                    .accessibilityLabel("Delete")
+                    digit(0)
+                    Button { send(.submit) } label: {
+                        Image(systemName: "return").frame(width: 36, height: 24)
+                    }
+                    .accessibilityLabel("Return")
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(sending != nil || failed)
+            Text(sending == nil ? "Digits sent: \(digitsSent)" : "Sending…")
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        }
+        .padding(16)
+        .frame(width: 252)
+        .onAppear { send(.showKeypad) }
+        .onDisappear { sending?.cancel() }
+    }
+
+    private func digit(_ value: Int) -> some View {
+        Button { send(.digit(value)) } label: {
+            Text(String(value)).font(.title3.monospacedDigit()).frame(width: 36, height: 24)
+        }
+    }
+
+    private func send(_ input: PhysicalDeviceSession.LockScreenInput) {
+        guard sending == nil, !failed else { return }
+        sending = Task {
+            defer { sending = nil }
+            do {
+                try await session.sendLockScreenInput(input)
+                switch input {
+                case .digit: digitsSent += 1
+                case .delete: digitsSent = max(0, digitsSent - 1)
+                case .showKeypad, .submit: digitsSent = 0
+                }
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+    }
+}
+
 struct MirrorSurface: NSViewRepresentable {
     let mirror: MirrorModel
     let window: WindowState
@@ -227,18 +435,33 @@ struct MirrorSurface: NSViewRepresentable {
 
     func updateNSView(_ view: MirrorNSView, context: Context) {
         view.show(mirror.phase == .live ? mirror.display : nil)
+        let activeReview = appModel?.reviews.session(for: mirror.device.id)
+        // Touch observed review drawing state so SwiftUI re-invokes `updateNSView` on changes.
+        _ = activeReview?.drawRevision
+        _ = activeReview?.tool
+        let reviewDrawingActive = activeReview != nil && activeReview?.isNavigatingLive == false
+
         var configuration = preferences.configuration(for: mirror, designTools: window.designTools)
+        configuration.designOverlay.frozenScreen = mirror.screenState == .available ? activeReview?.frozenImage : nil
         configuration.zoom = window.zoom
         configuration.isCompact = window.isCompact
         configuration.compactResizeRequest = window.compactResizeRequest
         configuration.sizesWindowToDevice = window.isDeviceWindow
         configuration.bottomFitInset = bottomFitInset
-        configuration.capturesKeyboard = window.capturesKeyboard && mirror.canType
+        configuration.capturesKeyboard = window.capturesKeyboard && mirror.canType && !reviewDrawingActive
         view.configure(configuration)
-        view.pointerTool = window.designTools.pointerTool
-        // The Web Inspector's element picker takes the mouse while its page is in inspect mode.
-        if window.designTools.pointerTool == nil, let picker = appModel?.environment.webInspector?.picker(for: mirror.device.id) {
-            view.pointerTool = picker
+
+        if mirror.screenState != .available {
+            view.pointerTool = nil
+        } else if reviewDrawingActive, let activeReview {
+            view.pointerTool = activeReview.canvasTool
+            view.refreshPointerTool()
+        } else {
+            view.pointerTool = window.designTools.pointerTool
+            // The Web Inspector's element picker takes the mouse while its page is in inspect mode.
+            if window.designTools.pointerTool == nil, let picker = appModel?.environment.webInspector?.picker(for: mirror.device.id) {
+                view.pointerTool = picker
+            }
         }
     }
 
@@ -262,16 +485,20 @@ struct MirrorDrawingPreferences: DynamicProperty {
     /// (nil for none), before the window's zoom and keyboard capture are applied.
     @MainActor
     func configuration(for mirror: MirrorModel, designTools: DesignToolsState?) -> MirrorNSView.Configuration {
-        MirrorNSView.Configuration(
+        let tools = mirror.screenState == .available ? designTools : nil
+        return MirrorNSView.Configuration(
             device: mirror.device,
             orientation: mirror.orientation,
             showsFrame: showsFrame,
-            showsTouches: showsTouches,
+            showsTouches: showsTouches && mirror.screenState == .available,
             canMultiTouch: mirror.canMultiTouch,
             hasDigitalCrown: mirror.hasDigitalCrown,
+            canType: mirror.canType,
+            hidesScreen: mirror.hidesScreen,
+            lockPicture: mirror.lockPicture,
             placeholderDisplaySize: mirror.device.placeholderScreenSize,
             shortcutPolicy: KeyboardCapturePolicy(rawValue: shortcutPolicy) ?? .default,
-            designOverlay: designTools.map { designOverlay($0, pixelsPerPoint: mirror.displayInfo.map { CGFloat($0.scale) } ?? 3) }
+            designOverlay: tools.map { designOverlay($0, pixelsPerPoint: mirror.displayInfo.map { CGFloat($0.scale) } ?? 3) }
                 ?? DesignOverlayConfiguration(),
             hingeAngle: mirror.hingeAngle,
             isFolding: mirror.pendingFold != nil,
@@ -306,7 +533,6 @@ extension MirrorNSView {
         onInput = { [weak mirror] in mirror?.send($0) }
         onControl = { [weak mirror] in mirror?.click($0) }
         controlHelp = { [weak mirror] control in mirror.map { control.help(on: $0.device) } ?? control.title }
-        onPaste = { [weak mirror] in mirror?.pasteText($0) }
         onCopy = { [weak mirror] in mirror?.copyScreen() }
         acceptsAppDrop = { [weak mirror] urls in mirror?.acceptsAppDrop(urls) == true }
         onDropApps = { [weak mirror] urls in mirror?.installDroppedApps(urls) }

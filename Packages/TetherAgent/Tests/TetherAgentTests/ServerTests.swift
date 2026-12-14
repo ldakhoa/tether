@@ -25,7 +25,7 @@ struct ServerTests {
             "read_crash_report", "read_logs", "download_app_data", "list_schemes", "build_and_run", "build_history",
             "get_user_defaults", "set_user_default", "delete_user_default", "request_user",
             "set_device_language", "list_app_files", "read_app_file", "write_app_file",
-            "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "add_media", "paste_text", "get_camera_feed", "list_cameras",
+            "list_app_permissions", "set_ca_debug", "simulate_memory_warning", "add_media", "paste_text", "get_pasteboard", "get_camera_feed", "list_cameras",
         ] {
             #expect(names.contains(name), "missing \(name)")
         }

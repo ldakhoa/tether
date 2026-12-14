@@ -41,3 +41,24 @@ inside an app is listed when the app sets `isInspectable`.
 
 Agents have the same pages through the web view tools: finding an element by CSS selector or
 screen point, and reading a page's HTML and console.
+
+## Visual review
+
+Device ▸ Review Screen (⇧⌘A), or the pencil under the mirror, freezes the device's screen so you
+can mark what an agent should change. Draw a rectangle, an arrow, a freehand line or a text
+callout; with Snap to Elements on, a mark lands on the element under it and the note carries its
+`@e…` ref, label and frame. Each note is numbered and is a bug, a change or a question. Choose what
+goes with each note (the screenshot, a crop of the marked area, the elements, the last ten seconds
+of network traffic, recent logs), then send the review, or copy it as a prompt to paste anywhere.
+
+An agent can also ask: `request_review` (`tether review request "…"`) shows a banner over the
+mirror and waits until you approve the screen, send notes or decline. The agent gets the notes as
+text with the marked screenshot and the crops, saved in a folder of the review's own. It closes
+each note with `resolve_note` (`tether review resolve`), which takes a fresh crop of the same area
+so you can compare before and after, or marks it as needing you.
+
+Saved reviews are listed in the inspector's Review tab, newest first, with how many notes are still
+open; open one to see its notes, edit its annotations or delete it. The browser page has the same
+Review tab and drawing tools, so `tether serve` without the Mac app answers review requests from a
+paired browser, or from its own terminal when no browser is connected.
+

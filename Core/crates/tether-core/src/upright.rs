@@ -395,6 +395,10 @@ impl DeviceSession for UprightSession {
         self.inner.copy_selection(cut).await
     }
 
+    async fn pasteboard_text(&self) -> DeviceResult<Option<String>> {
+        self.inner.pasteboard_text().await
+    }
+
     async fn list_emulator_snapshots(
         &self,
     ) -> DeviceResult<Vec<crate::snapshot::EmulatorSnapshot>> {

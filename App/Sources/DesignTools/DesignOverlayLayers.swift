@@ -26,10 +26,23 @@ struct DesignOverlayConfiguration: Equatable {
     var showsRulers = false
     var comparison: Comparison?
     var highlights: [CanvasHighlight] = []
+    /// Upright frozen screenshot shown over the live mirror during visual review mode.
+    var frozenScreen: CGImage?
     /// Device pixels per point, for measurements.
     var pixelsPerPoint: CGFloat = 3
 
-    var isEmpty: Bool { grid == nil && !showsRulers && comparison == nil && highlights.isEmpty }
+    var isEmpty: Bool {
+        grid == nil && !showsRulers && comparison == nil && highlights.isEmpty && frozenScreen == nil
+    }
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.grid == b.grid
+            && a.showsRulers == b.showsRulers
+            && a.comparison == b.comparison
+            && a.highlights == b.highlights
+            && a.frozenScreen === b.frozenScreen
+            && a.pixelsPerPoint == b.pixelsPerPoint
+    }
 }
 
 /// Draws the design tools above the device's screen: the design image, the grid, highlights,
@@ -54,6 +67,7 @@ final class DesignOverlayLayers {
     let comparisonLayer = CALayer()
 
     private let clip = CALayer()
+    private let frozenScreenLayer = CALayer()
     private let gridLayer = CAShapeLayer()
     private let highlightsLayer = CALayer()
     private let rulers = RulerLayers()
@@ -77,10 +91,15 @@ final class DesignOverlayLayers {
         comparisonLayer.minificationFilter = .trilinear
         comparisonLayer.masksToBounds = true
         comparisonLayer.cornerCurve = .continuous
+        frozenScreenLayer.actions = OverlayLabel.noActions
+        frozenScreenLayer.contentsGravity = .resize
+        frozenScreenLayer.minificationFilter = .trilinear
+        frozenScreenLayer.isHidden = true
         gridLayer.actions = OverlayLabel.noActions
         gridLayer.fillColor = nil
         highlightsLayer.actions = OverlayLabel.noActions
         toolLayer.actions = OverlayLabel.noActions
+        clip.addSublayer(frozenScreenLayer)
         clip.addSublayer(gridLayer)
         clip.addSublayer(highlightsLayer)
         container.addSublayer(clip)
@@ -141,6 +160,7 @@ final class DesignOverlayLayers {
         clip.cornerRadius = geometry.shape.screenCornerRadius * geometry.scale
         toolLayer.frame = container.bounds
         layoutComparison(geometry)
+        layoutFrozenScreen()
         layoutGrid(geometry)
         layoutHighlights(geometry)
         rulers.container.isHidden = !configuration.showsRulers
@@ -189,6 +209,19 @@ final class DesignOverlayLayers {
         let result = image.cropping(to: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: height)) ?? image
         croppedComparison = (image, fraction, result)
         return result
+    }
+
+    private func layoutFrozenScreen() {
+        guard let frozen = configuration.frozenScreen else {
+            frozenScreenLayer.contents = nil
+            frozenScreenLayer.isHidden = true
+            return
+        }
+        frozenScreenLayer.isHidden = false
+        frozenScreenLayer.frame = clip.bounds
+        if (frozenScreenLayer.contents as AnyObject?) !== frozen {
+            frozenScreenLayer.contents = frozen
+        }
     }
 
     private func layoutGrid(_ geometry: MirrorGeometry) {

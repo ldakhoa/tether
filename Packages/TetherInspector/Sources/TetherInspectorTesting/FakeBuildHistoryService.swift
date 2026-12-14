@@ -82,12 +82,16 @@ public struct FakeBuildHistoryError: LocalizedError, Hashable, Sendable {
 }
 
 extension FakeBuildHistoryService {
-    /// A month of builds of two made-up schemes: mostly quick incremental builds, a clean build
-    /// every few days, and the odd failure. The same every time for a given `now`.
-    public static func demo(now: Date = Date()) -> FakeBuildHistoryService {
+    /// A month of builds of two made-up schemes of `project` (the app's, then a smaller one, such
+    /// as its widgets or watch app): mostly quick incremental builds, a clean build every few days,
+    /// and the odd failure. The same every time for a given `now`.
+    public static func demo(
+        now: Date = Date(), project: String = "NotesDemo.xcodeproj", schemes: (app: String, other: String) = ("NotesDemo", "NotesDemoWidgets")
+    ) -> FakeBuildHistoryService {
         var generator = SeededGenerator(seed: 7)
         var records: [BuildHistoryRecord] = []
-        let logs = URL(filePath: "/Users/Shared/DerivedData/NotesDemo-demo/Logs/Build")
+        let name = (project as NSString).deletingPathExtension
+        let logs = URL(filePath: "/Users/Shared/DerivedData/\(name)-demo/Logs/Build")
         for day in 0..<30 {
             let builds = day == 0 ? 6 : Int.random(in: 1...5, using: &generator)
             for index in 0..<builds {
@@ -103,7 +107,7 @@ extension FakeBuildHistoryService {
                 let id = "DEMO-\(day)-\(index)"
                 records.append(
                     BuildHistoryRecord(
-                        id: id, scheme: isWidget ? "NotesDemoWidgets" : "NotesDemo", project: "NotesDemo.xcodeproj",
+                        id: id, scheme: isWidget ? schemes.other : schemes.app, project: project,
                         configuration: "Debug", platform: "iOS Simulator", startedAt: startedAt, duration: duration,
                         outcome: failed ? .failed : .succeeded, errors: failed ? 1 : 0, kind: isClean ? .clean : .incremental,
                         kindReason: isClean ? "Xcode created the build folder." : "The build folder already existed.",

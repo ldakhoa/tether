@@ -67,6 +67,19 @@ struct DaemonPhysicalDevicesTests {
         // Nothing is set up until `tether control on` names a device.
         #expect(physical.consent.deviceIDs.isEmpty)
         #expect(physical.consent.setupHint.contains("tether control on"))
+        #expect(physical.consent.runnerHint.contains("--team"))
+    }
+
+    @Test func settingUpSaysWhatWorksWithAndWithoutATeam() {
+        let withTeam = DaemonPhysicalDevices.setUpMessage(route: .live(installsRunner: true), deviceName: "Test iPhone")
+        #expect(withTeam.contains("in the background"))
+        #expect(withTeam.contains("describe_ui"))
+        let withoutTeam = DaemonPhysicalDevices.setUpMessage(route: .live(installsRunner: false), deviceName: "Test iPhone")
+        #expect(withoutTeam.contains("Nothing was installed"))
+        #expect(withoutTeam.contains("not available"))
+        #expect(withoutTeam.contains("tether control on \"Test iPhone\" --team <team ID>"))
+        let driver = DaemonPhysicalDevices.setUpMessage(route: .driver, deviceName: "Test iPhone")
+        #expect(driver.contains("describe_ui work"))
     }
 
     @Test func aDaemonSomeoneWatchesAsksForTheCameraAndListsEveryRealDevice() throws {

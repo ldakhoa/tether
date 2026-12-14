@@ -1,0 +1,16 @@
+{
+ "size": [392.73, 850.91],
+ "scale": 2.75,
+ "elements": [
+  {"role": "Image", "label": "Photo 2 of 2. Rowing boat on a turquoise mountain lake", "identifier": "com.example.lakeside:id/photo_pager", "frame": [0, 49.5, 392.7, 465.5]},
+  {"role": "StaticText", "label": "Lakeside Cabin", "identifier": "com.example.lakeside:id/listing_title", "frame": [20, 510.9, 352.7, 37.5], "traits": ["header"]},
+  {"role": "StaticText", "label": "Dolomites, Italy", "identifier": "com.example.lakeside:id/location", "frame": [38.9, 554.5, 297.8, 18.9]},
+  {"role": "StaticText", "label": "4.9", "identifier": "com.example.lakeside:id/rating", "frame": [336.7, 554.5, 36, 18.9]},
+  {"role": "Group", "label": "Dates, Jun 12 – 15", "identifier": "com.example.lakeside:id/dates", "frame": [20, 606.5, 176, 42.9]},
+  {"role": "Group", "label": "Guests, 2 adults", "identifier": "com.example.lakeside:id/guests", "frame": [196.7, 606.5, 176, 42.9]},
+  {"role": "Group", "label": "Total, $384", "identifier": "com.example.lakeside:id/total", "frame": [20, 680.4, 352.7, 26.9]},
+  {"role": "Button", "label": "Reserve", "identifier": "com.example.lakeside:id/reserve", "frame": [20, 723.3, 352.7, 52]},
+  {"role": "Button", "label": "Back", "identifier": "com.example.lakeside:id/back", "frame": [10.2, 53.5, 48, 48]},
+  {"role": "Button", "label": "Save to favorites", "identifier": "com.example.lakeside:id/save_favorite", "frame": [334.5, 53.5, 48, 48]}
+ ]
+}

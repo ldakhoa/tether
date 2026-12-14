@@ -109,12 +109,13 @@ public struct AndroidMeasurements: Sendable {
 
     /// Back-to-back `screencap` over adb.
     public func screencap(duration: Duration) async throws -> Rate {
+        let capture = await session.resolveScreencap()
         let deadline = ContinuousClock.now + duration
         let start = ContinuousClock.now
         var frames = 0
         var bytes = 0
         while ContinuousClock.now < deadline {
-            bytes += try await session.adb.exec("screencap", timeout: .seconds(10)).count
+            bytes += try await capture.read(over: session.adb, png: false).count
             frames += 1
         }
         let seconds = (ContinuousClock.now - start).seconds

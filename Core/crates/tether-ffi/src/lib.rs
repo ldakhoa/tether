@@ -46,6 +46,7 @@ pub mod net;
 pub mod network;
 pub mod prompts;
 pub mod remote_tools;
+pub mod review;
 pub mod server;
 pub mod settings;
 pub mod snapshots;

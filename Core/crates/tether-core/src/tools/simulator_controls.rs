@@ -39,7 +39,12 @@ fn metadata(tool: Tool) -> (&'static str, &'static str, &'static str) {
         Tool::PasteText => (
             "paste_text",
             "Paste Unicode text",
-            "With user approval, write UTF-8 text to the device's pasteboard or clipboard and optionally paste it (Cmd+V on a simulator, the Paste key on Android). Xcode pasteboard sync may copy a simulator's text to the Mac clipboard; the headless Android emulators Tether starts do not share their clipboard with the Mac. A real Android device can only paste: insert false is refused there.",
+            "With user approval, write UTF-8 text to the device's pasteboard or clipboard and optionally paste it (Cmd+V on a simulator or a real iPhone or iPad, the Paste key on Android). Xcode pasteboard sync may copy a simulator's text to the Mac clipboard; the headless Android emulators Tether starts do not share their clipboard with the Mac.",
+        ),
+        Tool::GetPasteboard => (
+            "get_pasteboard",
+            "Read pasteboard text",
+            "Read the text on the device's pasteboard or clipboard, for example to check what a Copy button put there. Returns {\"text\": ...}, with null when it holds no text. Asks the user the first time: on a real device it may hold something the person copied, such as a password.",
         ),
         Tool::GetCameraFeed => (
             "get_camera_feed",
@@ -109,6 +114,7 @@ pub enum Call {
     MemoryWarning,
     Media(Vec<String>),
     Paste { text: String, insert: bool },
+    ReadPasteboard,
     CameraStatus,
     Cameras,
 }
@@ -152,6 +158,7 @@ impl Call {
                     insert: args.bool("insert")?.unwrap_or(true),
                 }
             }
+            Tool::GetPasteboard => Self::ReadPasteboard,
             Tool::GetCameraFeed => Self::CameraStatus,
             Tool::ListCameras => Self::Cameras,
             _ => unreachable!(),
@@ -165,6 +172,7 @@ impl Call {
             Self::MemoryWarning => Tool::SimulateMemoryWarning,
             Self::Media(_) => Tool::AddMedia,
             Self::Paste { .. } => Tool::PasteText,
+            Self::ReadPasteboard => Tool::GetPasteboard,
             Self::CameraStatus => Tool::GetCameraFeed,
             Self::Cameras => Tool::ListCameras,
         })
@@ -197,6 +205,7 @@ impl Call {
                 }
                 .into()
             }
+            Self::ReadPasteboard => json!({"text": session.pasteboard_text().await?}).to_string(),
             Self::CameraStatus => json!(session.get_camera_feed().await?).to_string(),
             Self::Cameras => json!({"cameras": session.list_cameras().await?}).to_string(),
         };

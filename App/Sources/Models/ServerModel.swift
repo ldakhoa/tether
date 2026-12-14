@@ -74,7 +74,19 @@ final class ServerModel {
         transition(to: enabled)
     }
 
-    var statusText: String {
+    var statusText: String { statusText(address: addressText) }
+
+    /// The status without the socket's path, for a narrow place that shows the path on a line of
+    /// its own (`runningAddressText`), where one long line would be cut in the middle.
+    var statusSummary: String { statusText(address: nil) }
+
+    /// The socket's path while the server is running.
+    var runningAddressText: String? {
+        guard startError == nil, case .running = status else { return nil }
+        return addressText
+    }
+
+    private func statusText(address: String?) -> String {
         if let startError { return "Could not start: \(startError)" }
         switch status {
         case .stopped: return isEnabled ? "Starting…" : "Off"
@@ -84,8 +96,8 @@ final class ServerModel {
             case 1: "1 agent connected"
             default: "\(count) agents connected"
             }
-            guard let addressText else { return "Running · \(agents)" }
-            return "Running at \(addressText) · \(agents)"
+            guard let address else { return "Running · \(agents)" }
+            return "Running at \(address) · \(agents)"
         case .failed(let message): return "Failed: \(message)"
         }
     }

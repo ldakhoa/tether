@@ -14,13 +14,22 @@ final class EmulatorConsole: Sendable {
 
     /// Connects and signs in with the token in `~/.emulator_console_auth_token` when the
     /// emulator asks for one.
-    init(port: Int, tokenURL: URL = EmulatorConsole.defaultTokenURL) throws {
-        socket = try LoopbackSocket(port: port)
-        socket.setReadTimeout(.seconds(10))
-        _ = try readReply()
-        if let token = Self.token(at: tokenURL) {
+    init(port: Int, tokenURL: URL = EmulatorConsole.defaultTokenURL, timeout: Duration = .seconds(10)) throws {
+        socket = try LoopbackSocket(port: port, timeout: min(timeout, .seconds(5)))
+        socket.setReadTimeout(timeout)
+        let greeting = try readReply()
+        guard greeting.hasPrefix("Android Console:") else {
+            throw DeviceError.operationFailed("Port \(port) is not an Android emulator console.")
+        }
+        if greeting.contains("Authentication required"), let token = Self.token(at: tokenURL) {
             _ = try command("auth \(token)")
         }
+    }
+
+    static func avdName(port: Int) -> String? {
+        guard let console = try? EmulatorConsole(port: port, timeout: .milliseconds(350)) else { return nil }
+        defer { console.close() }
+        return try? console.command("avd name")
     }
 
     deinit {

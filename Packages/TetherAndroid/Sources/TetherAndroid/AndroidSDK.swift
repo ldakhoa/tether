@@ -172,8 +172,7 @@ public struct AndroidSDK: Sendable, Hashable {
         return directories
     }
 
-    /// Emulators that are running now, from their announcement files. Files whose process is
-    /// gone are skipped.
+    /// Live announcements take precedence over the console, which has no gRPC metadata.
     public static func runningEmulators(fileManager: FileManager = .default) -> [RunningEmulator] {
         var result: [Int32: RunningEmulator] = [:]
         for directory in discoveryDirectories() {
@@ -186,7 +185,23 @@ public struct AndroidSDK: Sendable, Hashable {
                 result[emulator.processID] = emulator
             }
         }
-        return result.values.sorted { $0.consolePort < $1.consolePort }
+        return runningEmulators(
+            announced: Array(result.values), listeners: EmulatorListener.unadvertised(excluding: Set(result.keys)),
+            avdName: EmulatorConsole.avdName(port:))
+    }
+
+    static func runningEmulators(
+        announced: [RunningEmulator], listeners: [EmulatorListener], avdName: (Int) -> String?
+    ) -> [RunningEmulator] {
+        var result = announced
+        for listener in listeners {
+            guard !result.contains(where: { $0.processID == listener.processID || $0.consolePort == listener.consolePort }),
+                let name = avdName(listener.consolePort)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                !name.isEmpty, !name.contains(where: \.isNewline)
+            else { continue }
+            result.append(RunningEmulator(listener: listener, avdName: name))
+        }
+        return result.sorted { $0.consolePort < $1.consolePort }
     }
 }
 
@@ -284,7 +299,7 @@ public struct SystemImage: Sendable, Hashable {
     }
 }
 
-/// An emulator process that announced itself in `avd/running/pid_<pid>.ini`.
+/// An emulator process found through an announcement or its console.
 public struct RunningEmulator: Sendable, Hashable {
     public var processID: Int32
     public var avdName: String
@@ -298,10 +313,18 @@ public struct RunningEmulator: Sendable, Hashable {
 
     public var serial: String { "emulator-\(consolePort)" }
 
+    init(listener: EmulatorListener, avdName: String) {
+        processID = listener.processID
+        self.avdName = avdName
+        consolePort = listener.consolePort
+        adbPort = consolePort + 1
+        hasWindow = true
+    }
+
     init?(fileName: String, contents: String) {
         let values = AndroidParsing.properties(contents)
         guard let pid = Int32(fileName.dropFirst(4).dropLast(4)) ?? values["pid"].flatMap({ Int32($0) }),
-            let console = values["port.serial"].flatMap(Int.init)
+            pid > 0, let console = values["port.serial"].flatMap(Int.init), (1..<65535).contains(console)
         else { return nil }
         processID = pid
         consolePort = console

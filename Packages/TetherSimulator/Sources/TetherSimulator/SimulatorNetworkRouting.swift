@@ -27,34 +27,29 @@ enum NetworkRouteEnvironment {
         return others.isEmpty ? nil : others.joined(separator: ":")
     }
 
-    private static func entries(of value: String?) -> [String] {
+    static func entries(of value: String?) -> [String] {
         (value ?? "").split(separator: ":").map(String.init).filter { !$0.isEmpty }
     }
 }
 
 extension SimulatorSession: NetworkRoutingSession {
-    /// Trusts the route's certificate, then sets the variables. Apps already running are not routed
-    /// until relaunched; an app launched while the route is on keeps working when the proxy stops
-    /// (it connects directly) and is captured again when a proxy listens on the same port.
-    /// WKWebView and Safari are never routed (see `NetworkRouteLibrary`).
+    /// Trusts the certificate, then sets the simulator's own proxy for apps, WKWebView and Safari.
+    /// Runtimes without a writable dynamic store fall back to NSURLSession in newly launched apps.
     public func setNetworkRoute(_ route: NetworkRoute?) async throws {
-        let udid = device.id.rawValue
-        let current = try await launchdValue(of: NetworkRouteEnvironment.insertName)
+        let routing = SimulatorNetworkRouting(simctl: simctl, udid: device.id.rawValue, name: device.name, directory: networkRouteDirectory)
+        try await routing.setNetworkRoute(route)
+    }
+}
 
+struct SimulatorNetworkRouting {
+    let simctl: Simctl
+    let udid: String
+    let name: String
+    let directory: URL
+
+    func setNetworkRoute(_ route: NetworkRoute?) async throws {
         guard let route else {
-            // Leaves the certificate trusted, and any library another tool inserted.
-            let remaining = NetworkRouteEnvironment.removingOurs(from: current)
-            if let remaining {
-                try await simctl.check(
-                    ["spawn", udid, "launchctl", "setenv", NetworkRouteEnvironment.insertName, remaining],
-                    operation: "to restore the library list of \(device.name)")
-            }
-            var names = [NetworkRouteEnvironment.hostName, NetworkRouteEnvironment.portName]
-            if remaining == nil { names.append(NetworkRouteEnvironment.insertName) }
-            try await simctl.check(
-                ["spawn", udid, "launchctl", "unsetenv"] + names,
-                operation: "to take \(device.name) off the proxy")
-            return
+            return try await clear()
         }
 
         let host = route.proxyHost.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -65,32 +60,70 @@ extension SimulatorSession: NetworkRoutingSession {
             throw DeviceError.operationFailed("The proxy port \(route.proxyPort) is not between 1 and 65535.")
         }
         guard FileManager.default.fileExists(atPath: route.certificateURL.path) else {
-            throw DeviceError.operationFailed("The certificate \(route.certificateURL.path) does not exist, so \(device.name) cannot trust it.")
+            throw DeviceError.operationFailed("The certificate \(route.certificateURL.path) does not exist, so \(name) cannot trust it.")
         }
-
-        let library = try await NetworkRouteLibrary.ensureBuilt(in: networkRouteDirectory, developerDirectory: simctl.developerDirectory)
 
         let trust = try await simctl.run(["keychain", udid, "add-root-cert", route.certificateURL.path], timeout: .seconds(60))
         guard trust.succeeded else {
             throw DeviceError.operationFailed(
-                "\(device.name) could not trust the certificate \(route.certificateURL.lastPathComponent): \(trust.failureMessage)")
+                "\(name) could not trust the certificate \(route.certificateURL.lastPathComponent): \(trust.failureMessage)")
         }
 
+        do {
+            try await runHelper(["set", host, String(route.proxyPort)])
+        } catch {
+            try Task.checkCancellation()
+            try await insertLibrary(host: host, port: route.proxyPort)
+        }
+    }
+
+    private func runHelper(_ arguments: [String]) async throws {
+        let helper = try await NetworkRouteHelper.ensureBuilt(in: directory, developerDirectory: simctl.developerDirectory)
+        try await simctl.check(["spawn", udid, helper.path] + arguments, operation: "to change the proxy of \(name)")
+    }
+
+    private func insertLibrary(host: String, port: Int) async throws {
+        let library = try await NetworkRouteLibrary.ensureBuilt(in: directory, developerDirectory: simctl.developerDirectory)
+        let current = try await insertedLibraries()
         try await simctl.check(
             [
                 "spawn", udid, "launchctl", "setenv",
                 NetworkRouteEnvironment.insertName, NetworkRouteEnvironment.inserting(library.path, into: current),
                 NetworkRouteEnvironment.hostName, host,
-                NetworkRouteEnvironment.portName, String(route.proxyPort),
+                NetworkRouteEnvironment.portName, String(port),
             ],
-            operation: "to put \(device.name) on the proxy")
+            operation: "to put \(name) on the proxy")
     }
 
-    /// A variable of the simulator's launchd, or nil when it is not set.
-    private func launchdValue(of name: String) async throws -> String? {
-        let output = try await simctl.run(["spawn", device.id.rawValue, "launchctl", "getenv", name], timeout: .seconds(30))
+    private func clear() async throws {
+        var helperError: (any Error)?
+        do {
+            try await runHelper(["clear"])
+        } catch {
+            helperError = error
+        }
+
+        let current = try await insertedLibraries()
+        guard NetworkRouteEnvironment.entries(of: current).contains(where: NetworkRouteEnvironment.isOurs) else {
+            if let helperError { throw helperError }
+            return
+        }
+        let remaining = NetworkRouteEnvironment.removingOurs(from: current)
+        var names = [NetworkRouteEnvironment.hostName, NetworkRouteEnvironment.portName]
+        if let remaining {
+            try await simctl.check(
+                ["spawn", udid, "launchctl", "setenv", NetworkRouteEnvironment.insertName, remaining],
+                operation: "to restore the library list of \(name)")
+        } else {
+            names.append(NetworkRouteEnvironment.insertName)
+        }
+        try await simctl.check(["spawn", udid, "launchctl", "unsetenv"] + names, operation: "to take \(name) off the proxy")
+    }
+
+    private func insertedLibraries() async throws -> String? {
+        let output = try await simctl.run(["spawn", udid, "launchctl", "getenv", NetworkRouteEnvironment.insertName], timeout: .seconds(30))
         let value = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
         if output.succeeded || value.isEmpty { return value.isEmpty ? nil : value }
-        throw DeviceError.operationFailed("Failed to read \(name) of \(device.name): \(output.failureMessage)")
+        throw DeviceError.operationFailed("Failed to read \(NetworkRouteEnvironment.insertName) of \(name): \(output.failureMessage)")
     }
 }

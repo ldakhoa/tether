@@ -382,6 +382,8 @@ pub trait FfiSessionHost: Send + Sync {
     async fn set_clipboard_text(&self, text: String) -> Result<(), FfiDeviceError>;
     /// Presses Copy or Cut; the text that put on the clipboard, `None` when nothing was copied.
     async fn copy_selection(&self, cut: bool) -> Result<Option<String>, FfiDeviceError>;
+    /// The device pasteboard's text, `None` when it holds none.
+    async fn pasteboard_text(&self) -> Result<Option<String>, FfiDeviceError>;
     /// A running emulator's snapshots, newest first, without its Quick Boot state.
     async fn list_emulator_snapshots(
         &self,
@@ -926,6 +928,10 @@ impl DeviceSession for SessionAdapter {
 
     async fn copy_selection(&self, cut: bool) -> DeviceResult<Option<String>> {
         Ok(self.0.copy_selection(cut).await?)
+    }
+
+    async fn pasteboard_text(&self) -> DeviceResult<Option<String>> {
+        Ok(self.0.pasteboard_text().await?)
     }
 
     async fn list_emulator_snapshots(

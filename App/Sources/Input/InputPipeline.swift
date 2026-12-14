@@ -24,6 +24,8 @@ enum InputEvent: Equatable, Sendable {
         switch self {
         case .text(let text): "text (\(text.count) characters)"
         case .key(_, let phase): "key (\(String(describing: phase)))"
+        case .touch(let phase, _): "touch (\(String(describing: phase)))"
+        case .touches: "touches"
         default: String(describing: self)
         }
     }

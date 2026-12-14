@@ -17,12 +17,12 @@ import {
   Link2,
   Layers,
   LayoutGrid,
-  MessageSquare,
   Navigation,
   Network,
   Palette,
   PanelLeft,
   PanelRight,
+  PencilLine,
   Phone,
   Plane,
   Plug,
@@ -74,7 +74,6 @@ const LUCIDE_MAP: Record<string, ComponentType<LucideProps>> = {
   'android-recents': Square,
   'android-frame': Smartphone,
   apps: LayoutGrid,
-  review: MessageSquare,
   document: FileText,
   bolt: Zap,
   appearance: Contrast,
@@ -97,6 +96,7 @@ const LUCIDE_MAP: Record<string, ComponentType<LucideProps>> = {
   globe: Globe,
   network: Network,
   'status-bar': Signal,
+  review: PencilLine,
 };
 
 export function Icon({ name, className = 'icon' }: { name: string; className?: string }) {

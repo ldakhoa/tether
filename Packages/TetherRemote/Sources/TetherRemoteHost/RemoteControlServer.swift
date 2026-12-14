@@ -867,6 +867,10 @@ public final class RemoteControlServer: Sendable {
 
     public var browserStatus: BrowserAccessStatus { state.withLock { $0.browserStatus } }
 
+    /// Whether at least one paired remote client (such as a browser UI) is currently authenticated
+    /// and connected to this host.
+    public var hasConnectedClients: Bool { state.withLock { !$0.established.isEmpty } }
+
     /// The browser access status now, then every change.
     public func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> { browserBroadcaster.stream() }
 

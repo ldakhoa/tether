@@ -99,6 +99,11 @@ public struct TetherIdentity: Sendable, Hashable {
         base.appending(path: bundleIdentifier, directoryHint: .isDirectory)
     }
 
+    /// `~/Library/Application Support/dev.tether.Tether/Reviews` for the release.
+    public func reviewsDirectory(base: URL = .applicationSupportDirectory) -> URL {
+        bundleSupportDirectory(base: base).appending(path: "Reviews", directoryHint: .isDirectory)
+    }
+
     /// `~/Library/Caches/dev.tether.Tether` for the release: builds and the files kept for agents.
     public func cachesDirectory(base: URL = .cachesDirectory) -> URL {
         base.appending(path: bundleIdentifier, directoryHint: .isDirectory)

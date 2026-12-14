@@ -12,8 +12,19 @@ import ProjectDescription
 // from TETHER_DEVELOPMENT_TEAM, never written here) and installs it. The bundle identifier prefix
 // is the TETHER_IOS_BUNDLE_PREFIX build setting (dev.tether unless the script's environment
 // overrides it), for teams that cannot register dev.tether.
+//
+// The App Store build: Xcode Cloud runs ci_scripts/ci_post_clone.sh, which generates this project
+// and archives the TetherMobile scheme. The store's bundle identifier is whoever publishes the
+// app's own, so it is read from the environment when the project is generated
+// (TUIST_TETHER_IOS_BUNDLE_ID, a variable of the Xcode Cloud workflow) and never written here.
 
 let deploymentTarget: DeploymentTargets = .iOS("26.0")
+
+// The same version as the Mac app and the command-line tool (Project.swift, Core/Cargo.toml);
+// change the three together.
+let version = "0.5.3"
+
+let bundleID = Environment.tetherIosBundleId.getString(default: "$(TETHER_IOS_BUNDLE_PREFIX).Tether.ios")
 
 let project = Project(
     name: "TetherMobile",
@@ -34,6 +45,9 @@ let project = Project(
             "CODE_SIGN_STYLE": "Manual",
             "DEVELOPMENT_TEAM": "",
             "TETHER_IOS_BUNDLE_PREFIX": "dev.tether",
+            "MARKETING_VERSION": .string(version),
+            // Xcode Cloud numbers its builds itself.
+            "CURRENT_PROJECT_VERSION": "1",
             // The Rust library is built for Apple silicon Simulators only (Scripts/build-remote-core.sh).
             "EXCLUDED_ARCHS[sdk=iphonesimulator*]": "x86_64",
         ]
@@ -44,12 +58,12 @@ let project = Project(
             destinations: [.iPhone, .iPad],
             product: .app,
             productName: "Tether",
-            bundleId: "$(TETHER_IOS_BUNDLE_PREFIX).Tether.ios",
+            bundleId: bundleID,
             deploymentTargets: deploymentTarget,
             infoPlist: .extendingDefault(with: [
                 "CFBundleDisplayName": "Tether",
-                "CFBundleShortVersionString": "0.1.0",
-                "CFBundleVersion": "1",
+                "CFBundleShortVersionString": "$(MARKETING_VERSION)",
+                "CFBundleVersion": "$(CURRENT_PROJECT_VERSION)",
                 "UILaunchScreen": ["UIColorName": ""],
                 "UIApplicationSceneManifest": [
                     "UIApplicationSupportsMultipleScenes": true,
@@ -81,14 +95,22 @@ let project = Project(
                 ],
             ]),
             sources: ["Sources/**"],
-            resources: ["Resources/**"],
+            resources: [
+                "Resources/**",
+                // The demo's pictures of the Lakeside sample app (DemoMac.swift), shared with the
+                // Mac app's demo: its iPhone, iPad and watch screens.
+                "../App/DemoScreens/lakeside-iphone*",
+                "../App/DemoScreens/lakeside-ipad*",
+                "../App/DemoScreens/lakeside-watch*",
+            ],
             scripts: [
                 // Builds the Rust protocol when it changed; a no-op otherwise. A clean checkout runs
                 // it once before `tuist generate`, because the package's XCFramework must exist.
+                // The app needs the Swift bindings only, not the browser page the Mac serves.
                 .pre(
                     script: """
                     set -euo pipefail
-                    "${SRCROOT}/../Scripts/build-remote-core.sh"
+                    "${SRCROOT}/../Scripts/build-remote-core.sh" --native-only
                     """,
                     name: "Build Rust remote protocol",
                     inputPaths: ["$(SRCROOT)/../Core/Cargo.lock", "$(SRCROOT)/../Core/crates/tether-remote", "$(SRCROOT)/../Core/crates/tether-remote-ffi"],
@@ -113,7 +135,7 @@ let project = Project(
             name: "TetherMobileUITests",
             destinations: [.iPhone, .iPad],
             product: .uiTests,
-            bundleId: "$(TETHER_IOS_BUNDLE_PREFIX).Tether.ios.UITests",
+            bundleId: "\(bundleID).UITests",
             deploymentTargets: deploymentTarget,
             infoPlist: .default,
             sources: ["UITests/**"],
@@ -129,7 +151,8 @@ let project = Project(
             shared: true,
             buildAction: .buildAction(targets: ["TetherMobile"]),
             testAction: .targets(["TetherMobileUITests"]),
-            runAction: .runAction(executable: "TetherMobile")
+            runAction: .runAction(executable: "TetherMobile"),
+            archiveAction: .archiveAction(configuration: "Release")
         ),
     ]
 )

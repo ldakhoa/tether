@@ -1,0 +1,4 @@
+# The Tuist version that generates the Xcode projects, for mise and for Xcode Cloud
+# (iOS/ci_scripts/ci_post_clone.sh).
+[tools]
+tuist = "4.202.6"

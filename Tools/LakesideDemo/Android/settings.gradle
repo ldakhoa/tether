@@ -1,0 +1,20 @@
+// Lakeside's Android app as a Gradle project, for Android Studio and for Tether's Build & Run.
+// It builds the same app as ../build-android.sh, from the same sources (src), resources (res),
+// manifest and shared files (../Assets); see build.gradle.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode = RepositoriesMode.FAIL_ON_PROJECT_REPOS
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'LakesideDemo'

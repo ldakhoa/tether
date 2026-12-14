@@ -1,0 +1,15 @@
+{
+  "name": "tether",
+  "description": "Tether, the all-in-one device app, as a Claude Code plugin: its MCP server and agent skill.",
+  "owner": {
+    "name": "Tether contributors",
+    "url": "https://github.com/ldakhoa/tether"
+  },
+  "plugins": [
+    {
+      "name": "tether",
+      "source": "./",
+      "description": "Drive iOS simulators, Android emulators and real devices through Tether's MCP server and skill."
+    }
+  ]
+}

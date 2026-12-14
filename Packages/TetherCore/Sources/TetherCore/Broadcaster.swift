@@ -35,6 +35,10 @@ public final class Broadcaster<Element: Sendable>: Sendable {
         state.withLock { $0.latest }
     }
 
+    public func clearLatest() {
+        state.withLock { $0.latest = nil }
+    }
+
     public func send(_ element: Element) {
         let continuations = state.withLock { state -> [AsyncStream<Element>.Continuation] in
             guard !state.isFinished else { return [] }

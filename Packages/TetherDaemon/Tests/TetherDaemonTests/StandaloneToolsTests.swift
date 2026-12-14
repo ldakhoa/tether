@@ -40,7 +40,12 @@ import Testing
 
     // The ones it lists although they cannot work say so rather than doing something else.
     for tool in needingApp where tool.isListed {
-        let arguments: [String: Any] = tool.name == "request_user" ? ["message": "Sign in"] : [:]
+        let arguments: [String: Any] =
+            switch tool.name {
+            case "request_user": ["message": "Sign in"]
+            case "request_review": ["message": "Check this screen"]
+            default: [:]
+            }
         let answer = try client.call(tool.name, arguments: arguments)
         #expect(answer["isError"] as? Bool == true, "\(tool.name) did not refuse: \(answer)")
     }

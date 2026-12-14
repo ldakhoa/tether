@@ -17,12 +17,18 @@ struct DevicesView: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
-                            if let mac = model.currentMac {
-                                Section("Connected to \(mac.name)") {
-                                    Label("Key \(mac.fingerprint)", systemImage: "key")
+                            if model.isDemo {
+                                Section("A made-up Mac with pictures of a sample app") {
+                                    Button("Leave Demo", systemImage: "xmark.circle") { model.disconnect() }
                                 }
+                            } else {
+                                if let mac = model.currentMac {
+                                    Section("Connected to \(mac.name)") {
+                                        Label("Key \(mac.fingerprint)", systemImage: "key")
+                                    }
+                                }
+                                Button("Disconnect", systemImage: "xmark.circle", role: .destructive) { model.disconnect() }
                             }
-                            Button("Disconnect", systemImage: "xmark.circle", role: .destructive) { model.disconnect() }
                         } label: {
                             Label("Mac", systemImage: "desktopcomputer")
                         }

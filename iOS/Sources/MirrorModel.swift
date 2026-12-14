@@ -2,6 +2,15 @@ import Foundation
 import Observation
 import Photos
 import TetherRemoteClient
+import UIKit
+
+/// Where a mirror's picture comes from.
+enum MirrorSource {
+    /// The device's live stream from the Mac.
+    case remote(RemoteSession)
+    /// The demo's still picture of Lakeside (`DemoMac`): nothing is sent anywhere.
+    case demo(DemoScreen)
+}
 
 /// One device's live picture and the controls that act on it.
 @MainActor
@@ -25,6 +34,10 @@ final class MirrorModel {
     var notice: String?
     var keyboardShown = false
     private(set) var savingScreenshot = false
+    /// The demo's picture, shown in place of a stream.
+    private(set) var demoScreen: DemoScreen?
+    /// Whether the demo's picture shown is the dark one, kept by the surface that draws it.
+    @ObservationIgnored var showsDarkPicture = false
 
     private weak var session: RemoteSession?
     private var stream: RemoteStream?
@@ -32,6 +45,26 @@ final class MirrorModel {
 
     init(deviceID: String) {
         self.deviceID = deviceID
+    }
+
+    func start(_ source: MirrorSource) async {
+        switch source {
+        case .remote(let session): await start(session: session)
+        case .demo(let screen): start(demo: screen)
+        }
+    }
+
+    /// Shows the demo's picture at once, as a stream that is live.
+    func start(demo screen: DemoScreen) {
+        demoScreen = screen
+        info = screen.streamInfo(deviceID: deviceID)
+        orientation = .portrait
+        status = .live
+    }
+
+    /// Said for the controls that would act on a real device; touches show where they land.
+    private func explainDemo() {
+        notice = "This is a demo. Pair with a Mac to control its devices."
     }
 
     func start(session: RemoteSession) async {
@@ -117,18 +150,22 @@ final class MirrorModel {
     }
 
     func press(_ button: RemoteButton) {
+        if demoScreen != nil { return explainDemo() }
         session?.press(button, on: deviceID)
     }
 
     func type(_ text: String) {
+        if demoScreen != nil { return explainDemo() }
         session?.type(text, on: deviceID)
     }
 
     func press(key usage: UInt16, modifiers: UInt8 = 0) {
+        if demoScreen != nil { return explainDemo() }
         session?.press(key: RemoteKeyPress(usage: usage, modifiers: modifiers), on: deviceID)
     }
 
     func rotate(clockwise: Bool) {
+        if demoScreen != nil { return explainDemo() }
         guard let session else { return }
         let target = clockwise ? mirrorRotatedRight(orientation: orientation) : mirrorRotatedLeft(orientation: orientation)
         Task {
@@ -142,19 +179,30 @@ final class MirrorModel {
 
     /// Takes a screenshot and, once the person allows it, adds it to their photo library.
     func saveScreenshot() {
-        guard let session, !savingScreenshot else { return }
+        guard !savingScreenshot else { return }
+        let take: () async throws -> Data
+        if let demoScreen {
+            // The demo's screenshot is the picture it shows.
+            guard let png = demoScreen.picture(dark: showsDarkPicture).flatMap({ UIImage(cgImage: $0).pngData() }) else { return }
+            take = { png }
+        } else if let session {
+            let deviceID = deviceID
+            take = { try await session.screenshot(of: deviceID).png }
+        } else {
+            return
+        }
         savingScreenshot = true
         Task {
             defer { savingScreenshot = false }
             do {
-                let shot = try await session.screenshot(of: deviceID)
+                let png = try await take()
                 let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                 guard access == .authorized || access == .limited else {
                     notice = "Allow Tether to add photos in Settings › Privacy & Security › Photos to save screenshots."
                     return
                 }
                 try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: shot.png, options: nil)
+                    PHAssetCreationRequest.forAsset().addResource(with: .photo, data: png, options: nil)
                 }
                 notice = "Saved to Photos"
             } catch {

@@ -1,0 +1,62 @@
+# Publishes the standalone package (`@tether-cli/tether`) to npm when a GitHub release is published.
+# The release already carries the archive `Tools/tether-distribution/package.sh` made
+# (`tether-cli-tether-<version>.tgz`); this job uploads that exact file, so npm and Homebrew get the
+# same bytes. npm trusts this workflow through trusted publishing (OpenID Connect), configured on
+# the package's settings page on npmjs.com, so no token is stored anywhere. That grant only stages
+# a version: it is published once an owner approves it on npmjs.com.
+name: npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag whose archive to publish, such as v0.4.0"
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download the release's archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern 'tether-cli-tether-*.tgz'
+          ls -l tether-cli-tether-*.tgz
+
+      # Node in the runner's tool cache, which npm can update without root.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Trusted publishing needs npm 11.5.1 or later.
+      - name: Install npm
+        run: |
+          npm install --global npm@11
+          npm --version
+
+      - name: Publish
+        run: |
+          archive=$(ls tether-cli-tether-*.tgz)
+          version=${archive#tether-cli-tether-}
+          version=${version%.tgz}
+          if npm view "@tether-cli/tether@$version" version >/dev/null 2>&1; then
+            echo "@tether-cli/tether $version is already on npm."
+            exit 0
+          fi
+          # The trusted publisher may only stage: an owner approves the version on npmjs.com with
+          # their passkey before it is published.
+          npm stage publish "$archive" --access public --registry https://registry.npmjs.org/

@@ -1,0 +1,10 @@
+{
+ "size": [198, 242],
+ "scale": 2,
+ "elements": [
+  {"role": "NavigationBar", "label": "Lakeside", "identifier": "Lakeside", "frame": [0, 0, 198, 60]},
+  {"role": "StaticText", "label": "Lakeside Cabin", "identifier": "listing_title", "frame": [12, 68, 121, 22], "traits": ["header"]},
+  {"role": "StaticText", "label": "Dolomites, Italy", "identifier": "location", "frame": [26.5, 91, 108, 21]},
+  {"role": "StaticText", "label": "Confirmed", "identifier": "trip_status", "frame": [2, 199.5, 115, 28.5]}
+ ]
+}

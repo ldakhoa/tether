@@ -392,6 +392,9 @@ struct InputLogTests {
         #expect(InputEvent.text("hunter2").logDescription == "text (7 characters)")
         #expect(!InputEvent.key(HIDKey(0x0B), .down).logDescription.contains("11"))
         #expect(InputEvent.key(HIDKey(0x0B), .down).logDescription.hasPrefix("key"))
+        let point = CGPoint(x: 123, y: 456)
+        #expect(InputEvent.touch(.began, point).logDescription == "touch (began)")
+        #expect(InputEvent.touches([TouchPoint(phase: .began, location: point)]).logDescription == "touches")
         #expect(InputEvent.button(.home).logDescription.contains("home"))
     }
 }

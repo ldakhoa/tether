@@ -1,0 +1,11 @@
+{
+    "Simulator Target Bundle": "com.example.LakesideDemo",
+    "aps": {
+        "alert": {
+            "title": "Check-in opens tomorrow",
+            "body": "Lakeside Cabin, Jun 12 – 15. Confirmation LK-2048."
+        },
+        "sound": "default"
+    },
+    "link": "lakeside-demo://trip"
+}

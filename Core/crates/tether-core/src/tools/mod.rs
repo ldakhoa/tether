@@ -24,6 +24,7 @@ pub mod navigation;
 pub mod network;
 pub mod reach;
 pub mod remote;
+pub mod review;
 pub mod session;
 pub mod settings;
 mod settle;
@@ -51,6 +52,7 @@ use crate::lookin::LookinHost;
 use crate::model::DeviceError;
 use crate::network::NetworkHost;
 use crate::prompts::PromptHost;
+use crate::review::{ReviewHost, ReviewStore};
 use crate::webinspector::WebInspectorHost;
 use crate::window::WindowHost;
 
@@ -178,6 +180,10 @@ pub struct ToolHost {
     pub registry: DeviceRegistry,
     pub approvals: Arc<dyn ApprovalProvider>,
     pub handoff: Option<Arc<dyn HandoffProvider>>,
+    /// Visual review store shared by the MCP server, paired browsers, and the app UI.
+    pub reviews: Arc<ReviewStore>,
+    /// Presents `request_review` to the person watching Tether; `None` when headless.
+    pub review_host: Option<Arc<dyn ReviewHost>>,
     pub rolling_buffer: Option<Arc<dyn buffer::RollingBufferHost>>,
     pub recording: Option<Arc<dyn RecordingService>>,
     /// Reads and changes views of apps that embed LookinServer; `None` disables the `lookin_*` tools.
@@ -256,10 +262,15 @@ impl ToolHost {
         observer: Arc<dyn ServerObserver>,
     ) -> Self {
         let paths = HostPaths::from_environment();
+        let reviews = ReviewStore::shared(
+            crate::identity::AppIdentity::release().reviews_folder(&paths.home),
+        );
         Self {
             registry,
             approvals,
             handoff: None,
+            reviews,
+            review_host: None,
             recording: None,
             rolling_buffer: None,
             lookin: None,
@@ -283,5 +294,31 @@ impl ToolHost {
             paths,
             headless: false,
         }
+    }
+
+    /// Snapshots `tree` into this host's `ax_refs` store for `device_id` and returns the visible
+    /// elements as [`crate::review::ElementAnchor`] records with live `@e…` refs.
+    pub fn snapshot_review_elements(
+        &self,
+        device_id: &str,
+        tree: crate::model::UiElement,
+    ) -> Vec<crate::review::ElementAnchor> {
+        let snapshot = crate::ax_refs::lock(&self.ax_refs)
+            .entry(device_id.to_owned())
+            .or_default()
+            .snapshot(tree, crate::ax_refs::SnapshotFilter::default());
+        snapshot
+            .elements
+            .into_iter()
+            .map(|e| crate::review::ElementAnchor {
+                reference: Some(e.reference),
+                role: e.role,
+                label: e.label,
+                value: e.value,
+                identifier: e.identifier,
+                enabled: e.enabled,
+                frame: e.frame,
+            })
+            .collect()
     }
 }

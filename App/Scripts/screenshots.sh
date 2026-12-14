@@ -1,6 +1,7 @@
 #!/bin/bash
-# Retakes App/Screenshots from the demo (demo devices only), one background launch per shot,
-# through App/Scripts/snapshot.sh: nothing touches the pointer or the keyboard. The screen must
+# Retakes App/Screenshots from the demo, whose made-up devices all show Lakeside (the sample app in
+# Tools/LakesideDemo, pictured in App/DemoScreens), one background launch per shot, through
+# App/Scripts/snapshot.sh: nothing touches the pointer or the keyboard. The screen must
 # be unlocked, because the shots come from `screencapture -l`, which shows the window's
 # materials and title bar as they are on screen.
 #
@@ -27,8 +28,12 @@ shot() {
     local name="$1"; shift
     # Scroll bars only while scrolling, whatever this Mac is set to: with a mouse plugged in they
     # stay on screen and take room from the content. A launch argument, so nothing is saved.
+    # The default theme unless the shot names one, whatever theme the Debug app has saved, and
+    # English number and date formats, whatever this Mac's region; launch arguments again.
+    local theme=(-DemoTheme system)
+    [[ " $* " == *" -DemoTheme "* ]] && theme=()
     TETHER_SCREENCAPTURE=1 "$here/snapshot.sh" "$app" "$work/$name.png" \
-        -AppleShowScrollBars WhenScrolling "$@" >/dev/null
+        -AppleShowScrollBars WhenScrolling -AppleLocale en_US ${theme[@]+"${theme[@]}"} "$@" >/dev/null
     local source="$work/$name-screen.png"
     if [[ ! -f "$source" ]]; then
         echo "no screen capture for $name (is the screen locked?)" >&2
@@ -60,7 +65,7 @@ shot main-dark $size -DemoAppearance dark -DemoInspectorTab info
 shot main-light $size -DemoAppearance light -DemoInspectorTab info
 # Each inspector tab (info is above).
 for tab in settings apps reports network build actions accessibility agent; do
-    shot "inspector-$tab-dark" $size -DemoAppearance dark -DemoInspectorTab "$tab"
+    shot "inspector-$tab-dark" $size -DemoAppearance dark -DemoInspectorTab "$tab" -DemoNetworkMode proxy
 done
 # Settings: each pane in dark, one in light, the search narrowed to one pane, and pairing.
 settings="-DemoOpenSettings YES -DemoSnapshotWindow settings"

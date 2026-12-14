@@ -9,7 +9,9 @@ struct MirrorScreen: View {
     var body: some View {
         Group {
             if device.state == .booted, let session = model.session {
-                LiveMirror(deviceID: device.id, session: session, showsStats: model.launch.showStats)
+                LiveMirror(deviceID: device.id, source: .remote(session), showsStats: model.launch.showStats)
+            } else if device.state == .booted, model.isDemo {
+                LiveMirror(deviceID: device.id, source: .demo(DemoScreen.screen(for: device)), showsStats: false)
             } else if device.state == .booted {
                 ContentUnavailableView(
                     "Waiting for the Mac",
@@ -88,12 +90,12 @@ struct LiveMirror: View {
     @State private var mirror: MirrorModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let session: RemoteSession
+    let source: MirrorSource
     let showsStats: Bool
 
-    init(deviceID: String, session: RemoteSession, showsStats: Bool) {
+    init(deviceID: String, source: MirrorSource, showsStats: Bool) {
         _mirror = State(initialValue: MirrorModel(deviceID: deviceID))
-        self.session = session
+        self.source = source
         self.showsStats = showsStats
     }
 
@@ -112,7 +114,7 @@ struct LiveMirror: View {
                         Text(reason)
                     } actions: {
                         Button("Try Again") {
-                            Task { await mirror.start(session: session) }
+                            Task { await mirror.start(source) }
                         }
                         .buttonStyle(.glassProminent)
                         .controlSize(.large)
@@ -153,7 +155,7 @@ struct LiveMirror: View {
         }
         .task {
             flowLog.log("mirror opened")
-            await mirror.start(session: session)
+            await mirror.start(source)
         }
         .onDisappear { mirror.stop() }
         .onChange(of: scenePhase) { _, phase in
