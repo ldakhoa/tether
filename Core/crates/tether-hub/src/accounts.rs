@@ -101,12 +101,22 @@ struct Link {
 }
 
 impl Link {
-    fn invitation_id(&self) -> String {
-        secrets::hash(&format!("tether-hub invitation {}", self.hash))
+    fn management_id(&self) -> String {
+        let kind = if self.reset.is_some() {
+            "reset"
+        } else {
+            "invitation"
+        };
+        secrets::hash(&format!("tether-hub {kind} {}", self.hash))
     }
 
     fn valid(&self, team: &Team, time: i64) -> bool {
         self.expires > time
+            && self.reset.as_ref().is_none_or(|id| {
+                team.people.iter().any(|person| {
+                    person.id == *id && person.role == self.role && person.email == self.email
+                })
+            })
             && self.issuer.as_ref().is_none_or(|id| {
                 team.people
                     .iter()
@@ -335,18 +345,26 @@ impl Team {
         if person.role == Role::Admin {
             result["members"] = self.people.iter().map(Person::summary).collect();
             let time = now();
-            result["invitations"] = self
+            let mut invitations = Vec::new();
+            let mut resets = Vec::new();
+            for link in self
                 .links
                 .iter()
                 .rev()
-                .filter(|link| link.reset.is_none() && link.valid(self, time))
-                .map(|link| {
-                    json!({
-                        "id":link.invitation_id(), "email":link.email, "role":link.role,
-                        "issuer":link.issuer, "expires":link.expires,
-                    })
-                })
-                .collect();
+                .filter(|link| link.valid(self, time))
+            {
+                let list = if link.reset.is_some() {
+                    &mut resets
+                } else {
+                    &mut invitations
+                };
+                list.push(json!({
+                    "id":link.management_id(), "email":link.email, "role":link.role,
+                    "issuer":link.issuer, "expires":link.expires,
+                }));
+            }
+            result["invitations"] = Value::Array(invitations);
+            result["password_resets"] = Value::Array(resets);
         }
         result["tokens"] = person.tokens.iter().map(|token| json!({
             "id":token.id, "name":token.name, "host":token.host, "write":token.write,
@@ -528,6 +546,9 @@ pub enum Action {
         role: Role,
     },
     RevokeInvitation {
+        id: String,
+    },
+    RevokeReset {
         id: String,
     },
     Reset {
@@ -812,12 +833,17 @@ fn change(
             team.disconnect_grace = Some(seconds);
         }
         Action::ResetDisconnectGrace => team.disconnect_grace = None,
-        Action::RevokeInvitation { id } => {
+        Action::RevokeInvitation { ref id } | Action::RevokeReset { ref id } => {
+            let reset = matches!(action, Action::RevokeReset { .. });
             let index = team
                 .links
                 .iter()
-                .position(|link| link.reset.is_none() && link.invitation_id() == id)
-                .ok_or(Error::Invalid("This invitation is no longer pending."))?;
+                .position(|link| link.reset.is_some() == reset && link.management_id() == *id)
+                .ok_or(Error::Invalid(if reset {
+                    "This password reset is no longer pending."
+                } else {
+                    "This invitation is no longer pending."
+                }))?;
             team.links.remove(index);
         }
         Action::Invite { .. } | Action::Reset { .. } => {
@@ -877,6 +903,7 @@ fn change(
                 if target.role != role {
                     target.role = role;
                     disconnect = Some(target.key.clone());
+                    team.links.retain(|link| link.reset.as_ref() != Some(id));
                     if role != Role::Admin {
                         team.links.retain(|link| link.issuer.as_ref() != Some(id));
                         target.revoke(&mut fleet.hosts, |token| {

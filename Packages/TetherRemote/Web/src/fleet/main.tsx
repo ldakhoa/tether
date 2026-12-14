@@ -312,11 +312,11 @@ function Invitations({ items }: { items: NonNullable<SettingsView['invitations']
     <div className="min-w-0 flex-1 basis-52">
       <div className="font-medium">{item.email}</div>
       <div className="detail">{item.detail}</div>
-      {confirming === item.id && <p className="mt-1 text-xs text-error" role="status">This link will stop working.</p>}
+      {confirming === item.id && <p className="mt-1 text-xs text-error" role="status">This link will stop working.{item.reset && ' The current password and tokens won’t change.'}</p>}
     </div>
     <div className="actions">
       <Button size="sm" variant="outline" disabled={saving} aria-expanded={confirming === item.id}
-        aria-label={`${confirming === item.id ? 'Cancel revocation' : 'Revoke invitation'} for ${item.email}`}
+        aria-label={`${confirming === item.id ? 'Cancel revocation' : item.reset ? 'Revoke password reset link' : 'Revoke invitation'} for ${item.email}`}
         onClick={() => setConfirming(confirming === item.id ? null : item.id)}>
         {confirming === item.id ? 'Cancel' : 'Revoke…'}
       </Button>

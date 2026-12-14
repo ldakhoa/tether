@@ -93,6 +93,7 @@ async function submit(control, action, fields, redirect = false) {
       return true;
     }
     if (result.token || result.link) showSecret(result, action);
+    else if (action === 'revoke_reset') announce('Password reset link revoked.');
     else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');
     await load();
     return true;
@@ -159,27 +160,30 @@ function button(actions, name, action, id, question) {
   const control = document.createElement('button');
   control.type = 'button';
   control.textContent = name;
-  if (action === 'remove' || action === 'revoke' || action === 'revoke_invitation') control.className = 'failure';
+  if (['remove', 'revoke', 'revoke_invitation', 'revoke_reset'].includes(action)) control.className = 'failure';
   control.onclick = () => { if (confirm(question)) submit(control, action, { id }); };
   actions.append(control);
 }
 
-function drawInvitations(links, members) {
+function drawPendingLinks(links, resets, members) {
   const people = new Map(members.map(member => [member.id, member.name]));
-  invitations = links.map(link => {
+  function entry(link, reset) {
     const issuer = link.issuer === profile.id ? 'you' : people.get(link.issuer);
     const expires = new Date(link.expires * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-    const detail = `${roles[link.role]} · ${issuer ? `Invited by ${issuer}` : 'Inviter unknown'} · Expires ${expires}`;
-    return { id: link.id, email: link.email, detail, revoke: control => submit(control, 'revoke_invitation', { id: link.id }) };
-  });
+    const action = reset ? 'revoke_reset' : 'revoke_invitation';
+    const issued = issuer ? `${reset ? 'Created' : 'Invited'} by ${issuer}` : 'Issuer unknown';
+    const detail = `${reset ? 'Password reset' : 'Invitation'} · ${roles[link.role]} · ${issued} · Expires ${expires}`;
+    return { id: link.id, email: link.email, reset, detail, revoke: control => submit(control, action, { id: link.id }) };
+  }
+  invitations = [...resets.map(link => entry(link, true)), ...links.map(link => entry(link, false))];
   byId('pending-invitations').hidden = !invitations.length;
-  byId('pending-title').textContent = `Pending invitations (${invitations.length})`;
+  byId('pending-title').textContent = `${resets.length ? 'Pending links' : 'Pending invitations'} (${invitations.length})`;
   if (enhancedInvitations) return;
   const list = byId('invitations');
   list.replaceChildren();
-  for (const invitation of invitations) {
-    button(row(list, invitation.email, invitation.detail), 'Revoke…', 'revoke_invitation', invitation.id,
-      `Revoke the invitation for ${invitation.email}? The link will stop working.`);
+  for (const link of invitations) {
+    button(row(list, link.email, link.detail), 'Revoke…', link.reset ? 'revoke_reset' : 'revoke_invitation', link.id,
+      `Revoke the ${link.reset ? 'password reset link' : 'invitation'} for ${link.email}? The link will stop working.`);
   }
 }
 
@@ -197,11 +201,11 @@ function drawTeam(members) {
     roleOptions(select, member.role);
     select.onchange = async () => {
       const warning = member.role === 'admin' && select.value !== 'admin' ? ' Invitations and reset links they issued will stop working.' : '';
-      if (!confirm(`Change ${member.name}’s role to ${roles[select.value]}? Their open connections will close.${warning}`)
+      if (!confirm(`Change ${member.name}’s role to ${roles[select.value]}? Their open connections will close and their pending password reset will expire.${warning}`)
           || !await submit(select, 'role', { id: member.id, role: select.value })) select.value = member.role;
     };
     actions.append(select);
-    button(actions, 'Reset Password…', 'reset', member.id, `Create a password reset link for ${member.email}? Using it signs them out and revokes all their tokens.`);
+    button(actions, 'Reset Password…', 'reset', member.id, `Create a password reset link for ${member.email}? This replaces any previous link. Using it signs them out and revokes all their tokens.`);
     const warning = member.role === 'admin' ? ' Invitations and reset links they issued will stop working.' : '';
     button(actions, 'Remove…', 'remove', member.id, `Remove ${member.email} from this fleet and revoke their tokens?${warning}`);
   }
@@ -433,7 +437,7 @@ async function load() {
   drawGrace(profile.role === 'admin' ? data.disconnect_grace : null);
   byId('host-option').disabled = profile.role !== 'admin';
   drawTeam(data.members || []);
-  drawInvitations(data.invitations || [], data.members || []);
+  drawPendingLinks(data.invitations || [], data.password_resets || [], data.members || []);
   drawTokens(data.tokens);
   showTab();
 }

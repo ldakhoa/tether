@@ -425,6 +425,130 @@ async fn pending_invitations_are_private_and_replacements_have_distinct_ids() {
 }
 
 #[tokio::test]
+async fn pending_password_resets_are_private_and_revocable_without_ending_sessions() {
+    let mut fleet = Fleet::start("pending-resets").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let tester = cookie(
+        action(
+            &fleet,
+            "",
+            accept(&invite(&fleet, &admin, "developer").await),
+        )
+        .await,
+    );
+    let target = fleet.get("/api/account", &tester).await.json()["profile"]["id"].clone();
+    let token = action(
+        &fleet,
+        &tester,
+        json!({"action":"token","name":"CI","days":7,"host":false,"write":true}),
+    )
+    .await
+    .json();
+    let request = json!({"action":"reset","id":target});
+    let first = action(&fleet, &admin, request.clone()).await.json();
+    let initial = fleet.get("/api/account", &admin).await.json();
+    let stale = json!({"action":"revoke_reset","id":initial["password_resets"][0]["id"]});
+    let replacement = action(&fleet, &admin, request).await.json();
+    let invitation = action(
+        &fleet,
+        &admin,
+        json!({"action":"invite","email":"next@example.com","role":"viewer"}),
+    )
+    .await
+    .json();
+    fleet.restart().await;
+    let settings = fleet.get("/api/account", &admin).await.json();
+    let id = settings["password_resets"][0]["id"].as_str().unwrap();
+    assert_ne!(id, stale["id"]);
+    assert_eq!(
+        settings["password_resets"],
+        json!([{"id":id,"email":"tester@example.com","role":"developer","issuer":settings["profile"]["id"],"expires":replacement["expires"]}])
+    );
+    let stored = std::fs::read_to_string(fleet.state_dir.join("hub.json")).unwrap();
+    let secret = accept(&replacement)["secret"].as_str().unwrap().to_owned();
+    assert!(!stored.contains(id) && !stored.contains(&secret));
+    assert!(!settings.to_string().contains(&secret));
+    assert!(
+        fleet
+            .get("/api/account", &tester)
+            .await
+            .json()
+            .get("password_resets")
+            .is_none()
+    );
+    let revoke = json!({"action":"revoke_reset","id":id});
+    assert_eq!(
+        action(&fleet, &tester, revoke.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    for invalid in [
+        stale,
+        json!({"action":"revoke_invitation","id":id}),
+        json!({"action":"revoke_reset","id":settings["invitations"][0]["id"]}),
+    ] {
+        assert_eq!(
+            action(&fleet, &admin, invalid).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        action(&fleet, &admin, revoke.clone()).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        action(&fleet, &admin, revoke).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        fleet.get("/api/account", &admin).await.json()["password_resets"],
+        json!([])
+    );
+    for link in [first, replacement] {
+        assert_eq!(
+            action(&fleet, "", accept(&link)).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        action(&fleet, "", accept(&invitation)).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        fleet.get("/api/fleet", &tester).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        api(&fleet, token["token"].as_str().unwrap()).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn changing_the_recipient_role_invalidates_resets_even_if_the_role_is_restored() {
+    let fleet = Fleet::start("reset-recipient").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let id = fleet.get("/api/account", &viewer).await.json()["profile"]["id"].clone();
+    let reset = action(&fleet, &admin, json!({"action":"reset","id":id}))
+        .await
+        .json();
+    for (role, count) in [("viewer", 1), ("admin", 0), ("viewer", 0)] {
+        assert_eq!(
+            action(&fleet, &admin, json!({"action":"role","id":id,"role":role}))
+                .await
+                .status,
+            StatusCode::OK
+        );
+        let settings = fleet.get("/api/account", &admin).await.json();
+        assert_eq!(settings["password_resets"].as_array().unwrap().len(), count);
+    }
+    assert_eq!(
+        action(&fleet, "", accept(&reset)).await.status,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
 async fn losing_admin_rights_permanently_revokes_issued_links_only() {
     for remove in [false, true] {
         let fleet = Fleet::start(if remove {
@@ -500,20 +624,29 @@ async fn legacy_invites_can_be_revoked_and_expired_links_are_not_listed() {
     )
     .await
     .json();
+    let owner = fleet.get("/api/account", &admin).await.json()["profile"]["id"].clone();
+    let reset = action(&fleet, &admin, json!({"action":"reset","id":owner}))
+        .await
+        .json();
     fleet.stop().await;
     let file = fleet.state_dir.join("hub.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let links = state["team"]["links"].as_array_mut().unwrap();
     links[0].as_object_mut().unwrap().remove("issuer");
     links[1]["expires"] = json!(1);
+    links[2]["expires"] = json!(1);
     std::fs::write(file, state.to_string()).unwrap();
     fleet.restart().await;
     let pending = pending(&fleet, &admin).await;
+    assert_eq!(
+        fleet.get("/api/account", &admin).await.json()["password_resets"],
+        json!([])
+    );
     assert_eq!(pending.len(), 1);
     assert!(pending[0]["issuer"].is_null());
     let revoke = json!({"action":"revoke_invitation","id":pending[0]["id"]});
     assert_eq!(action(&fleet, &admin, revoke).await.status, StatusCode::OK);
-    for link in [legacy, expired] {
+    for link in [legacy, expired, reset] {
         assert_eq!(
             action(&fleet, "", accept(&link)).await.status,
             StatusCode::FORBIDDEN
