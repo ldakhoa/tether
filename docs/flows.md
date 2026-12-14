@@ -153,6 +153,83 @@ tries to mark an active report **Cancelled**. Exit codes are 130 and 143 respect
 second signal exits immediately and can interrupt cleanup. Cancellation does not undo changes
 that reached a device. Check its state before starting another job.
 
+## From a CI build to a run report
+
+Use a trusted job with [tether-fleet](fleet-cli.md), Bash and `jq` installed. For a private
+hub, use a runner on its network. A hosted runner can use a reachable
+[HTTPS endpoint](fleet.md#over-https) instead. See [trusted proxies](fleet-proxy.md) if a
+proxy terminates TLS. The runner and Mac each connect to the hub, not to one another.
+
+```text
+CI runner                       Fleet hub                   Mac
+upload archive ───────────────► build library
+receive build ID ◄─────────────┘
+run flows, request device ────► relay ◄──────────────────── connected host
+send each action ─────────────► relay ────────────────────► install, launch, act
+evaluate checks ◄────────────── relay ◄──────────────────── screen and UI data
+publish results ──────────────► Runs, linked to the build
+```
+
+For example, put these GitHub Actions steps **after** building `Notes.app.zip` and checking
+out the trusted `flows/` directory. Keep the hub origin in trusted configuration. Never run
+unreviewed pull request code or flows with device access or writer credentials. Use an
+isolated runner and test accounts. The Mac must already allow agent access. The two tokens
+must be different; `FLEET_WRITER` needs build-write access and `FLEET_CONTROL` needs device
+control. Do not turn on shell tracing.
+
+```yaml
+steps:
+  - name: Upload simulator build
+    id: upload
+    shell: bash
+    env:
+      TETHER_HUB_URL: ${{ secrets.FLEET_ORIGIN }}
+      TETHER_HUB_API_TOKEN: ${{ secrets.FLEET_WRITER }}
+    run: |
+      set -euo pipefail
+      build_id=$(tether-fleet builds upload Notes.app.zip --json | jq -er '.id | select(type == "number" and . > 0 and . == floor)')
+      printf 'build_id=%s\n' "$build_id" >> "$GITHUB_OUTPUT"
+  - name: Test the uploaded build
+    id: tests
+    shell: bash
+    env:
+      BUILD_ID: ${{ steps.upload.outputs.build_id }}
+      TETHER_HUB_URL: ${{ secrets.FLEET_ORIGIN }}
+      TETHER_HUB_API_TOKEN: ${{ secrets.FLEET_CONTROL }}
+      TETHER_HUB_RUN_TOKEN: ${{ secrets.FLEET_WRITER }}
+    run: |
+      set -euo pipefail
+      umask 077
+      report=$(mktemp "$RUNNER_TEMP/flows.XXXXXXXX")
+      status=0
+      tether-fleet flow run ./flows --build "$BUILD_ID" --parallel 2 \
+        --ci-provider github --ci-commit "$GITHUB_SHA" \
+        --summary "$GITHUB_STEP_SUMMARY" --junit "$report.xml" --json > "$report" || status=$?
+      if run_id=$(jq -er '.run_id // empty' "$report"); then
+        printf 'run_id=%s\n' "$run_id" >> "$GITHUB_OUTPUT"
+      fi
+      exit "$status"
+```
+
+To reuse a build, skip the upload and set `BUILD_ID` to its numeric ID from **Builds** or
+`tether-fleet builds list --platform ios --json`. `--build` installs that build. This differs
+from `tether flow run --record-hub … --build-id …`, which only links an existing build.
+
+`--summary <path>` appends Markdown. It includes the outcome, numbered flows, step counts,
+timings and the run ID if available. It does not include names, filenames, device IDs, step
+arguments, error messages or the connection origin. The CLI also suppresses the usual local
+run and watch URLs on stderr in this mode. The JSON and JUnit files **are not public
+summaries**. Keep them separate and private. A summary write failure turns success into exit 2
+without masking a product failure or cancellation. Errors before the CLI starts processing
+flows (such as a bad option) may leave no report.
+
+To add **Open run**, pass `--dashboard-origin https://review.example.com` alongside
+`--summary` with reporting enabled. Use only an HTTPS origin you intend every reader of the
+summary to see. It must serve the same fleet; the flag only formats the link and never
+changes where the CLI sends credentials. It grants no access. Without a validated run ID,
+there is no link or JSON `run_id`. A run ID means the hub created a record, not that every
+subsequent update succeeded.
+
 ## Import a mobile YAML suite
 
 Convert existing tests locally. Import doesn't connect to a device, run scripts or look up
@@ -963,7 +1040,7 @@ the build's app identifier before reading flow secrets. A mismatch skips that fi
 unverifiable build metadata stops the run. If all files are skipped the command exits 2.
 The CI fields are optional public identifiers. `--ci-job-url` adds a
 public HTTPS job link without credentials, query or fragment. No CI metadata is inferred from the
-machine or environment. The CLI prints the run link to stderr, or just the run ID if CI metadata
+machine or environment. The CLI prints the run link to stderr, or just the run ID if `--summary` or CI metadata
 was supplied or any of `CI`, `JENKINS_URL` or `TF_BUILD` is set.
 
 After preflight, the CLI creates a run for up to 500 files. It reports each start and result as

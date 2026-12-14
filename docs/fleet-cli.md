@@ -169,6 +169,10 @@ tether-fleet flow run smoke.yml --device 'Test Pixel' --no-record
 tether-fleet runs list --build 42 --status failed --json
 ```
 
+For CI, `--summary <path>` appends a numbered Markdown report without the hub address. Add
+`--dashboard-origin <https-origin>` only to publish a link on purpose. A created run also
+returns `run_id` in JSON. See [the upload and test recipe](flows.md#from-a-ci-build-to-a-run-report).
+
 `check` and `run` take files or directories. Each directory expands recursively to `.yaml` and
 `.yml` files sorted by path. Hidden entries and links inside directories are skipped. Empty
 directories supplied as inputs are errors. The limit is 500 files per command. A parallel run
