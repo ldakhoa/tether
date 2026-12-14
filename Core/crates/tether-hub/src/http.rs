@@ -317,7 +317,9 @@ pub async fn handle(
         (Method::GET, "/api/resources") => resources(shared.clone(), &request).await,
         (Method::POST, path) if path.starts_with("/api/hosts/") => {
             let rest = path.strip_prefix("/api/hosts/").unwrap_or_default();
-            if let Some(id) = rest.strip_suffix("/pairing") {
+            if let Some(id) = rest.strip_suffix("/rescan") {
+                rescan(&shared, request.headers(), id)
+            } else if let Some(id) = rest.strip_suffix("/pairing") {
                 let id = id.to_owned();
                 pairing(&shared, request, &id).await
             } else if let Some(id) = rest.strip_suffix("/end-session") {
@@ -758,6 +760,39 @@ async fn resources(shared: Arc<Shared>, request: &Request<Incoming>) -> Response
             "hosts": hosts,
         }),
     )
+}
+
+fn rescan(shared: &Shared, headers: &HeaderMap, id: &str) -> Response<Body> {
+    use crate::fleet::Rescan;
+    let Some(member) = member(shared, headers) else {
+        return not_member(shared);
+    };
+    if shared
+        .fleet()
+        .team
+        .actor(&member.key)
+        .is_none_or(|actor| actor.role != crate::accounts::Role::Admin)
+    {
+        return error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "Only administrators can rescan a Mac.",
+        );
+    }
+    match shared.rescan(id) {
+        Rescan::Requested => json_response(shared, StatusCode::ACCEPTED, json!({"ok": true})),
+        Rescan::Unavailable => error(
+            shared,
+            StatusCode::CONFLICT,
+            "Connect a Mac that supports rescanning.",
+        ),
+        Rescan::Limited => error(
+            shared,
+            StatusCode::TOO_MANY_REQUESTS,
+            "A rescan was requested recently. Try again shortly.",
+        ),
+        Rescan::Busy => error(shared, StatusCode::SERVICE_UNAVAILABLE, "The Mac is busy."),
+    }
 }
 
 async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Response<Body> {

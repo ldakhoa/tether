@@ -1049,6 +1049,100 @@ async fn resetting_an_account_revokes_tokens_only_when_the_link_is_used() {
 }
 
 #[tokio::test]
+async fn only_admins_can_rescan_and_the_mac_rechecks_both_lists_without_polling() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tether_hub_link::protocol::RuntimeInventory;
+    use tether_hub_link::{Connector, ConnectorConfig, DeviceSummary, HostActions, MemberRef};
+
+    #[derive(Default)]
+    struct Mac(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl HostActions for Mac {
+        fn supports_rescan(&self) -> bool {
+            true
+        }
+        async fn rescan(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+        fn reports_runtimes(&self) -> bool {
+            true
+        }
+        async fn runtimes(&self) -> Option<RuntimeInventory> {
+            Some(RuntimeInventory {
+                available: vec![format!("Runtime {}", self.0.load(Ordering::SeqCst))],
+                missing: vec![],
+            })
+        }
+        async fn devices(&self) -> Vec<DeviceSummary> {
+            let name = format!("Phone {}", self.0.load(Ordering::SeqCst));
+            StandIn::new(&name).devices.clone()
+        }
+        async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+            unreachable!()
+        }
+    }
+
+    let fleet = Fleet::start("admin-rescan").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let page = PageServer::start("studio").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mut config = ConnectorConfig::new(fleet.origin(), &token, page.address);
+    config.device_poll_interval = None;
+    config.load_source = None;
+    let mac = Arc::new(Mac::default());
+    let connector = Connector::start(config, mac.clone()).unwrap();
+    let host =
+        async |cookie: &str| fleet.get("/api/fleet", cookie).await.json()["hosts"][0].clone();
+    let origin = fleet.origin();
+    let request = async |cookie: &str, source: &str| {
+        fleet
+            .send(
+                "POST",
+                "/api/hosts/studio-mac/rescan",
+                &[("cookie", cookie), ("origin", source)],
+                "{}",
+            )
+            .await
+            .status
+    };
+    support::eventually("initial inventory", async || {
+        let row = host(&admin).await;
+        row["devices"][0]["name"] == "Phone 0" && row["runtimes"]["available"][0] == "Runtime 0"
+    })
+    .await;
+    assert_eq!(host(&admin).await["rescan_after"], 0);
+    assert!(host(&viewer).await.get("rescan_after").is_none());
+    assert_eq!(request("", &origin).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(request(&viewer, &origin).await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        request(&admin, "https://other.test").await,
+        StatusCode::FORBIDDEN
+    );
+    let (first, second) = tokio::join!(request(&admin, &origin), request(&admin, &origin));
+    assert!([first, second].contains(&StatusCode::ACCEPTED));
+    assert!([first, second].contains(&StatusCode::TOO_MANY_REQUESTS));
+    support::eventually("fresh inventory", async || {
+        let row = host(&admin).await;
+        row["devices"][0]["name"] == "Phone 1" && row["runtimes"]["available"][0] == "Runtime 1"
+    })
+    .await;
+    assert_eq!(mac.0.load(Ordering::SeqCst), 1);
+    assert!(host(&admin).await["rescan_after"].as_u64().unwrap() > 0);
+    connector.stop().await;
+    support::eventually("Mac disconnected", async || {
+        host(&admin).await["connected"] == false
+    })
+    .await;
+    assert_eq!(request(&admin, &origin).await, StatusCode::CONFLICT);
+    let _old = fleet.connect(&token, &page, StandIn::new("Old Mac")).await;
+    assert!(host(&admin).await.get("rescan_after").is_none());
+    assert_eq!(request(&admin, &origin).await, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn runtime_inventory_is_bounded_admin_only_and_lives_with_its_connection() {
     let fleet = Fleet::start("account-runtimes").await;
     let admin = cookie(action(&fleet, "", setup()).await);

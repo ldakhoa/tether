@@ -72,6 +72,7 @@ pub struct LiveLoad {
 pub struct HostFeatures {
     pub disconnect_grace: bool,
     pub runtimes: bool,
+    pub rescan: bool,
     pub device_agent: bool,
     /// It keeps one person per device and says who holds each one.
     pub sessions: bool,
@@ -105,6 +106,13 @@ impl Default for FleetRules {
     }
 }
 
+pub enum Rescan {
+    Requested,
+    Unavailable,
+    Limited,
+    Busy,
+}
+
 /// A connected Mac.
 pub struct LiveHost {
     disconnect_grace: bool,
@@ -116,6 +124,8 @@ pub struct LiveHost {
     pub devices: Vec<DeviceSummary>,
     runtimes: Option<tether_hub_link::protocol::RuntimeInventory>,
     reports_runtimes: bool,
+    supports_rescan: bool,
+    last_rescan: Option<Instant>,
     pub tether_version: String,
     /// Whether the Mac keeps one person per device and says who holds each one.
     pub sessions: bool,
@@ -496,6 +506,8 @@ impl Shared {
             devices: Vec::new(),
             runtimes: None,
             reports_runtimes: features.runtimes,
+            supports_rescan: features.rescan,
+            last_rescan: None,
             disconnect_grace: features.sessions && features.disconnect_grace,
             tether_version,
             sessions: features.sessions,
@@ -551,14 +563,41 @@ impl Shared {
         }
     }
 
+    pub fn rescan(&self, id: &str) -> Rescan {
+        let mut hosts = lock(&self.hosts);
+        let Some(host) = hosts.get_mut(id).filter(|host| host.supports_rescan) else {
+            return Rescan::Unavailable;
+        };
+        if host
+            .last_rescan
+            .is_some_and(|last| last.elapsed() < tether_hub_link::protocol::RESCAN_INTERVAL)
+        {
+            return Rescan::Limited;
+        }
+        if host.sender.try_send(HubMessage::Rescan).is_err() {
+            return Rescan::Busy;
+        }
+        host.last_rescan = Some(Instant::now());
+        Rescan::Requested
+    }
+
     pub fn attach_runtimes(&self, listing: &mut [serde_json::Value]) {
         let hosts = lock(&self.hosts);
         for row in listing {
             if row["connected"] == true
                 && let Some(host) = row["id"].as_str().and_then(|id| hosts.get(id))
-                && let Some(inventory) = &host.runtimes
             {
-                row["runtimes"] = serde_json::json!(inventory);
+                if let Some(inventory) = &host.runtimes {
+                    row["runtimes"] = serde_json::json!(inventory);
+                }
+                if host.supports_rescan {
+                    let wait = host.last_rescan.map_or(0, |last| {
+                        tether_hub_link::protocol::RESCAN_INTERVAL
+                            .as_secs()
+                            .saturating_sub(last.elapsed().as_secs())
+                    });
+                    row["rescan_after"] = serde_json::json!(wait);
+                }
             }
         }
     }

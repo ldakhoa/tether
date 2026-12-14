@@ -67,6 +67,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                 HostFeatures {
                     disconnect_grace: lists(FEATURE_DISCONNECT_GRACE),
                     runtimes: lists(FEATURE_RUNTIMES),
+                    rescan: lists(tether_hub_link::protocol::FEATURE_RESCAN),
                     sessions: lists(FEATURE_SESSIONS),
                     admission: lists(FEATURE_ADMISSION),
                     end_session: lists(FEATURE_END_SESSION),
@@ -103,6 +104,9 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
     ];
     if features.runtimes {
         supported.push(FEATURE_RUNTIMES.to_owned());
+    }
+    if features.rescan {
+        supported.push(tether_hub_link::protocol::FEATURE_RESCAN.to_owned());
     }
     let updates_grace = features.sessions && features.disconnect_grace;
     let mut grace = shared.disconnect_grace.subscribe();
