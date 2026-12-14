@@ -9,9 +9,13 @@ if (linkAction) history.replaceState(null, '', route);
 let profile;
 let busy = false;
 let dashboard = null;
+let invitations = [];
+let enhancedInvitations = false;
 
-function connectSettingsDashboard(draw) {
+function connectSettingsDashboard(draw, features) {
   dashboard = draw;
+  enhancedInvitations = Boolean(features?.invitations);
+  if (enhancedInvitations) byId('invitations').replaceChildren();
   publishSettings();
 }
 
@@ -24,6 +28,7 @@ function publishSettings() {
   }
   const tabs = Array.from(byId('tabs').querySelectorAll('a')).filter(tab => !tab.hidden);
   dashboard({ view: 'settings', title, member: profile.name, role: roles[profile.role],
+    invitations: location.hash === '#team' && profile.role === 'admin' ? invitations : [],
     tabs: tabs.map(tab => ({ label: tab.textContent, href: tab.hash, active: tab.hasAttribute('aria-current') })) });
 }
 
@@ -83,7 +88,7 @@ async function submit(control, action, fields, redirect = false) {
       return true;
     }
     if (result.token || result.link) showSecret(result, action);
-    else announce('Saved.');
+    else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');
     await load();
     return true;
   } catch (error) {
@@ -149,9 +154,28 @@ function button(actions, name, action, id, question) {
   const control = document.createElement('button');
   control.type = 'button';
   control.textContent = name;
-  if (action === 'remove' || action === 'revoke') control.className = 'failure';
+  if (action === 'remove' || action === 'revoke' || action === 'revoke_invitation') control.className = 'failure';
   control.onclick = () => { if (confirm(question)) submit(control, action, { id }); };
   actions.append(control);
+}
+
+function drawInvitations(links, members) {
+  const people = new Map(members.map(member => [member.id, member.name]));
+  invitations = links.map(link => {
+    const issuer = link.issuer === profile.id ? 'you' : people.get(link.issuer);
+    const expires = new Date(link.expires * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const detail = `${roles[link.role]} · ${issuer ? `Invited by ${issuer}` : 'Inviter unknown'} · Expires ${expires}`;
+    return { id: link.id, email: link.email, detail, revoke: control => submit(control, 'revoke_invitation', { id: link.id }) };
+  });
+  byId('pending-invitations').hidden = !invitations.length;
+  byId('pending-title').textContent = `Pending invitations (${invitations.length})`;
+  if (enhancedInvitations) return;
+  const list = byId('invitations');
+  list.replaceChildren();
+  for (const invitation of invitations) {
+    button(row(list, invitation.email, invitation.detail), 'Revoke…', 'revoke_invitation', invitation.id,
+      `Revoke the invitation for ${invitation.email}? The link will stop working.`);
+  }
 }
 
 function drawTeam(members) {
@@ -167,12 +191,14 @@ function drawTeam(members) {
     select.setAttribute('aria-label', `Role for ${member.name}`);
     roleOptions(select, member.role);
     select.onchange = async () => {
-      if (!confirm(`Change ${member.name}’s role to ${roles[select.value]}? Their open connections will close.`)
+      const warning = member.role === 'admin' && select.value !== 'admin' ? ' Invitations and reset links they issued will stop working.' : '';
+      if (!confirm(`Change ${member.name}’s role to ${roles[select.value]}? Their open connections will close.${warning}`)
           || !await submit(select, 'role', { id: member.id, role: select.value })) select.value = member.role;
     };
     actions.append(select);
     button(actions, 'Reset Password…', 'reset', member.id, `Create a password reset link for ${member.email}? Using it signs them out and revokes all their tokens.`);
-    button(actions, 'Remove…', 'remove', member.id, `Remove ${member.email} from this fleet and revoke their tokens?`);
+    const warning = member.role === 'admin' ? ' Invitations and reset links they issued will stop working.' : '';
+    button(actions, 'Remove…', 'remove', member.id, `Remove ${member.email} from this fleet and revoke their tokens?${warning}`);
   }
 }
 
@@ -382,6 +408,7 @@ async function load() {
   byId('workspace-form').elements.name.value = data.workspace;
   byId('host-option').disabled = profile.role !== 'admin';
   drawTeam(data.members || []);
+  drawInvitations(data.invitations || [], data.members || []);
   drawTokens(data.tokens);
   showTab();
 }

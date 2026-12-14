@@ -23,7 +23,7 @@ import { mountActivity } from './WatchActivity.tsx';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
-declare function connectSettingsDashboard(draw: Draw): void;
+declare function connectSettingsDashboard(draw: Draw, features: { invitations: boolean }): void;
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
@@ -234,6 +234,46 @@ function Workspace({ fleet }: { fleet: FleetView }) {
   return <>{filters}{createPortal(<Runs results={fleet.runs} />, document.getElementById('run-results')!)}</>;
 }
 
+function Invitations({ items }: { items: NonNullable<SettingsView['invitations']> }) {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const list = document.getElementById('invitations');
+  if (!list) return null;
+  return createPortal(items.map(item => <li key={item.id} onKeyDown={event => {
+    if (event.key === 'Escape' && confirming === item.id && !saving) {
+      event.preventDefault();
+      setConfirming(null);
+      event.currentTarget.querySelector('button')?.focus();
+    }
+  }}>
+    <div className="min-w-0 flex-1 basis-52">
+      <div className="font-medium">{item.email}</div>
+      <div className="detail">{item.detail}</div>
+      {confirming === item.id && <p className="mt-1 text-xs text-error" role="status">This link will stop working.</p>}
+    </div>
+    <div className="actions">
+      <Button size="sm" variant="outline" disabled={saving} aria-expanded={confirming === item.id}
+        aria-label={`${confirming === item.id ? 'Cancel revocation' : 'Revoke invitation'} for ${item.email}`}
+        onClick={() => setConfirming(confirming === item.id ? null : item.id)}>
+        {confirming === item.id ? 'Cancel' : 'Revoke…'}
+      </Button>
+      {confirming === item.id && <Button size="sm" variant="outline" className="text-error" disabled={saving}
+        aria-label={`Confirm revocation for ${item.email}`} onClick={async event => {
+          setSaving(true);
+          try {
+            if (await item.revoke(event.currentTarget)) {
+              setConfirming(null);
+              if (!document.getElementById('team')?.hidden) {
+                const target = items.length === 1 ? '#invite-form input' : '#pending-title';
+                document.querySelector<HTMLElement>(target)?.focus();
+              }
+            }
+          } finally { setSaving(false); }
+        }}>Revoke</Button>}
+    </div>
+  </li>), list);
+}
+
 function DashboardApp() {
   const model = useSyncExternalStore(current.subscribe, current.getSnapshot);
   const entry = model.view === 'welcome' || model.view === 'access';
@@ -248,6 +288,7 @@ function DashboardApp() {
   </div>;
   return <TooltipProvider delay={400}>
     <Sidebar model={model} />
+    {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}
     {model.view !== 'settings' && <Workspace key={model.memberId} fleet={model} />}
   </TooltipProvider>;
 }
@@ -257,7 +298,7 @@ const activity = document.getElementById('watch-activity');
 if (activity) mountActivity(activity);
 if (shell) {
   const draw: Draw = model => current.set(model);
-  if (document.body.classList.contains('account')) connectSettingsDashboard(draw);
+  if (document.body.classList.contains('account')) connectSettingsDashboard(draw, { invitations: true });
   else connectFleetDashboard(draw, { buildReview: true, buildPicker: true });
   createRoot(shell).render(<DashboardApp />);
 }
