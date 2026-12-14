@@ -53,6 +53,10 @@ actor PairingDesk {
         await server.deviceCatalogs()
     }
 
+    func rescan() async {
+        await server.rescanDevices()
+    }
+
     /// Opens a code for one member's browser, after the requests before it. The member's
     /// patience runs from when they asked, not from when their turn came: however many asked
     /// before them, they have an answer within `patience`, and a request whose member has

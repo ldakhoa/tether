@@ -70,6 +70,12 @@ pub trait HostActions: Send + Sync + 'static {
         None
     }
 
+    fn supports_rescan(&self) -> bool {
+        false
+    }
+
+    async fn rescan(&self) {}
+
     /// The hub that just welcomed this Mac shows device sessions and keeps one grace period for
     /// the fleet: how long a session waits for a holder who went away. Called only when
     /// [`ConnectorConfig::sessions`] is on, after each welcome that gives one.
@@ -422,6 +428,10 @@ impl Link {
         if reports_runtimes {
             capabilities.push(FEATURE_RUNTIMES.to_owned());
         }
+        let supports_rescan = self.actions.supports_rescan();
+        if supports_rescan {
+            capabilities.push(crate::protocol::FEATURE_RESCAN.to_owned());
+        }
         if self.sessions {
             capabilities.extend(
                 [FEATURE_SESSIONS, FEATURE_ADMISSION, FEATURE_END_SESSION].map(str::to_owned),
@@ -492,12 +502,19 @@ impl Link {
             session.clone(),
         ));
         let _reporter = AbortOnDrop(reporter);
+        let rescan = supports_rescan
+            && features
+                .iter()
+                .any(|item| item == crate::protocol::FEATURE_RESCAN);
+        let mut last_scan = None::<Instant>;
+        let refresh_runtimes = Arc::new(Notify::new());
         let _runtimes = (reports_runtimes
             && features.iter().any(|feature| feature == FEATURE_RUNTIMES))
         .then(|| {
             AbortOnDrop(tokio::spawn(report_runtimes(
                 self.actions.clone(),
                 outgoing.clone(),
+                refresh_runtimes.clone(),
             )))
         });
         // The hub's member lists, applied one at a time and in order; a list that arrives while
@@ -581,6 +598,23 @@ impl Link {
                     };
                     match message {
                         Message::Text(text) => match serde_json::from_str::<HubMessage>(&text) {
+                            Ok(HubMessage::Rescan) => {
+                                if rescan && last_scan.is_none_or(|last| last.elapsed() >= crate::protocol::RESCAN_INTERVAL) {
+                                    last_scan = Some(Instant::now());
+                                    let actions = self.actions.clone();
+                                    let changed = self.devices_changed.clone();
+                                    let runtimes = refresh_runtimes.clone();
+                                    let cancelled = session.clone();
+                                    circuits.spawn(async move {
+                                        tokio::select! {
+                                            () = cancelled.cancelled() => return,
+                                            _ = timeout(ACTION_TIMEOUT, actions.rescan()) => {}
+                                        }
+                                        changed.notify_one();
+                                        runtimes.notify_one();
+                                    });
+                                }
+                            }
                             Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, None, circuits),
                             Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
                                 if self.sessions && self.actions.allows_agents()
@@ -766,7 +800,11 @@ struct Shares {
     admission: bool,
 }
 
-async fn report_runtimes(actions: Arc<dyn HostActions>, outgoing: mpsc::Sender<HostMessage>) {
+async fn report_runtimes(
+    actions: Arc<dyn HostActions>,
+    outgoing: mpsc::Sender<HostMessage>,
+    refresh: Arc<Notify>,
+) {
     let mut last = None;
     loop {
         let inventory = timeout(ACTION_TIMEOUT, actions.runtimes())
@@ -784,7 +822,7 @@ async fn report_runtimes(actions: Arc<dyn HostActions>, outgoing: mpsc::Sender<H
                 return;
             }
         }
-        sleep(Duration::from_secs(60)).await;
+        let _ = timeout(Duration::from_secs(60), refresh.notified()).await;
     }
 }
 
@@ -1517,6 +1555,48 @@ mod tests {
             request["member"] = serde_json::json!({ "id": "member-1", "name": "Test team" });
         }
         request
+    }
+
+    #[tokio::test]
+    async fn the_mac_ignores_unnegotiated_and_repeated_rescans() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct Scanner(AtomicUsize);
+
+        #[async_trait::async_trait]
+        impl HostActions for Scanner {
+            fn supports_rescan(&self) -> bool {
+                true
+            }
+            async fn rescan(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+            async fn devices(&self) -> Vec<DeviceSummary> {
+                vec![]
+            }
+            async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+                Ok("123456".into())
+            }
+        }
+
+        for (features, count) in [(vec![], 0), (vec!["rescan"], 1)] {
+            let mut requests = vec![serde_json::json!({"type":"rescan"}); 3];
+            requests.push(pairing_request(false));
+            let (hub, mut messages) =
+                scripted_hub(serde_json::json!({"features":features}), requests).await;
+            let mut config = ConnectorConfig::new(hub, "token", "127.0.0.1:48632".parse().unwrap());
+            config.load_source = None;
+            let actions = Arc::new(Scanner::default());
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            timeout(Duration::from_secs(5), async {
+                while messages.recv().await.unwrap()["type"] != "pairing_code" {}
+            })
+            .await
+            .unwrap();
+            assert_eq!(actions.0.load(Ordering::SeqCst), count);
+            connector.stop().await;
+        }
     }
 
     #[test]

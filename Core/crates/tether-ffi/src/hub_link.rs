@@ -282,6 +282,7 @@ pub enum FfiAgentAccess {
 #[uniffi::export(with_foreign)]
 #[async_trait]
 pub trait FfiHubLinkHost: Send + Sync {
+    async fn rescan(&self);
     async fn runtimes(&self) -> Option<FfiRuntimeInventory>;
     /// Opens a pairing for one browser and returns its code. `requester` names the member and
     /// their browser as the hub reports them, such as "Test team (Chrome on Mac)". `member` is
@@ -361,6 +362,14 @@ struct Actions(
 
 #[async_trait]
 impl HostActions for Actions {
+    fn supports_rescan(&self) -> bool {
+        true
+    }
+
+    async fn rescan(&self) {
+        self.0.rescan().await;
+    }
+
     fn reports_runtimes(&self) -> bool {
         true
     }
@@ -624,6 +633,8 @@ mod tests {
 
     #[async_trait]
     impl FfiHubLinkHost for Recorder {
+        async fn rescan(&self) {}
+
         async fn runtimes(&self) -> Option<FfiRuntimeInventory> {
             None
         }

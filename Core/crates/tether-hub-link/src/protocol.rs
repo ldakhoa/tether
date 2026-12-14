@@ -53,6 +53,8 @@ pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 /// The feature a hub lists in [`HubMessage::Welcome`] when it takes [`HostMessage::Load`].
 pub const FEATURE_LOAD: &str = "load";
 pub const FEATURE_RUNTIMES: &str = "runtimes";
+pub const FEATURE_RESCAN: &str = "rescan";
+pub const RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The feature that says a side keeps one person per device. A Mac lists it in
 /// [`HostMessage::Hello`] when it keeps device sessions; a hub lists it in [`HubMessage::Welcome`]
@@ -213,6 +215,7 @@ impl LoadReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HubMessage {
+    Rescan,
     /// The answer to hello: the protocol the hub speaks and the name it knows this Mac by.
     Welcome {
         protocol: u32,

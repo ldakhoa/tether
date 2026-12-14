@@ -287,6 +287,25 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(hubDevice(running, session: nil, start: nil).serviceTier == nil)
     }
 
+    @Test func rescanReadsTheBackendsEvenWithoutDeviceUpdates() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let server = try RemoteControlServer(
+            registry: registry, store: MemorySecureStore(), hostName: "Studio Mac", advertises: false,
+            browserPort: NWEndpoint.Port(rawValue: 0), webAPIOnly: true
+        )
+        defer { server.stop() }
+        let desk = PairingDesk(server: server)
+        #expect(await desk.devices().isEmpty)
+        await desk.rescan()
+        #expect(await desk.devices().count > 1)
+        backend.setDevices([])
+        #expect(await desk.devices().count > 1)
+        await desk.rescan()
+        #expect(await desk.devices().isEmpty)
+        #expect(backend.bootOptions.isEmpty)
+    }
+
     @Test func reportsTheServersDevicesInItsOrder() async throws {
         let registry = DeviceRegistry(backends: [FakeBackend()])
         let server = try await makeServer(registry: registry)

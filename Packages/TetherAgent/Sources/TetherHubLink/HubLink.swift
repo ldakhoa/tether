@@ -369,6 +369,10 @@ private final class LinkHost: FfiHubLinkHost {
         }
     }
 
+    func rescan() async {
+        await desk.rescan()
+    }
+
     func runtimes() async -> FfiRuntimeInventory? {
         hubRuntimes(await desk.catalogs())
     }
