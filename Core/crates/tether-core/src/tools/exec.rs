@@ -1359,11 +1359,17 @@ async fn fill(
             let element =
                 resolve_clear_of_keyboard(&field.query, &tree).map_err(ToolFailure::Failed)?;
             let name = element_name(element, &field.query);
-            let had_text = element.value.as_deref().is_some_and(|v| !v.is_empty());
+            let needs_clear = match element.value.as_deref() {
+                Some(value) => !value.is_empty(),
+                None => {
+                    element.role == "SecureTextField"
+                        || element.traits.iter().any(|name| name == "secure")
+                }
+            };
             session.tap(element.center()).await?;
             // Give the field a moment to take keyboard focus.
             pause(Duration::from_millis(250)).await?;
-            if field.clear && had_text {
+            if field.clear && needs_clear {
                 clear_focused_field(session).await?;
             }
             session.type_text(&field.text).await?;
@@ -1407,11 +1413,6 @@ async fn clear_focused_field(session: &dyn DeviceSession) -> DeviceResult<()> {
 }
 
 /// Types into the focused field and says what the device could tell about where it went.
-///
-/// A physical device marks the focused element in its tree and refuses to type when none is, so
-/// its answer is trusted. The simulator cannot report focus, so the tree is read before and after,
-/// and the text is only called typed when a field's value changed; otherwise the result says the
-/// device could not tell.
 async fn type_text(
     session: &dyn DeviceSession,
     text: &str,
