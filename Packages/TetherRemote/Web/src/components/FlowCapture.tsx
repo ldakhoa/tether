@@ -6,6 +6,7 @@ import { FlowCapture, STEP_LIMIT, canClearApp, flowFile, inputNameError, isPress
 import type { Action, CaptureBuild, CaptureScreen, FlowInput } from '../lib/flowCapture.ts';
 import { withChecks } from '../lib/flowChecks.ts';
 import { changes, effectSample, observeChanges } from '../lib/flowEffects.ts';
+import { FlowKeyboard, readKeyboard, type KeyboardStatus } from '../lib/flowKeyboard.ts';
 import { canTakePicture, samePicture, takePicture } from '../lib/flowPictures.ts';
 import type { FrameSource, Picture } from '../lib/flowPictures.ts';
 import { tapReasons, watchScroll } from '../lib/flowTaps.ts';
@@ -25,8 +26,8 @@ interface CaptureProps {
   canMatch: boolean;
   canReplay: boolean;
   network?: ReplayNetwork;
-  androidEmulator: boolean;
-  simulatorKeyboard: boolean;
+  keyboardDevice?: 'ios' | 'android';
+  kept: boolean;
   build: CaptureBuild | null;
   onClose: () => void;
 }
@@ -59,7 +60,10 @@ export function FlowCaptureLayer(props: CaptureProps) {
   const [coordinates, setCoordinates] = useState(false);
   const [suggest, setSuggest] = useState(false);
   const [pictures, setPictures] = useState(false);
-  if (capture) return <CaptureBar {...props} capture={capture} suggest={suggest} pictures={pictures && props.canMatch} />;
+  const [detect, setDetect] = useState(false);
+  const canDetect = props.canMatch && !!props.keyboardDevice;
+  if (capture) return <CaptureBar {...props} capture={capture} suggest={suggest} pictures={pictures && props.canMatch}
+    detect={detect} stopDetecting={() => setDetect(false)} />;
   return (
     <Sheet title="Capture Flow" onCancel={props.onClose}>
       <p>Turn actions you send to this device into a test you can run with <code>tether flow</code>. Steps stay in this tab until you save them. Leaving this device or losing the connection discards them.</p>
@@ -72,6 +76,12 @@ export function FlowCaptureLayer(props: CaptureProps) {
         <input className="mt-0.5" type="checkbox" checked={pictures} onChange={event => setPictures(event.target.checked)} />
         <span><strong className="text-primary">Keep step pictures in this tab</strong><br />Compare screens, review skipped taps and pick labels after a tap. Pictures and labels may show personal data. Use test screens only. Pictures stay in this tab. Only labels you choose go in the file.</span>
       </label>}
+      {(canDetect || detect) && <label className="flex items-start gap-2">
+        <input className="mt-0.5" type="checkbox" checked={detect} onChange={event => setDetect(event.target.checked)} />
+        <span><strong className="text-primary">Detect on-screen keys</strong><br />{canDetect
+          ? 'Check keyboard bounds during capture. Group recognized keys into a private input and add Done or Search only if the keyboard closes. Wait for each check before tapping.'
+          : 'Detection is unavailable. Turn it off to start capture.'}</span>
+      </label>}
       <label className="flex items-start gap-2 text-primary">
         <input className="mt-0.5" type="checkbox" checked={coordinates} onChange={(event) => setCoordinates(event.target.checked)} />
         Include positions for swipes and unmatched touches
@@ -79,7 +89,7 @@ export function FlowCaptureLayer(props: CaptureProps) {
       <p>Positions can reveal keyboard or PIN taps. Choose Group Keys before touching the on-screen keyboard, or pause. Computer keystrokes and pasted text become placeholders. The file never includes pictures or links.</p>
       <div className="flex justify-end gap-2">
         <button type="button" className="push-button" onClick={props.onClose}>Cancel</button>
-        <button type="button" className="push-button primary" onClick={() => setCapture(new FlowCapture(coordinates))}>Start Capture</button>
+        <button type="button" className="push-button primary" disabled={detect && !canDetect} onClick={() => setCapture(new FlowCapture(coordinates))}>Start Capture</button>
       </div>
     </Sheet>
   );
@@ -143,7 +153,10 @@ function FieldValue({ capture, steps, index, connection, deviceId, canRead }: {
   </div>;
 }
 
-function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, simulatorKeyboard, androidEmulator, build, onClose, capture, suggest, pictures }: CaptureProps & { capture: FlowCapture; suggest: boolean; pictures: boolean }) {
+function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, kept, keyboardDevice, build,
+  onClose, capture, suggest, pictures, detect, stopDetecting }: CaptureProps & {
+  capture: FlowCapture; suggest: boolean; pictures: boolean; detect: boolean; stopDetecting: () => void;
+}) {
   const { steps, paused, grouping, matching, omitted, refused } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
   const [page, setPage] = useState<'capture' | 'edit' | 'range' | 'after' | 'changes' | 'export' | 'discard' | Pass>('capture');
   const [initialLabel, setInitialLabel] = useState<string>();
@@ -170,6 +183,29 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, s
   const replay = page === 'match' || page === 'verify';
   const canClear = canClearApp(launch, build);
   const stopReplay = useRef<AbortController | null>(null);
+  const keyboard = useRef<FlowKeyboard | null>(null);
+  const [keyboardStatus, setKeyboardStatus] = useState<KeyboardStatus>('checking');
+
+  useLayoutEffect(() => {
+    if (!detect || paused || grouping) return;
+    const display = { deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight };
+    if (!canMatch || !keyboardDevice || refused || document.hidden) {
+      setKeyboardStatus('unavailable');
+      return;
+    }
+    const watcher = new FlowKeyboard(display, () => readKeyboard(connection, display), setKeyboardStatus, confirmed => {
+      const current = capture.getSnapshot();
+      if (current.paused || current.grouping || current.refused || document.hidden) return;
+      capture.receive({ deviceId, action: confirmed ? 'ime_action' : 'unsupported' }, display, performance.now());
+      setNotice(confirmed ? 'Keyboard action added' : 'Keyboard action not confirmed. Check in Review.');
+    });
+    keyboard.current = watcher;
+    return () => {
+      watcher.stop();
+      keyboard.current = null;
+    };
+  }, [detect, paused, grouping, refused, canMatch, keyboardDevice, capture, connection,
+    deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight]);
 
   const preparePicture = useCallback((tree: ElementTree) => {
     if (!pictures || !capture.canPhotograph || document.hidden) return;
@@ -207,15 +243,24 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, s
       setNotice('');
     };
     cancelMatch();
-    const stopInput = connection.on('flowInput', (input: FlowInput) => {
-      if ('deviceId' in input ? input.deviceId !== deviceId : input.streamId !== streamId) return;
+    const stopInput = connection.on('flowInput', (event: FlowInput) => {
+      if ('deviceId' in event ? event.deviceId !== deviceId : event.streamId !== streamId || event.displayRevision !== displayRevision) return;
       const now = performance.now();
+      const previous = capture.getSnapshot();
+      const filter = detect && !previous.grouping;
+      const input = filter && keyboard.current ? keyboard.current.filter(event, now)
+        : filter && 'touches' in event ? (event.touches.some(touch => touch.phase === 'began')
+          ? { deviceId, action: 'unclassified' as const } : null) : event;
       const pending = pendingPicture.current ?? (recent && recent.token === request.current && now - recent.time <= 350 ? recent : null);
       const moving = motion && motion.token === request.current && now - motion.time <= 160 ? motion.area : undefined;
       cancelMatch();
-      const previous = capture.getSnapshot();
+      if (!input) {
+        before.current = null;
+        return;
+      }
       const display = { deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight };
-      const start = 'action' in input ? input.action !== 'private' && input.action !== 'unsupported' : input.touches[0]?.phase === 'began';
+      const start = 'action' in input ? input.action !== 'private' && input.action !== 'unsupported' && input.action !== 'unclassified'
+        : input.touches[0]?.phase === 'began';
       const live = pending && start && pictures && !document.hidden && capture.canPhotograph && now - pending.time < 10000
         && takePicture(frame, display, viewport(display));
       capture.receive(input, display, now, live && samePicture(pending.picture, live) ? pending.picture : undefined, moving);
@@ -275,7 +320,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, s
       capture.screenChanged();
       document.removeEventListener('visibilitychange', pauseHidden);
     };
-  }, [capture, connection, canMatch, deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight, pictures, frame, preparePicture]);
+  }, [capture, connection, canMatch, deviceId, streamId, orientation, displayRevision, pointWidth, pointHeight, pictures, frame, preparePicture, detect]);
 
   useLayoutEffect(() => {
     if (!pictures || paused || !capture.canPhotograph) return;
@@ -416,12 +461,20 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, s
           <span className={`w-2 h-2 rounded-full ${paused ? 'bg-secondary' : 'bg-error'}`} />
           {full ? 'Flow full' : paused ? 'Flow paused' : grouping ? 'Grouping keys' : 'Capturing flow'} · {steps.length} {steps.length === 1 ? 'step' : 'steps'}
           {pictures && ` · ${capture.canObserve ? `${capture.pictureCount} ${capture.pictureCount === 1 ? 'picture' : 'pictures'}` : 'Pictures off'}`}
+          {detect && !paused && !grouping && ` · ${{
+            checking: 'Checking keyboard… Wait before tapping', confirming: 'Checking dismissal…',
+            unavailable: 'Keyboard unknown. Touches skipped', ready: 'No keyboard detected', visible: 'Grouping detected keys',
+          }[keyboardStatus]}`}
           {note && ` · ${note}`}{notice && ` · ${notice}`}
         </span>
         {canMatch && !paused && !grouping && <button type="button" className="push-button" disabled={reading}
           onClick={() => void match()}>
           {reading ? 'Reading…' : matching ? 'Cancel Match' : 'Match Next'}
         </button>}
+        {detect && !grouping && !paused && !refused && canMatch && keyboardDevice && keyboardStatus === 'unavailable' && (
+          <button type="button" className="push-button" onClick={() => keyboard.current?.retry()}>Check Again</button>
+        )}
+        {detect && !grouping && <button type="button" className="push-button" onClick={stopDetecting}>Stop Detecting</button>}
         {!paused && <button type="button" className="push-button" aria-pressed={grouping} onClick={() => {
           request.current++;
           pendingPicture.current = null;
@@ -491,7 +544,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, s
             </label>
             <p>{selected.type.clear ? 'Replacement uses the entire final text and needs Android 13 or later on emulators.' : 'Replay types at the cursor without clearing the field.'}</p>
             <FieldValue capture={capture} steps={steps} index={index} connection={connection} deviceId={deviceId}
-              canRead={androidEmulator && canMatch && !refused} />
+              canRead={keyboardDevice === 'android' && canMatch && !refused} />
           </>}
           {selected === 'ime_action' && <p>Uses the focused field’s action, such as Next, Search or Done. This can submit a form. Requires Android 11 or later or a visible iPhone or iPad simulator keyboard.</p>}
           {pictures && !result && isPress(selected) && 'tap' in selected && tap?.kept !== false && <p>No picture after this tap. On screens without input fields, wait for the result before the next action or Review.</p>}
@@ -562,7 +615,7 @@ function CaptureBar({ connection, frame, screen, canMatch, canReplay, network, s
       {replay && canReplay && <Sheet title={page === 'match' ? 'Match Controls' : 'Verify Flow'}
         onCancel={() => running ? stopReplay.current?.abort() : setPage('edit')}>
         <ReplayFlow mode={page} connection={connection} screen={screen} capture={capture} selection={selection} launch={launch} clear={clear}
-          simulatorKeyboard={simulatorKeyboard} frame={pictures ? frame : undefined}
+          simulatorKeyboard={kept && keyboardDevice === 'ios'} frame={pictures ? frame : undefined}
           network={network} observe={observations} verification={verifiedChanges} stop={stopReplay}
           onStart={() => { setVerified(null); setRunning(true); }}
           onFinish={result => { setRunning(false); if (result) setVerified({ ...result, draft: steps }); }}

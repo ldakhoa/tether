@@ -637,7 +637,10 @@ replacement ID after a failed Verify fills the editor without sending another ta
 When a kept range starts sideways, replay and YAML restore the recorded side after any launch.
 Replay checks both the device and its mirror before proceeding. For private input, supply the
 final text at replay. Choose **Group Keys** before using an on-screen keyboard to keep key
-positions out of the draft. In Review, turn off replacement to type at the cursor or add a separate
+positions out of the draft. On supported virtual devices, [Detect on-screen keys](../../../docs/flows.md#automatic-key-grouping)
+can group recognized keyboard touches and check whether Done or Search dismissed the keyboard.
+Wait for each check. Detection can miss custom keyboards; use manual grouping for sensitive fields.
+In Review, turn off replacement to type at the cursor or add a separate
 [keyboard action](../../../docs/flows.md#field-actions) such as Search or Next. On an Android
 emulator, [Read Focused Field](../../../docs/flows.md#reading-a-test-field) can keep the final
 value of a matched nonsecure field for replay. Only **Keep as Text** includes it in YAML.

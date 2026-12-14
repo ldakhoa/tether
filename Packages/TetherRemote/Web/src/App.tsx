@@ -2348,9 +2348,9 @@ export function App() {
           {captureSession && captureSession === captureKey && mirrorView.info && liveDevice && connectionRef.current && (
             <FlowCaptureLayer key={captureSession} connection={connectionRef.current} frame={captureFrame}
               network={offline.replayNetwork}
-              androidEmulator={liveDevice.kind === 'emulator' && liveDevice.platform === 'android'}
-              simulatorKeyboard={sessionsSnapshot.kept && liveDevice.kind === 'simulator'
-                && (liveDevice.platform === 'ios' || liveDevice.platform === 'ipadOs')}
+              kept={sessionsSnapshot.kept}
+              keyboardDevice={liveDevice.kind === 'emulator' && liveDevice.platform === 'android' ? 'android'
+                : liveDevice.kind === 'simulator' && (liveDevice.platform === 'ios' || liveDevice.platform === 'ipadOs') ? 'ios' : undefined}
               screen={{ deviceId: liveDevice.id, streamId: mirrorView.info.streamId,
                 pointWidth: mirrorView.info.pointWidth, pointHeight: mirrorView.info.pointHeight,
                 orientation: mirrorView.orientation, displayRevision: mirrorView.posture?.displayRevision }}

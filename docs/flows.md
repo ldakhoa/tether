@@ -272,6 +272,7 @@ For the same operation without a flow, use `tether clear-app-data com.example.No
    the keys. All device touches now count as private typing, including swipes and corrections.
    No key positions go into the draft. Choose **Stop Grouping** before tapping another field.
    Pausing doesn't turn grouping off. A submission such as Search needs a separate step in Review.
+   You can also opt into [automatic key grouping](#automatic-key-grouping) before starting.
 4. Choose **Review…** to pause, trim, remove a step, replace a position with an ID or insert a
    visibility check after the selected step. **Choose Range…** shows steps in order. Drag either
    handle, focus it and use the arrow keys, or choose **Drop First** or **Drop Last**. Tab past
@@ -307,6 +308,27 @@ Capture is held in the tab. Leaving the device, losing the session or disconnect
 A browser capture can hold up to 1,000 steps including startup actions and up to 1 MiB of YAML. Saving never
 runs the steps. Validate with `tether flow check`, then restore the app's starting state and use
 `tether flow run` on a test device to confirm the result.
+
+### Automatic key grouping
+
+Before **Start Capture**, choose **Detect on-screen keys** on an iPhone or iPad simulator or
+the main display of an Android 11+ emulator with the helper. This needs `describe_ui`. The
+keyboard check asks the Mac for screen size, orientation, keyboard bounds and, when identifiable,
+the bounds of Done or Search. It does not request key labels, typed values or a screenshot.
+**Match Next**, pictures and suggestions are separate options.
+
+Wait for the check after focusing a field. While **Grouping detected keys** is shown, type at
+your normal pace. Consecutive keyboard touches become a single private input. A short tap on a
+recognized Done or Search adds `ime_action` only if the next check confirms the keyboard closed.
+Wait for that check before continuing. If the key isn't identifiable, review the draft and add a
+[keyboard action](#field-actions) yourself if needed.
+
+Checks run after other actions, after a pause in typing and periodically while idle. They stop
+when capture pauses. Touches still reach the device during checks and errors, but the draft skips
+touches it cannot classify and stops taking pictures. Choose **Check Again** after a failed read,
+or **Stop Detecting** to return to manual capture. Detection can miss custom keyboards, PIN pads
+and changes between checks. Leave positions off and use **Group Keys** or **Pause** for sensitive
+input, even when detection is on.
 
 ### Reading a test field
 
