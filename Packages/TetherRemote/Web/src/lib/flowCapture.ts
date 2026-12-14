@@ -249,6 +249,8 @@ export class FlowCapture extends LiveStore<CaptureState> {
   }
 
   refused(): void {
+    if (this.#typing) this.fields.edited();
+    this.fields.invalidate();
     this.#cancelPicture();
     this.#taps.interrupt();
     this.matchNext([]);
@@ -546,6 +548,18 @@ export class FlowCapture extends LiveStore<CaptureState> {
     return true;
   }
 
+  get canReadTyping(): boolean {
+    const { steps, paused, refused } = this.getSnapshot();
+    return this.#typing && !paused && !refused && !!this.fields.source(steps, steps.length - 1)
+      && this.tapDecision(steps.length - 2)?.kept !== false;
+  }
+
+  async readTyping(read: () => Promise<ElementTree>, active: () => boolean, wait?: (ms: number) => Promise<void>) {
+    if (!this.canReadTyping) return false;
+    const state = this.getSnapshot();
+    return this.fields.readStable(state.steps, read, () => state === this.getSnapshot() && active(), wait);
+  }
+
   changeField(index: number, mode: 'secret' | 'text' | 'forget'): boolean {
     const { steps, paused } = this.getSnapshot();
     const step = steps[index];
@@ -594,7 +608,9 @@ export class FlowCapture extends LiveStore<CaptureState> {
       this.fields.invalidate();
       return;
     }
-    if (!('action' in input && input.action === 'private' && this.#typing)) this.fields.invalidate();
+    const continuing = this.#typing && 'action' in input && input.action === 'private';
+    if (continuing || (this.#typing && 'action' in input && input.action === 'unclassified')) this.fields.edited();
+    if (!continuing) this.fields.invalidate();
     if ('action' in input) {
       if (input.action === 'private') {
         if (!this.#typing) {

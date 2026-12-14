@@ -56,6 +56,7 @@ function focusedValue(tree: ElementTree, id: string) {
 export class FieldInputs {
   #saved = new WeakMap<Typing, Saved>();
   #pending?: { step: Typing; id: string };
+  #reading = false;
 
   begin(step: Typing, previous?: Action) {
     const id = typeof previous === 'object' && 'tap' in previous && 'id' in previous.tap ? previous.tap.id : undefined;
@@ -66,6 +67,12 @@ export class FieldInputs {
     this.#pending = undefined;
   }
 
+  edited() {
+    if (!this.#pending) return;
+    this.#saved.delete(this.#pending.step);
+    this.#pending = { ...this.#pending };
+  }
+
   source(steps: readonly Action[], index: number) {
     const previous = steps[index - 1];
     if (this.#pending && index === steps.length - 1 && steps[index] === this.#pending.step
@@ -74,12 +81,36 @@ export class FieldInputs {
     }
   }
 
-  read(steps: readonly Action[], index: number, tree: ElementTree) {
+  async readStable(steps: readonly Action[], read: () => Promise<ElementTree>, active: () => boolean,
+    wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))) {
+    const pending = this.#pending;
+    const index = steps.length - 1;
+    const id = this.source(steps, index);
+    if (!pending || !id || this.#saved.has(pending.step)) return false;
+    const current = () => pending === this.#pending && active();
+    await wait(550);
+    if (!current() || this.#reading) return false;
+    this.#reading = true;
+    try {
+      const first = focusedValue(await read(), id);
+      if (!first || !current()) return false;
+      await wait(220);
+      if (!current()) return false;
+      const second = await read();
+      return current() && this.read(steps, index, second, first);
+    } catch {
+      return false;
+    } finally {
+      this.#reading = false;
+    }
+  }
+
+  read(steps: readonly Action[], index: number, tree: ElementTree, expected?: string) {
     const id = this.source(steps, index);
     const step = steps[index];
     if (!id || !typing(step) || !step.type.clear || this.#saved.has(step)) return false;
     const value = focusedValue(tree, id);
-    if (!value) return false;
+    if (!value || (expected !== undefined && value !== expected)) return false;
     for (const other of steps) {
       const saved = typing(other) && this.#saved.get(other);
       if (saved && saved.value.includes(value)) saved.plain = false;

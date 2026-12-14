@@ -383,6 +383,105 @@ function savedFile(capture: FlowCapture) {
   return flowFile('Query', '', capture.selection().steps, '', false, undefined, capture.fields);
 }
 
+function typingInField() {
+  const capture = new FlowCapture(false);
+  capture.receive({ deviceId: 'phone', action: { tap: { id: inputField.identifier! } } }, screen, 1);
+  const type = () => capture.receive({ deviceId: 'phone', action: 'private' }, screen, 2);
+  type();
+  return { capture, type, inputs: () => capture.fields.forReplay(capture.selection().steps) };
+}
+
+test('only the last settled field value survives a keyboard action and it stays private by default', async () => {
+  const { capture, type, inputs } = typingInField();
+  const delays: number[] = [];
+  const sample = (value: string) => capture.readTyping(async () => tree({ ...inputField, value }), () => true,
+    async delay => { delays.push(delay); });
+  assert.ok(await sample('unfinished'));
+  assert.deepEqual(delays, [550, 220]);
+  type();
+  assert.equal(inputs().size, 0);
+  assert.ok(await sample(inputField.value!));
+  capture.receive({ deviceId: 'phone', action: 'ime_action' }, screen, 3);
+  capture.setPaused(true);
+  assert.equal(inputs().get('INPUT_1'), inputField.value);
+  assert.deepEqual(capture.selection().steps, [{ tap: { id: inputField.identifier } }, typed, 'ime_action']);
+  assert.doesNotMatch(JSON.stringify(capture.getSnapshot()), /unfinished|한글/);
+  assert.doesNotMatch(savedFile(capture).yaml, /unfinished|한글/);
+  assert.ok(capture.changeField(1, 'text'));
+  assert.match(savedFile(capture).yaml, /한글 Tether/);
+  assert.ok(capture.changeField(1, 'forget'));
+  assert.equal(inputs().size, 0);
+});
+
+test('typing bursts, refusals and unmatched input do not start a screen read', async () => {
+  const { capture, type, inputs } = typingInField();
+  let reads = 0;
+  const read = async () => { reads++; return tree(inputField); };
+  const sample = () => capture.readTyping(read, () => true, async () => {});
+  const burst = Array.from({ length: 30 }, () => { type(); return sample(); });
+  assert.equal((await Promise.all(burst)).filter(Boolean).length, 1);
+  assert.equal(reads, 2);
+  capture.refused();
+  assert.equal(inputs().size, 0);
+  assert.equal(await sample(), false);
+  for (const id of [undefined, 'password', 'otp', 'api_key']) {
+    const draft = new FlowCapture(false);
+    if (id) draft.receive({ deviceId: 'phone', action: { tap: { id } } }, screen, 0);
+    draft.receive({ deviceId: 'phone', action: 'private' }, screen, 1);
+    assert.equal(await draft.readTyping(read, () => true, async () => {}), false);
+  }
+  assert.equal(reads, 2);
+});
+
+test('unclassified touches discard the previous reading, including while a correction is pending', async () => {
+  const { capture, type, inputs } = typingInField();
+  const sample = (read: () => Promise<ElementTree>) => capture.readTyping(read, () => true, async () => {});
+  const field = async () => tree(inputField);
+  assert.ok(await sample(field));
+  capture.receive({ deviceId: 'phone', action: 'unclassified' }, screen, 3);
+  assert.equal(inputs().size, 0);
+  capture.receive({ deviceId: 'phone', action: { tap: { id: inputField.identifier! } } }, screen, 4);
+  type();
+  const delayed = Promise.withResolvers<ElementTree>();
+  const pending = sample(() => delayed.promise);
+  await Promise.resolve();
+  type();
+  let overlapping = false;
+  assert.equal(await sample(async () => { overlapping = true; return field(); }), false);
+  assert.equal(overlapping, false);
+  capture.receive({ deviceId: 'phone', action: 'unclassified' }, screen, 5);
+  delayed.resolve(tree(inputField));
+  assert.equal(await pending, false);
+  assert.equal(inputs().size, 0);
+});
+
+test('a pending field read cannot cross a focus change, edit, pause, dismissal or screen change', async () => {
+  for (const change of ['edit', 'refused', 'pause', 'screen', 'done', 'hidden', 'secure', 'focus', 'corrected', 'error']) {
+    for (const at of [1, 2]) {
+      const { capture, type, inputs } = typingInField();
+      let active = true, reads = 0;
+      const result = await capture.readTyping(async () => {
+        if (++reads === at) {
+          if (change === 'edit') type();
+          if (change === 'refused') capture.refused();
+          if (change === 'pause') { capture.setPaused(true); capture.setPaused(false); }
+          if (change === 'screen') capture.screenChanged();
+          if (change === 'done') capture.receive({ deviceId: 'phone', action: 'ime_action' }, screen, 3);
+          if (change === 'hidden') active = false;
+          if (change === 'secure') return tree({ ...inputField, secure: true });
+          if (change === 'focus') return tree({ ...inputField, identifier: 'other' });
+          if (change === 'corrected') return tree({ ...inputField, value: 'intermediate' });
+          if (change === 'error') throw new Error('disconnected');
+        }
+        return tree(inputField);
+      }, () => active, async () => {});
+      assert.equal(result, false, change);
+      assert.equal(inputs().size, 0, change);
+      assert.equal(reads, change === 'corrected' ? 2 : at, change);
+    }
+  }
+});
+
 test('final field values stay outside the draft and preflight, and only enter YAML on an explicit choice', async () => {
   const capture = new FlowCapture(true);
   const original = addField(capture);
