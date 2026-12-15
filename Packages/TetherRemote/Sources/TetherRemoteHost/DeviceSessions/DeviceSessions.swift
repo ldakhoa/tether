@@ -77,6 +77,8 @@ public actor DeviceSessions {
     struct Hold {
         var sessionID = UUID()
         var awaitingHandoff = false
+        var confirmed = false
+        var confirmationDeadline: Date?
         var installation: String?
         var holder: SessionHolder
         var accessGrant: SessionAccessGrant
@@ -135,6 +137,8 @@ public actor DeviceSessions {
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
     private var disconnectGrace: TimeInterval?
+    var requiresConfirmation = false
+    var confirmationWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
     private var fleetMembers: Set<String>?
     private var administrators: Set<String> = []
     private var membershipCurrent: @Sendable () -> Bool = { false }
@@ -226,7 +230,7 @@ public actor DeviceSessions {
     }
 
     /// Capture the exact hold in the same actor turn as admission, including agent spectators.
-    func admit(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> (refusal: SessionRefusal?, grant: SessionAccessGrant?) {
+    func admit(_ connection: UUID, _ deviceID: String, for access: SessionAccess) async -> (refusal: SessionRefusal?, grant: SessionAccessGrant?) {
         guard connections[connection] != nil else { return (.notHeld, nil) }
         if let refusal = open(connection, deviceID, for: access) { return (refusal, nil) }
         guard let hold = holds[deviceID] else { return (.notHeld, nil) }
@@ -236,19 +240,20 @@ public actor DeviceSessions {
             holds[deviceID]?.observers[connection] = grant
             return (nil, grant)
         }
-        return (nil, hold.accessGrant)
+        guard let grant = await confirmedAccess(connection, deviceID, hold: hold) else { return (.notHeld, nil) }
+        return (nil, grant)
     }
 
-    func openSound(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
+    func openSound(_ connection: UUID, _ deviceID: String) async -> SessionAccessGrant? {
         guard deviceScope(deviceID) == .full, connections[connection] != nil,
-              open(connection, deviceID, for: .view) == nil else { return nil }
-        return currentAccess(connection, deviceID)
+              open(connection, deviceID, for: .view) == nil, let hold = holds[deviceID], !hold.holder.isAgent else { return nil }
+        return await confirmedAccess(connection, deviceID, hold: hold)
     }
 
     func currentAccess(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
         guard let entry = activeConnection(connection), entry.shows(deviceID),
               entry.accepts(deviceID, hold: holds[deviceID], now: clock.now),
-              let hold = holds[deviceID], case .person(let owner) = hold.holder, owner.key == entry.person.key
+              let hold = holds[deviceID], !needsConfirmation(hold), case .person(let owner) = hold.holder, owner.key == entry.person.key
         else { return nil }
         return hold.accessGrant
     }
@@ -367,13 +372,13 @@ public actor DeviceSessions {
         }
     }
 
-    private func activeConnection(_ id: UUID) -> Connection? {
+    func activeConnection(_ id: UUID) -> Connection? {
         guard let entry = connections[id],
               entry.person.memberID == nil || fleetMembers == nil || membershipCurrent() else { return nil }
         return entry
     }
 
-    func resume(_ connection: UUID, _ deviceID: String, sessionID: String) -> SessionRefusal? {
+    func resume(_ connection: UUID, _ deviceID: String, sessionID: String) async -> SessionRefusal? {
         guard var entry = activeConnection(connection), entry.person.memberID != nil,
               entry.resumed == nil, entry.shown.isEmpty, entry.touched.isEmpty,
               acceptsDevice(deviceID), let expected = UUID(uuidString: sessionID) else { return .notHeld }
@@ -383,6 +388,7 @@ public actor DeviceSessions {
         entry.shown.insert(deviceID)
         connections[connection] = entry
         settle()
+        guard let hold = holds[deviceID], await confirmedAccess(connection, deviceID, hold: hold) != nil else { return .notHeld }
         return nil
     }
 
@@ -480,6 +486,8 @@ public actor DeviceSessions {
             hold.observers.removeAll()
             hold.holder = me
             hold.sessionID = UUID()
+            hold.confirmed = false
+            hold.confirmationDeadline = nil
             hold.installation = nil
             hold.since = now
             hold.waitingUntil = nil
@@ -492,11 +500,11 @@ public actor DeviceSessions {
         entry.touched.insert(deviceID)
         connections[connection] = entry
         settle()
+        guard let hold = holds[deviceID] else { return .notHeld }
         if !displaced.isEmpty {
-            let grant = holds[deviceID]?.accessGrant
             await tellLost(deviceID, to: displaced, reason: "\(entry.person.name) took control of \(name(of: deviceID)).")
-            guard let grant, currentAccess(connection, deviceID) === grant else { return .notHeld }
         }
+        guard await confirmedAccess(connection, deviceID, hold: hold) != nil else { return .notHeld }
         return nil
     }
 
@@ -518,6 +526,8 @@ public actor DeviceSessions {
         hold.accessGrant = accessGrant(for: administrator)
         hold.holder = .person(administrator)
         hold.sessionID = replacement
+        hold.confirmed = false
+        hold.confirmationDeadline = nil
         hold.installation = nil
         hold.since = clock.now
         hold.awaitingHandoff = true
@@ -637,11 +647,17 @@ public actor DeviceSessions {
 
     /// Ends the sessions of hub members who are no longer in the fleet: their invite was removed.
     public func endSessions(
-        ofMembersNotIn members: Set<String>, administrators: Set<String> = [], current: @escaping @Sendable () -> Bool = { true }
+        ofMembersNotIn members: Set<String>, administrators: Set<String> = [], requiresConfirmation: Bool = false,
+        current: @escaping @Sendable () -> Bool = { true }
     ) async {
         // A replacement link can carry the same roster. Detach the old
         // sockets before accepting it, retaining the ordinary resume window.
-        if fleetMembers != nil, !membershipCurrent() {
+        let replaced = fleetMembers != nil && !membershipCurrent()
+        if replaced || self.requiresConfirmation != requiresConfirmation {
+            for id in holds.keys { holds[id]?.confirmed = false }
+        }
+        self.requiresConfirmation = requiresConfirmation
+        if replaced {
             for (id, entry) in connections where entry.person.memberID != nil {
                 connections[id] = nil
                 revokeObservation(id)
@@ -680,7 +696,9 @@ public actor DeviceSessions {
         let now = clock.now
         checkUnusedWorker(at: now)
         for (deviceID, hold) in holds {
-            if let until = hold.waitingUntil, until <= now {
+            if let deadline = hold.confirmationDeadline, deadline <= now {
+                end(deviceID, reason: .expired)
+            } else if let until = hold.waitingUntil, until <= now {
                 end(deviceID, reason: .expired)
             } else if let deadline = hold.agentDeadline, deadline <= now {
                 end(deviceID, reason: .expired)
@@ -719,7 +737,7 @@ public actor DeviceSessions {
 
     // MARK: Inside
 
-    private func accessGrant(for person: SessionPerson?) -> SessionAccessGrant {
+    func accessGrant(for person: SessionPerson?) -> SessionAccessGrant {
         guard person?.memberID != nil, fleetMembers != nil else { return SessionAccessGrant() }
         return SessionAccessGrant(current: membershipCurrent)
     }
@@ -837,6 +855,11 @@ public actor DeviceSessions {
             let shown = connections.values.contains {
                 $0.person.key == person.key && $0.shows(deviceID) && $0.accepts(deviceID, hold: hold, now: now)
             }
+            if shown && needsConfirmation(hold) {
+                if hold.confirmationDeadline == nil { hold.confirmationDeadline = now.addingTimeInterval(10) }
+            } else {
+                hold.confirmationDeadline = nil
+            }
             if shown, hold.waitingUntil != nil {
                 // A waiting hold may have outlived its original hub link.
                 if !hold.accessGrant.isValid { hold.accessGrant = accessGrant(for: person) }
@@ -847,11 +870,10 @@ public actor DeviceSessions {
                 hold.accessGrant = accessGrant(for: person)
                 let interval = person.memberID == nil ? grace : disconnectGrace ?? grace
                 hold.waitingUntil = now.addingTimeInterval(interval)
-            } else {
-                continue
             }
             holds[deviceID] = hold
         }
+        for waiter in confirmationWaiters.values { waiter.yield() }
         schedule()
         let states = states()
         guard states != published else { return }
@@ -861,7 +883,7 @@ public actor DeviceSessions {
     }
 
     private func schedule() {
-        let next = unusedDeadline ?? holds.values.compactMap { $0.waitingUntil ?? $0.agentDeadline }.min()
+        let next = unusedDeadline ?? holds.values.compactMap { $0.confirmationDeadline ?? $0.waitingUntil ?? $0.agentDeadline }.min()
         guard next != timerDeadline else { return }
         timer?.cancel()
         timerDeadline = next
