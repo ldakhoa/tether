@@ -319,7 +319,11 @@ impl Drop for CircuitWait<'_> {
         if let Some(host) = lock(&self.shared.hosts).get_mut(self.host)
             && host.connection == self.connection
         {
+            let full = host.pending_circuits == MAX_PENDING_CIRCUITS;
             host.pending_circuits = host.pending_circuits.saturating_sub(1);
+            if full {
+                host.queue.refresh();
+            }
         }
     }
 }
@@ -1204,7 +1208,8 @@ impl Shared {
         if host.overloaded_until(self.load_limit).is_some() {
             return Err(CircuitError::Overloaded);
         }
-        if !host.available_for_agent(device)
+        if host.pending_circuits >= MAX_PENDING_CIRCUITS
+            || !host.available_for_agent(device)
             || host.queue.pending(device)
             || !host.agent_leases.insert(device.to_owned())
         {

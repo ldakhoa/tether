@@ -67,8 +67,7 @@ async fn cancelled_waits_free_slots_and_never_decrement_a_replacement_host() {
     assert!(lock(&shared.circuits).is_empty());
 }
 
-#[tokio::test]
-async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
+fn agent_hub() -> (tempfile::TempDir, Shared) {
     let folder = tempfile::tempdir().unwrap();
     let shared = Shared::new(
         StateDir::open(folder.path()).unwrap(),
@@ -79,63 +78,55 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         FleetRules::default(),
     )
     .unwrap();
-    let connect = |id: &str| {
-        let (sender, receiver) = mpsc::channel(4);
-        let connection = shared.connect_host(
-            &HostRecord {
-                id: id.into(),
-                name: id.into(),
-                token_hash: id.into(),
-                created_at: now(),
-            },
-            sender,
-            "test".into(),
-            HostFeatures {
-                sessions: true,
-                admission: true,
-                device_agent: true,
-                ..Default::default()
-            },
-            CancellationToken::new(),
-            Default::default(),
-        );
-        let devices = ["a", "b", "physical"].map(|id| DeviceSummary {
+    (folder, shared)
+}
+
+fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap<String, String>) {
+    let (sender, receiver) = mpsc::channel(4);
+    let connection = shared.connect_host(
+        &HostRecord {
             id: id.into(),
             name: id.into(),
-            kind: if id == "physical" {
-                "physical"
-            } else {
-                "simulator"
-            }
-            .into(),
-            platform: "iOS".into(),
-            os_version: None,
-            service_tier: None,
-            state: "booted".into(),
-            session: None,
-            start: None,
-            model: None,
-            unavailable_reason: None,
-        });
-        shared.set_devices(id, connection, devices.into());
-        (receiver, lock(&shared.hosts)[id].agent_revisions.clone())
-    };
-    let (_private, _) = connect("private");
-    {
-        let mut hosts = lock(&shared.hosts);
-        let worker = hosts.get_mut("private").unwrap();
-        worker.single_use = true;
-        let one = worker.devices[..1].to_vec();
-        let many = worker.devices.clone();
-        worker.refresh_agent_revisions(&one);
-        let previous = worker.agent_revisions["a"].clone();
-        worker.refresh_agent_revisions(&many);
-        assert!(worker.agent_revisions.is_empty());
-        worker.refresh_agent_revisions(&one);
-        assert_ne!(worker.agent_revisions["a"], previous);
-    }
-    let (mut receiver, one) = connect("one");
-    let (_other, two) = connect("two");
+            token_hash: id.into(),
+            created_at: now(),
+        },
+        sender,
+        "test".into(),
+        HostFeatures {
+            sessions: true,
+            admission: true,
+            device_agent: true,
+            ..Default::default()
+        },
+        CancellationToken::new(),
+        Default::default(),
+    );
+    let devices = ["a", "b", "physical"].map(|id| DeviceSummary {
+        id: id.into(),
+        name: id.into(),
+        kind: if id == "physical" {
+            "physical"
+        } else {
+            "simulator"
+        }
+        .into(),
+        platform: "iOS".into(),
+        os_version: None,
+        service_tier: None,
+        state: "booted".into(),
+        session: None,
+        start: None,
+        model: None,
+        unavailable_reason: None,
+    });
+    shared.set_devices(id, connection, devices.into());
+    (receiver, lock(&shared.hosts)[id].agent_revisions.clone())
+}
+
+#[tokio::test]
+async fn saturated_waiting_list_still_allows_idle_siblings() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, one) = agent_host(&shared, "one");
     // Fill every waiting slot for A. The account and Mac queue limits
     // should bound waiting, without making idle B inaccessible.
     {
@@ -181,6 +172,77 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         drop(tickets);
         assert!(shared.reserve_agent("one", "a", &one["a"]).is_ok());
     }
+}
+
+#[tokio::test]
+async fn saturated_transport_redirects_flexible_requests_and_wakes_pins() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, one) = agent_host(&shared, "one");
+    let (_other, two) = agent_host(&shared, "two");
+    // One request can wait across two Macs but never dispatches both.
+    let choices = || {
+        [
+            ("one", "a", one["a"].as_str()),
+            ("two", "a", two["a"].as_str()),
+        ]
+        .into_iter()
+    };
+    // A Mac can have free devices but no more circuit slots. Keep a pin
+    // queued there and let a flexible request make progress on another Mac.
+    {
+        let mut circuits = Vec::new();
+        for _ in 0..MAX_PENDING_CIRCUITS {
+            let mut pending = Box::pin(shared.open_circuit("one"));
+            tokio::select! {
+                _ = &mut pending => panic!("circuit must wait for Mac"),
+                message = receiver.recv() => assert!(matches!(message, Some(HubMessage::OpenCircuit { .. }))),
+            }
+            circuits.push(pending);
+        }
+        let wait = Duration::from_secs(2);
+        let (index, lease) = shared.wait_any(choices(), "flexible", wait).await.unwrap();
+        assert_eq!(index, 1, "first Mac has no circuit slots");
+        drop(lease);
+        assert!(matches!(
+            shared.reserve_agent("one", "a", &one["a"]),
+            Err(CircuitError::Busy)
+        ));
+        let mut pinned = Box::pin(shared.wait_agent("one", "a", &one["a"], "pinned", wait));
+        tokio::select! {
+            biased;
+            _ = &mut pinned => panic!("granted before circuit capacity returned"),
+            _ = std::future::ready(()) => {}
+        }
+        let release = async {
+            tokio::task::yield_now().await;
+            drop(circuits.pop().unwrap());
+        };
+        let (lease, ()) = tokio::join!(pinned, release);
+        assert_eq!(lease.unwrap().host, "one");
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
+    let (_folder, shared) = agent_hub();
+    let connect = |id: &str| agent_host(&shared, id);
+    let (_private, _) = connect("private");
+    {
+        let mut hosts = lock(&shared.hosts);
+        let worker = hosts.get_mut("private").unwrap();
+        worker.single_use = true;
+        let one = worker.devices[..1].to_vec();
+        let many = worker.devices.clone();
+        worker.refresh_agent_revisions(&one);
+        let previous = worker.agent_revisions["a"].clone();
+        worker.refresh_agent_revisions(&many);
+        assert!(worker.agent_revisions.is_empty());
+        worker.refresh_agent_revisions(&one);
+        assert_ne!(worker.agent_revisions["a"], previous);
+    }
+    let (mut receiver, one) = connect("one");
+    let (_other, two) = connect("two");
     // One request can wait across two Macs but never dispatches both.
     let choices = || {
         [

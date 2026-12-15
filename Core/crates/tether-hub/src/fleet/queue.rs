@@ -53,7 +53,8 @@ impl Drop for Ticket<'_> {
 
 impl LiveHost {
     fn free_for(&self, device: &str, ready: &Arc<Notify>) -> bool {
-        !self.agent_leases.contains(device)
+        self.pending_circuits < super::MAX_PENDING_CIRCUITS
+            && !self.agent_leases.contains(device)
             && self
                 .queue
                 .0
