@@ -24,6 +24,15 @@ many clients behind a shared network gateway. Keep the hub port private and rest
 proxy. Set up the first administrator with `tether-hub admin init`: a trusted proxy connection can
 never use local `/setup`, even over loopback with no forwarding headers.
 
+## Automatic device queues
+
+On WebSocket upgrades to `/api/v1/devices/any`, forward
+`Tether-Automatic-Queue` and `Tether-Queue-Remaining-Ms` unchanged when
+present. Avoid buffering the upgrade request. Stripping both headers
+requires every submitted revision to remain valid and loses subsecond
+precision. Forwarding only the remaining milliseconds yields HTTP 400.
+The hub checks device access independently of these headers.
+
 ## Browser video transport
 
 Keep WebSocket upgrades enabled even if your public proxy offers HTTP/3. Fleet carries

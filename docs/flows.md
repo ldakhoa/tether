@@ -177,9 +177,17 @@ The groups do not overlap. The runner sends `Tether-Automatic-Queue: 1`
 on the admission WebSocket. Before issuing tickets the hub discards candidates
 whose exact session and revision are no longer visible to the token. The
 remaining matches keep their original order. The hub rejects empty requests,
-malformed entries, duplicate sessions and lists over four entries. An older hub or a proxy that strips
-the header requires every candidate to remain valid. Explicit MCP lists
-always require every revision at submission.
+malformed entries, duplicate sessions and lists over four entries. A hub
+without automatic selection requires every candidate to remain valid.
+Explicit MCP lists always require every revision at submission.
+
+The runner deducts discovery, DNS, TCP and TLS setup from the wait budget.
+It sends the remaining milliseconds in `Tether-Queue-Remaining-Ms` when
+requesting the WebSocket upgrade. The hub counts down from receipt of the
+request, including authorization and upgrade time. This relative budget
+excludes time spent in transit or buffered by a proxy. Older hubs use the
+whole-second query and may round the remaining time up. A claim dispatched
+in time can still be waiting for a Mac reply after queue expiry.
 
 Only waiting tickets count against account
 and Mac queue limits. Idle devices without earlier tickets remain available
