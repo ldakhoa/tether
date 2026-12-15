@@ -119,7 +119,8 @@ struct FleetSimulatorSlotTests {
         #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
     }
 
-    @Test func cancelledRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion() async throws {
+    @Test(arguments: [true, false])
+    func interruptedRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion(cancel: Bool) async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "FleetRemoval-" + UUID().uuidString)
         try manager.createDirectory(at: root, withIntermediateDirectories: false)
@@ -141,8 +142,17 @@ struct FleetSimulatorSlotTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(try await source.devices().isEmpty)
-        wait.cancel()
-        await #expect(throws: CancellationError.self) { try await wait.value }
+        if cancel {
+            wait.cancel()
+            await #expect(throws: CancellationError.self) { try await wait.value }
+        } else {
+            // Let the real deadline expire with an empty inventory but a
+            // directory still present outside CoreSimulator's set.
+            let moved = root.appending(path: "delayed")
+            try manager.moveItem(at: original, to: moved)
+            await #expect(throws: DaemonOptionError.self) { try await wait.value }
+            try manager.moveItem(at: moved, to: original)
+        }
         #expect(manager.fileExists(atPath: marker.path))
         #expect(try await provider.devices().isEmpty)
         try manager.removeItem(at: original)

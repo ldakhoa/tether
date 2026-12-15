@@ -12,11 +12,11 @@ REQUIRED = {
     ),
     "TetherDaemonTests.FleetSimulatorSlotTests": (
         "aReplacementDirectoryCannotStandInForTheProvisioningMarker()",
-        "cancelledRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion()",
         "changedIdentityRefusesDeletionAndStaysHidden()",
         "deletionRequiresAcknowledgementAndFreshInventory(loseReply:)",
         "incompatibleCatalogEntriesNeverCreateAnything()",
         "interruptedProvisioningBlocksTheNextWorkerEvenWithoutInventory()",
+        "interruptedRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion(cancel:)",
         "killedWorkerLeavesAnEmptySetQuarantined()",
         "pasteboardChangesBlockBootAndSessionButNeverCleanup()",
         "privacyMustSurviveUntilRetirement(changeMarker:)",
