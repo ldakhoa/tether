@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
-import { filterSessions, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
+import { filterSessions, sessionNeighbors, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
@@ -3016,6 +3016,31 @@ test('session list links restore only known filters and cannot open a device', a
   assert.equal(commands(workspace, 'sessions ' + 'a'.repeat(501)).length, 0);
   assert.deepEqual(page.posted, []);
   assert.deepEqual(page.asked, ['/api/fleet']);
+});
+
+test('session browsing follows filtered identities, skipping expired, legacy and replaced holds', async () => {
+  const page = fleetPage();
+  await settle();
+  const mine = { holder: 'member', member: { id: 'm_me' }, state: 'waiting', since: NOW - 30 };
+  const devices = ['A', 'B', 'C', 'D', 'E'].map((id, i) => model(id, {
+    name: 'Phone ' + id, session: { ...mine, id: i === 1 ? undefined : id, until: NOW + 10 + i,
+      member: i === 4 ? { id: 'other' } : mine.member },
+  }));
+  devices.push(model('F', { session: { holder: 'agent', state: 'held' } }));
+  page.render(mixedFleet({ hosts: [mac('Studio', { sessions: true, devices })] }));
+  const rows = dashboard(page).workspace().sessions.rows;
+  const now = rows[0].expires! - 1;
+  const waiting = waitingForYou(rows, now);
+  assert.equal(waiting.length, 4);
+  const a = '#sessions/Studio/A/id-A', c = '#sessions/Studio/C/id-C', d = '#sessions/Studio/D/id-D';
+  assert.deepEqual(sessionNeighbors(waiting, a, now), { position: 1, total: 3, previous: null, next: c });
+  assert.deepEqual(sessionNeighbors(waiting, c, now), { position: 2, total: 3, previous: a, next: d });
+  assert.deepEqual(sessionNeighbors(waiting, d, now + 1), { position: 2, total: 2, previous: c, next: null });
+  assert.equal(sessionNeighbors(rows, a, now + 1), null);
+  assert.equal(sessionNeighbors(rows, a + '-old', now), null);
+  assert.equal(sessionNeighbors(rows, waiting[1].href!, now), null);
+  assert.equal(sessionNeighbors(filterSessions(rows, { filter: 'mine', words: 'Phone A' }), a, now), null);
+  assert.deepEqual(page.posted, []);
 });
 
 test('Sessions lists connected Macs only, prioritizes interrupted holds and gates actions by ownership', async () => {

@@ -422,8 +422,11 @@ person at a time. Without either, nothing here shows and every browser can use e
   The hub checks the package digest and build ID against the downloaded artifact. This shows
   the last matching browser install in that session, not the foreground app. A different
   browser install, a takeover or deletion of the build clears the link.
-  Open a session name to bookmark
-  its detail link. On Macs reporting individual session IDs, **Copy session link** shares
+  Open a session name to see details. Use **J** and **K** or the arrow buttons to browse
+  sessions in the current results or **Waiting for you**. Browsing skips expired sessions
+  and Macs without individual session IDs. It leaves device control unchanged. Press **Esc**
+  to return to the list.
+  You can bookmark the detail link. On Macs reporting individual session IDs, **Copy session link** shares
   that exact session with teammates. Opening a bookmark for your own active session or
   selecting **Resume** reconnects you, pairing the browser if needed. Teammates see the
   details, not your controls. A link does not grant access to Fleet.

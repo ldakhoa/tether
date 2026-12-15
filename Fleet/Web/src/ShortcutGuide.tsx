@@ -81,6 +81,10 @@ export function ShortcutGuide({ links, workspace, open, show, close, enabled, to
   if (workspace) {
     const rows: [string, string[]][] = [['Move between results', ['↑', '↓']], ['First or last result', ['Home', 'End']], ['Open focused result', ['Enter']], ['Return to filter', ['Esc']]];
     if (enabled) rows.unshift(['Focus filter', ['/']], ['Next or previous result', ['J', 'K']]);
+    if (links.some(link => link.href === '#sessions')) {
+      rows.push(['Return from session details', ['Esc']]);
+      if (enabled) rows.push(['Next or previous session', ['J', 'K']]);
+    }
     if (links.some(link => link.href === '/#runs')) {
       rows.push(['Preview a focused build or run', ['Space']]);
       rows.push(['Return from a run to results', ['Esc']]);

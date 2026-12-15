@@ -1,11 +1,11 @@
-import { ArrowLeft, Clock3, Radio, RefreshCw } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronUp, Clock3, Radio, RefreshCw } from 'lucide-react';
 import { CopyLink } from './CopyLink.tsx';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { Choice, SearchField } from './Filters.tsx';
-import { recoverListFocus } from './listKeys.ts';
-import { filterSessions, sessionFilters, sessionSearch, sessionSearchLink, shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
+import { Choice, FilterShortcuts, SearchField } from './Filters.tsx';
+import { listMove, recoverListFocus } from './listKeys.ts';
+import { filterSessions, sessionFilters, sessionNeighbors, sessionSearch, sessionSearchLink, shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
 
 function ConfirmSession({ row, transfer, close, confirm }: { row: ActiveSession; transfer: boolean; close: () => void; confirm: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -43,7 +43,10 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
       queueMicrotask(() => {
         if (location.href !== view || document.querySelector('dialog[open], [role="menu"]')) return;
         recoverListFocus(element);
-        if (document.activeElement === document.body) document.querySelector<HTMLElement>('.fleet-link[aria-current="page"]')?.focus();
+        if (document.activeElement === document.body) {
+          const back = document.querySelector<HTMLElement>('a[data-session-back]');
+          (back ?? document.querySelector<HTMLElement>('.fleet-link[aria-current="page"]'))?.focus();
+        }
       });
     };
   }, []);
@@ -143,27 +146,30 @@ export function SessionList({ rows, context }: { rows: ActiveSession[]; context:
 export function Sessions({ fleet }: { fleet: FleetView }) {
   const { rows, selected, grace } = fleet.sessions;
   const recovery = selected === '#sessions/waiting';
+  const shortcuts = useContext(FilterShortcuts);
+  const [fromWaiting, setFromWaiting] = useState(recovery);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef(selected);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const from = previous.current;
     previous.current = selected;
+    if (!selected || recovery) setFromWaiting(recovery);
     if (recovery && document.activeElement?.matches('.fleet-reminder')) {
       heading.current?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
     } else if (from !== selected && !document.querySelector('dialog[open], [role="menu"]')) {
       const root = panel.current!;
-      if (selected) {
+      if (selected && !recovery) {
         root.querySelector<HTMLElement>('a[data-session-back]')?.focus();
       } else if (from) {
         const row = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-list-item]'))
           .find(link => link.hash === from);
-        (row ?? root.querySelector<HTMLInputElement>('input[type="search"]'))?.focus();
+        (row ?? (recovery ? heading.current : root.querySelector<HTMLInputElement>('input[type="search"]')))?.focus();
       }
     }
   }, [recovery, selected]);
-  const now = useSessionTime(recovery ? rows : []);
+  const now = useSessionTime(selected ? rows : []);
   const [search, setSearch] = useState(() => sessionSearch(location.hash));
   useLayoutEffect(() => {
     function restore() {
@@ -177,10 +183,38 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     history.replaceState(history.state, '', sessionSearchLink(next));
   }
   const { words, filter } = search;
-  const back = sessionSearchLink(search);
-  const visible = recovery ? waitingForYou(rows, now) : selected ? rows.filter(row => selected === row.href) : filterSessions(rows, search);
-  return <div ref={panel} className="flex flex-col gap-4">
-    {selected && <a data-session-back href={back} className="flex w-fit items-center gap-1 text-xs text-accent-text hover:underline"><ArrowLeft size={14} aria-hidden />{filter || words ? 'Back to results' : 'All sessions'}</a>}
+  const waiting = !recovery && !!selected && fromWaiting;
+  const back = waiting ? '#sessions/waiting' : sessionSearchLink(search);
+  const results = recovery || waiting ? waitingForYou(rows, now) : filterSessions(rows, search);
+  const detail = selected && !recovery;
+  const visible = detail ? rows.filter(row => selected === row.href) : results;
+  const neighbors = detail ? sessionNeighbors(results, selected, now) : null;
+  return <div ref={panel} className="flex flex-col gap-4" onKeyDown={event => {
+    if (!selected || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="listbox"]')) return;
+    const move = listMove(event.nativeEvent, false, shortcuts);
+    if (event.key === 'Escape' && move === 'search') {
+      event.preventDefault();
+      panel.current?.querySelector<HTMLAnchorElement>('a[data-session-back]')?.click();
+    } else if (neighbors && (event.key === 'j' || event.key === 'k')) {
+      const href = move === 'next' ? neighbors.next : move === 'previous' ? neighbors.previous : null;
+      if (href && !event.repeat) {
+        event.preventDefault();
+        location.replace(href);
+      }
+    }
+  }}>
+    {selected && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <a data-session-back href={back} className="flex items-center gap-1 text-accent-text hover:underline">
+        <ArrowLeft size={14} aria-hidden />{waiting ? 'Waiting for you' : filter || words ? 'Back to results' : 'All sessions'}
+      </a>
+      {neighbors && <div role="group" aria-label="Browse sessions" className="flex items-center gap-1">
+        <span className="mr-1 text-secondary tabular-nums" role="status">{neighbors.position} of {neighbors.total}</span>
+        <Button variant="outline" size="icon-sm" aria-label="Previous session" aria-keyshortcuts={shortcuts ? 'K' : undefined}
+          disabled={!neighbors.previous} onClick={() => neighbors.previous && location.replace(neighbors.previous)}><ChevronUp size={15} aria-hidden /></Button>
+        <Button variant="outline" size="icon-sm" aria-label="Next session" aria-keyshortcuts={shortcuts ? 'J' : undefined}
+          disabled={!neighbors.next} onClick={() => neighbors.next && location.replace(neighbors.next)}><ChevronDown size={15} aria-hidden /></Button>
+      </div>}
+    </div>}
     <div className="flex items-center justify-between gap-2">
       <div>
         <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>

@@ -73,6 +73,16 @@ export function waitingForYou(rows: ActiveSession[], now: number) {
   return rows.filter(row => row.mine && row.waiting && (row.expires === null || row.expires > now));
 }
 
+// Navigate the live result set by session identity. A new hold on the same device
+// must never silently replace a session that has ended.
+export function sessionNeighbors(rows: ActiveSession[], selected: string, now: number) {
+  const links = rows.flatMap(row => row.href && exactSession.test(row.href) &&
+    (row.expires === null || row.expires > now) ? [row.href] : []);
+  const index = links.indexOf(selected);
+  if (index < 0 || links.length < 2) return null;
+  return { position: index + 1, total: links.length, previous: index ? links[index - 1] : null, next: links.at(index + 1) ?? null };
+}
+
 export function shareSessionURL(href: string | null, current: string): string | null {
   if (!href || !exactSession.test(href)) return null;
   return new URL(`/${href}`, new URL(current).origin).href;
