@@ -74,6 +74,8 @@ final class VideoEncoder: @unchecked Sendable {
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
             kVTCompressionPropertyKey_ExpectedFrameRate: fps,
+            // The pacer can submit two pictures half an interval apart after a late callback.
+            kVTCompressionPropertyKey_MaximumRealTimeFrameRate: fps * 2,
             kVTCompressionPropertyKey_AverageBitRate: bitrate,
             kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: 10,
             kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: true,
@@ -97,6 +99,7 @@ final class VideoEncoder: @unchecked Sendable {
             throw DeviceError.operationFailed("The video scaler could not start.")
         }
         VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal)
+        VTSessionSetProperty(transferSession, key: kVTPixelTransferPropertyKey_RealTime, value: kCFBooleanTrue)
         transfer = transferSession
         liveCounts.add(.encoders)
     }

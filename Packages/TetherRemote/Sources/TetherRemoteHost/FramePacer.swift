@@ -4,12 +4,15 @@ import Foundation
 /// Decides when a picture may be encoded so that a stream stays at its frame rate without
 /// holding back pictures from a display that already delivers at that rate.
 ///
-/// Two rules, and a picture goes when both allow it:
+/// The rate and spacing apply to every source:
 ///
 /// - Rate: a credit of `burst` encodes, refilled at the stream's rate, one spent per encode. Over
 ///   any stretch there are no more than `burst` encodes beyond the stream's rate.
 /// - Spacing: at least half an interval since the last encode. This coalesces closely spaced
 ///   compositor updates and leaves room for jitter at the stream's target rate.
+///
+/// A simulator that repeatedly publishes two updates per tick also gets a short window in
+/// which the second update can replace the first. A single update still has a deadline.
 struct FramePacer {
     let interval: Duration
     let minimumGap: Duration
@@ -20,6 +23,10 @@ struct FramePacer {
     /// The credit as of `creditTime`.
     private var credit: Double
     private var creditTime: ContinuousClock.Instant?
+    private var lastUpdate: ContinuousClock.Instant?
+    private var lastPair: ContinuousClock.Instant?
+    private var pairingUntil: ContinuousClock.Instant?
+    private var collectUntil: ContinuousClock.Instant?
 
     init(fps: Int) {
         let fps = max(fps, 1)
@@ -29,11 +36,28 @@ struct FramePacer {
         credit = burst
     }
 
+    /// CoreSimulator can publish an animation tick and the app's update a few milliseconds
+    /// apart. Once these pairs recur, sample both together, before they exhaust the burst
+    /// and leave the stream waiting for credit at an arbitrary point between ticks.
+    mutating func simulatorUpdate(at now: ContinuousClock.Instant) {
+        let span = interval / 3
+        let window = interval * 12
+        defer { lastUpdate = now }
+        guard let lastUpdate else { return }
+        if now - lastUpdate <= span {
+            if let lastPair, now - lastPair < window { pairingUntil = now + window }
+            lastPair = now
+        } else if let pairingUntil, now < pairingUntil {
+            collectUntil = now + span
+        }
+    }
+
     /// Nil when a picture may be encoded at `now`, else how long it has to wait.
     func delay(at now: ContinuousClock.Instant) -> Duration? {
         guard let lastEncode else { return nil }
         var wait = Duration.zero
-        if now < lastEncode + minimumGap { wait = lastEncode + minimumGap - now }
+        if let collectUntil, collectUntil > now { wait = collectUntil - now }
+        if now < lastEncode + minimumGap { wait = max(wait, lastEncode + minimumGap - now) }
         let available = credit(at: now)
         // A hair short (rounding, after a wait of exactly the shortfall) counts as enough.
         if available < 0.999 { wait = max(wait, interval * (1 - available)) }
@@ -51,6 +75,10 @@ struct FramePacer {
     /// Lets the next picture go at once (a keyframe the client asked for).
     mutating func reset() {
         lastEncode = nil
+        lastUpdate = nil
+        lastPair = nil
+        pairingUntil = nil
+        collectUntil = nil
     }
 
     private func credit(at now: ContinuousClock.Instant) -> Double {

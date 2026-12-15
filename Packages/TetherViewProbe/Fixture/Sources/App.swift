@@ -18,6 +18,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: scene)
+        if let benchmark = CryptoBenchmark.load() {
+            window.rootViewController = benchmark
+            window.makeKeyAndVisible()
+            self.window = window
+            return
+        }
         let uiKit = UINavigationController(rootViewController: UIKitScreenController())
         uiKit.tabBarItem = UITabBarItem(title: "UIKit", image: UIImage(systemName: "square.stack.3d.up"), tag: 0)
         let swiftUI = UIHostingController(rootView: SwiftUIScreen())

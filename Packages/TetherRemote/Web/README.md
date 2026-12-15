@@ -1169,7 +1169,55 @@ away. The replay estimates the page's clock at a refresh from the timestamp plus
 from refresh to draw. A same-display stream replacement can also clear the page's presenter and
 has no dedicated event in the trace. The replay starts with only the history in the trace.
 
+### Browser input to H.264 pixels
+
+Use a disposable portrait `TetherTest-` iPhone. Build the host and signed fixture first from the
+repository root. The fixture generates prices, charts and a scrollable market list locally.
+
+```sh
+Scripts/heavy.sh Scripts/bench-web.sh --build-only
+Scripts/heavy.sh Scripts/build-bench-fixture.sh "$UDID"
+Scripts/with-simulator.sh "$UDID" /bin/bash
+```
+
+In that shell, set `TETHER_BENCH_AGENT_DEVICE` to the agent-device executable bound to this phone.
+
+```sh
+export UDID="$TETHER_SIM_UDIDS"
+xcrun simctl install "$UDID" Packages/TetherViewProbe/Fixture/.build/Bench/ViewProbeFixture.app
+"$TETHER_BENCH_AGENT_DEVICE" open dev.tether.ViewProbeFixture --relaunch --launch-args crypto
+Scripts/heavy.sh Scripts/bench-web.sh touch --simulator "$UDID" --seconds 600 --warmup 3 \
+  --drag-rate 90 --out .reference/bench/touch.json --trace .reference/bench/touch
+exit
+```
+
+`touch` pairs headless Chrome with the local host and keeps the usual H.264 stream open. Each
+ten-second cycle sends ten taps and two drags to the mirror through Chrome's input dispatcher.
+Use a whole number of cycles. The browser reads a marker and checks the corresponding selected
+control or moving coin badge on the canvas. A missing response, a change of transport or resolution,
+a second host stream or a browser error fails the run.
+
+- `tapMs` runs from pointer release until the first matching picture on the canvas. `pressMs`
+  includes the time spent holding the pointer down. Both use the browser's clock.
+- `firstMoveMs` starts at the first movement and includes UIKit's drag threshold. `scrollFps`
+  counts changes in whole-point scroll position between the first and last changed positions
+  in each drag. The stream's presented FPS counts new video frames, including chart animation.
+- The per-stage times use the host clock estimate and the fixture's millisecond uptime marker.
+  Their precision depends on clock alignment. Reading pixels adds work to the page. The test
+  excludes physical touch hardware, network distance and panel scanout.
+
+The report includes minute windows, host and fixture resident memory, JavaScript heap use, and
+the combined frame and gesture distributions. `--trace` saves the raw timeline and gestures in
+`touch.json` inside the given folder. The presenter replay uses the video timeline only.
+
 ### The timeline in the page
+
+On a 60 FPS H.264 simulator stream, the host watches for repeated pairs of display updates
+within one third of a frame interval. After two pairs within 200 ms, it gives each new tick
+up to one third of an interval to collect its second update. The latest picture then goes
+through normal rate limiting. This prevents extra compositor callbacks from consuming the
+encoder's burst allowance. The window expires after 200 ms without another pair and resets
+on a display change or keyframe request.
 
 With `?bench` in the address, `src/lib/bench.ts` records what happened to every video frame and
 exposes `globalThis.tetherBench`. Without it nothing is recorded and no animation-frame loop runs;
@@ -1314,10 +1362,11 @@ with a simulated stream and display:
   again. Not while the person's hand is on the device (every touch and key the page sends, and for a
   second after the last): what they watch then answers their own finger, and waiting for the late
   frames would hold every frame back by most of a refresh to save a few repeats a second, so the
-  delay then leaves the latest twelve frames a second late and smooths only unevenness that most
-  frames share. While the requirements span less than two seconds the allowance shrinks with them,
-  but never to nothing: a burst of motion after a still screen leaves its first late frame late
-  rather than holding the whole burst back for it. The delay rises at once and falls only by a
+  delay then leaves the latest twelve frames a second late by default. For a simulator streaming
+  H.264 at 60 FPS the mirror caps this allowance at five. Recurring bursts around a refresh then
+  get smoothed during gestures too. While the requirements span less than two seconds the
+  allowance shrinks with them. It always lets one frame arrive late so that a burst of motion
+  after a still screen can start promptly. The delay rises at once and falls only by a
   quarter of a refresh interval or more, so that it does not flutter as requirements come and go. It
   is bounded to two refresh intervals more than the quickest frame needs (less when frames come so
   fast that the queue would overflow). Frames decoded while the page did not refresh (hidden, or its
@@ -1326,8 +1375,8 @@ with a simulated stream and display:
   what it was. A new timeline starts the requirements afresh. `PresenterOptions` holds the window
   (`requirementWindowMs`), the late frames a second it leaves late (`lateFramesPerSecond`, and
   `interactiveLateFramesPerSecond` for `interactiveHoldMs` after an input), and `scripts/replay.ts`
-  takes them with `--set`. A trace does not record input, so to replay a scenario that touches the
-  device as the page shows it, set `lateFramesPerSecond` to the interactive value.
+  takes them with `--set`. Replay does not apply input events. To approximate a continuous gesture,
+  set `lateFramesPerSecond` to the interactive value for the stream.
 - A frame that was due a refresh ago lets the frames before it go at once, rather than at the next
   refresh, so that the decoder gets its pictures back while it catches up after a pause. A full
   queue shows its oldest frame rather than nothing.

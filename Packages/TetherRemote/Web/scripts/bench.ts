@@ -66,6 +66,7 @@ type ScenarioName = (typeof SCENARIOS)[number];
 export const TEST_SIMULATOR_PREFIX = 'TetherTest-';
 
 const USAGE = `usage: Scripts/bench-web.sh [options]
+       Scripts/bench-web.sh touch --simulator <udid> [--seconds <multiple of 10>] [--out <file>] [--trace <dir>]
        Scripts/bench-web.sh summarize <report.json>...
 
   --out <file>         write the JSON report here, and the table beside it as <file>.txt
@@ -305,7 +306,8 @@ async function stopProcess(child: ChildProcess): Promise<void> {
 
 function makeTemporaryFolder(name: string): string {
   const folder = mkdtempSync(join(tmpdir(), `tether-bench-${name}-`));
-  cleanups.push(() => rmSync(folder, { recursive: true, force: true }));
+  // A Chrome helper may still be closing its profile after the parent exits.
+  cleanups.push(() => rmSync(folder, { recursive: true, force: true, maxRetries: 3 }));
   return folder;
 }
 
@@ -806,7 +808,7 @@ async function startChrome(executable: string, backgrounding = false): Promise<C
 }
 
 /** One page of the headless Chrome. */
-class Page {
+export class Page {
   #cdp: Cdp;
   #session: string;
   #targetId: string;
@@ -2146,6 +2148,33 @@ function simulatorLimits(environment: Record<string, any>): string[] {
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
+  if (argv[0] === 'touch') {
+    const options = parseOptions(argv.slice(1));
+    if (options.seconds % 10 !== 0) fail('touch needs --seconds in whole 10-second cycles.');
+    if (!options.simulator) fail(`${argv[0]} needs --simulator <udid> running the benchmark fixture`);
+    const simulator = simulatorInfo(options.simulator);
+    const refusal = simulatorRefusal(simulator, options.simulator, process.env);
+    if (refusal) fail(refusal);
+    try {
+      const binary = builtBinary(REMOTE_PACKAGE, 'tether-remote-host', 'host');
+      const tool = builtBinary(join(ROOT, 'Packages/TetherViewProbe'), 'tether-viewprobe', 'view probe');
+      const apps = execFileSync(tool, ['apps', '--udid', options.simulator], { encoding: 'utf8' });
+      const pid = Number(/^dev\.tether\.ViewProbeFixture\s+pid (\d+)\s+active/m.exec(apps)?.[1]);
+      if (!pid) fail('Open the benchmark fixture on the test simulator first.');
+      const host = await startHost(binary, 0, argv[0], 0, options.simulator);
+      const chrome = await startChrome(options.chrome);
+      const page = await Page.open(chrome.cdp, options.viewport);
+      const { measureTouches } = await import('./touch-bench.ts');
+      await page.send('Page.navigate', { url: `http://localhost:${host.port}/?bench&codec=h264#pair=${encodeURIComponent(host.code)}` });
+      await selectDevice(page, options.simulator);
+      await waitForLive(page);
+      await page.waitFor('Number.isFinite(tetherBench.hostTimeMs(0))', 'clock synchronisation');
+      await measureTouches(page, options, host.child.pid!, pid, simulator!.runtime, simulator!.deviceType, host.seconds);
+    } finally {
+      await cleanup();
+    }
+    return;
+  }
   if (argv[0] === 'summarize') {
     if (argv.length < 2) fail(USAGE);
     summarise(argv.slice(1).map((file) => resolve(file)));

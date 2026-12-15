@@ -1165,6 +1165,11 @@ export class Mirror {
   }
 
   #changed(): void {
+    if (bench) {
+      this.#stage.dataset.transport = this.info?.codec ?? '';
+      this.#stage.dataset.pointWidth = String(this.info?.pointWidth ?? 0);
+      this.#stage.dataset.pointHeight = String(this.info?.pointHeight ?? 0);
+    }
     this.layout();
     this.#onChange?.();
   }
@@ -1411,7 +1416,10 @@ export class Mirror {
    * it can rather than as evenly as it can.
    */
   inputSent(): void {
-    this.#presenter.interacted(performance.now());
+    // A simulator can deliver a full 60 fps in bursts around the browser refresh.
+    // Cover recurring late frames during gestures too, without slowing the input path.
+    const simulator = this.#device?.kind === 'simulator' && this.info?.codec === 'h264' && this.#streamFps === 60;
+    this.#presenter.interacted(performance.now(), simulator ? 5 : undefined);
   }
 
   /** The decoder returned a picture: it waits for its refresh. */

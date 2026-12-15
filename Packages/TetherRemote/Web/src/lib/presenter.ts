@@ -46,7 +46,8 @@
 //   key the page sends, and for a second after the last): what they watch then answers their own
 //   finger, and a delay that waits for the late frames holds every frame back by most of a refresh
 //   to save a repeat a few times a second. So then the delay leaves the latest twelve frames a
-//   second late, a fifth of a stream at 60, and smooths only unevenness that most frames share.
+//   second late by default. A caller can cap this allowance for a stream that needs more
+//   smoothing even during input.
 //   While the requirements span less than the window, the allowance shrinks with them, but never to
 //   nothing: a stream that has just started (a burst of motion after a still screen) leaves its
 //   first late frame late, rather than holding the whole burst back for it. The half interval costs
@@ -261,6 +262,7 @@ export class Presenter<T> {
   #previousMissed: number | null = null;
   /** When the person last touched or typed on the device. */
   #interactedAt = -Infinity;
+  #interactionAllowance = 0;
 
   constructor({
     maxQueue = 3,
@@ -306,9 +308,11 @@ export class Presenter<T> {
   /**
    * The person touched or typed on the device at `nowMs`. From now until a while after the last
    * such call, what the screen shows answers their own hand, so the delay puts latency first.
+   * A stream can limit the number of late frames per second it accepts during input.
    */
-  interacted(nowMs: number): void {
+  interacted(nowMs: number, limit = this.#interactiveLateAllowed): void {
     this.#interactedAt = nowMs;
+    this.#interactionAllowance = Math.max(this.#lateAllowed, Math.min(limit, this.#interactiveLateAllowed));
   }
 
   /**
@@ -415,6 +419,7 @@ export class Presenter<T> {
     this.#previousMissed = null;
     this.#base.clear();
     this.#lastFrameAt = -Infinity;
+    this.#interactedAt = -Infinity;
     return dropped;
   }
 
@@ -435,7 +440,7 @@ export class Presenter<T> {
     const base = this.#base.value(nowMs);
     if (base === null) return 0;
     const interactive = nowMs - this.#interactedAt < this.#interactiveHold;
-    const requirement = this.#requirements.value(nowMs, interactive ? this.#interactiveLateAllowed : this.#lateAllowed);
+    const requirement = this.#requirements.value(nowMs, interactive ? this.#interactionAllowance : this.#lateAllowed);
     const wanted = Math.min(
       requirement === null ? base : Math.max(base, requirement + this.#marginMs()),
       base + this.#maxAddedMs(),

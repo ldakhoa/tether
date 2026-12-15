@@ -600,6 +600,9 @@ actor StreamPipeline {
         }
         let queued = link.channel.queuedBytes
         let gap = lastArrivalMicros.map { arrivedMicros &- $0 }
+        if maxFPS == 60, codec == .h264, session.device.kind == .simulator {
+            pacer.simulatorUpdate(at: .now)
+        }
         lastArrivalMicros = arrivedMicros
         statistics.update { counts in
             counts.source += 1

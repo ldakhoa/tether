@@ -48,7 +48,7 @@ interface Simulation {
   /** The page's clock minus the host's, in ms: the presenter must not depend on it. */
   clockOffsetMs?: number;
   /** The person's finger is on the device in this period: the page says so at every refresh. */
-  touching?: { from: number; to: number };
+  touching?: { from: number; to: number; lateLimit?: number };
   seed?: number;
 }
 
@@ -127,7 +127,7 @@ function simulate({
       continue;
     }
     // A pointer move is handled just before the animation frame that follows it.
-    if (touching && event.t >= touching.from && event.t < touching.to) presenter.interacted(event.t);
+    if (touching && event.t >= touching.from && event.t < touching.to) presenter.interacted(event.t, touching.lateLimit);
     const decision = presenter.refresh(event.stamp, event.t);
     for (const frame of decision.skipped) skipped.add(frame.value);
     const isNew = decision.show !== null;
@@ -778,6 +778,20 @@ check('while a finger is on the device, recurring late frames cost repeats and n
     assert.equal(repeats(outcome, 9500), 0, `phase ${phase}: repeats after the finger lifted`);
     assert.equal(skips(outcome, 9500), 0, `phase ${phase}: skips after the finger lifted`);
   }
+});
+
+check('the simulator input limit smooths repeated late updates without holding isolated ones', () => {
+  const touching = { from: 0, to: 10_000 };
+  const offCadence: Record<number, number> = {};
+  // About seven late updates per second, followed by several seconds on time.
+  for (let i = 30; i < 360; i += 8) offCadence[i] = 12;
+  const options = { fps: 60, phaseMs: 12, offCadence };
+  const normal = simulate({ ...options, touching });
+  const limited = simulate({ ...options, touching: { ...touching, lateLimit: 5 } });
+  assert.ok(repeats(normal, 2000, 5900) > 20);
+  assert.equal(repeats(limited, 2000, 5900), 0);
+  assert.equal(skips(limited, 2000, 5900), 0);
+  assert.deepEqual(limited.presentedAt.slice(510), normal.presentedAt.slice(510));
 });
 
 check('a finger on the device changes nothing for a steady stream', () => {

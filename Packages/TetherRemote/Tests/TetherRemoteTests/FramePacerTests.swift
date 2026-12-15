@@ -13,7 +13,9 @@ struct FramePacerTests {
     /// does: a picture that may not go yet waits, and a newer one replaces it. `forcedAt` is a
     /// picture encoded at that moment whatever the display does (the one a stream starts with).
     /// Returns the encodes: when each happened and when its picture arrived, in ms.
-    private func encodes(fps: Int, arrivals: [Double], forcedAt: Double? = nil) -> [(at: Double, arrived: Double)] {
+    private func encodes(
+        fps: Int, arrivals: [Double], forcedAt: Double? = nil, simulator: Bool = false
+    ) -> [(at: Double, arrived: Double)] {
         var pacer = FramePacer(fps: fps)
         var encoded: [(at: Double, arrived: Double)] = []
         var waiting: (arrived: Double, due: Double)?
@@ -35,6 +37,7 @@ struct FramePacerTests {
         if let forcedAt { encode(forcedAt, at: forcedAt) }
         for arrival in arrivals {
             flush(upTo: arrival)
+            if simulator { pacer.simulatorUpdate(at: at(arrival)) }
             if let delay = pacer.delay(at: at(arrival)) {
                 waiting = (arrival, waiting?.due ?? (arrival + delay.milliseconds))
             } else {
@@ -74,6 +77,44 @@ struct FramePacerTests {
         let held = result.dropFirst().filter { $0.at > $0.arrived }
         #expect(held.count <= 3)
         #expect(result.suffix(500).allSatisfy { $0.at == $0.arrived })
+    }
+
+    @Test func repeatingSimulatorUpdatesShareOneEncodeWithABoundedWait() {
+        // Some display ticks have a second update from the app. After observing two
+        // pairs, the encoder should take just the latest picture on each tick.
+        let ticks = jittered(count: 600, every: 1000.0 / 60, amplitude: 1)
+        var arrivals: [Double] = []
+        var latest: [Double] = []
+        for (index, tick) in ticks.enumerated() {
+            arrivals.append(tick)
+            if index.isMultiple(of: 4) { arrivals.append(tick + 3) }
+            latest.append(arrivals.last!)
+        }
+        let encoded = encodes(fps: 60, arrivals: arrivals, simulator: true)
+        let steady = encoded.filter { $0.arrived >= ticks[5] }
+        #expect(steady.map(\.arrived) == Array(latest.dropFirst(5)))
+        #expect(steady.allSatisfy { $0.at - $0.arrived < 5.6 })
+        #expect(encoded.last?.arrived == arrivals.last)
+    }
+
+    @Test func isolatedUpdatesAndTheEndOfABurstDoNotDelayLaterPictures() {
+        let isolated = [0.0, 3, 17, 33, 50, 67, 84]
+        let result = encodes(fps: 60, arrivals: isolated, simulator: true)
+        #expect(result.suffix(5).map(\.at) == Array(isolated.suffix(5)))
+        let after = encodes(fps: 60, arrivals: [0, 2, 17, 20, 34, 250, 267], simulator: true)
+        #expect(after.suffix(2).map(\.at) == [250, 267])
+    }
+
+    @Test func aRequestedKeyframeForgetsTheSimulatorWindow() {
+        var pacer = FramePacer(fps: 60)
+        pacer.encoded(at: at(0))
+        for time in [0.0, 3, 17, 19, 34] { pacer.simulatorUpdate(at: at(time)) }
+        #expect(pacer.delay(at: at(34)) != nil)
+        pacer.reset()
+        #expect(pacer.delay(at: at(34)) == nil)
+        pacer.encoded(at: at(34))
+        pacer.simulatorUpdate(at: at(51))
+        #expect(pacer.delay(at: at(51)) == nil)
     }
 
     @Test func aLatePictureHoldsBackNoneAfterIt() {
