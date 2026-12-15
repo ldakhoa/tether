@@ -1,0 +1,61 @@
+package dev.tether.sessionprobe;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import javax.crypto.KeyGenerator;
+import javax.crypto.Mac;
+
+// A synthetic local sign-in. The token lives in preferences and the
+// signing key lives independently in Android Keystore under the app UID.
+public final class SessionProbe extends Instrumentation {
+    private static final String ALIAS = "fleet-test";
+    private static final String STORE = "AndroidKeyStore";
+    private static final String HMAC = KeyProperties.KEY_ALGORITHM_HMAC_SHA256;
+
+    @Override public void onCreate(Bundle args) {
+        Bundle result = new Bundle();
+        try {
+            result.putString("session", check(args.getString("mode")));
+            finish(Activity.RESULT_OK, result);
+        } catch (Exception e) {
+            result.putString("failure", e.getClass().getSimpleName());
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private String check(String mode) throws Exception {
+        SharedPreferences prefs = getTargetContext().getSharedPreferences("login", Context.MODE_PRIVATE);
+        KeyStore keys = KeyStore.getInstance(STORE);
+        keys.load(null);
+        if ("fresh".equals(mode)) {
+            if (keys.containsAlias(ALIAS) || prefs.contains("token")) return "inherited";
+            return "empty";
+        }
+        if ("login".equals(mode)) {
+            KeyGenerator generator = KeyGenerator.getInstance(HMAC, STORE);
+            generator.init(new KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256).build());
+            generator.generateKey();
+        } else if (!"resume".equals(mode)) {
+            throw new IllegalArgumentException();
+        }
+        Mac signer = Mac.getInstance(HMAC);
+        signer.init(keys.getKey(ALIAS, null));
+        byte[] token = signer.doFinal("synthetic-account".getBytes(StandardCharsets.UTF_8));
+        if ("login".equals(mode) && !prefs.edit()
+                .putString("token", Base64.encodeToString(token, Base64.NO_WRAP)).commit()) {
+            return "write-failed";
+        }
+        byte[] stored = Base64.decode(prefs.getString("token", ""), Base64.NO_WRAP);
+        return MessageDigest.isEqual(token, stored) ? "authenticated" : "invalid";
+    }
+}

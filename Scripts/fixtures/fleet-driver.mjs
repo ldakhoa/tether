@@ -5,7 +5,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const [platform, expected, isolation] = process.argv.slice(2)
+const [platform, expected, isolation, loginProbe] = process.argv.slice(2)
 const { TETHER_DEVICE_ID: id, ANDROID_SERIAL: serial } = process.env
 assert.equal(process.env.TETHER_PLATFORM, platform)
 for (const key of ['TETHER_HUB_API_TOKEN', 'TETHER_HUB_RUN_TOKEN', 'TETHER_HUB_TOKEN']) {
@@ -24,6 +24,26 @@ if (platform === 'android') {
         const app = 'dev.tether.testapp.debuggable'
         const call = (...args) => execFileSync(adb, ['-s', serial, ...args], { timeout: 20000, encoding: 'utf8' }).trim()
         const shell = (...args) => call('shell', ...args)
+        if (loginProbe === 'login') {
+            const probe = 'dev.tether.sessionprobe'
+            console.error('worker check: login install')
+            assert.equal(shell('pm', 'list', 'packages', probe), '')
+            assert.match(call('install', 'login.apk'), /Success/)
+            const check = (mode, state) => {
+                console.error('worker check: login ' + mode)
+                const result = shell('am', 'instrument', '-w', '-e', 'mode', mode, probe + '/.SessionProbe')
+                assert.match(result, /^INSTRUMENTATION_CODE: -1$/m)
+                assert.equal(result.match(/^INSTRUMENTATION_RESULT: session=(.*)$/m)?.[1], state)
+            }
+            check('fresh', 'empty')
+            if (isolation === 'seed') {
+                check('login', 'authenticated')
+                shell('am', 'force-stop', probe)
+                check('resume', 'authenticated')
+                check('fresh', 'inherited')
+            }
+            writeFileSync('login-' + isolation, '', { flag: 'wx' })
+        }
         console.error('worker check: fresh install')
         assert.equal(shell('pm', 'list', 'packages', app), '')
         assert.match(call('install', apk), /Success/)

@@ -34,6 +34,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
+    const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
+    if (loginProbe) assert.ok(worker, 'login isolation requires a private Android worker')
     const privateAVDs = join(directory, 'daemon', 'FleetAVDs')
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
@@ -77,6 +79,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         return child
     }
     if (worker) {
+        if (loginProbe) {
+            execFileSync('bash', ['Scripts/fixtures/android-session/build.sh', join(directory, 'login.apk')],
+                { timeout: 60000 })
+        }
         execFileSync('python3', ['Packages/TetherAndroid/Scripts/make-test-apk.py', '--fleet',
             join(directory, 'isolation.apk')], { timeout: 15000 })
     }
@@ -532,13 +538,17 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS,
-            ...(worker ? [previousRun ? 'verify' : 'seed'] : [])], env)
+            ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : [])], env)
         await until('suite driver to confirm its native device', () => {
             const stage = child.exitCode !== null && worker
                 ? child.errors.match(/worker check: [a-z ]+/g)?.at(-1) : undefined
             assert.equal(child.exitCode, null, stage || 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
         }, 2200)
+        if (loginProbe) {
+            assert.ok(existsSync(join(directory, previousRun ? 'login-verify' : 'login-seed')))
+            progress(previousRun ? 'Replacement has no login token or key' : 'Signed login survived process restart')
+        }
         const { items } = await (await read('runs')).json()
         assert.equal(items.length, previousRun ? 2 : 1)
         const run = items.find(item => item.id !== previousRun)

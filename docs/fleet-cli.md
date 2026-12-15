@@ -449,6 +449,23 @@ and the absence of those overrides. Both workers must exit and remove their AVDs
 If cleanup is uncertain, inspect the reported directory before retrying. This test
 does not open the camera or verify clipboard isolation, other permissions or saved credentials.
 
+To exercise a synthetic signed session across those same two accounts,
+install Android SDK Platform 35 and Build Tools 35.0.0, set `ANDROID_HOME`
+and put a JDK and `zip` on PATH. Run
+
+```sh
+TETHER_TEST_FLEET_LOGIN=1 TETHER_TEST_FLEET_WORKER=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+This also builds a second disposable APK once and installs the same signed
+file on both workers. Its instrumentation checks that preferences and the
+app's Android Keystore alias are initially empty. The first job signs a
+synthetic account identifier with an app key, saves the token, force-stops
+the app and verifies the token in a new process. The QA job must find
+neither the key nor the token. No external account is used. Cloud backup,
+system accounts, identity providers and hardware-backed keys need separate
+verification.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run
