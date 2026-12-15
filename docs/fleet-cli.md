@@ -532,6 +532,22 @@ following pair of jobs. This case requires a single worker without
 automatic replenishment. A crash of the daemon itself still requires
 inspection of its private storage.
 
+To exercise a pool deadline during a native command, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 \
+TETHER_TEST_WORKER_LEASE_EXPIRY=1 FLOW_ANDROID_API=35 \
+bash Scripts/test-flow-live.sh android-suite
+```
+
+After the two normal jobs retire, the harness restarts its temporary
+hub with a ten-second lease limit for the QA token and starts a fresh
+private emulator. It checks that a long-running command starts once,
+exits under supervision, and leaves an aborted run with an environment
+failure. It also checks that Watch ends and the private AVD disappears.
+Use a single warm worker without automatic replenishment or crash
+injection. This exercises a connected Mac with a healthy daemon.
+
 For daemon loss with a leased but stopped Android device, run
 
 ```sh

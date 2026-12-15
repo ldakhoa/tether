@@ -50,6 +50,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     if (hostLoss) assert.ok(worker && !replenish && !parallel && !storage, 'host loss requires one isolated worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
     if (offlineRetirement) assert.ok(warm && !replenish && !hostLoss, 'hub loss requires a single warm Android worker')
+    const workerExpiry = process.env.TETHER_TEST_WORKER_LEASE_EXPIRY === '1'
+    if (workerExpiry) assert.ok(warm && !parallel && !replenish && !hostLoss && !offlineRetirement,
+        'lease expiry requires a single warm Android worker without fault injection')
     if (worker) {
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -494,14 +497,19 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.ok(cookie)
             control = await account({ action: 'token', name: 'QA control', host: false, write: false, devices: true })
             const qa = await tokenID('QA control')
-            hub.kill('SIGINT')
-            await until('hub shutdown', () => hub.exitCode !== null || hub.signalCode !== null)
-            await hub.done
-            assert.equal(hub.exitCode, 0)
-            writeFileSync(join(directory, 'hub', 'device-pools.json'),
-                JSON.stringify([{ mac, mode: 'single_use', tokens: [qa] }]), { flag: 'wx' })
-            assert.equal(await listening(serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })), address)
-            daemon = startDaemon()
+            async function restartPool(max_lease_seconds) {
+                hub.kill('SIGINT')
+                await until('hub shutdown', () => hub.exitCode !== null || hub.signalCode !== null)
+                await hub.done
+                assert.equal(hub.exitCode, 0)
+                writeFileSync(join(directory, 'hub', 'device-pools.json'),
+                    JSON.stringify([{ mac, mode: 'single_use', tokens: [qa], max_lease_seconds }]),
+                    { flag: max_lease_seconds ? 'w' : 'wx' })
+                hub = serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })
+                assert.equal(await listening(hub), address)
+                daemon = startDaemon()
+            }
+            await restartPool()
             const second = await liveTarget()
             const denied = path => request('previous device token', origin + '/api/v1/' + path, {
                 headers: { authorization: 'Bearer ' + previous }, redirect: 'error',
@@ -518,6 +526,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.notEqual(second.name, target.name)
             assert.notEqual(second.sessionId, target.sessionId)
             await externalSuite(second, first)
+            if (workerExpiry) {
+                await restartPool(10)
+                await expireCommand(await liveTarget())
+            }
         }
         async function checkInspection(held) {
             if (!publicOrigin) return
@@ -741,6 +753,42 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await until('successor release', async () => (await devices()).some(row =>
             row.sessionId === sessionId && row.revision === revision && !row.busy))
         progress('Concurrent pinned claims, owner loss, retired Watch and successor release verified')
+    }
+    async function expireCommand(target) {
+        assert.equal(target.maxLeaseSeconds, 10)
+        const writer = await account({ action: 'token', name: 'Expiry', host: false, write: true })
+        const marker = join(directory, 'expiry.pid')
+        const started = performance.now()
+        const child = start('tether-fleet', ['run', '--hub', origin, '--session', target.sessionId,
+            '--capabilities', 'single_use', '--share-live', '--', '/bin/sh', '-ec',
+            'echo $$ >> expiry.pid; exec /bin/sleep 120'], {
+            ...deviceEnv, ANDROID_AVD_HOME: privateAVDs,
+            TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token,
+        })
+        await until('native command start', () => {
+            assert.equal(child.exitCode, null)
+            return existsSync(marker) && readFileSync(marker, 'utf8').trim()
+        })
+        const runs = (await (await read('runs')).json()).items
+        assert.equal(runs.length, 3)
+        const active = runs.filter(run => run.status === 'running')
+        assert.equal(active.length, 1)
+        const detail = async () => (await read('runs/' + active[0].id)).json()
+        const live = await detail()
+        assert.equal(live.watchSessionIds.length, 1)
+        await until('lease interruption', () => child.exitCode !== null, 350)
+        assert.ok(performance.now() - started >= 10000)
+        assert.equal(child.exitCode, 2)
+        const pid = readFileSync(marker, 'utf8')
+        assert.match(pid, /^[1-9][0-9]*\n$/)
+        assert.throws(() => process.kill(Number(pid), 0), { code: 'ESRCH' })
+        const final = await detail()
+        assert.equal(final.status, 'aborted')
+        assert.equal(final.failureKind, 'environment')
+        assert.equal(final.watchSessionIds, undefined)
+        await assertWatchEnded(origin + '/watch#' + live.watchSessionIds[0])
+        await confirmRetirement()
+        progress('Lease expiry interrupted one native command and retired its private device')
     }
     async function externalSuite(target, previousRun) {
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
