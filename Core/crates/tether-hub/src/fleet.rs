@@ -67,6 +67,15 @@ pub struct LiveLoad {
     pub at: i64,
 }
 
+impl LiveLoad {
+    // Use the same age for scheduling and admission. The dashboard keeps
+    // showing a reading for one more reporting interval.
+    fn admission_report(self, at: Instant) -> Option<LoadReport> {
+        (at.duration_since(self.received) <= tether_hub_link::load::LOAD_FRESH_FOR)
+            .then_some(self.report)
+    }
+}
+
 /// What a Mac said in its hello it does beyond the base link.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HostFeatures {
@@ -808,17 +817,17 @@ impl Shared {
                     }
                 }
                 let load = live.and_then(|host| host.load);
-                let stale = load.is_none_or(|load| load.received.elapsed() > LOAD_STALE_AFTER);
+                let observed = Instant::now();
+                let stale = load.is_none_or(|load| observed.duration_since(load.received) > LOAD_STALE_AFTER);
+                let fresh = load.and_then(|load| load.admission_report(observed));
                 let admission = live.is_some_and(|host| host.admission);
                 // Which readings are over the fleet's limit, from the same report the Mac decides
                 // with; only for a Mac that applies the limit, and only while the report is
                 // recent (the Mac refuses nothing without one either).
-                let overload = load
-                    .filter(|load| {
-                        admission && load.received.elapsed() <= tether_hub_link::load::LOAD_FRESH_FOR
-                    })
+                let overload = fresh
+                    .filter(|_| admission)
                     .zip(self.load_limit)
-                    .map(|(load, limit)| admission::overload(&load.report, limit))
+                    .map(|(load, limit)| admission::overload(&load, limit))
                     .filter(|over| over.any())
                     .map(|over| serde_json::json!({ "cpu": over.cpu, "memory": over.memory }));
                 let mut row = serde_json::json!({
@@ -848,11 +857,6 @@ impl Shared {
                     "devices": devices,
                 });
                 if for_agents && let Some(host) = live {
-                    // Use the Mac admission freshness window, which is shorter
-                    // than the dashboard's stale-report threshold.
-                    let fresh = load
-                        .filter(|load| load.received.elapsed() <= tether_hub_link::load::LOAD_FRESH_FOR)
-                        .map(|load| load.report);
                     row["agent_load"] = level(fresh).into();
                     row["agent_starting"] = fresh.is_some_and(|report| report.starting_device).into();
                     for (index, device) in devices.iter().enumerate() {

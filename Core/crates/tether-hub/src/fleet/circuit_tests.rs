@@ -251,3 +251,26 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     shared.set_devices("one", connection, rows);
     assert!(!lock(&shared.hosts)["one"].agent_revisions.contains_key("a"));
 }
+
+#[test]
+fn scheduling_discards_pressure_and_boot_flags_before_dashboard_staleness() {
+    use tether_hub_link::load::LOAD_FRESH_FOR;
+    let load = LiveLoad {
+        report: LoadReport {
+            cpu_percent: 98.0,
+            memory_percent: 80.0,
+            memory_total_bytes: 1024,
+            starting_device: true,
+        },
+        received: Instant::now(),
+        at: now(),
+    };
+    let boundary = load.received + LOAD_FRESH_FOR;
+    let current = load.admission_report(boundary);
+    assert_eq!(level(current), "overloaded");
+    assert!(current.unwrap().starting_device);
+    let later = boundary + Duration::from_nanos(1);
+    assert!(later < load.received + LOAD_STALE_AFTER);
+    assert!(load.admission_report(later).is_none());
+    assert_eq!(level(load.admission_report(later)), "unknown");
+}
