@@ -1614,6 +1614,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E191 · Local TETHER_TEST_FLEET_HTTPS=1 and TETHER_TEST_FLEET_RACE=1. iPhone 17 iOS 26.3 and Pixel 5 Android 15 passed certificate replacement, QA sign-in, expired WSS queue while held (250 ms budget, 15 s query), owner loss, independent successor and WSS grant and release. HTTPS inspection refused during QA control and succeeded after release. Single loopback MCP grant and Caddy Watch PNG samples in ms were 10.21 and 262.41 on iOS, 2.31 and 240.32 on Android. Test simulator removal verified, emulator process exited. The repository runners API returned zero and repository TETHER_DEVICE_CI variable lookup returned 404. No hosted Android, ACME or two-Mac evidence.
 
+- E192 · Local CI and L5–6 · 89a47e97. With runtime unset the old Swift filter exited successfully and reported nine tests including skipped iOS and Android live suites. The verifier rejected that XML. The exact updated workflow step on iOS 26.3 verified seven pool tests, thirteen ownership tests and one stopped private simulator create/retire test by name. Five verifier tests and actionlint passed. No private boot or clean-session inference. Hosted confirmation pending. Dashboard [49642513592](https://github.com/ldakhoa/tether/actions/runs/49642513592) at cae2af1e passed 144 with zero skips, before this change.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
