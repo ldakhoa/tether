@@ -679,7 +679,7 @@ async fn ask_device(
         }
         timeout(Duration::from_secs(5), send(host, &request, MAX_REQUEST)).await??;
     }
-    let size = timeout(Duration::from_secs(195), host.read_u32()).await??;
+    let size = timeout(request.host_reply_limit(), host.read_u32()).await??;
     Ok(Answer::Host(size))
 }
 

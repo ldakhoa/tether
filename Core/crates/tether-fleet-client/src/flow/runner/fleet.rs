@@ -370,10 +370,10 @@ impl Device {
 
     fn exchange(&mut self, request: &Request) -> Result<Reply, &'static str> {
         let connection = self.connection.as_mut().ok_or(LOST)?;
-        let seconds = if request.tool == "install_app" {
-            325
-        } else {
-            205
+        let seconds = match request.tool.as_str() {
+            "install_app" => 325,
+            "boot_device" => request.boot_client_limit().as_secs(),
+            _ => 205,
         };
         let time = self.video.as_ref().map(Capture::elapsed);
         let result = wait(

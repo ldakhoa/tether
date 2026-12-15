@@ -55,6 +55,20 @@ pub struct Request {
 }
 
 impl Request {
+    // Cold CoreSimulator bootstatus alone can take 300s. Bound the entire
+    // boot, including startup, while the independent renewal loop runs.
+    fn operation_limit(&self) -> Duration {
+        Duration::from_secs(if self.tool == "boot_device" { 360 } else { 180 })
+    }
+
+    pub fn host_reply_limit(&self) -> Duration {
+        self.operation_limit() + Duration::from_secs(15)
+    }
+
+    pub fn boot_client_limit(&self) -> Duration {
+        self.host_reply_limit() + Duration::from_secs(25)
+    }
+
     pub fn immediate_start(&self) -> bool {
         self.tool == "boot_device"
             && self.arguments.get("admission").and_then(Value::as_str) == Some("immediate")
@@ -460,6 +474,7 @@ pub(crate) async fn serve(
                 request.tool.as_str(),
                 "query_ui_tree" | "screenshot" | VIDEO_START | VIDEO_STOP | VIDEO_READ
             );
+            let limit = request.operation_limit();
             let operation = async {
                 match staged {
                     Some(file) => agent.install(&file, cancel).await,
@@ -469,7 +484,7 @@ pub(crate) async fn serve(
             let reply = tokio::select! {
                 biased;
                 _ = stream.read_u8() => return Ok(false),
-                result = timeout(Duration::from_secs(180), operation) => result?,
+                result = timeout(limit, operation) => result?,
             };
             if reading && !timeout(Duration::from_secs(4), agent.renew()).await? {
                 return Ok(false);

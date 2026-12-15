@@ -533,6 +533,7 @@ impl Devices {
                     .unwrap_or(0)
             }
             "install_app" => 250,
+            "boot_device" => request.boot_client_limit().as_secs(),
             _ => 200,
         };
         let result = tokio::select! {

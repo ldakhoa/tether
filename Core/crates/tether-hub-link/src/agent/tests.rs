@@ -186,6 +186,8 @@ fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
 struct Mac {
     releases: AtomicUsize,
     preparing: Notify,
+    booting: Notify,
+    booted: Notify,
     refuse: AtomicBool,
     slow_claim: AtomicBool,
     slow_release: AtomicBool,
@@ -227,6 +229,13 @@ impl DeviceAgent for Mac {
     }
 
     async fn call(&self, request: Request, _: CancellationToken) -> Reply {
+        if request.tool == "boot_device" {
+            self.booting.notify_one();
+            self.booted.notified().await;
+            return Reply::Done {
+                text: "booted".into(),
+            };
+        }
         assert_eq!(request.tool, "query_ui_tree");
         if self.takeover.load(Ordering::SeqCst) {
             self.revoked.store(true, Ordering::SeqCst);
@@ -527,4 +536,51 @@ async fn buffered_command_cannot_restart_an_expired_hold() {
     timeout(Duration::from_secs(1), serving).await.unwrap();
     assert!(!mac.revoked.load(Ordering::SeqCst));
     released(&mac).await;
+}
+
+#[test]
+fn only_boot_gets_a_cold_start_budget_inside_the_relay_and_client_deadlines() {
+    for tool in ["boot_device", "install_app", "tap", "boot_device_extra"] {
+        let request = Request {
+            tool: tool.into(),
+            arguments: Map::new(),
+        };
+        let seconds = if tool == "boot_device" { 360 } else { 180 };
+        assert_eq!(request.operation_limit(), Duration::from_secs(seconds));
+        assert_eq!(
+            request.host_reply_limit(),
+            Duration::from_secs(seconds + 15)
+        );
+        if tool == "boot_device" {
+            assert_eq!(request.boot_client_limit(), Duration::from_secs(400));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_boot_can_outlast_idle_but_still_requires_ownership_and_has_a_deadline() {
+    for outcome in ["finish", "revoked", "stalled"] {
+        let (mut client, mac) = connect().await;
+        request(&mut client, "boot_device").await;
+        mac.booting.notified().await;
+        advance(Duration::from_secs(301)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(mac.releases.load(Ordering::SeqCst), 0);
+        match outcome {
+            "finish" => {
+                mac.booted.notify_one();
+                assert!(matches!(reply(&mut client).await, Reply::Done { .. }));
+                drop(client);
+            }
+            "revoked" => {
+                mac.revoked.store(true, Ordering::SeqCst);
+                advance(Duration::from_secs(4)).await;
+            }
+            _ => advance(Duration::from_secs(60)).await,
+        }
+        timeout(Duration::from_secs(1), mac.released.notified())
+            .await
+            .unwrap();
+        released(&mac).await;
+    }
 }
