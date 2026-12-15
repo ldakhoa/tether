@@ -236,6 +236,32 @@ test('a copy that puts nothing on the clipboard gives a waiting paste nothing', 
   }
 });
 
+test('a reconnect discards late clipboard replies and fallback shortcuts from the previous host', async () => {
+  for (const reply of [
+    { copied: true as const, text: 'old selection' },
+    { copied: false as const, pressed: false, reason: 'Unavailable' },
+  ]) {
+    let arrive: (answer: CopyAnswer) => void;
+    const client = fixture({ answer: () => new Promise(resolve => { arrive = resolve; }) });
+    client.take(true);
+    const old = client.copier.pending();
+    client.copier.reset();
+    assert.equal(client.copier.pending(), null);
+    const finishOld = arrive!;
+    client.take();
+    const next = client.copier.pending();
+    finishOld(reply);
+    assert.equal(await old, null);
+    assert.equal(client.copier.pending(), next);
+    assert.deepEqual(client.written, []);
+    assert.deepEqual(client.said, []);
+    assert.equal(client.pressed(), 0);
+    arrive!({ copied: true, text: 'new selection' });
+    assert.equal(await next, 'new selection');
+    assert.deepEqual(client.written, ['new selection']);
+  }
+});
+
 test('a waiting paste is given up on with the copy', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const f = fixture({ answer: () => new Promise(() => {}), timeoutMs: 5000 });

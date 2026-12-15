@@ -125,6 +125,7 @@ export class InputController {
   #commandKey: boolean;
   #crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
   #capturesKeyboard = false;
+  #keyboardSession = 0;
   #held = false;
   #pointers = new Map<number, TrackedPointer>();
   #wheel: WheelDrag | null = null;
@@ -180,6 +181,7 @@ export class InputController {
     listen<GestureLikeEvent>(stage, 'gesturechange', (event) => this.#gestureChange(event), { passive: false });
     listen<GestureLikeEvent>(stage, 'gestureend', (event) => this.#gestureEnd(event), { passive: false });
     listen(window, 'blur', () => {
+      this.#keyboardSession++;
       // The key's release would go to another window.
       this.#releaseOption();
       this.#finishWheel('cancelled');
@@ -216,6 +218,7 @@ export class InputController {
   }
 
   setCapturesKeyboard(enabled: boolean): void {
+    if (this.#capturesKeyboard && !enabled) this.#keyboardSession++;
     this.#capturesKeyboard = Boolean(enabled);
   }
 
@@ -240,6 +243,7 @@ export class InputController {
 
   /** Lets go of every finger, e.g. when the stream stops. */
   cancelAll(): void {
+    this.#keyboardSession++;
     this.#finishWheel('cancelled');
     this.#resetHomeWheel();
     this.#finishPinch('cancelled');
@@ -824,6 +828,13 @@ export class InputController {
 
   // MARK: Keyboard
 
+  #keyboardTarget(deviceId: string) {
+    const session = this.#keyboardSession;
+    const focus = document.activeElement;
+    return () => session === this.#keyboardSession && !this.#held && deviceId === this.#mirror.deviceId
+      && this.#mirror.capabilities?.keyboard && document.activeElement === focus;
+  }
+
   #key(event: KeyboardEvent, captured: boolean): void {
     const deviceId = this.#mirror.deviceId;
     if (this.#held || !deviceId) return;
@@ -850,13 +861,13 @@ export class InputController {
     if (event.metaKey && !captured && !DEVICE_COMMAND_KEYS.has(event.code)) return;
     event.preventDefault();
     const message = { type: 'key', deviceId, usage, modifiers: modifierBits(event) };
-    const press = () => this.#send(message);
     if ((chord === 'copy' || chord === 'cut') && this.#copy) {
       // A held key copies once.
       if (event.repeat) return;
-      if (this.#copy(deviceId, chord === 'cut', press)) return;
+      const current = this.#keyboardTarget(deviceId);
+      if (this.#copy(deviceId, chord === 'cut', () => { if (current()) this.#send(message); })) return;
     }
-    press();
+    this.#send(message);
   }
 
   #paste(event: ClipboardEvent): void {
@@ -879,7 +890,8 @@ export class InputController {
       return;
     }
     // The copy bounds its own wait; whatever it brings is what this paste means.
-    void pending.then((copied) => type(copied ?? text));
+    const current = this.#keyboardTarget(deviceId);
+    void pending.then((copied) => { if (current()) type(copied ?? text); });
   }
 }
 

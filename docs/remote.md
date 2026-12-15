@@ -150,7 +150,8 @@ keys (the bar says **Device**):
   in 5 seconds.
 - **⌘V** (Ctrl+V) types your computer's clipboard text into the device's focused field, 1 MB at
   most. Pressed while a copy is still on its way, it waits for that copy (up to its 5 seconds) and
-  types what it brought.
+  types what it brought. If you switch devices, leave the page or lose keyboard control while
+  waiting, the page drops the pending paste. Copy again after reconnecting.
 
 | Device | Copy and cut to your computer | Paste |
 | --- | --- | --- |

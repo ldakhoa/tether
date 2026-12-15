@@ -74,6 +74,7 @@ const TOO_SLOW = 'The device is taking too long to copy. Nothing was put on your
 
 export class DeviceCopier {
   #options: CopierOptions;
+  #session = 0;
   /** Devices that answered that they have no clipboard here: their keys go straight to them. */
   #without = new Set<string>();
   #toldOld = false;
@@ -86,6 +87,8 @@ export class DeviceCopier {
 
   /** A new connection may be to a newer host, or a device may be reached another way. */
   reset(): void {
+    this.#session++;
+    this.#inFlight = null;
     this.#without.clear();
     this.#toldOld = false;
   }
@@ -120,6 +123,8 @@ export class DeviceCopier {
   }
 
   async #bring(deviceId: string, cut: boolean, press: () => void): Promise<void> {
+    const session = this.#session;
+    const current = () => session === this.#session;
     const { say, timeoutMs = COPY_TIMEOUT_MS } = this.#options;
     const environment = (this.#options.environment ?? browser)();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -129,11 +134,12 @@ export class DeviceCopier {
     const answer = Promise.race([this.#options.copy(deviceId, cut), late])
       .finally(() => clearTimeout(timer));
     const text = answer.then((reply) => {
+      if (!current()) throw new Error('Disconnected');
       if (!reply.copied) throw new Error(reply.reason);
       return reply.text;
     });
     // Begun now, before anything is awaited, with the text to follow.
-    const written = environment.secure ? write(environment, text) : null;
+    const written = environment.secure ? write(environment, text, current) : null;
     // Each rejection is read below, or does not matter once another has been said.
     text.catch(() => {});
     written?.catch(() => {});
@@ -141,7 +147,7 @@ export class DeviceCopier {
     let gaveUp: ReturnType<typeof setTimeout> | undefined;
     const inFlight = written
       ? Promise.race([
-        Promise.all([text, written]).then(([value]) => value, () => null),
+        Promise.all([text, written]).then(([value]) => current() ? value : null, () => null),
         new Promise<null>((resolve) => { gaveUp = setTimeout(() => resolve(null), timeoutMs); }),
       ]).finally(() => clearTimeout(gaveUp))
       : Promise.resolve(null);
@@ -154,9 +160,10 @@ export class DeviceCopier {
     try {
       reply = await answer;
     } catch (error) {
-      say(error instanceof Error ? error.message : String(error));
+      if (current()) say(error instanceof Error ? error.message : String(error));
       return;
     }
+    if (!current()) return;
     if (!reply.copied) {
       if (reply.pressed) {
         say(reply.reason);
@@ -174,9 +181,10 @@ export class DeviceCopier {
     try {
       await written;
     } catch {
-      say(REFUSED);
+      if (current()) say(REFUSED);
       return;
     }
+    if (!current()) return;
     const name = this.#options.deviceName(deviceId);
     say(name ? `Copied from ${name}.` : 'Copied.');
   }
@@ -190,8 +198,10 @@ export class DeviceCopier {
 function write(
   { clipboard, ClipboardItem }: ReturnType<NonNullable<CopierOptions['environment']>>,
   text: Promise<string>,
+  current: () => boolean,
 ): Promise<void> {
   const writeText = async (value: string): Promise<void> => {
+    if (!current()) throw new Error('Disconnected');
     if (!clipboard?.writeText) throw new Error('no clipboard');
     await clipboard.writeText(value);
   };

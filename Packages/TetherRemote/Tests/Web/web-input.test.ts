@@ -672,6 +672,41 @@ test('a paste that starts while a copy is on its way types what that copy brings
   assert.equal(sent.length, 3);
 });
 
+for (const change of ['device', 'held', 'disconnect', 'destroy', 'blur', 'focus', 'keyboard', 'capture', 'none']) {
+  test(`pending paste and cut fallback stay with their keyboard target: ${change}`, async context => {
+    const view = fixture(context);
+    view.input.destroy();
+    const sent: unknown[] = [];
+    let fallback: () => void;
+    const pending = Promise.resolve('pending selection');
+    const input = new InputController({
+      protocol: wasm, connection: { send: (message: unknown) => sent.push(message) }, mirror: view.mirror, stage: view.stage,
+      pendingCopy: () => pending, copy: (_device: string, _cut: boolean, press: () => void) => { fallback = press; return true; },
+    } as never);
+    context.after(() => input.destroy());
+    view.mirror.capabilities = { keyboard: true };
+    Object.assign(document, { activeElement: view.stage });
+    input.setCapturesKeyboard(true);
+    view.dispatch('keydown', { code: 'KeyX', key: 'x', metaKey: true });
+    document.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), {
+      clipboardData: { getData: () => 'previous text' },
+    }));
+    switch (change) {
+      case 'device': view.mirror.deviceId = 'other'; break;
+      case 'held': input.setHeld(true); input.setHeld(false); break;
+      case 'disconnect': input.cancelAll(); break;
+      case 'destroy': input.destroy(); break;
+      case 'blur': window.dispatchEvent(new Event('blur')); break;
+      case 'focus': Object.assign(document, { activeElement: new Stage() }); break;
+      case 'keyboard': view.mirror.capabilities.keyboard = false; break;
+      case 'capture': input.setCapturesKeyboard(false); break;
+    }
+    fallback!();
+    await pending;
+    assert.equal(sent.length, change === 'none' ? 2 : 0);
+  });
+}
+
 test('⌘C copies the page’s selected text, and goes to the device without one', (t) => {
   const f = fixture(t);
   f.mirror.capabilities = { keyboard: true };
