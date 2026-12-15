@@ -72,6 +72,7 @@ E117 covers worker identity checks at grant and storage refusal on a disposable 
 E118 repeats login and Keystore isolation with warm grant checks enabled.
 E119 covers iOS simulator app markers, Keychain and camera on shared test devices.
 E120 adds operator-bounded agent lifetimes and verifies expiry under activity.
+E126 records active QA demotion and permanent device-token refusal (2388c8d2).
 E125 records all five hosted checks at 6a9f151b and the CoreDevice fallback.
 E124 covers local device token revocation under queue pressure (bd350c0d).
 E123 covers local private Android command interruption (a792f953) and dedicated workflow lint (b9ff840b).
