@@ -226,6 +226,19 @@ struct AccessibilityTests {
         }
     }
 
+    @Test func passwordTextNeverBecomesAnAccessibilityValueOrFallbackLabel() {
+        for role in ["android.widget.EditText", "android.widget.TextView", "example.CustomView"] {
+            let field = AndroidAccessibility.element(attributes: [
+                "class": role, "resource-id": "account", "password": "true", "focused": "true", "text": "private",
+            ], geometry: portrait)
+            #expect(field.identifier == "account")
+            #expect(field.label == nil)
+            #expect(field.value == nil)
+            #expect(field.traits.contains("secure"))
+            #expect(!field.traits.contains("nonSecure"))
+        }
+    }
+
     @Test func toggleStateRequiresAnExplicitValueAndKeepsTheLabel() {
         for checked in [nil, "unknown", "true", "false"] {
             var attributes = ["class": "custom.Toggle", "text": "Sound", "selected": "true", "checkable": "true"]

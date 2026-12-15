@@ -113,7 +113,7 @@ public enum AndroidAccessibility {
     static func element(attributes: [String: String], geometry: Geometry) -> UIElement {
         let className = attributes["class"] ?? ""
         let role = role(forClass: className, attributes: attributes)
-        let text = attributes["text"].flatMap { $0.isEmpty ? nil : $0 }
+        let text = attributes["password"] == "true" ? nil : attributes["text"].flatMap { $0.isEmpty ? nil : $0 }
         let description = attributes["content-desc"].flatMap { $0.isEmpty ? nil : $0 }
         let isField = role == "TextField" || role == "SecureTextField"
         let isToggle = attributes["checkable"] == "true"
