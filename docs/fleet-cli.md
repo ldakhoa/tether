@@ -424,6 +424,22 @@ It waits for a PNG frame through the authenticated watch connection, checks that
 runner cannot take the device, then verifies the JUnit cases and release. The test removes
 the temporary device and hub state on exit.
 
+To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
+on a booted test device, run each command separately.
+
+```sh
+TETHER_TEST_LEASE_EXPIRY=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-frame
+TETHER_TEST_LEASE_EXPIRY=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-frame
+```
+
+The temporary hub limits its test Mac to ten seconds per device-control
+lease. Two MCP processes share one token. The first must receive a Watch
+image and lose access at expiry. The second must claim the same revision
+and receive its own image while the first can no longer issue commands.
+The reported duration includes the initial claim and polling for release.
+This case uses a shared host and runs separately from contention, restart,
+HTTPS and timing checks.
+
 To check iOS reinstall behavior, repeat the cold suite on fresh simulators.
 
 ```sh

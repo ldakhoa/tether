@@ -142,7 +142,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const adminControl = control
     if (leaseLimit !== undefined) {
-        assert.ok(!liveName && !dedicated)
+        assert.ok(!suite && !dedicated)
         const response = await request('pool token IDs', origin + '/api/account', { headers: { cookie } })
         assert.ok(response.ok)
         const { tokens } = await response.json()
@@ -539,7 +539,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { directory, target, devices, watchFrame, recoverHub, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { directory, target, devices, watchFrame, checkExpiry, recoverHub, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -675,6 +675,33 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await until('release after hub restart', async () => (await devices()).some(row =>
             row.sessionId === sessionId && row.revision === fresh.revision && !row.busy))
         progress('Hub restart fenced the earlier revision and owner')
+    }
+    async function checkExpiry(row) {
+        assert.equal(row.maxLeaseSeconds, leaseLimit)
+        const { sessionId, revision } = row
+        const first = await captureAgent({ uploadBuild: false })
+        const second = await captureAgent({ uploadBuild: false })
+        const start = performance.now()
+        const session = await first.call(sessionId, 'connect_device', { revision })
+        assert.ok(await watchFrame(session.watchUrl))
+        const busy = async () => (await devices()).find(device => device.sessionId === sessionId && device.revision === revision)?.busy
+        assert.equal(await busy(), true)
+        await until('pool deadline', async () => (await busy()) === false, (leaseLimit + 8) * 10)
+        const elapsed = Math.round(performance.now() - start)
+        assert.ok(elapsed >= leaseLimit * 1000, 'hold ended before its limit')
+        progress('Request to observed pool release ms ' + elapsed)
+        await assertWatchEnded(session.watchUrl)
+        const next = await second.call(sessionId, 'connect_device', { revision })
+        try {
+            assert.notEqual(session.watchUrl, next.watchUrl)
+            await first.call(sessionId, 'query_ui_tree', {}, true)
+            assert.equal(await busy(), true)
+            assert.ok(await watchFrame(next.watchUrl))
+        } finally {
+            await second.call(sessionId, 'disconnect_device')
+        }
+        await until('successor release', async () => (await busy()) === false)
+        progress('Lease expired, Watch ended and stale MCP client denied during successor hold')
     }
     async function raceClaims({ sessionId, revision }) {
         const clients = await Promise.all([
@@ -864,7 +891,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until, claim, query, stopAgent })
     }
-    return { browserContention, assertWatchEnded, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -899,7 +926,19 @@ if (process.env.TETHER_LIVE_FRAME) {
             deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon, raceClaims, recoverHub } = await fleet(context, { android, liveName, deviceSet, suite })
+        const expiry = process.env.TETHER_TEST_LEASE_EXPIRY === '1'
+        if (expiry) {
+            assert.ok(!suite && !process.env.TETHER_FRAME_SAMPLES)
+            for (const flag of ['TETHER_TEST_HUB_RESTART', 'TETHER_TEST_FLEET_RACE', 'TETHER_WATCH_RESOURCES',
+                'TETHER_TEST_FLEET_INPUT', 'TETHER_TEST_FLEET_HTTPS']) {
+                assert.notEqual(process.env[flag], '1', flag)
+            }
+        }
+        const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite,
+            hub, daemon, raceClaims, recoverHub, checkExpiry } = await fleet(context, {
+            android, liveName, deviceSet, suite, leaseLimit: expiry ? 10 : undefined,
+        })
+        if (expiry) return checkExpiry(target)
         let input
         if (process.env.TETHER_TEST_FLEET_INPUT === '1') {
             assert.ok(!suite && !process.env.TETHER_FRAME_SAMPLES)
@@ -1089,25 +1128,8 @@ for (const [expected, videoSettings] of [
 }
 
 test('pool lifetime ends a live Watch and fences the expired agent from its successor', async context => {
-    const { devices, captureAgent, watchFrame, assertWatchEnded } = await fleet(context, { leaseLimit: 4 })
-    const row = (await devices()).find(device => device.state === 'booted')
-    assert.equal(row.maxLeaseSeconds, 4)
-    const { sessionId, revision } = row
-    const first = await captureAgent({ uploadBuild: false })
-    const second = await captureAgent({ uploadBuild: false })
-    const session = await first.call(sessionId, 'connect_device', { revision })
-    assert.ok(await watchFrame(session.watchUrl))
-    const busy = async () => (await devices()).find(device => device.sessionId === sessionId)?.busy
-    assert.equal(await busy(), true)
-    await until('pool deadline', async () => (await busy()) === false, 90)
-    await assertWatchEnded(session.watchUrl)
-    const next = await second.call(sessionId, 'connect_device', { revision })
-    assert.notEqual(session.watchUrl, next.watchUrl)
-    await first.call(sessionId, 'query_ui_tree', {}, true)
-    assert.equal(await busy(), true)
-    assert.ok(await watchFrame(next.watchUrl))
-    await second.call(sessionId, 'disconnect_device')
-    await until('successor release', async () => (await busy()) === false)
+    const { devices, checkExpiry } = await fleet(context, { leaseLimit: 4 })
+    await checkExpiry((await devices()).find(device => device.state === 'booted'))
 })
 
 test('pool lifetime interrupts an active flow as an environment failure', async context => {
