@@ -52,7 +52,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 | L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. E32 adds explicit worker filters. E34 adds credential grants. E39 verifies one-host grant rotation. E47 blocks browser entry to dedicated workers. E50 verifies one prebooted slot. E52 verifies bounded sequential replenishment. Dynamic fleet-wide pool sizing remains open. Verify multi-host denial, provisioning provenance, limits and cleanup. |
 | L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. E30 and E31 cover unused worker expiry. E53 checks SIGTERM and cleanup refusal. E62 fences acknowledged and ambiguous simulator deletes. E66 covers termination during preboot. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
 | L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
-| AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
+| AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. E69 covers Mac-side roster changes. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
 | SAFE · U4 R1 #1202 | Slow readers, oversized messages, disk reserve, memory pressure and shutdown preserve service and bounded resources. No orphan streams, workers or helper processes. | Partial · H/src/fleet.rs, H/src/runs, R transport | H/src/fleet/circuit_tests.rs and H/tests/library/videos.rs. Stress many clients, interrupted downloads, upload exhaustion, disconnect storms and actual process termination. |
 | CI · U4 R4 #44 #1209 #1211 | Run disposable iOS and Android jobs locally and on hosted CI. Verify cold start, contention, parallel isolation, watch retirement, cancellation and cleanup even after failure. | Partial · .github/workflows/fleet-{devices,frame,web}.yml, .github/actions/fleet-flow | E2 is local only. fleet-devices requires default branch, opt-in and a self-hosted ARM64 Mac. fleet-frame targets hosted macos-26 for iOS. Archive hosted job URLs, exact images, JUnit and cleanup evidence. Check untrusted PRs cannot receive secrets. |
 
@@ -843,6 +843,26 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   the exact grant after takeover and refuses unknown connections. All 374
   TetherRemote tests passed with warnings as errors. Actor tests used
   controlled callbacks. No claim of cross-Mac browser race coverage.
+
+- E68 · Hosted e8536c74. [Core and Linux](https://github.com/ldakhoa/tether/actions/runs/49551970339),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49551970221),
+  [Docker](https://github.com/ldakhoa/tether/actions/runs/49551970236) and
+  [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49551970283)
+  passed. Frame and cold suite each ran with zero skips. One direct WS
+  sample was 150.15 ms to grant, 1627.90 ms to a 589×1280 PNG. No hosted
+  coverage for E64–67 or E69 on this SHA.
+
+- E69 · Local 6e3d271a. Reproduced a removed member reclaiming through an
+  idle connection and retaining observer access at the Mac session actor.
+  The regression checks now reject both, preserve unrelated viewers and
+  allow a fresh connection after readmission. WebSocket loopback against a
+  gated fake backend refused a pending and subsequent screenshot without
+  releasing the agent. Full Remote passed 376 after adding timeout
+  diagnostics. Earlier runs had five, three and one intermittent timeout
+  issues respectively across different existing tests, including a serial
+  run. A serial subset passed 75. With typed diagnostics (3ed4ef6c),
+  five consecutive local runs each passed 41 loopback tests. Root cause open. Verify roster delivery
+  and browser revocation under real multi-Mac disconnects.
 
 ## Measurement and release protocol
 
