@@ -60,15 +60,11 @@ const SELECT: &[Opt] = &[
 ];
 const DEVICES: &[Opt] = &[
     Opt::value("platform", "platform", "ios or android."),
-    Opt::value("kind", "kind", "simulator or emulator."),
-    Opt::value("model", "model", "Exact reported model."),
-    Opt::value("min-os", "version", "Inclusive numeric minimum OS version."),
-    Opt::value("max-os", "version", "Inclusive numeric maximum OS version."),
-    Opt::value(
-        "capabilities",
-        "names",
-        "Comma-separated required Mac features.",
-    ),
+    flow::KIND,
+    flow::MODEL,
+    flow::MIN_OS,
+    flow::MAX_OS,
+    flow::CAPABILITIES,
 ];
 const BUILDS: &[Opt] = &[
     Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
@@ -182,6 +178,7 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         "runs" => options.extend(RUNS),
         "run" => {
             options.extend(external::OPTIONS);
+            options.extend(DEVICES.iter().filter(|option| option.long != "platform"));
             options.extend(flow::OPTIONS.iter().filter(|opt| {
                 matches!(
                     opt.long,

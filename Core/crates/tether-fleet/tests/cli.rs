@@ -968,3 +968,46 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
 #[cfg(target_os = "macos")]
 #[path = "cli/external.rs"]
 mod external;
+
+#[test]
+fn flow_constraints_cannot_redirect_session_pins_or_select_unreported_features() {
+    let root = tempdir().unwrap();
+    fs::write(
+        root.path().join("smoke.yml"),
+        "version: 1\nname: smoke\nsteps:\n  - launch: com.example.Notes\n",
+    )
+    .unwrap();
+    let pinned = "a".repeat(43);
+    let devices = serde_json::json!({"items":[
+        {"name":"First","displayName":"First","sessionId":pinned,"kind":"simulator","platform":"iOS","model":"Phone A","osVersion":"18.9","busy":false,"hidden":false,"state":"booted"},
+        {"name":"Second","displayName":"Second","sessionId":"b".repeat(43),"kind":"simulator","platform":"iOS","model":"Phone B","osVersion":"18.10","busy":false,"hidden":false,"state":"booted"}
+    ]});
+    for args in [
+        vec!["--session", &pinned, "--model", "Phone B"],
+        vec!["--session", &pinned, "--min-os", "18.10"],
+        vec![
+            "--platform",
+            "ios",
+            "--parallel",
+            "2",
+            "--capabilities",
+            "manage_devices",
+        ],
+    ] {
+        let (origin, server) = hub("200 OK", &devices.to_string());
+        let output = invoke(
+            cli(root.path())
+                .args(["flow", "run", "smoke.yml", "--hub", &origin, "--no-record"])
+                .args(args),
+            2,
+        );
+        assert!(output.contains("no matching fleet device"), "{output}");
+        assert!(
+            server
+                .join()
+                .unwrap()
+                .headers
+                .starts_with("GET /api/v1/devices ")
+        );
+    }
+}

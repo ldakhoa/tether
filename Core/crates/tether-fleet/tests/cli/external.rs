@@ -42,6 +42,9 @@ fn listing(listener: &TcpListener) {
 
 fn list_devices(listener: &TcpListener, warm: bool) {
     let mut phone = json!({"host":"Lab","sessionId":"a".repeat(43),"name":"Phone","displayName":"Test Phone","kind":"emulator","platform":"android","state":"shutdown","busy":false,"hidden":false});
+    phone["model"] = json!("Pixel 9");
+    phone["osVersion"] = json!("15.1");
+    phone["capabilities"] = json!(["end_session"]);
     let mut items = vec![phone.clone()];
     if warm {
         items[0]["name"] = json!("Spare");
@@ -236,7 +239,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
             assert_eq!(item("flows/2/video/end")["reason"], "done");
             assert_eq!(item("finish"), json!({"status":"failed","exitCode":17}));
         });
-        let output=invoke(cli(root.path()).env("ANDROID_HOME",root.path()).args(["run","--hub",&origin,"--mac","Lab","--platform","android","--share-live","--share-video","--junit","output.xml","--","/bin/sh","-ec",r#"
+        let output=invoke(cli(root.path()).env("ANDROID_HOME",root.path()).args(["run","--hub",&origin,"--mac","Lab","--platform","android","--model","Pixel 9","--min-os","15","--max-os","15.1","--kind","emulator","--capabilities","end_session","--share-live","--share-video","--junit","output.xml","--","/bin/sh","-ec",r#"
             touch began
             test "$1" = 'private command'
             test "$TETHER_DEVICE_ID" = emulator-5556
@@ -484,11 +487,30 @@ fn shutdown_selection_requires_an_explicit_target_and_unambiguous_host() {
     let phone = json!({"host":"Lab","sessionId":"a".repeat(43),"name":"Phone","displayName":"Test Phone","kind":"emulator","platform":"android","state":"shutdown","busy":false,"hidden":false});
     let mut second = phone.clone();
     second["host"] = json!("Studio");
+    second["model"] = json!("Pixel 8");
+    second["osVersion"] = json!("15");
+    let pinned = "a".repeat(43);
     second["sessionId"] = json!("b".repeat(43));
     for (args, reason) in [
         (vec![], "no matching fleet device"),
         (vec!["--platform", "android"], "choose the local Mac"),
         (vec!["--device", "Phone"], "ambiguous fleet device name"),
+        (
+            vec!["--device", "Phone", "--model", "Pixel 8"],
+            "ambiguous fleet device name",
+        ),
+        (
+            vec!["--session", &pinned, "--model", "Pixel 8"],
+            "no matching fleet device",
+        ),
+        (
+            vec!["--session", &pinned, "--min-os", "14"],
+            "no matching fleet device",
+        ),
+        (
+            vec!["--session", &pinned, "--capabilities", "end_session"],
+            "no matching fleet device",
+        ),
         (
             vec!["--mac", "Unknown", "--platform", "android"],
             "no matching fleet device",

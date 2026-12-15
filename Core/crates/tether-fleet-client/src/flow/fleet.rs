@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tether_core::tools::{Tool, call::exact_app_id};
 use tether_hub_link::agent::services::ServiceTier;
+use tether_hub_link::device_filter::DeviceFilter;
 use tether_hub_link::{HubAddress, agent::build, dial::Dialer};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
@@ -74,6 +75,7 @@ pub(super) struct Fleet {
     pub live: bool,
     client: HttpClient,
     platform: Option<String>,
+    constraints: DeviceFilter,
     name: Option<String>,
     local: bool,
     mac: Option<String>,
@@ -138,6 +140,22 @@ impl Fleet {
         token: Option<&str>,
         run_token: Option<&str>,
     ) -> Result<Option<Self>, String> {
+        let mut fields = serde_json::Map::new();
+        for (option, field) in [
+            (super::KIND, "kind"),
+            (super::MODEL, "model"),
+            (super::MIN_OS, "minOs"),
+            (super::MAX_OS, "maxOs"),
+            (super::CAPABILITIES, "capabilities"),
+        ] {
+            if let Some(text) = parsed.value(option.long) {
+                if parsed.values(option.long).len() != 1 || parsed.value("hub").is_none() {
+                    return Err(format!("pass --{} once with --hub", option.long));
+                }
+                fields.insert(field.to_owned(), Value::String(text.into()));
+            }
+        }
+        let constraints = DeviceFilter::parse(&fields)?;
         let Some(raw) = parsed.value("hub") else {
             for option in [
                 "session",
@@ -277,6 +295,7 @@ impl Fleet {
             return Err("--platform does not match the build".into());
         }
         Ok(Some(Self {
+            constraints,
             local,
             mac: parsed.value("mac").map(str::to_owned),
             stop: CancellationToken::new(),
@@ -373,6 +392,17 @@ impl Fleet {
             {
                 continue;
             }
+            // Resolve pins and duplicate names against the full inventory first.
+            // A filter may reject a pin but must never redirect it to another target.
+            if !self.constraints.matches_metadata(
+                Some(&entry.platform),
+                Some(&entry.kind),
+                entry.model.as_deref(),
+                entry.os_version.as_deref(),
+                &entry.capabilities,
+            ) {
+                continue;
+            }
             let family = match (entry.kind.as_str(), entry.platform.as_str()) {
                 ("simulator", "iOS" | "iPadOS") => "ios",
                 ("emulator", "android" | "Android") => "android",
@@ -445,6 +475,9 @@ struct Device {
     kind: String,
     platform: String,
     os_version: Option<String>,
+    model: Option<String>,
+    #[serde(default)]
+    capabilities: Vec<Value>,
     state: String,
     busy: bool,
     hidden: bool,

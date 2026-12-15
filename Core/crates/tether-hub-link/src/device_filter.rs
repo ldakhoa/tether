@@ -16,17 +16,17 @@ fn version(text: &str) -> Option<Version> {
 }
 
 #[derive(Default)]
-pub struct DeviceFilter<'a> {
-    platform: Option<&'a str>,
-    kind: Option<&'a str>,
-    model: Option<&'a str>,
+pub struct DeviceFilter {
+    platform: Option<String>,
+    kind: Option<String>,
+    model: Option<String>,
     min: Option<Version>,
     max: Option<Version>,
-    capabilities: Vec<&'a str>,
+    capabilities: Vec<String>,
 }
 
-impl<'a> DeviceFilter<'a> {
-    pub fn parse(fields: &'a Map<String, Value>) -> Result<Self, &'static str> {
+impl DeviceFilter {
+    pub fn parse(fields: &Map<String, Value>) -> Result<Self, &'static str> {
         let mut filter = Self::default();
         for (key, value) in fields {
             let text = value.as_str().ok_or("Device filters must be strings.")?;
@@ -38,9 +38,13 @@ impl<'a> DeviceFilter<'a> {
                 return Err("Invalid device filter value.");
             }
             match key.as_str() {
-                "platform" if matches!(text, "ios" | "android") => filter.platform = Some(text),
-                "kind" if matches!(text, "simulator" | "emulator") => filter.kind = Some(text),
-                "model" => filter.model = Some(text),
+                "platform" if matches!(text, "ios" | "android") => {
+                    filter.platform = Some(text.to_owned())
+                }
+                "kind" if matches!(text, "simulator" | "emulator") => {
+                    filter.kind = Some(text.to_owned())
+                }
+                "model" => filter.model = Some(text.to_owned()),
                 "minOs" => filter.min = Some(version(text).ok_or("Invalid minimum OS version.")?),
                 "maxOs" => filter.max = Some(version(text).ok_or("Invalid maximum OS version.")?),
                 "capabilities" => {
@@ -51,11 +55,11 @@ impl<'a> DeviceFilter<'a> {
                                 | "end_session"
                                 | "transfer_session"
                                 | "disconnect_grace"
-                        ) || filter.capabilities.contains(&name)
+                        ) || filter.capabilities.iter().any(|value| value == name)
                         {
                             return Err("Unknown or repeated device capability.");
                         }
-                        filter.capabilities.push(name);
+                        filter.capabilities.push(name.to_owned());
                     }
                 }
                 _ => return Err("Invalid device filter."),
@@ -68,34 +72,55 @@ impl<'a> DeviceFilter<'a> {
     }
 
     pub fn matches(&self, item: &Value) -> bool {
-        if let Some(platform) = self.platform {
-            let family = match item["platform"].as_str() {
+        self.matches_metadata(
+            item["platform"].as_str(),
+            item["kind"].as_str(),
+            item["model"].as_str(),
+            item["osVersion"].as_str(),
+            item["capabilities"].as_array().map_or(&[], Vec::as_slice),
+        )
+    }
+
+    pub fn matches_metadata(
+        &self,
+        platform: Option<&str>,
+        kind: Option<&str>,
+        model: Option<&str>,
+        os: Option<&str>,
+        capabilities: &[Value],
+    ) -> bool {
+        if let Some(required) = self.platform.as_deref() {
+            let family = match platform {
                 Some("iOS" | "iPadOS") => "ios",
                 Some("Android" | "android") => "android",
                 _ => return false,
             };
-            if family != platform {
+            if family != required {
                 return false;
             }
         }
-        if self.kind.is_some_and(|kind| item["kind"] != kind)
-            || self.model.is_some_and(|model| item["model"] != model)
+        if self
+            .kind
+            .as_deref()
+            .is_some_and(|required| kind != Some(required))
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|required| model != Some(required))
         {
             return false;
         }
         if self.min.is_some() || self.max.is_some() {
-            let Some(os) = item["osVersion"].as_str().and_then(version) else {
+            let Some(os) = os.and_then(version) else {
                 return false;
             };
             if self.min.is_some_and(|low| os < low) || self.max.is_some_and(|high| os > high) {
                 return false;
             }
         }
-        self.capabilities.iter().all(|&required| {
-            item["capabilities"]
-                .as_array()
-                .is_some_and(|reported| reported.iter().any(|name| name == required))
-        })
+        self.capabilities
+            .iter()
+            .all(|required| capabilities.iter().any(|name| name == required.as_str()))
     }
 }
 

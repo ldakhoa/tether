@@ -37,7 +37,22 @@ pub(crate) fn save_draft(
     Ok((path, flow.steps.len()))
 }
 
+pub const KIND: Opt = Opt::value("kind", "kind", "Fleet simulator or emulator.");
+pub const MODEL: Opt = Opt::value("model", "model", "Exact reported Fleet model.");
+pub const MIN_OS: Opt = Opt::value("min-os", "version", "Inclusive numeric minimum OS version.");
+pub const MAX_OS: Opt = Opt::value("max-os", "version", "Inclusive numeric maximum OS version.");
+pub const CAPABILITIES: Opt = Opt::value(
+    "capabilities",
+    "names",
+    "Comma-separated required Mac features.",
+);
+
 pub const OPTIONS: &[Opt] = &[
+    KIND,
+    MODEL,
+    MIN_OS,
+    MAX_OS,
+    CAPABILITIES,
     Opt::value(
         "selector-patch",
         "file",
@@ -221,6 +236,13 @@ pub fn validate(parsed: &Parsed) -> Result<(), String> {
         .any(|name| parsed.value(name).is_some())
     {
         return patch::validate(parsed);
+    }
+    if mode != Some("run")
+        && [KIND, MODEL, MIN_OS, MAX_OS, CAPABILITIES]
+            .iter()
+            .any(|field| parsed.value(field.long).is_some())
+    {
+        return Err("Fleet device filters require flow run".into());
     }
     report::validate_summary(parsed)?;
     if let Some(count) = parsed.value("retries")
