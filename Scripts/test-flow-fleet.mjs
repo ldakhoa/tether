@@ -546,7 +546,11 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.ok(!existsSync(join(directory, 'conflict')))
         writeFileSync(join(directory, 'finish'), '')
         await until('suite completion', () => child.exitCode !== null, 300)
-        assert.equal(child.exitCode, 0)
+        await child.done
+        // Keep arbitrary driver output and credentials out of failure logs.
+        const releaseFailed = child.errors.includes('The Mac did not confirm device release')
+            || child.errors.includes('Release was not confirmed.')
+        assert.equal(child.exitCode, 0, releaseFailed ? 'Suite ended without confirmed device release' : 'Suite command failed')
         const completed = await report()
         assert.equal(completed.status, 'passed')
         assert.deepEqual(completed.flows.map(flow => [flow.name, flow.status]), [
