@@ -77,6 +77,20 @@ export type BuildPicker = {
   groups: Array<{ key: string; label: string; entries: Array<DeviceRow & { available: boolean }> }>;
 });
 
+export interface DeviceFilters {
+  words: string;
+  version: string;
+  group?: string;
+  availability?: string;
+}
+
+export interface DeviceViews {
+  items: Array<{ id: string; name: string; filters: DeviceFilters; active: boolean; open: () => void }>;
+  link: string;
+  change: (edit: { action: 'save_device_view'; name: string; filters: DeviceFilters; replace?: string }
+    | { action: 'delete_device_view'; id: string }) => Promise<string | null>;
+}
+
 export interface FleetView {
   view: 'macs' | 'builds' | 'runs' | 'resources' | 'sessions';
   sessions: { rows: ActiveSession[]; selected: string | null; grace: string };
@@ -89,7 +103,8 @@ export interface FleetView {
   role?: string;
   accounts: boolean;
   canOpen: boolean;
-  finding: { words: string; version: string; group?: string; availability?: string };
+  finding: DeviceFilters;
+  deviceViews?: DeviceViews;
   groupings?: SelectOption[];
   availability?: SelectOption[];
   found: string;
@@ -370,6 +385,10 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
       run: () => model.find({ words: '', version: '', group: finding.group }, model.hidden) });
   }
   if (!words) return results;
+  for (const view of model.deviceViews?.items ?? []) {
+    add({ key: `view:${view.id}`, group: 'Device views', label: view.name, icon: '#macs', run: view.open,
+      detail: [view.filters.words, view.filters.version].filter(Boolean).join(' · ') }, 'saved device views');
+  }
   if (model.view === 'macs' && model.role === 'admin') {
     for (const host of model.hosts) {
       if (host.rescan?.request) add({ key: `rescan:${host.id}`, group: 'Actions', label: 'Rescan devices and runtimes', detail: host.name,

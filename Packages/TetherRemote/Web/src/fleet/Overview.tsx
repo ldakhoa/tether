@@ -7,6 +7,7 @@ import { BookOpen, ChevronRight, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, 
 import type { ReactNode } from 'react';
 import type { DeviceRow, FleetView, MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
+import { ViewMenu } from './DeviceViews.tsx';
 
 const factorIcons = new Map([['phone', Smartphone], ['tablet', Tablet], ['foldable', BookOpen], ['watch', Watch], ['tv', Tv], ['headset', Glasses], ['other', Monitor]]);
 
@@ -151,9 +152,10 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         <SearchField ariaLabel="Find devices" placeholder="Name, model, system or Mac" value={finding.words}
           className="basis-44" onChange={words => find({ ...finding, words }, hidden)} />
         <Choice ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
-          className="max-w-52 max-sm:flex-1" onValueChange={version => find({ ...finding, version }, hidden)} />
+          className="max-w-52 max-sm:flex-1 max-sm:basis-32" onValueChange={version => find({ ...finding, version }, hidden)} />
         {fleet.availability && <Choice ariaLabel="Device status" value={finding.availability ?? ''} options={fleet.availability}
-          className="max-sm:flex-1" onValueChange={availability => find({ ...finding, availability }, hidden)} />}
+          className="max-sm:flex-1 max-sm:basis-32" onValueChange={availability => find({ ...finding, availability }, hidden)} />}
+        {fleet.deviceViews && <ViewMenu key={fleet.memberId} fleet={fleet} views={fleet.deviceViews} />}
         {fleet.role === 'admin' && <div className="flex items-center gap-2 pl-1 text-xs">
           <span>Show hidden</span><Switch checked={hidden} aria-label="Show hidden devices" onCheckedChange={next => find(finding, next)} />
         </div>}

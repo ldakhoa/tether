@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 
-export function CopyLink({ url, name, kind }: { url: string; name: string; kind: 'session' | 'failure' }) {
+export function CopyLink({ url, name, kind }: { url: string; name: string; kind: 'session' | 'failure' | 'view' }) {
   const [status, setStatus] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle');
   useEffect(() => {
     if (status !== 'copied') return;

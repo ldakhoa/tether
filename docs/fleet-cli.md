@@ -202,6 +202,18 @@ tether-fleet flow run smoke.yml --device 'Test Pixel' --no-record
 tether-fleet runs list --build 42 --status failed --json
 ```
 
+To keep an eye on a group of devices during testing, open **Devices** in the
+dashboard, filter and group the list, then choose **Views → Save view** or press
+Option/Alt + V. Search for its name with ⌘K or Ctrl+K from the fleet dashboard.
+Each account can keep 20 views. **Edit view** renames or deletes the current
+view. To replace its filters, change them and select the existing name under
+**Save as**. These preferences have no effect on CLI device selection.
+
+The link button beside **Views** copies the search text, system, status and
+grouping. Review the search text before sharing. The link omits your private
+view name and **Show hidden**. Each recipient sees current devices, with
+**Mine** evaluated for their own account.
+
 For CI, `--summary <path>` appends a numbered Markdown report without the hub address. Add
 `--dashboard-origin <https-origin>` only to publish links to the run and its failed steps
 on purpose. A created run returns `run_id` in JSON. With `--dashboard-origin`, it also

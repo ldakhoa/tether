@@ -441,16 +441,55 @@ function readFinding() {
   searchField.value = finding.words;
 }
 
+function findingSearch(filters) {
+  const query = new URLSearchParams();
+  if (filters.words.trim()) query.set('find', filters.words.trim());
+  if (filters.version) query.set('version', filters.version);
+  if (filters.availability) query.set('availability', filters.availability);
+  if (filters.group) query.set('group', filters.group);
+  const search = query.toString();
+  return search ? `?${search}` : '';
+}
+
 /** Keeps what is asked for in the address, so a reload or a shared link finds the same. */
 function writeFinding() {
   if (typeof history === 'undefined' || typeof history.replaceState !== 'function') return;
-  const query = new URLSearchParams();
-  if (finding.words.trim()) query.set('find', finding.words.trim());
-  if (finding.version) query.set('version', finding.version);
-  if (finding.availability) query.set('availability', finding.availability);
-  if (finding.group) query.set('group', finding.group);
-  const search = query.toString();
-  history.replaceState(null, '', `${location.pathname}${search ? `?${search}` : ''}${location.hash}`);
+  history.replaceState(null, '', `${location.pathname}${findingSearch(finding)}${location.hash}`);
+}
+
+function deviceViews(fleet) {
+  if (!fleet.accounts || !Array.isArray(fleet.device_views)) return;
+  const member = fleet.member_id;
+  const current = () => member === lastFleet?.member_id && Array.isArray(lastFleet.device_views);
+  const href = filters => `/${findingSearch(filters)}#macs`;
+  return {
+    items: fleet.device_views.map(({ id, name, filters }) => ({
+      id, name, filters,
+      active: findingSearch(filters) === findingSearch(finding),
+      open() {
+        if (!current() || !lastFleet.device_views.some(view => view.id === id)) return;
+        if (macsView.hidden) return location.assign(href(filters));
+        finding = { ...filters };
+        showHidden.checked = false;
+        refind();
+      },
+    })),
+    link: `${location.origin}${href(finding)}`,
+    async change(edit) {
+      if (!current()) return 'Your account changed. Refresh the page.';
+      if (busy) return 'Another change is in progress. Try again.';
+      busy = true;
+      try {
+        const response = await post('/api/account', { ...edit, member });
+        return response.ok ? null : await errorText(response, 'The hub could not save this change.');
+      } catch {
+        return 'The hub did not answer. Check your saved views before retrying.';
+      } finally {
+        busy = false;
+        await refresh();
+      }
+    },
+  };
 }
 
 /** Whether a device matches every word asked for, in its name, model, system or Mac's name. */
@@ -942,7 +981,7 @@ function publishDashboard() {
     role: fleet.role, accounts: !!fleet.accounts, canOpen: fleet.page !== false,
     sessions,
     finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
-    groupings: choices(GROUPINGS), availability: choices(AVAILABILITY),
+    groupings: choices(GROUPINGS), availability: choices(AVAILABILITY), deviceViews: deviceViews(fleet),
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
     searchDevices: words => {
       if (fleet !== lastFleet || fleet.page === false) return [];

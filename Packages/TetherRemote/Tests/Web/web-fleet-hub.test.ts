@@ -1800,6 +1800,36 @@ function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false) {
   };
 }
 
+test('saved device views reopen live filters, keep names private and ignore old accounts', async () => {
+  const filters = { words: 'Test Pixel', group: 'mac', availability: 'free', version: 'Android 16' };
+  const record = { id: 'private-id', name: 'My private lab', filters };
+  const fleet = mixedFleet({ accounts: true, role: 'admin', device_views: [record] });
+  const page = fleetPage(address => address === '/api/account'
+    ? { status: 400, body: { error: 'Name in use' } } : { status: 200, body: fleet });
+  page.context.location.origin = 'https://fleet.example.com';
+  await settle();
+  const model = dashboard(page);
+  model.workspace().find({ words: 'iPhone', version: '' }, true);
+  const command = commands(model.workspace(), 'saved private lab')[0];
+  assert.equal(command.label, record.name);
+  command.run();
+  const current = model.workspace();
+  assert.equal(current.hidden, false);
+  assert.equal(current.groups[0].entries[0].name, 'Test Pixel');
+  const views = current.deviceViews!;
+  assert.equal(views.items[0].active, true);
+  assert.equal(views.link, 'https://fleet.example.com/?find=Test+Pixel&version=Android+16&availability=free&group=mac#macs');
+  assert.equal(await views.change({ action: 'save_device_view', name: record.name, filters }), 'Name in use');
+  assert.deepEqual(page.posted, [{ address: '/api/account', body: { action: 'save_device_view', name: record.name, filters, member: 'm_me' } }]);
+  page.render(mixedFleet({ member_id: 'another' }));
+  model.workspace().find({ words: '', version: '' }, false);
+  assert.equal(model.workspace().deviceViews, undefined);
+  assert.match((await views.change({ action: 'delete_device_view', id: record.id }))!, /account changed/);
+  command.run();
+  assert.equal(model.workspace().finding.words, '');
+  assert.equal(page.posted.length, 1);
+});
+
 test('command search spans device filters, matches all terms and never pairs on a stale result', async () => {
   const page = fleetPage();
   await settle();
