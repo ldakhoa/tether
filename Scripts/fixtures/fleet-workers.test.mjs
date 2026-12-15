@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { watchPair } from './fleet-workers.mjs'
+import { waitForNormalPressure, watchPair } from './fleet-workers.mjs'
 
 const left = { watchUrl: 'left' }
 const right = { watchUrl: 'right' }
@@ -77,4 +77,20 @@ test('later windows keep both watches open, recheck pressure and remain bounded'
     assert.equal(result.elapsedMs, 1)
     assert.deepEqual(result.later.map(row => row.elapsedMs), [2, 3, 4, 5, 6])
     assert.equal(result.levels.length, 6)
+})
+
+test('a transient warning delays warm provisioning until normal pressure', async () => {
+    const levels = [2, 2, 1]
+    const pauses = []
+    assert.equal(await waitForNormalPressure(() => levels.shift(), ms => pauses.push(ms)), 2)
+    assert.deepEqual(pauses, [1000, 1000])
+})
+
+test('critical or unknown pressure stops immediately and persistent warnings time out', async () => {
+    for (const level of [0, 4, NaN]) {
+        await assert.rejects(waitForNormalPressure(() => level, () => assert.fail()), /unsafe or unknown/)
+    }
+    let waits = 0
+    await assert.rejects(waitForNormalPressure(() => 2, () => waits++), /remained elevated/)
+    assert.equal(waits, 30)
 })

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { gone, guestPID } from './fleet-host-loss.mjs'
 import { sampleWindow } from './fleet-resources.mjs'
 
@@ -12,19 +13,32 @@ function pressure() {
         { encoding: 'utf8', timeout: 2000 }))
 }
 
-export function checkRoom(directory, warm) {
-    if (warm) assert.equal(pressure(), 1, 'two-worker test requires normal host memory pressure before each start')
-    else assert.ok([1, 2].includes(pressure()), 'cannot safely create a stopped AVD')
+export async function waitForNormalPressure(read = pressure, pause = delay) {
+    // macOS can report warning pressure briefly after a guest exits.
+    for (let attempt = 0; attempt <= 30; attempt++) {
+        const level = read()
+        if (level === 1) return attempt
+        assert.equal(level, 2, 'unsafe or unknown memory pressure before worker start')
+        if (attempt === 30) assert.fail('memory pressure remained elevated before worker start')
+        await pause(1000)
+    }
+}
+
+export async function checkRoom(directory, warm, progress) {
+    if (warm) {
+        const waited = await waitForNormalPressure()
+        if (waited) progress('Waited for normal memory pressure, seconds ' + waited)
+    } else assert.ok([1, 2].includes(pressure()), 'cannot safely create a stopped AVD')
     const { bavail, bsize } = statfsSync(directory)
     assert.ok(bavail * bsize >= 12 * 2 ** 30, 'two-worker test requires 12 GiB free')
 }
 
-export async function parallelWorkers({ directory, warm, account, startDaemon, captureAgent, left, devices,
+export async function parallelWorkers({ directory, workerPool, warm, account, startDaemon, captureAgent, left, devices,
     hub, daemon, until, watchFrame, confirmLocalRetirement, progress }) {
     const one = await captureAgent()
     const first = await one.call(left.sessionId, 'connect_device', { revision: left.revision })
     const neighbor = await account({ action: 'token', name: 'Neighbor', host: true, write: false })
-    checkRoom(directory, warm)
+    await checkRoom(directory, warm, progress)
     const secondHost = startDaemon(neighbor, 'neighbor', join(directory, 'neighbor.sock'))
     const state = warm ? 'booted' : 'shutdown'
     const right = await until('neighbor worker', async () => {
@@ -32,6 +46,9 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
         assert.ok([1, 2].includes(pressure()))
         return (await devices()).find(row => row.host === 'Neighbor' && row.state === state)
     }, 900)
+    const firstMarker = join(workerPool, '1', '.tether-occupied')
+    const secondMarker = join(workerPool, '16', '.tether-occupied')
+    assert.ok(existsSync(firstMarker) && existsSync(secondMarker))
     assert.notEqual(left.sessionId, right.sessionId)
     assert.notEqual(left.name, right.name)
     assert.ok(right.capabilities.includes('single_use'))
@@ -63,6 +80,7 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     }
     await one.call(left.sessionId, 'disconnect_device')
     await confirmLocalRetirement()
+    assert.ok(!existsSync(firstMarker) && existsSync(secondMarker))
     if (warm) {
         assert.ok(gone(leftGuest))
         assert.equal(guestPID(secondHost.pid, right.name), rightGuest)
@@ -78,6 +96,12 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     if (warm) assert.ok(gone(rightGuest))
     assert.match(secondHost.output, /"event"\s*:\s*"retired"/)
     assert.ok(!existsSync(home))
+    assert.ok(!existsSync(firstMarker) && !existsSync(secondMarker))
+    const lifecycle = secondHost.output.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.worker_generation)
+    for (const event of lifecycle) assert.equal(event.pool_slot, '16')
+    assert.deepEqual(lifecycle.map(row => row.event),
+        ['pool_reserved', 'provisioned', ...(warm ? ['warmed'] : []), 'retired'])
+    assert.equal(new Set(lifecycle.map(row => row.worker_generation)).size, 1)
     await until('both workers gone', async () => (await devices()).length === 0)
     one.agent.stdin.end()
     two.agent.stdin.end()
