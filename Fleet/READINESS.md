@@ -1544,6 +1544,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E156 · Local L5 and P0-03, cf3a745c. At 8dab7dd0 a synthetic private AVD was accessible through shared deviceFolder. Code also included foreign running AVDs in shared inventory. No prior live takeover established. Shared Android discovery now excludes worker IDs before boot probes and rejects direct session, shutdown and private AVD management. Synthetic tests include pointer and symlink aliases. Android passed 223 tests with 10 skipped, daemon passed 116 with three skipped, warnings as errors. Separately, android-idle passed in 92.727 s on a disposable Android 15 guest. The raw SDK saw it, shared filtering hid it, shared session and shutdown were refused, owner session and verified idle exit passed. This reserves exact UUID names in shared Tether. It does not isolate ADB, old binaries or other same-account programs.
 
+- E157 · Local L5–6 and P0-03, cf3a745c debug rebuild. TETHER_TEST_FLEET_LOGIN=1 TETHER_TEST_FLEET_WORKER=1 bash Scripts/test-flow-live.sh android-suite passed in 60.36 s on Android 15. An unclaimed worker retired, synthetic signed login survived process restart and the next generation had no token or key. The prior account token was excluded after the policy restart. One local Mac, separate hub accounts and disposable workers. No hosted Android result.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
