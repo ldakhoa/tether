@@ -35,13 +35,19 @@ public final class DedicatedEmulator: Sendable {
     private let owner: OwnedEmulator
     private let device: DeviceDescriptor
     private let avd: AVD
+    private let heartbeat: Task<Void, Never>
 
     public static func privateSDK(home: URL) throws -> AndroidSDK {
         let sdk = try AndroidBackend().sdkOrThrow()
         return AndroidSDK(root: sdk.root, avdHome: home)
     }
 
-    public init(sdk: AndroidSDK, device: DeviceDescriptor) throws {
+    public convenience init(sdk: AndroidSDK, device: DeviceDescriptor) throws {
+        try self.init(sdk: sdk, device: device, idleSeconds: 120)
+    }
+
+    init(sdk: AndroidSDK, device: DeviceDescriptor, idleSeconds: Int) throws {
+        precondition(idleSeconds >= 30)
         let name = device.id.rawValue
         let prefix = name.hasPrefix("TetherTest-") ? "TetherTest-Fleet-CI-" : "Fleet-CI-"
         guard name.hasPrefix(prefix), UUID(uuidString: String(name.dropFirst(prefix.count))) != nil,
@@ -64,7 +70,7 @@ public final class DedicatedEmulator: Sendable {
         process.executableURL = sdk.emulatorURL
         process.arguments = AndroidBackend.emulatorArguments(
             avdName: name, consolePort: ports.console, grpcPort: ports.grpc, coldBoot: false
-        ) + ["-no-snapshot"]
+        ) + ["-no-snapshot", "-idle-grpc-timeout", String(idleSeconds)]
         var environment = ProcessInfo.processInfo.environment.filter {
             ["HOME", "TMPDIR", "PATH", "USER", "LOGNAME", "LANG", "ANDROID_USER_HOME"].contains($0.key)
         }
@@ -78,9 +84,33 @@ public final class DedicatedEmulator: Sendable {
         self.avd = avd
         self.owner = OwnedEmulator(name: name, process: process, ports: ports)
         try process.run()
+        // The SDK can stop an abandoned guest even if SIGKILL prevents
+        // daemon cleanup. Native suites and warm workers may legitimately
+        // use no gRPC at all. Refresh only our verified child's deadline.
+        heartbeat = Task.detached(priority: .utility) { [owner] in
+            while owner.process.isRunning {
+                do {
+                    try await Task.sleep(for: .seconds(idleSeconds / 4))
+                    guard let row = try Self.announcement(owner) else { continue }
+                    try owner.verify(row)
+                    try Task.checkCancellation()
+                    let client = try GRPCClient(port: owner.ports.grpc, bearerToken: row.grpcToken)
+                    defer { client.close() }
+                    _ = try await EmulatorController(client: client).status()
+                } catch {
+                    // A missing announcement during boot is transient. If
+                    // verification keeps failing, let the SDK expire the VM.
+                    if Task.isCancelled { return }
+                }
+            }
+        }
     }
 
-    private func announcement() throws -> RunningEmulator? {
+    deinit { stopHeartbeat() }
+
+    func stopHeartbeat() { heartbeat.cancel() }
+
+    private static func announcement(_ owner: OwnedEmulator) throws -> RunningEmulator? {
         guard owner.process.isRunning else { throw DeviceError.operationFailed("The Fleet emulator exited.") }
         let rows = AndroidSDK.runningEmulators().filter { $0.avdName == owner.name }
         guard rows.count <= 1, rows.first.map({ $0.processID == owner.process.processIdentifier }) ?? true else {
@@ -93,7 +123,7 @@ public final class DedicatedEmulator: Sendable {
         let deadline = ContinuousClock.now + timeout
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
-            if let row = try announcement(), (try? owner.verify(row)) != nil,
+            if let row = try Self.announcement(owner), (try? owner.verify(row)) != nil,
                await AndroidBackend.hasFinishedBooting(row) {
                 try owner.verify(row)
                 return
@@ -104,12 +134,12 @@ public final class DedicatedEmulator: Sendable {
     }
 
     public func verify() throws {
-        guard let row = try announcement() else { throw DeviceError.notBooted(owner.name) }
+        guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
         try owner.verify(row)
     }
 
     public func openSession() async throws -> AndroidSession {
-        guard let row = try announcement() else { throw DeviceError.notBooted(owner.name) }
+        guard let row = try Self.announcement(owner) else { throw DeviceError.notBooted(owner.name) }
         var booted = device
         booted.state = .booted
         let session = try await AndroidSession.open(
@@ -124,6 +154,7 @@ public final class DedicatedEmulator: Sendable {
     }
 
     public func stop() async throws {
+        stopHeartbeat()
         let process = owner.process
         if process.isRunning { process.terminate() }
         let deadline = ContinuousClock.now + .seconds(60)

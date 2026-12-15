@@ -54,7 +54,7 @@ struct DedicatedEmulatorLiveTests {
         let sdk = try DedicatedEmulator.privateSDK(home: home)
         let avd = try #require(sdk.avd(named: name))
         let device = AndroidBackend.descriptor(for: avd, emulator: nil, isBooted: false, isStarting: false)
-        let child = try DedicatedEmulator(sdk: sdk, device: device)
+        let child = try DedicatedEmulator(sdk: sdk, device: device, idleSeconds: 30)
         do {
             try await child.waitForBoot(timeout: .seconds(120))
             try child.verify()
@@ -62,6 +62,17 @@ struct DedicatedEmulatorLiveTests {
             let session = try await child.openSession()
             #expect(session.device.id == device.id)
             await session.invalidate()
+            // No open session or native tool is keeping the guest alive.
+            try await Task.sleep(for: .seconds(40))
+            try child.verify()
+            let pid = try #require(AndroidSDK.runningEmulators().first { $0.avdName == name }?.processID)
+            try #require(pid > 0 && kill(pid, 0) == 0)
+            child.stopHeartbeat()
+            let deadline = ContinuousClock.now + .seconds(75)
+            while kill(pid, 0) == 0 && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .seconds(1))
+            }
+            #expect(kill(pid, 0) == -1 && errno == ESRCH)
         } catch {
             try await child.stop()
             throw error

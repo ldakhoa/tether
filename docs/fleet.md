@@ -774,11 +774,21 @@ tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-o
 ```
 
 The daemon creates a UUID-named AVD in a new `FleetAVDs` directory under
-its state directory. Use a separate state directory per worker. Any authorized
-device token on this hub can consume the lease, even before boot. The worker
+its state directory. Use a separate state directory per worker. A token
+authorized for the worker can consume the lease even before boot.
+[Restrict access by pool](#restrict-device-control-by-pool). The worker
 uses a headless child with snapshots disabled and requires authenticated gRPC.
 It checks the child process and listening ports before opening a session.
 Agent approvals still apply.
+
+Dedicated workers require an Android Emulator supporting
+`-idle-grpc-timeout` (tested with 37.3.10). The daemon requests a 120-second
+gRPC idle timeout and sends authenticated status requests every 30 seconds
+while it can verify the child. This lets an idle emulator shut itself down
+after daemon loss. Other gRPC activity may delay shutdown. An unresponsive
+worker can lose its guest even if a native job is still running.
+Never use elapsed time as proof of shutdown. Existing developer AVDs
+keep their original launch settings.
 
 For a native suite on this Mac, set `ANDROID_AVD_HOME` **in the runner
 environment** to the absolute path of `FleetAVDs` inside the daemon state
