@@ -12,6 +12,7 @@ public final class Pulse extends Activity {
         target.setBackgroundColor(Color.BLUE);
         target.setContentDescription("Fleet timing target");
         target.setOnClickListener(view -> {
+            android.util.Log.i("TetherPulse", "click");
             view.setSelected(!view.isSelected());
             view.setBackgroundColor(view.isSelected() ? Color.RED : Color.BLUE);
         });

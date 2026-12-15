@@ -10,6 +10,7 @@ export function prepare(directory, platform, name, env = process.env, run = exec
     assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
     const command = (tool, ...args) => run(tool, args, { encoding: 'utf8', timeout: 30000 })
     command('bash', 'Scripts/fixtures/fleet-input/build.sh', platform, directory)
+    const decode = input => run(join(directory, 'color'), [], { input, encoding: 'utf8', timeout: 2000 }).trim()
     if (platform === 'android') {
         const serial = env.TETHER_EMULATOR_SERIAL
         assert.match(serial, /^emulator-\d+$/)
@@ -21,6 +22,15 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         assert.match(adb('install', join(directory, 'Pulse.apk')), /Success/)
         verify()
         assert.match(adb('shell', 'am', 'start', '-W', '-n', 'dev.tether.pulse/.Pulse'), /Status: ok/)
+        // Only inspect our synthetic app's click count after a failed trial.
+        // Keep device logs out of test output and never replay a tap.
+        decode.clicks = () => {
+            verify()
+            const pid = adb('shell', 'pidof', 'dev.tether.pulse').trim()
+            assert.match(pid, /^[1-9]\d*$/)
+            return adb('logcat', '-d', '--pid=' + pid, '-v', 'raw', '-s', 'TetherPulse:I')
+                .split(/\r?\n/).filter(line => line === 'click').length
+        }
     } else {
         assert.equal(platform, 'ios')
         const id = env.TETHER_SIM_UDIDS
@@ -30,7 +40,7 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         command('xcrun', 'simctl', 'install', id, join(directory, 'Pulse.app'))
         command('xcrun', 'simctl', 'launch', id, 'dev.tether.pulse')
     }
-    return input => run(join(directory, 'color'), [], { input, encoding: 'utf8', timeout: 2000 }).trim()
+    return decode
 }
 
 // Retain only the first matching arrival time, even if the MCP reply comes later.
@@ -69,7 +79,14 @@ export function probe(decode, now = () => performance.now(), sleep = delay) {
             arrived = undefined
             const start = now()
             await tap()
-            samples.push(+(await wait(check, start)).toFixed(2))
+            try {
+                samples.push(+(await wait(check, start)).toFixed(2))
+            } catch (cause) {
+                let clicks
+                try { clicks = decode.clicks?.() } catch { /* no device diagnostics available */ }
+                const measured = clicks === undefined ? '' : ', app reported ' + clicks + ' clicks'
+                throw new Error(cause.message + ' after tap ' + (index + 1) + measured, { cause })
+            }
         }
         return samples
     }

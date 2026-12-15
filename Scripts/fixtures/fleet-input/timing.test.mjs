@@ -97,3 +97,21 @@ test('long samples vary cadence deterministically and reject invalid counts befo
     assert.equal(Math.max(...gaps), 449)
     assert.equal(gaps.reduce((a, b) => a + b), 35000)
 })
+
+test('a missing response reports the failed tap and only synthetic click counts', async () => {
+    for (const available of [true, false]) {
+        const decode = bytes => bytes.toString()
+        decode.clicks = () => {
+            if (!available) throw Error('private device diagnostic')
+            return 1
+        }
+        let ms = 0
+        const timing = probe(decode, () => ms, wait => { ms += wait })
+        timing.receive(Buffer.from('blue'))
+        let taps = 0
+        await assert.rejects(timing.measure(check, () => {
+            if (++taps === 1) timing.receive(Buffer.from('red'))
+        }), { message: 'Missing blue Watch frame after tap 2' + (available ? ', app reported 1 clicks' : '') })
+        assert.equal(taps, 2)
+    }
+})
