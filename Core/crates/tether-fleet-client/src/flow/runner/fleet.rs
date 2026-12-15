@@ -12,6 +12,7 @@ use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
     ACTIVITY, ClaimError, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP,
 };
+use tether_hub_link::dial::QueueMode;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
@@ -153,7 +154,7 @@ impl Device {
                     _ = fleet.stop.cancelled() => Err(CANCELLED),
                     _ = drained.cancelled() => Ok(None),
                     _ = sleep_until(queue_deadline) => Err(EXPIRED),
-                    result = Connection::open_any(&fleet.dialer, &fleet.token, &choices, seconds) => {
+                    result = Connection::open_any(&fleet.dialer, &fleet.token, &choices, seconds, QueueMode::Automatic) => {
                         result.map(Some).map_err(|error| match error {
                             ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
                             ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",

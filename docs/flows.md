@@ -173,7 +173,15 @@ fails immediately.
 
 Once candidates appear, each worker queues on
 up to four distinct matching devices from one discovery, preferring free targets.
-The groups do not overlap. Only waiting tickets count against account
+The groups do not overlap. The runner sends `Tether-Automatic-Queue: 1`
+on the admission WebSocket. Before issuing tickets the hub discards candidates
+whose exact session and revision are no longer visible to the token. The
+remaining matches keep their original order. An empty group fails, as do
+malformed, duplicate or oversized lists. An older hub or a proxy that strips
+the header requires every candidate to remain valid. Explicit MCP lists
+always require every revision at submission.
+
+Only waiting tickets count against account
 and Mac queue limits. Idle devices without earlier tickets remain available
 when another device has filled the queue. One reservation wins per worker. The hub cancels sibling tickets and
 checks the winner's boot state again before requesting the Mac circuit.

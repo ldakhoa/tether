@@ -8,7 +8,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 use tether_core::tools::{Tool as LocalTool, call::ParsedCall};
 use tether_hub_link::agent::{ClaimError, MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send};
-use tether_hub_link::dial::{Dialer, HubStream};
+use tether_hub_link::dial::{Dialer, HubStream, QueueMode};
 use tether_hub_link::{HubAddress, WsByteStream};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout};
@@ -573,6 +573,7 @@ impl Devices {
                     &self.token,
                     &choices,
                     queue.ok_or("Missing wait.")?,
+                    QueueMode::Explicit,
                 )
                 .await
                 .map(|(connection, _, _)| connection)
@@ -714,6 +715,7 @@ impl Connection {
         token: &str,
         choices: &[(&str, &str)],
         wait: u64,
+        mode: QueueMode,
     ) -> Result<(Self, usize, bool), ClaimError> {
         if !(1..=4).contains(&choices.len()) || !(1..=300).contains(&wait) {
             return Err("Invalid device queue.".into());
@@ -726,7 +728,7 @@ impl Connection {
             path.push_str(&format!("&candidate={id}.{revision}"));
         }
         let socket = dialer
-            .open(&path, token)
+            .open_queue(&path, token, mode)
             .await
             .map_err(|_| "Cannot queue devices. Check hub support, token and revisions.")?;
         let mut stream = WsByteStream::new(socket);
