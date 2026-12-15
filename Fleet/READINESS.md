@@ -1518,6 +1518,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E143 · Local OPS and P1-04, dae55ec4. Repeated E89 with Node 26.8.1, OpenSSL 4.1.0 and Caddy 2.10.0. Replaced the signed leaf and private key after QA login and verified the new fingerprint with unchanged test CA on a fresh TLS connection. Both platforms passed Watch authorization, inspection contention and WSS after reload. One request to grant and grant to PNG sample each, iOS 26.3 50.18 and 2842.39 ms, Android 15 6.34 and 667.03 ms. See docs/fleet-proxy.md. No ACME, live stream renewal, remote network or system trust installation.
 
+- E144 · Local CI and L6, c14f6588 and 683130ff. Signed cold iOS 26.3 suite passed (34.98 s), followed by confirmed absence of its UUID in the same runtime. Deliberately invalid TETHER_TEST_FLEET_WARM=1 with ios-frame failed as expected and still verified removal. Three Python tests cover invalid targets, ambiguous identities, timeout without retry, disappearing runtime, delayed removal and persistent inventory. The combined Node fixture and demo command in make test-flow-fleet passed 41 with zero skips on disposable 2 GiB APFS storage. Bash syntax and actionlint clean. This checks harness cleanup after normal process exit, not SIGKILL or production worker recovery.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
