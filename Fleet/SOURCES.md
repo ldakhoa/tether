@@ -28,7 +28,8 @@ Android turnover. E54 tests L3 saturation on a single simulated host.
 E56 covers L3 and FLOW during real Android replenishment. E57 covers
 L4 transport capacity with synthetic Macs. E58 checks late changes and L3 rotation.
 E59 tracks a Core CI regression and E60 covers SET remote diagnosis.
-E61 exercises local HTTPS and WSS for OPS, SET and P1-04. The frozen reference and
+E61 exercises local HTTPS and WSS for OPS, SET and P1-04.
+E62 covers L6 simulator deletion acknowledgements. The frozen reference and
 individual upstream issue statuses remain unchanged.
 
 ## Product documentation
