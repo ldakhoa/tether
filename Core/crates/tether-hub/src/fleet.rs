@@ -126,6 +126,7 @@ pub enum Rescan {
 
 /// A connected Mac.
 pub struct LiveHost {
+    browser_disabled: bool,
     disconnect_grace: bool,
     pub device_agent: bool,
     pub agents_only: bool,
@@ -335,6 +336,7 @@ struct Registry {
 /// Why a circuit could not be opened or claimed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CircuitError {
+    AutomationOnly,
     NotConnected,
     Busy,
     TimedOut,
@@ -646,9 +648,15 @@ impl Shared {
         close: Arc<Mutex<Option<(u16, String)>>>,
     ) -> u64 {
         let connection = self.next_number();
-        let device_agent = features.sessions && features.admission && features.device_agent;
+        // Never downgrade a conflicting dedicated advertisement into a shared host.
+        let browser_disabled = features.agents_only || features.single_use;
+        let device_agent = features.sessions
+            && features.admission
+            && features.device_agent
+            && (!browser_disabled || (features.agents_only && !features.manage_devices));
         let agents_only = device_agent && features.agents_only && !features.manage_devices;
         let live = LiveHost {
+            browser_disabled,
             connection,
             token_hash: record.token_hash.clone(),
             sender,
@@ -662,8 +670,8 @@ impl Shared {
             sessions: features.sessions,
             admission: features.sessions && features.admission,
             end_session: features.sessions && features.end_session,
-            transfer_session: features.sessions && features.transfer_session,
-            manage_devices: features.sessions && features.manage_devices,
+            transfer_session: !browser_disabled && features.sessions && features.transfer_session,
+            manage_devices: !browser_disabled && features.sessions && features.manage_devices,
             device_agent,
             agents_only,
             single_use: agents_only && features.single_use,
@@ -809,6 +817,12 @@ impl Shared {
         }
     }
 
+    pub fn browser_disabled(&self, id: &str) -> bool {
+        lock(&self.hosts)
+            .get(id)
+            .is_some_and(|host| host.browser_disabled)
+    }
+
     /// Whether `id` names a Mac of the fleet, connected or not.
     pub fn knows_host(&self, id: &str) -> bool {
         self.refresh();
@@ -918,6 +932,9 @@ impl Shared {
                     "device_agent": live.is_some_and(|host| host.device_agent),
                     "devices": devices,
                 });
+                if live.is_some_and(|host| host.browser_disabled) {
+                    row["browser_disabled"] = true.into();
+                }
                 // Only this snapshot emits revisions. Every inspection, immediate
                 // claim and queued claim resolves its target here before admission.
                 // A reconnect creates new revisions even for an identical device.
@@ -987,6 +1004,12 @@ impl Shared {
             let host = hosts
                 .get_mut(id)
                 .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
+            if host.browser_disabled {
+                return Err("This Mac is reserved for automation.".into());
+            }
+            if !Arc::ptr_eq(&gate, &host.pairing) {
+                return Err("This Mac reconnected. Request another pairing code.".into());
+            }
             host.pairings.insert(request, reply);
             host.sender.clone()
         };
@@ -1182,6 +1205,9 @@ impl Shared {
                 if !host.available_for_agent(device) {
                     return Err(CircuitError::Busy);
                 }
+            }
+            if agent.is_none() && host.browser_disabled {
+                return Err(CircuitError::AutomationOnly);
             }
             if host.pending_circuits >= MAX_PENDING_CIRCUITS {
                 return Err(CircuitError::Busy);

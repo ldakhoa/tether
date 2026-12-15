@@ -417,3 +417,113 @@ fn scheduling_discards_pressure_and_boot_flags_before_dashboard_staleness() {
     assert!(load.admission_report(later).is_none());
     assert_eq!(level(load.admission_report(later)), "unknown");
 }
+
+#[tokio::test]
+async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = Shared::new(
+        StateDir::open(folder.path()).unwrap(),
+        History::open(folder.path(), now()).unwrap(),
+        OriginPolicy::new(None),
+        HashSet::new(),
+        None,
+        FleetRules::default(),
+    )
+    .unwrap();
+    let connect = |features| {
+        let (sender, receiver) = mpsc::channel(1);
+        shared.connect_host(
+            &HostRecord {
+                id: "lab".into(),
+                name: "Lab".into(),
+                token_hash: "test".into(),
+                created_at: now(),
+            },
+            sender,
+            "test".into(),
+            features,
+            CancellationToken::new(),
+            Default::default(),
+        );
+        receiver
+    };
+    let pair = || {
+        shared.request_pairing(
+            "lab",
+            "Web".into(),
+            MemberRef {
+                id: "member".into(),
+                name: "Person".into(),
+            },
+        )
+    };
+    let _first = connect(HostFeatures::default());
+    let gate = lock(&shared.hosts)["lab"].pairing.clone();
+    let turn = gate.lock().await;
+    let mut pairing = Box::pin(pair());
+    tokio::select! {
+        biased;
+        _ = &mut pairing => panic!("pairing did not wait"),
+        _ = tokio::task::yield_now() => {}
+    }
+    let mut replacement = connect(HostFeatures::default());
+    drop(turn);
+    assert!(pairing.await.unwrap_err().contains("reconnected"));
+    assert!(replacement.try_recv().is_err());
+
+    let dedicated = HostFeatures {
+        agents_only: true,
+        sessions: true,
+        admission: true,
+        device_agent: true,
+        transfer_session: true,
+        ..Default::default()
+    };
+    for (features, agent) in [
+        (dedicated, true),
+        (
+            HostFeatures {
+                single_use: true,
+                ..dedicated
+            },
+            true,
+        ),
+        (
+            HostFeatures {
+                single_use: true,
+                agents_only: false,
+                ..dedicated
+            },
+            false,
+        ),
+        (
+            HostFeatures {
+                manage_devices: true,
+                ..dedicated
+            },
+            false,
+        ),
+        (
+            HostFeatures {
+                admission: false,
+                ..dedicated
+            },
+            false,
+        ),
+    ] {
+        let mut inbox = connect(features);
+        assert!(shared.browser_disabled("lab"));
+        assert!(matches!(
+            shared.open_circuit("lab").await,
+            Err(CircuitError::AutomationOnly)
+        ));
+        assert!(pair().await.unwrap_err().contains("automation"));
+        assert!(inbox.try_recv().is_err());
+        let hosts = lock(&shared.hosts);
+        let host = &hosts["lab"];
+        assert_eq!(host.device_agent, agent);
+        assert!(!host.manage_devices && !host.transfer_session);
+        assert!(host.pairings.is_empty());
+        assert_eq!(host.pending_circuits, 0);
+    }
+}

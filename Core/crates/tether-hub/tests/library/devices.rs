@@ -19,6 +19,7 @@ use super::{add, admin, apk, ok, send, watch_message};
 
 #[derive(Clone, Default)]
 struct TestMac {
+    dedicated: bool,
     held: Arc<AtomicBool>,
     captures: Arc<AtomicUsize>,
     inspection: Option<Arc<Inspection>>,
@@ -55,6 +56,10 @@ impl HostActions for TestMac {
         physical.kind = "physical".into();
         devices.push(physical);
         devices
+    }
+
+    fn agents_only(&self) -> bool {
+        self.dedicated
     }
 
     fn allows_agents(&self) -> bool {
@@ -1338,6 +1343,50 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     })
     .await;
     assert_eq!(list(&fleet, &allowed).await["items"], json!([]));
+    mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn automation_only_host_refuses_browser_routes_even_for_admin() {
+    let mut fleet = Fleet::start("agent-only").await;
+    let cookie = admin(&fleet).await;
+    let host = fleet.add_mac("Worker");
+    let page = PageServer::start("mac").await;
+    let mac = fleet
+        .connect_actions(
+            &host,
+            &page,
+            Arc::new(TestMac {
+                dedicated: true,
+                ..Default::default()
+            }),
+            true,
+        )
+        .await;
+    let snapshot = ok(fleet.get("/api/fleet", &cookie).await);
+    let row = &snapshot["hosts"][0];
+    assert_eq!(row["browser_disabled"], true);
+    assert_eq!(row["device_agent"], true);
+    let id = row["id"].as_str().unwrap();
+    for path in ["", "config.json", "ws"] {
+        assert_eq!(
+            fleet.get(&format!("/h/{id}/{path}"), &cookie).await.status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        send(
+            &fleet,
+            &cookie,
+            "POST",
+            &format!("/api/hosts/{id}/pairing"),
+            json!({})
+        )
+        .await
+        .status,
+        StatusCode::FORBIDDEN
+    );
     mac.stop().await;
     fleet.stop().await;
 }

@@ -804,6 +804,13 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
     let Some(member) = member(shared, request.headers()) else {
         return not_member(shared);
     };
+    if shared.browser_disabled(id) {
+        return error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "This Mac is reserved for automation.",
+        );
+    }
     let browser = read_json(request)
         .await
         .and_then(|body| body.get("browser")?.as_str().map(str::to_owned))
@@ -962,6 +969,13 @@ async fn mac_address(
             "There is no Mac by that name in this fleet.",
         );
     }
+    if shared.browser_disabled(id) {
+        return error(
+            shared,
+            StatusCode::FORBIDDEN,
+            "This Mac is reserved for automation.",
+        );
+    }
     let method = request.method().clone();
     if method != Method::GET && method != Method::HEAD {
         let mut response = error(
@@ -1075,6 +1089,13 @@ async fn ask_mac(
         return Err(not_connected());
     };
     let circuit = match shared.open_circuit(id).await {
+        Err(CircuitError::AutomationOnly) => {
+            return Err(error(
+                shared,
+                StatusCode::FORBIDDEN,
+                "This Mac is reserved for automation.",
+            ));
+        }
         Ok(circuit) => circuit,
         Err(CircuitError::Busy) => {
             return Err(error(
