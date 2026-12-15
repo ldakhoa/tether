@@ -857,7 +857,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const checkQueue = publicOrigin && (await import('./fixtures/fleet-https.mjs')).queueProbe
         // Submit the competing account's token, never the current holder's.
         const token = loser === 0 ? control.token : adminControl.token
-        if (checkQueue) await checkQueue(publicOrigin, token, { sessionId, revision }, true)
+        if (checkQueue) {
+            await checkQueue(publicOrigin, token, { sessionId, revision }, true)
+            await checkQueue(publicOrigin, token, { sessionId, revision }, true, true)
+        }
         const next = clients[loser]
         assert.match(await next.call(sessionId, 'connect_device', { revision, waitSeconds: 1 }, true), /queue wait expired/)
         const owner = clients[winner].agent
@@ -1574,6 +1577,44 @@ test('parallel flow queue respects model, competing claims and pinned targets', 
     assert.equal(flows[0].status, 'passed')
     assert.ok((await devices()).find(row => row.sessionId === left.sessionId).busy)
     await first.call(left.sessionId, 'disconnect_device')
+})
+
+test('automatic queue adds a new Mac while the original owner stays connected', async context => {
+    const { devices, captureAgent, addDemoMac, run, finish } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    assert.ok(left.model)
+    const owner = await captureAgent({ uploadBuild: false })
+    await owner.call(left.sessionId, 'connect_device', { revision: left.revision })
+    const job = run('smoke.yml', '--parallel', '1', '--platform', 'ios',
+        '--model', left.model, '--queue-seconds', '10')
+    await delay(600)
+    assert.equal(job.exitCode, null, job.errors)
+    const right = await addDemoMac()
+    assert.equal(left.model, right.model)
+    const flows = await finish(job, 0, right, 'booted')
+    assert.equal(flows[0].status, 'passed')
+    assert.match(job.errors, /added a queue candidate/)
+    assert.doesNotMatch(job.errors, /queue targets changed/)
+    assert.ok((await devices()).find(row => row.sessionId === left.sessionId).busy)
+    await owner.call(left.sessionId, 'disconnect_device')
+})
+
+test('standalone queue retains its original ticket through an empty refresh', async context => {
+    const { devices, captureAgent, standalone, origin, finish } = await fleet(context)
+    const invoke = await standalone()
+    await invoke(['login', origin])
+    const left = (await devices()).find(row => row.state === 'booted')
+    assert.ok(left.model)
+    const owner = await captureAgent({ uploadBuild: false })
+    await owner.call(left.sessionId, 'connect_device', { revision: left.revision })
+    const job = await invoke(['flow', 'run', 'smoke.yml', '--parallel', '1', '--platform', 'ios',
+        '--model', left.model, '--queue-seconds', '10'], { background: true })
+    await delay(3000)
+    assert.equal(job.exitCode, null, job.errors)
+    await owner.call(left.sessionId, 'disconnect_device')
+    const flows = await finish(job, 0, left, 'booted')
+    assert.equal(flows[0].status, 'passed')
+    assert.doesNotMatch(job.errors, /added a queue candidate|queue targets changed/)
 })
 
 test('automatic flow queue rediscovers after losing every ticket before dispatch', async context => {

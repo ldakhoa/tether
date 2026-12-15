@@ -172,7 +172,7 @@ transport errors end discovery. Without this flag an empty inventory still
 fails immediately.
 
 Once candidates appear, each worker queues on
-up to four distinct matching devices from one discovery, preferring free targets.
+up to four distinct matching devices, preferring free targets.
 The groups do not overlap. The runner sends `Tether-Automatic-Queue: 1`
 on the admission WebSocket. Before issuing tickets the hub discards candidates
 whose exact session and revision are no longer visible to the token. The
@@ -195,10 +195,20 @@ when another device has filled the queue. One reservation wins per worker. The h
 checks the winner's boot state again before requesting the Mac circuit.
 The runner checks the returned session and revision against that worker's list.
 
-While any ticket remains valid, the worker keeps its place and waits on that
-group. If every submitted revision becomes unavailable before dispatch, the
-hub can return `queue_invalidated`. Only this reply lets the worker look for
-fresh matches. It polls once per second within the original queue budget,
+While waiting, a worker with fewer than four submitted candidates can
+add a newly available device without losing its place on the others.
+With `Tether-Queue-Refresh: 1`, the hub asks for one more candidate after
+two seconds of waiting when the interval starts with over three seconds
+left. The runner reapplies its filters and excludes sessions already assigned
+to any worker. An empty, failed or slow listing (over 650 ms) leaves existing
+tickets in place. The hub checks current access and the exact revision.
+Even a stale submission consumes one of the four slots. The hub pauses
+selection during this exchange and closes the connection if the response
+takes over one second. Older hubs keep the original list.
+
+If every submitted revision becomes unavailable before dispatch, the
+hub can return `queue_invalidated`. Only this reply lets the worker abandon
+the old group and start a new one. It polls once per second within the original queue budget,
 reapplies the same constraints and joins the back of each new queue. It skips
 other workers' targets and only considers a previous session ID at a new
 revision. If nothing matches, the job times out.

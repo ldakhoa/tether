@@ -579,6 +579,7 @@ impl Devices {
                     &self.token,
                     &choices,
                     QueueWait::Explicit(queue.ok_or("Missing wait.")?),
+                    async || None,
                 )
                 .await
                 .and_then(|grant| {
@@ -725,6 +726,7 @@ impl Connection {
         token: &str,
         choices: &[(&str, &str)],
         budget: QueueWait,
+        mut refresh: impl AsyncFnMut() -> Option<(String, String)>,
     ) -> Result<Option<(Self, usize, bool)>, ClaimError> {
         let wait = match budget {
             QueueWait::Explicit(seconds) => seconds,
@@ -749,7 +751,7 @@ impl Connection {
         let socket = match budget {
             QueueWait::Explicit(_) => dialer.open(&path, token).await,
             QueueWait::Automatic(expires) => {
-                dialer.open_automatic_queue(&path, token, expires).await
+                dialer.open_refreshable_queue(&path, token, expires).await
             }
         }
         .map_err(|error| match error {
@@ -757,7 +759,34 @@ impl Connection {
             _ => "Cannot queue devices. Check hub support, token and revisions.",
         })?;
         let mut stream = WsByteStream::new(socket);
-        match receive(&mut stream, MAX_REPLY).await.map_err(|_| LOST)? {
+        let mut added = Vec::new();
+        let mut last_refresh = None;
+        let reply = loop {
+            let reply = receive(&mut stream, MAX_REPLY).await.map_err(|_| LOST)?;
+            if !matches!(reply, Reply::QueueRefresh) {
+                break reply;
+            }
+            let QueueWait::Automatic(expires) = budget else {
+                return Err(LOST.into());
+            };
+            if choices.len() + added.len() >= 4
+                || last_refresh.is_some_and(|last: Instant| last.elapsed() < Duration::from_secs(1))
+                || Instant::now() >= expires
+            {
+                return Err(LOST.into());
+            }
+            last_refresh = Some(Instant::now());
+            // Bound discovery below the hub handshake deadline. A slow
+            // listing should leave the existing tickets in place.
+            let candidate = timeout(Duration::from_millis(650), refresh())
+                .await
+                .unwrap_or(None);
+            send(&mut stream, &candidate, 256).await.map_err(|_| LOST)?;
+            if let Some(pair) = candidate {
+                added.push(pair);
+            }
+        };
+        match reply {
             Reply::Selected {
                 session,
                 revision,
@@ -765,7 +794,9 @@ impl Connection {
             } => {
                 let index = choices
                     .iter()
-                    .position(|&pair| pair == (session.as_str(), revision.as_str()))
+                    .copied()
+                    .chain(added.iter().map(|(id, rev)| (id.as_str(), rev.as_str())))
+                    .position(|pair| pair == (session.as_str(), revision.as_str()))
                     .ok_or(LOST)?;
                 Ok(Some((
                     Self {

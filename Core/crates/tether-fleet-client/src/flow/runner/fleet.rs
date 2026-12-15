@@ -78,14 +78,26 @@ impl Alternates {
                 .chain(&others)
                 .map(|s| Ok((s.row.id.as_str(), s.revision.as_deref().ok_or(REFUSED)?)))
                 .collect::<Result<Vec<_>, &'static str>>()?;
+            let mut additions = Vec::new();
             let grant = Connection::open_any(
                 &fleet.dialer, &fleet.token, &choices, QueueWait::Automatic(expires),
+                async || {
+                    let excluded = self.assigned.lock().unwrap().clone();
+                    let rows = fleet.refresh(1, &excluded).await.ok()?;
+                    let mut assigned = self.assigned.lock().unwrap();
+                    let fresh = rows.into_iter().find(|s| assigned.insert(s.row.id.clone()))?;
+                    let pair = (fresh.row.id.clone(), fresh.revision.clone()?);
+                    additions.push(fresh);
+                    diagnostic!("{label}: added a queue candidate");
+                    Some(pair)
+                },
             ).await.map_err(|error| match error {
                 ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
                 ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",
                 _ => "Fleet grant unconfirmed. Check device state, revisions and hub support before retrying.",
             })?;
             if let Some((connection, index, cold)) = grant {
+                others.extend(additions);
                 if index > 0 {
                     *selection = others.swap_remove(index - 1);
                 }
@@ -94,7 +106,11 @@ impl Alternates {
             }
             // The hub explicitly retired every ticket before dispatch.
             // Refresh at most once per second, using the original constraints.
-            for (id, revision) in choices {
+            for (id, revision) in choices.into_iter().chain(
+                additions
+                    .iter()
+                    .filter_map(|s| Some((s.row.id.as_str(), s.revision.as_deref()?))),
+            ) {
                 retired
                     .entry(id.into())
                     .or_default()
