@@ -722,6 +722,16 @@ needs a new worker, with a new device ID. Wait for the daemon's retirement messa
 and successful exit before considering cleanup complete. A runner's release
 acknowledgement alone does not establish deletion.
 
+For automated supervision, capture the daemon's `--json` output in a
+private log. Each `provisioned` event starts a fresh `worker_generation`
+UUID. Match `warmed` (when present) and `retired` by that field. A
+`cleanup_unconfirmed` event means the daemon could not confirm retirement.
+Missing terminal events also require inspection, including after process
+loss or truncated logs. A failure before provisioning may leave private
+storage without a generation event. Check the process exit status and
+[worker diagnostics](fleet-cli.md#check-a-host-locally) before restarting.
+The UUID only correlates log events and grants no device access.
+
 For either disposable worker, add `--fleet-worker-idle 15m` to retire an unused
 device. The timer starts just before connecting to the hub, so offline time counts.
 Choose 10 seconds to 24 hours using `s`, `m` or `h`. Without this option the

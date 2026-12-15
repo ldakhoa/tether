@@ -106,6 +106,14 @@ public enum Daemon {
             privateSet = nil
             slot = nil
         }
+        // A log correlation ID is never used for admission or cleanup.
+        let generation = slot == nil ? [:] : ["worker_generation": UUID().uuidString]
+        var retired = false
+        defer {
+            if slot != nil, !retired {
+                output.emit("cleanup_unconfirmed", "Worker retirement unconfirmed. Inspect the private state directory.", fields: generation)
+            }
+        }
         if let slot {
             registry = DeviceRegistry(backends: [slot])
             // Seal admission synchronously, then allow the hub link to flush
@@ -116,7 +124,7 @@ public enum Daemon {
                     stop.yield(())
                 }
             }
-            output.emit("provisioned", "Created \(slot.created.name) (\(slot.created.id)).")
+            output.emit("provisioned", "Created \(slot.created.name) (\(slot.created.id)).", fields: generation)
         } else {
             registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
             singleUse = nil
@@ -260,7 +268,9 @@ public enum Daemon {
                 guard !shutdown.requested else { throw CancellationError() }
                 let duration = began.duration(to: .now).components
                 let ms = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
-                output.emit("warmed", "Disposable device booted.", fields: ["boot_ms": String(ms)])
+                var fields = generation
+                fields["boot_ms"] = String(ms)
+                output.emit("warmed", "Disposable device booted.", fields: fields)
             }
             if options.fleetSimulator != nil, SimulatorPasteboardSync.isOn() {
                 throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before advertising a dedicated simulator.")
@@ -288,7 +298,8 @@ public enum Daemon {
             await server.stop()
             if let slot {
                 try await slot.retire()
-                output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).")
+                retired = true
+                output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation)
                 if error is CancellationError, shutdown.requested { return false }
             }
             throw error
@@ -394,7 +405,8 @@ public enum Daemon {
                 throw DaemonOptionError(message: "Unconfirmed cleanup. Inspect \(slot.created.name) (\(slot.created.id)).")
             }
             try await slot.retire()
-            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).")
+            retired = true
+            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation)
         } else {
             await temporary.deleteOwn(using: registry)
         }

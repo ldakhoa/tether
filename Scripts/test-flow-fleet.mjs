@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -322,6 +322,20 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.ok(response.ok, `listing: ${response.status}`)
         return (await response.json()).items
     }
+    function verifyWorkerEvents(terminal) {
+        const events = daemon.output.trim().split('\n').map(line => JSON.parse(line))
+        const ids = kind => events.filter(row => row.event === kind).map(row => row.worker_generation)
+        const generations = ids('provisioned')
+        assert.ok(generations.length)
+        for (const id of generations) assert.match(id, /^[a-f0-9-]{36}$/i)
+        assert.equal(new Set(generations).size, generations.length)
+        assert.deepEqual(ids(terminal), generations)
+        assert.deepEqual(events.filter(row => ['provisioned', terminal].includes(row.event)).map(row => row.event),
+            generations.flatMap(() => ['provisioned', terminal]))
+        assert.deepEqual(ids(terminal === 'retired' ? 'cleanup_unconfirmed' : 'retired'), [])
+        // SIGTERM during preboot can retire a generation before it warms.
+        if (ids('warmed').length) assert.deepEqual(ids('warmed'), generations)
+    }
     async function confirmLocalRetirement() {
         await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
         await daemon.done
@@ -331,7 +345,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 'cannot be removed', 'Fleet emulator to exit'].find(hint => (daemon.output + daemon.errors).includes(hint))
             assert.fail('Worker retirement failed: ' + (reason ?? 'unknown reason'))
         }
-        assert.match(daemon.output, /"event"\s*:\s*"retired"/)
+        verifyWorkerEvents('retired')
         assert.ok(!existsSync(privateAVDs))
     }
     async function confirmRetirement() {
@@ -425,6 +439,24 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
             assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
             progress('Unclaimed worker retired')
+            if (hostLoss && !warm) {
+                daemon = startDaemon()
+                const stopped = await liveTarget()
+                assert.equal(stopped.state, 'shutdown')
+                assert.match(stopped.name, /^Fleet-CI-[a-f0-9-]{36}$/i)
+                const sentinel = join(privateAVDs, 'unexpected-' + randomUUID())
+                writeFileSync(sentinel, 'fixture', { flag: 'wx' })
+                assert.ok(daemon.kill('SIGTERM'))
+                await until('retirement refused', () => daemon.exitCode !== null)
+                await daemon.done
+                assert.equal(daemon.exitCode, 1)
+                verifyWorkerEvents('cleanup_unconfirmed')
+                assert.equal(readFileSync(sentinel, 'utf8'), 'fixture')
+                await until('unconfirmed worker offline', async () => (await inventoryRows()).length === 0)
+                // Only this fixture's stopped, never-claimed worker, after process exit.
+                renameSync(privateAVDs, join(directory, 'quarantined-' + stopped.name))
+                progress('Unconfirmed retirement reported without deleting changed storage')
+            }
             if (parallel) {
                 const { checkRoom, parallelWorkers } = await import('./fixtures/fleet-workers.mjs')
                 checkRoom(directory, warm)
