@@ -153,6 +153,7 @@ E198 FleetWorkerPool.swift and movedOccupancyStillFencesItsStateAfterProcessLoss
 E199 271c96c6 Swift Testing exit fixture with real SIGKILL before guest creation. Separate Scripts/test-flow-live.sh android-clipboard and network invocations on the local Mac.
 E200 Shared device shutdown restart and hosted runner evidence from SessionCleanupTests, FleetHost, Daemon and Actions at 9dbeda96.
 E201 Local shared daemon recovery and CLI admission evidence from Scripts/test-flow-fleet.mjs at 4ede03dd.
+E202 Local iOS cold release and timeout through CoreSimulator at 57b2a2fb. Demo video reruns on an isolated temporary volume.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
