@@ -165,6 +165,7 @@ function fleetPage(
     localStorage: { getItem: () => null },
     location,
     navigator: { userAgent: 'Chrome/140 Mac OS X' },
+    TextEncoder,
     setInterval: () => 0,
     Intl,
     URLSearchParams,
@@ -2081,6 +2082,35 @@ function dashboard(page: ReturnType<typeof fleetPage>, sharedBuilds = false) {
     },
   };
 }
+
+test('bulk favorites target exact visible devices on each Mac and reject stale or oversized selections', async () => {
+  const device = model('same', { name: 'Phone' });
+  const hosts = [mac('Lab', { devices: [device, model('hidden', { name: 'Private', hidden: true })] }),
+    mac('Studio', { devices: [device] })];
+  const fleet = mixedFleet({ accounts: true, device_views: [], hosts });
+  const page = fleetPage(address => address === '/api/account'
+    ? { status: 400, body: { error: 'Favorite limit reached' } } : { status: 200, body: fleet });
+  await settle();
+  const view = dashboard(page);
+  const current = view.workspace();
+  const keys = current.groups.flatMap(group => group.entries.map(device => device.key));
+  const views = current.deviceViews!;
+  assert.match((await views.setFavorites([], true))!, /Select devices/);
+  assert.match((await views.setFavorites([...keys, 'Lab\nhidden'], true))!, /no longer listed/);
+  current.find({ words: 'Studio', version: '' }, false);
+  assert.match((await views.setFavorites(keys, true))!, /no longer listed/);
+  current.find({ words: '', version: '' }, false);
+  assert.equal(await views.setFavorites([...keys, ...keys], false), 'Favorite limit reached');
+  assert.deepEqual(page.posted, [{ address: '/api/account', body: {
+    action: 'set_favorites', member: 'm_me', enabled: false, devices: { Lab: ['same'], Studio: ['same'] },
+  } }]);
+  const many = Array.from({ length: 30 }, (_, index) => model('試'.repeat(50) + index, { name: 'Tablet' }));
+  page.render({ ...fleet, hosts: [mac('Lab', { devices: many })] });
+  assert.match((await views.setFavorites(many.map(device => 'Lab\n' + device.id), true))!, /too large/);
+  page.render({ ...fleet, member_id: 'other' });
+  assert.match((await views.setFavorites(keys, true))!, /changed/);
+  assert.equal(page.posted.length, 1);
+});
 
 test('saved device views reopen live filters, keep names private and ignore old accounts', async () => {
   const filters = { words: 'Test Pixel', group: 'mac', availability: 'free', version: 'Android 16' };

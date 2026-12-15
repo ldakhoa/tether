@@ -8,19 +8,20 @@ import { useId, useRef, useState, type ReactNode } from 'react';
 import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
 import { ViewMenu } from './DeviceViews.tsx';
+import { useDeviceSelection } from './DeviceSelection.tsx';
 
 const factorIcons = new Map([['phone', Smartphone], ['tablet', Tablet], ['foldable', BookOpen], ['watch', Watch], ['tv', Tv], ['headset', Glasses], ['other', Monitor]]);
 
-export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolean }) {
+export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOpen: boolean; checkbox?: ReactNode }) {
   const statusId = useId();
   const Symbol = factorIcons.get(device.factor ?? '') ?? (device.platform === 'iPadOS' ? Tablet : device.platform === 'watchOS' ? Watch
     : device.platform === 'tvOS' ? Tv : Smartphone);
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
   return (
-    <div role="listitem" className="flex items-center gap-3 px-2.5 py-2.5 hover:bg-muted/60 sm:px-4">
-      <div className="hidden shrink-0 text-muted-foreground sm:block">
+    <div role="listitem" className="relative flex scroll-mb-20 items-center gap-3 px-2.5 py-2.5 hover:bg-muted/60 has-checked:bg-selection sm:px-4">
+      {checkbox ?? <div className="hidden shrink-0 text-muted-foreground sm:block">
         <Symbol size={18} strokeWidth={1.65} aria-hidden />
-      </div>
+      </div>}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 lg:flex-row lg:items-center lg:gap-4">
         <div className="min-w-0 flex-1 wrap-anywhere">
           <div className="font-medium">{device.name}</div>
@@ -34,7 +35,7 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
           {device.waiting && <div className="pl-3 text-secondary">{device.waiting}</div>}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+      {checkbox ? device.favorite && <Star size={16} aria-label="Favorite" fill="currentColor" className="text-warning" /> : <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
         {device.toggleFavorite && <Tooltip label={device.favorite ? 'Remove from Favorites' : 'Add to Favorites'}>
           <Button variant="ghost" size="icon-sm" data-list-key={`favorite:${device.key}`} className="aria-pressed:text-warning" aria-label={favoriteLabel} aria-pressed={device.favorite}
             onClick={device.toggleFavorite}><Star size={16} fill={device.favorite ? 'currentColor' : 'none'} aria-hidden /></Button>
@@ -53,7 +54,7 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
         </Tooltip>}
         <Button variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen}
           aria-describedby={statusId} aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -119,6 +120,7 @@ export function MacCard({ mac, children, noteId, availability }: {
 }
 
 export function Overview({ fleet }: { fleet: FleetView }) {
+  const selection = useDeviceSelection(fleet);
   const { finding, hidden, find } = fleet;
   const [expanded, setExpanded] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -154,6 +156,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
             </DropdownMenuItem>)}
           </DropdownMenuContent>
         </DropdownMenu>}
+        {selection.trigger}
         <Tooltip label="Refresh Devices">
           <Button variant="outline" size="icon" aria-label="Refresh Devices" onClick={fleet.refresh}>
             <RefreshCw size={15} strokeWidth={1.8} aria-hidden />
@@ -198,14 +201,17 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         <details open key={group.key} className="group">
           <summary className="fleet-heading flex w-fit max-w-full items-center gap-1 rounded-sm hover:text-foreground">
             <ChevronRight className="shrink-0 group-open:rotate-90" size={14} aria-hidden />
+            {selection.checkbox(group.entries, `Select group ${group.label}`)}
             <span className="wrap-anywhere">{group.label}</span>
             <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal tabular-nums">{group.entries.length}</span>
           </summary>
           <div className="fleet-card divide-y divide-separator" role="list" aria-label={group.label}>
-            {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen} />)}
+            {group.entries.map(device => <Device key={device.key} device={device} canOpen={fleet.canOpen}
+              checkbox={selection.checkbox([device], `Select ${device.name} on ${device.host}`, true)} />)}
           </div>
         </details>
       ))}
+      {selection.bar}
       {!fleet.groups.length && <div className="fleet-card flex flex-col items-center gap-2 px-6 py-7 text-center">
         <Laptop size={30} strokeWidth={1.45} className="text-secondary" aria-hidden />
         {filtered ? <Button variant="outline" onClick={clear}>Clear Filters</Button>

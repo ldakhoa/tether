@@ -232,6 +232,12 @@ sharing. The link omits your private view name, favorite device IDs and
 **Show hidden**. Each recipient sees current devices, with **Mine** and
 **Favorites only** evaluated for their own account.
 
+Choose **Select** to update several favorites together. Check individual rows,
+a group or all matching devices, then choose **Favorite** or **Unfavorite**.
+Devices that leave the results are dropped from the selection. The hub saves
+the selection in one update to your account. If the request exceeds 4 KiB,
+select fewer devices. Each account can keep up to 512 favorites.
+
 To find active sessions, press ⌘K or Ctrl+K and enter `sessions Studio phone`
 to search across device names, Macs, systems, holders and installed builds.
 Choose **Disconnected** to narrow the results. The link beside the filter

@@ -130,6 +130,7 @@ export function toggleFavoritesOnly({ finding, find, hidden }: FleetView) {
 }
 
 export interface DeviceViews {
+  setFavorites: (keys: string[], enabled: boolean) => Promise<string | null>;
   items: Array<{ id: string; name: string; filters: DeviceFilters; active: boolean; open: () => void }>;
   link: string;
   change: (edit: { action: 'save_device_view'; name: string; filters: DeviceFilters; replace?: string }

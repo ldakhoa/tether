@@ -483,6 +483,23 @@ function deviceViews(fleet) {
       },
     })),
     link: `${location.origin}${href(finding)}`,
+    async setFavorites(keys, enabled) {
+      if (!current() || macsView.hidden) return 'Your account or page changed. Refresh the page.';
+      const pending = new Set(keys);
+      if (!pending.size) return 'Select devices first.';
+      const devices = Object.create(null);
+      for (const group of findDevices(lastFleet, finding).groups) {
+        for (const { host, device } of group.entries) {
+          if (pending.delete(`${host.id}\n${device.id}`)) (devices[host.id] ??= []).push(device.id);
+        }
+      }
+      if (pending.size) return 'Some selected devices are no longer listed. Check the selection and try again.';
+      const edit = { action: 'set_favorites', devices, enabled };
+      if (new TextEncoder().encode(JSON.stringify({ ...edit, member })).length > 4096) {
+        return 'Selection too large. Choose fewer devices at a time.';
+      }
+      return this.change(edit);
+    },
     async change(edit) {
       if (!current()) return 'Your account changed. Refresh the page.';
       if (busy) return 'Another change is in progress. Try again.';
@@ -491,7 +508,7 @@ function deviceViews(fleet) {
         const response = await post('/api/account', { ...edit, member });
         return response.ok ? null : await errorText(response, 'The hub could not save this change.');
       } catch {
-        return 'The hub did not answer. Check your saved views before retrying.';
+        return 'The hub did not answer. Check your changes before retrying.';
       } finally {
         busy = false;
         await refresh();

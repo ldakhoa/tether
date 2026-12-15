@@ -256,7 +256,7 @@ function Workspace({ fleet }: { fleet: FleetView }) {
     }
   });
   if (fleet.view === 'sessions') return createPortal(<Sessions fleet={fleet} />, document.getElementById('fleet-sessions')!);
-  if (fleet.view === 'macs') return createPortal(<Overview fleet={fleet} />, document.getElementById('fleet-overview')!);
+  if (fleet.view === 'macs') return createPortal(<Overview key={fleet.memberId} fleet={fleet} />, document.getElementById('fleet-overview')!);
   if (fleet.view === 'resources') {
     return createPortal(<>
       <h2 className="text-lg font-semibold tracking-tight">Resources</h2>
