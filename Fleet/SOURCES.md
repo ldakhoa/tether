@@ -138,6 +138,7 @@ E183 Local Android 15 worker reuse and contention, harness a6619000 with dd4c8f8
 E184 Hosted Core workflow 49635521315 at 0d8e96e9, before E181 and the queue changes.
 E185 Local iOS 26.3 frame race with dd4c8f8e debug binaries and a6619000 harness.
 E186 Hosted iOS at 0d8e96e9, local listening tests at 2492f48f.
+E187 Local P1-01, L2–4. Automatic queue selection in 0b5e5467 and ab06f753.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
