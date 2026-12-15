@@ -1,0 +1,119 @@
+import Foundation
+import TetherCore
+
+/// One private simulator behind a registry backend. A slot cannot adopt an existing
+/// device, even when its name matches. Retirement is terminal for this instance.
+actor FleetSimulatorSlot: DeviceBackend {
+    nonisolated let id: String
+    nonisolated let displayName: String
+    private let source: any DeviceBackend
+    nonisolated let created: DeviceDescriptor
+    private var retired = false
+    private var deleting = false
+    private var deleted = false
+    private var operations = 0
+
+    private init(source: any DeviceBackend, created: DeviceDescriptor) {
+        self.source = source
+        self.created = created
+        id = source.id
+        displayName = source.displayName
+    }
+
+    static func create(
+        on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID
+    ) async throws -> FleetSimulatorSlot {
+        let catalog = try await source.catalog()
+        guard let template = catalog.templates.first(where: { $0.id == templateID }),
+              template.platform == .iOS || template.platform == .iPadOS,
+              let runtime = catalog.runtimes.first(where: { $0.id == runtimeID }), runtime.supports(template) else {
+            throw DeviceError.operationFailed("Choose an installed iOS runtime and a compatible iPhone or iPad.")
+        }
+        let name = "Fleet-CI-" + UUID().uuidString
+        let previous = try await source.devices()
+        try Task.checkCancellation()
+        let device = try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+        guard !previous.contains(where: { $0.id == device.id }), !device.id.rawValue.isEmpty,
+              device.name == name, device.backendID == source.id, device.kind == .simulator,
+              device.platform == template.platform, device.osVersion == runtime.version,
+              template.modelIdentifier == nil || device.modelIdentifier == template.modelIdentifier,
+              device.state == .shutdown else {
+            // Never attempt a compensating delete using an unverified provider response.
+            throw DeviceError.operationFailed("Could not verify the new Fleet simulator \(name). Inspect the device set.")
+        }
+        return FleetSimulatorSlot(source: source, created: device)
+    }
+
+    private func matches(_ device: DeviceDescriptor) -> Bool {
+        device.id == created.id && device.backendID == id && device.name == created.name
+            && device.kind == .simulator && device.platform == created.platform
+            && device.osVersion == created.osVersion && device.modelIdentifier == created.modelIdentifier
+    }
+
+    private func visible(_ list: [DeviceDescriptor]) -> [DeviceDescriptor] {
+        guard !retired else { return [] }
+        let rows = list.filter { $0.id == created.id }
+        return rows.count == 1 && matches(rows[0]) ? rows : []
+    }
+
+    func devices() async throws -> [DeviceDescriptor] {
+        visible(try await source.devices())
+    }
+
+    nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task {
+                for await list in source.deviceChanges() {
+                    continuation.yield(await visible(list))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func perform<T: Sendable>(
+        _ target: DeviceID, _ action: @Sendable (any DeviceBackend) async throws -> T
+    ) async throws -> T {
+        guard target == created.id, !retired, try await devices().count == 1, !retired else {
+            throw DeviceError.deviceNotFound(target.rawValue)
+        }
+        operations += 1
+        defer { operations -= 1 }
+        return try await action(source)
+    }
+
+    func boot(_ target: DeviceID) async throws {
+        try await boot(target, options: BootOptions())
+    }
+
+    func boot(_ target: DeviceID, options: BootOptions) async throws {
+        try await perform(target) { try await $0.boot(target, options: options) }
+    }
+
+    func shutdown(_ target: DeviceID) async throws {
+        try await perform(target) { try await $0.shutdown(target) }
+    }
+
+    func openSession(for target: DeviceID) async throws -> any DeviceSession {
+        try await perform(target) { try await $0.openSession(for: target) }
+    }
+
+    /// The caller closes the registry session first. A failure leaves the slot
+    /// unavailable. Only this instance can retry, and every retry checks identity.
+    func retire() async throws {
+        retired = true
+        guard !deleted else { return }
+        guard operations == 0, !deleting else {
+            throw DeviceError.operationFailed("The Fleet simulator still has work in progress.")
+        }
+        deleting = true
+        defer { deleting = false }
+        let rows = try await source.devices().filter { $0.id == created.id }
+        guard rows.count == 1, matches(rows[0]) else {
+            throw DeviceError.operationFailed("The Fleet simulator identity changed. Inspect the device set.")
+        }
+        try await source.deleteDevice(created.id)
+        deleted = true
+    }
+}

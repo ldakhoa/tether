@@ -1,0 +1,98 @@
+import Foundation
+import Testing
+import TetherCore
+import TetherCoreTesting
+import TetherSimulator
+@testable import TetherDaemonCore
+
+@Suite("Dedicated simulator ownership")
+struct FleetSimulatorSlotTests {
+    private func slot(_ source: FakeBackend) async throws -> FleetSimulatorSlot {
+        try await FleetSimulatorSlot.create(on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3")
+    }
+
+    @Test func unrelatedDevicesRemainHiddenAndUntouched() async throws {
+        let source = FakeBackend()
+        let original = try await source.devices()
+        let developer = try #require(original.first)
+        let provider = try await slot(source)
+        let inventory = try await provider.devices()
+        try #require(inventory.count == 1)
+        let device = inventory[0]
+        #expect(!original.contains { $0.id == device.id })
+        #expect(!provider.supportsDeviceManagement)
+        await #expect(throws: DeviceError.self) { try await provider.boot(developer.id) }
+        await #expect(throws: DeviceError.self) { try await provider.shutdown(developer.id) }
+        await #expect(throws: DeviceError.self) { _ = try await provider.openSession(for: developer.id) }
+        await #expect(throws: DeviceError.self) { try await provider.deleteDevice(developer.id) }
+        try await provider.boot(device.id)
+        #expect(try await provider.devices().first?.state == .booted)
+        try await provider.retire()
+        try await provider.retire()
+        #expect(try await provider.devices().isEmpty)
+        await #expect(throws: DeviceError.self) { try await provider.boot(device.id) }
+        #expect(try await source.devices() == original)
+    }
+
+    @Test func changedIdentityRefusesDeletionAndStaysHidden() async throws {
+        let source = FakeBackend()
+        let provider = try await slot(source)
+        let device = try #require(try await provider.devices().first)
+        try await source.renameDevice(device.id, to: "Reassigned")
+        #expect(try await provider.devices().isEmpty)
+        await #expect(throws: DeviceError.self) { try await provider.retire() }
+        #expect(try await source.devices().contains { $0.id == device.id })
+        try await source.renameDevice(device.id, to: device.name)
+        #expect(try await provider.devices().isEmpty)
+        await #expect(throws: DeviceError.self) { try await provider.boot(device.id) }
+    }
+
+    @Test func privateSetRejectsConcurrentWorkersAndSymlinks() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetLock-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let directory = try withExtendedLifetime(FleetDeviceSet(state: root)) { first in
+            #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: root) }
+            return first.directory
+        }
+        #expect(try FleetDeviceSet(state: root).directory == directory)
+        try manager.removeItem(at: directory)
+        try manager.createSymbolicLink(at: directory, withDestinationURL: root)
+        #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: root) }
+    }
+
+    @Test func incompatibleCatalogEntriesNeverCreateAnything() async throws {
+        let source = FakeBackend(catalog: FakeBackend.sampleCatalogWithAndroid)
+        let original = try await source.devices()
+        for (model, runtime) in [
+            ("fake.iphone-18-pro", "fake.ios-26-3"), ("fake.iphone-17", "unknown"),
+            ("pixel-9", "system-images/android-36/google_apis/arm64-v8a/"),
+        ] {
+            await #expect(throws: DeviceError.self) {
+                _ = try await FleetSimulatorSlot.create(on: source, templateID: model, runtimeID: runtime)
+            }
+        }
+        #expect(try await source.devices() == original)
+    }
+}
+
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_RUNTIME"] != nil))
+struct FleetSimulatorSlotLiveTests {
+    @Test func provisionsAndRetiresInAPrivateSet() async throws {
+        let runtime = try #require(ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_RUNTIME"])
+        let directory = FileManager.default.temporaryDirectory.appending(path: "FleetDevices-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let source = SimulatorBackend(deviceSetPath: directory)
+        try #require(try await source.devices().isEmpty)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "com.apple.CoreSimulator.SimDeviceType.iPhone-17", runtimeID: runtime
+        )
+        let visible = try await provider.devices()
+        #expect(visible == [provider.created])
+        #expect(provider.created.state == .shutdown)
+        try await provider.retire()
+        try #require(try await source.devices().isEmpty)
+        try FileManager.default.removeItem(at: directory)
+    }
+}

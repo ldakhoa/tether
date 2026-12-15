@@ -31,6 +31,8 @@ let package = Package(
             name: "TetherDaemonTests",
             dependencies: [
                 "TetherDaemonCore", "tether-daemon", .product(name: "TetherCore", package: "TetherCore"),
+                .product(name: "TetherCoreTesting", package: "TetherCore"),
+                .product(name: "TetherSimulator", package: "TetherSimulator"),
                 // Pairs with a running daemon as a browser does.
                 .product(name: "TetherRemoteClient", package: "TetherRemote"),
                 .product(name: "TetherAgent", package: "TetherAgent"),
