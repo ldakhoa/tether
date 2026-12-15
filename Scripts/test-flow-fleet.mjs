@@ -260,6 +260,19 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
             assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
             progress('Unclaimed worker retired')
+            if (replenish) {
+                daemon = startDaemon()
+                const interrupted = await liveTarget()
+                const { agent, call } = await captureAgent()
+                await call(interrupted.sessionId, 'connect_device', { revision: interrupted.revision })
+                await until('active lease before shutdown', async () => (await devices()).some(device =>
+                    device.sessionId === interrupted.sessionId && device.busy))
+                assert.ok(daemon.kill('SIGTERM'))
+                await confirmRetirement()
+                assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
+                agent.stdin.end()
+                progress('Termination during an active lease stopped replenishment')
+            }
             daemon = startDaemon()
         }
         const target = await liveTarget()
