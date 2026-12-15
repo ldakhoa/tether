@@ -1627,3 +1627,58 @@ async fn only_accounts_and_scoped_api_tokens_reach_builds() {
     assert_eq!(fleet.get(path, "").await.status, StatusCode::UNAUTHORIZED);
     fleet.stop().await;
 }
+
+#[tokio::test]
+async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
+    let fleet = Fleet::start("external-cases").await;
+    let admin = admin(&fleet).await;
+    let create =
+        json!({"client":"test","deferredCases":true,"flows":[{"name":"External command"}]});
+    let run = ok(send(&fleet, &admin, "POST", "/api/v1/runs", create).await);
+    assert_eq!(run["deferredCases"], true);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    let route = format!("{path}/cases");
+    let cases = json!({"flows":[{"name":"first"},{"name":"second"}]});
+    assert_eq!(
+        send(&fleet, &admin, "POST", &route, cases.clone())
+            .await
+            .status,
+        StatusCode::CONFLICT
+    );
+    let start = json!({"sessionId":"slot","deviceName":"Phone"});
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        &format!("{path}/flows/0/start"),
+        start,
+    )
+    .await);
+    for bad in [
+        json!([]),
+        json!([{"name":"first"},{"name":"second"},{}]),
+        json!(vec![json!({"name":"ok"}); 501]),
+    ] {
+        assert_eq!(
+            send(&fleet, &admin, "POST", &route, json!({"flows":bad}))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+        let report = ok(fleet.get(&path, &admin).await);
+        assert_eq!(report["flows"].as_array().unwrap().len(), 1);
+        assert_eq!(report["flows"][0]["status"], "running");
+        assert_eq!(report["flows"][0]["name"], "External command");
+    }
+    ok(send(&fleet, &admin, "POST", &route, cases.clone()).await);
+    assert_eq!(
+        send(&fleet, &admin, "POST", &route, cases).await.status,
+        StatusCode::CONFLICT
+    );
+    let report = ok(fleet.get(&path, &admin).await);
+    assert_eq!(report["flows"][1]["name"], "second");
+    for flow in report["flows"].as_array().unwrap() {
+        assert_eq!(flow["status"], "pending");
+        assert_eq!(flow["device"]["deviceName"], "Phone");
+    }
+}

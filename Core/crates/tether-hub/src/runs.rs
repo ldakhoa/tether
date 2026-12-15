@@ -95,6 +95,14 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
         .as_array()
         .filter(|items| (1..=500).contains(&items.len()))
         .ok_or_else(|| invalid("Include 1 to 500 flows."))?;
+    let deferred = fields["deferredCases"] == true;
+    if deferred
+        && (flows.len() != 1
+            || flows[0]["name"] != "External command"
+            || !flows[0]["file"].is_null())
+    {
+        return Err(invalid("Deferred cases require a single external command."));
+    }
     let build_id = fields
         .get("buildId")
         .filter(|value| !value.is_null())
@@ -113,17 +121,48 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
         .map(|profile| json!(profile).to_string());
     database.execute("INSERT INTO flow_runs(id,build_id,owner,author,client,ci,reset_requested,created_at,updated_at,service_tier) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9)",
         params![run,build_id,writer(actor),actor.name,client,ci_info(fields)?,fields["resetRequested"]==true,now,tier])?;
-    let mut insert =
-        database.prepare("INSERT INTO flow_cases(run_id,idx,name,file) VALUES(?1,?2,?3,?4)")?;
+    let mut insert = database
+        .prepare("INSERT INTO flow_cases(run_id,idx,name,file,result) VALUES(?1,?2,?3,?4,?5)")?;
     for (index, flow) in flows.iter().enumerate() {
         insert.execute(params![
             run,
             index as i64,
             required(flow, "name", 500)?,
-            text(flow, "file", 500)
+            text(flow, "file", 500),
+            deferred.then_some(r#"{"deferredCases":true}"#)
         ])?;
     }
-    Ok(json!({"id":run}))
+    Ok(if deferred {
+        json!({"id":run,"deferredCases":true})
+    } else {
+        json!({"id":run})
+    })
+}
+
+/// Expand the single running command only once. The HTTP handler wraps the entire
+/// request in a transaction, including validation of the final case.
+fn cases(database: &Connection, run: &str, fields: &Value) -> Result<()> {
+    let flows = fields["flows"]
+        .as_array()
+        .filter(|rows| (1..=500).contains(&rows.len()))
+        .ok_or_else(|| invalid("Include 1 to 500 test cases."))?;
+    let changed = database.execute(
+        "UPDATE flow_cases SET name=?2,result=NULL,status='pending',started_at=NULL
+        WHERE run_id=?1 AND idx=0 AND status='running'
+        AND json_extract(result,'$.deferredCases')=1",
+        params![run, required(&flows[0], "name", 500)?],
+    )?;
+    if changed != 1 {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "This run is not waiting for test cases.".into(),
+        ));
+    }
+    let mut insert=database.prepare("INSERT INTO flow_cases(run_id,idx,name,device) SELECT run_id,?2,?3,device FROM flow_cases WHERE run_id=?1 AND idx=0")?;
+    for (index, flow) in flows.iter().enumerate().skip(1) {
+        insert.execute(params![run, index as i64, required(flow, "name", 500)?])?;
+    }
+    Ok(())
 }
 
 fn device(fields: &Value) -> Value {
@@ -459,6 +498,7 @@ pub fn update(
 ) -> Result<Value> {
     writable(database, actor, run)?;
     match path {
+        ["cases"] => cases(database, run, fields)?,
         ["device"] => {
             let mut data = device(fields);
             data["cold"] = json!(fields["cold"].as_bool());
