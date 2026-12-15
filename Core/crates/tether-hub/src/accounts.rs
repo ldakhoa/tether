@@ -805,6 +805,14 @@ fn change(
             }) {
                 return Err(Error::Invalid("Choose another name for this view."));
             }
+            if views
+                .iter()
+                .any(|view| Some(&view.id) != replace.as_ref() && view.filters == filters)
+            {
+                return Err(Error::Invalid(
+                    "These filters and grouping are already saved. Open the existing view to rename it.",
+                ));
+            }
             let view = DeviceView {
                 id: identifier(),
                 name,

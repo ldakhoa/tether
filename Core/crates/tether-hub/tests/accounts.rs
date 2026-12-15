@@ -1256,12 +1256,20 @@ async fn device_views_bound_names_filters_and_count() {
     }
     for index in 0..=20 {
         save["name"] = json!(format!("View {index}"));
+        save["filters"]["words"] = json!(format!("Phone {index}"));
         let expected = if index < 20 {
             StatusCode::OK
         } else {
             StatusCode::BAD_REQUEST
         };
         assert_eq!(action(&fleet, &admin, save.clone()).await.status, expected);
+        if index == 0 {
+            save["name"] = json!("Duplicate filters");
+            assert_eq!(
+                action(&fleet, &admin, save.clone()).await.status,
+                StatusCode::BAD_REQUEST
+            );
+        }
     }
 }
 
