@@ -1183,8 +1183,7 @@ async fn device_views_survive_restart_and_reject_foreign_or_outdated_edits() {
     let admin = cookie(action(&fleet, "", setup()).await);
     let tester = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
     let member = fleet.get("/api/fleet", &tester).await.json()["member_id"].clone();
-    let filters =
-        json!({"words":"Pixel","version":"Android 16","availability":"free","group":"mac"});
+    let filters = json!({"words":"Pixel","version":"Android 16","availability":"free","group":"mac","factor":"phone","favorites":true});
     let mut save = json!({"action":"save_device_view","member":member,"name":"  QA devices  ","filters":filters});
     assert_eq!(
         action(&fleet, &admin, save.clone()).await.status,
@@ -1243,6 +1242,9 @@ async fn device_views_bound_names_filters_and_count() {
     for (key, value) in [
         ("group", json!("unknown")),
         ("availability", json!("all")),
+        ("factor", json!("auto")),
+        ("factor", json!("constructor")),
+        ("favorites", json!("true")),
         ("words", json!("a".repeat(161))),
         ("version", json!("a\nb")),
         ("hidden", json!(true)),
@@ -1265,6 +1267,7 @@ async fn device_views_bound_names_filters_and_count() {
         assert_eq!(action(&fleet, &admin, save.clone()).await.status, expected);
         if index == 0 {
             save["name"] = json!("Duplicate filters");
+            save["filters"]["favorites"] = json!(false);
             assert_eq!(
                 action(&fleet, &admin, save.clone()).await.status,
                 StatusCode::BAD_REQUEST

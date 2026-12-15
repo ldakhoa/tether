@@ -91,6 +91,10 @@ struct DeviceView {
 pub struct DeviceFilters {
     words: String,
     version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    factor: Option<FormFactor>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    favorites: bool,
     #[serde(default)]
     availability: String,
     #[serde(default)]
@@ -99,7 +103,8 @@ pub struct DeviceFilters {
 
 impl DeviceFilters {
     fn checked(mut self) -> Result<Self, Error> {
-        if !matches!(self.group.as_str(), "" | "form" | "mac")
+        if self.factor == Some(FormFactor::Auto)
+            || !matches!(self.group.as_str(), "" | "form" | "mac")
             || !matches!(
                 self.availability.as_str(),
                 "" | "free" | "mine" | "held" | "off"
