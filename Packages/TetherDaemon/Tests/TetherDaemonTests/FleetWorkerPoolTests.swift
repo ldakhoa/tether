@@ -37,8 +37,10 @@ struct FleetWorkerPoolTests {
         defer { try? manager.removeItem(at: root) }
         #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         for index in [1, 3, 16] { try create(root.appending(path: String(index))) }
+        let states = (0..<64).map { root.appending(path: "state-\($0)") }
+        for state in states { try create(state) }
         let winners = await withTaskGroup(of: FleetWorkerPool?.self) { group in
-            for _ in 0..<64 { group.addTask { [root] in try? FleetWorkerPool(root, state: root) } }
+            for state in states { group.addTask { [root] in try? FleetWorkerPool(root, state: state) } }
             var slots = [FleetWorkerPool]()
             for await slot in group { if let slot { slots.append(slot) } }
             return slots
@@ -53,6 +55,28 @@ struct FleetWorkerPoolTests {
         #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         try next.release()
         for other in winners.dropFirst() { try other.release() }
+    }
+
+    @Test func orphanBeforeGuestCreationBlocksOnlyItsOriginalState() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let state = root.appending(path: "state")
+        let renamed = root.appending(path: "renamed")
+        let spare = root.appending(path: "1")
+        let later = root.appending(path: "16")
+        try create(state)
+        try create(later)
+        // Drop the reservation without creating any guest files or retiring.
+        _ = try FleetWorkerPool(root, state: state)
+        try manager.moveItem(at: state, to: renamed)
+        try create(spare)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: renamed) }
+        try #require(manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        try create(state)
+        let independent = try FleetWorkerPool(root, state: state)
+        #expect(independent.number == 1)
+        try independent.release()
+        #expect(manager.fileExists(atPath: later.appending(path: FleetWorkerPool.marker).path))
     }
 
     @Test func unconfirmedExitAndUnexpectedContentBlockReuse() throws {

@@ -48,12 +48,42 @@ final class FleetWorkerPool: Sendable {
         }
     }
 
+    // The daemon holds FleetWorkerRoot exclusively throughout this scan and
+    // reservation. Another state may retire its marker while we inspect it.
+    private static func checkPriorReservation(state: FileHandle, slot: FileHandle, name: String) throws {
+        let fd = openat(slot.fileDescriptor, marker, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno == ENOENT { return }
+            throw DaemonOptionError(message: "Cannot inspect the Fleet pool occupancy marker.")
+        }
+        let occupant = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var bytes = [UInt8](repeating: 0, count: 192)
+        let count = bytes.withUnsafeMutableBytes {
+            fgetxattr(fd, attribute, $0.baseAddress, $0.count, 0, 0)
+        }
+        // Missing or damaged metadata cannot identify another worker. The
+        // marker itself still excludes this slot, even during initial setup.
+        guard count >= 0 else {
+            if errno == ENOATTR || errno == ERANGE || errno == ENOENT { return }
+            throw DaemonOptionError(message: "Cannot read the Fleet pool generation.")
+        }
+        let parts = String(decoding: bytes.prefix(count), as: UTF8.self)
+            .split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil else { return }
+        let identities = try [state, slot, occupant].map(identity)
+        if parts[1] == ([name] + identities).joined(separator: ":") {
+            throw DaemonOptionError(message: "Worker state already reserved in Fleet pool slot \(name). Inspect cleanup before restarting.")
+        }
+    }
+
     init(_ root: URL, state: URL) throws {
         self.root = root
         self.state = state
         let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
         let pool = try Self.openDirectory(AT_FDCWD, root.path)
         defer { withExtendedLifetime(pool) {} }
+        // A previous generation may occupy a higher slot than the first free one.
+        var candidates: [(Int, FileHandle)] = []
         for index in 1...16 {
             let name = String(index)
             var info = stat()
@@ -62,6 +92,11 @@ final class FleetWorkerPool: Sendable {
                 throw DaemonOptionError(message: "Cannot inspect the Fleet worker pool.")
             }
             let candidate = try Self.openDirectory(pool.fileDescriptor, name)
+            try Self.checkPriorReservation(state: stateDirectory, slot: candidate, name: name)
+            candidates.append((index, candidate))
+        }
+        for (index, candidate) in candidates {
+            let name = String(index)
             // Keep an independent live lock even if the marker gets removed.
             guard flock(candidate.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
                 if errno == EWOULDBLOCK { continue }
