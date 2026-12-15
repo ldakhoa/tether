@@ -62,6 +62,29 @@ struct FleetSimulatorSlotTests {
         #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: root) }
     }
 
+    @Test func killedWorkerLeavesAnEmptySetQuarantined() async throws {
+        let result = try await #require(processExitsWith: .signal(SIGKILL), observing: [\.standardOutputContent]) {
+            let identifier = UUID().uuidString
+            let root = FileManager.default.temporaryDirectory.appending(path: "FleetExit-" + identifier)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            try withExtendedLifetime(FleetDeviceSet(state: root)) { worker in
+                try worker.beginProvisioning()
+                FileHandle.standardOutput.write(Data(identifier.utf8))
+                raise(SIGKILL)
+            }
+        }
+        let identifier = try #require(UUID(uuidString: String(decoding: result.standardOutputContent, as: UTF8.self)))
+        let root = FileManager.default.temporaryDirectory.appending(path: "FleetExit-" + identifier.uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = root.appending(path: "FleetDevices/.tether-pending")
+        try #require(FileManager.default.fileExists(atPath: marker.path))
+        #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: root) }
+        // Simulate operator recovery after inspecting the empty set. The
+        // killed process's file lock must have been released by the OS.
+        try FileManager.default.removeItem(at: marker)
+        _ = try FleetDeviceSet(state: root)
+    }
+
     @Test func interruptedProvisioningBlocksTheNextWorkerEvenWithoutInventory() throws {
         let manager = FileManager.default
         let state = manager.temporaryDirectory.appending(path: "FleetPending-" + UUID().uuidString)
