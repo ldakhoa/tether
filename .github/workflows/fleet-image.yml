@@ -43,8 +43,9 @@ jobs:
             curl -fsS -H 'Host: fleet.example.org' "$base$route" -o "$RUNNER_TEMP/response"
             test -s "$RUNNER_TEMP/response"
           done
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          package-manager-cache: false
           node-version: 26
       - name: Verify local setup, Web Remote and authenticated watch on a fresh volume
         run: |
