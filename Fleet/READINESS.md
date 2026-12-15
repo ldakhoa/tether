@@ -45,7 +45,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 
 | ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
 |---|---|---|---|
-| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. E81–82 cover Mac owner changes and reconnects. E85–86 cover stale tabs and hub acknowledgements. E87–88 cover Mac enforcement and demo browser contention. E90–91 check two browser accounts and pending expiry. E92 checks demo MCP takeover. E100 races real MCP processes on both virtual platforms. Race browser and CI together, add explicit renew/expiry and crash recovery. Mac remains final authority. |
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. E81–82 cover Mac owner changes and reconnects. E85–86 cover stale tabs and hub acknowledgements. E87–88 cover Mac enforcement and demo browser contention. E90–91 check two browser accounts and pending expiry. E92 checks demo MCP takeover. E100 races real MCP processes on both virtual platforms. E120 adds a pool lifetime cap independent of renewal. Race browser and CI together and verify renewal and crash recovery across multiple Macs. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. E44 queues parallel CI files. E54 isolates saturated queues from idle siblings. E56 waits for initial supply and E57 covers circuit limits and E58 tests 1,024 grants. E95 checks the deadline at dispatch and E103 applies it to each candidate. Open changes after ticket submission, long-term starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | E48 rechecks fresh pressure at reservation and dispatch. E57 tests circuit saturation. E58 checks late load changes. E74–75 cover dispatch and stale preselection. H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. E36 adds disposable host capacity gates. E106–107 recheck at grant and exercise real disk pressure. E117 adds private storage and process validation. E95 samples boot state at dispatch. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
@@ -1339,6 +1339,19 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   integrations with Chrome passed. actionlint passed on 4508a370.
   New CI steps unverified. These are harness-created simulators on the
   shared backend. Still require private worker A-to-B evidence.
+
+- E120 · L1, L6 and P1-02. Local c63e136a and c60795ba.
+  [Per-Mac policy](../docs/fleet.md#restrict-device-control-by-pool)
+  limits active agent circuits and inspections independently of idle
+  renewal. No default lifetime added. Hub tests 174 passed, one benchmark
+  ignored. Clippy and formatting passed. Loopback tests cover malformed
+  caps, a stalled UI read after a successful command, successor ownership
+  and inspection timeout. Debug builds and 23 demo integrations with
+  Chrome passed. Two focused demo checks including a subsequent flow
+  test confirmed stale MCP denial, ended Watch and environment exit 2
+  during a 45 s expectation under a 3 s lease. Expiry closes the circuit.
+  A dispatched action can still complete on the Mac. No proof of guest
+  shutdown or a user-facing expiry reason from connection loss alone.
 
 ## Measurement and release protocol
 

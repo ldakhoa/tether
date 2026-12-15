@@ -71,6 +71,7 @@ E115 repeats idle expiry via the device harness. E116 distinguishes macOS runner
 E117 covers worker identity checks at grant and storage refusal on a disposable APFS image.
 E118 repeats login and Keystore isolation with warm grant checks enabled.
 E119 covers iOS simulator app markers, Keychain and camera on shared test devices.
+E120 adds operator-bounded agent lifetimes and verifies expiry under activity.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
