@@ -1668,6 +1668,48 @@ async fn fresh_pressure_prevents_inspection_and_returns_retryable_load_before_ma
             reason: agent::Admission::Load
         }
     ));
+    // Keep all tickets blocked by actual host pressure, including while
+    // refreshing. A stalled client or a duplicate cannot authorize a claim.
+    let queue = format!("/api/v1/devices/any?wait=8&candidate={id}.{revision}");
+    let check = async |mode: &str| {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut socket = WsByteStream::new(
+            dial.open_refreshable_queue(&queue, key, deadline)
+                .await
+                .unwrap(),
+        );
+        assert!(matches!(
+            agent::receive(&mut socket, MAX_REPLY).await.unwrap(),
+            Reply::QueueRefresh
+        ));
+        match mode {
+            "stall" => {}
+            "duplicate" => agent::send(&mut socket, &(id, revision), 256)
+                .await
+                .unwrap(),
+            "missing" => agent::send(&mut socket, &("x".repeat(43), revision), 256)
+                .await
+                .unwrap(),
+            _ => agent::send(&mut socket, &Value::Null, 256).await.unwrap(),
+        }
+        let next = timeout(
+            Duration::from_secs(4),
+            agent::receive::<Reply>(&mut socket, MAX_REPLY),
+        )
+        .await
+        .unwrap();
+        if matches!(mode, "missing" | "empty") {
+            assert!(matches!(next, Ok(Reply::QueueRefresh)));
+        } else {
+            assert!(next.is_err());
+        }
+    };
+    tokio::join!(
+        check("stall"),
+        check("duplicate"),
+        check("missing"),
+        check("empty")
+    );
     assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
     mac.stop().await;
     fleet.stop().await;

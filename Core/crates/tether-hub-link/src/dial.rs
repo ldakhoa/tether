@@ -235,6 +235,7 @@ pub enum QueueMode {
     Automatic,
 }
 
+pub const QUEUE_REFRESH_HEADER: &str = "tether-queue-refresh";
 pub const QUEUE_REMAINING_HEADER: &str = "tether-queue-remaining-ms";
 pub const AUTOMATIC_QUEUE_HEADER: &str = "tether-automatic-queue";
 
@@ -269,7 +270,7 @@ impl Dialer {
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, config, None).await
+        self.connect(path, token, config, None, false).await
     }
 
     /// Automatic queues keep the whole-second query for older hubs. Measure
@@ -280,7 +281,18 @@ impl Dialer {
         token: &str,
         deadline: Instant,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, websocket_config(), Some(deadline))
+        self.connect(path, token, websocket_config(), Some(deadline), false)
+            .await
+    }
+
+    /// Only opt in when the caller handles QueueRefresh before a grant.
+    pub async fn open_refreshable_queue(
+        &self,
+        path: &str,
+        token: &str,
+        deadline: Instant,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        self.connect(path, token, websocket_config(), Some(deadline), true)
             .await
     }
 
@@ -330,6 +342,7 @@ impl Dialer {
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
         deadline: Option<Instant>,
+        refresh: bool,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
         // A late reply to a sent upgrade may still describe a live grant.
         // Spend the queue budget on transport only until we send the upgrade.
@@ -363,6 +376,11 @@ impl Dialer {
                 if ms == 0 {
                     return Err(DialError::QueueExpired);
                 }
+                let request = if refresh {
+                    request.header(QUEUE_REFRESH_HEADER, "1")
+                } else {
+                    request
+                };
                 request
                     .header(AUTOMATIC_QUEUE_HEADER, "1")
                     .header(QUEUE_REMAINING_HEADER, ms.to_string())

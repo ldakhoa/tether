@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,7 +11,9 @@ use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
 use tether_hub_link::device_filter::DeviceFilter;
-use tether_hub_link::dial::{AUTOMATIC_QUEUE_HEADER, QUEUE_REMAINING_HEADER, QueueMode};
+use tether_hub_link::dial::{
+    AUTOMATIC_QUEUE_HEADER, QUEUE_REFRESH_HEADER, QUEUE_REMAINING_HEADER, QueueMode,
+};
 use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -33,6 +36,12 @@ struct Target {
     device: String,
     summary: Value,
     lease_limit: Option<Duration>,
+}
+
+impl Target {
+    fn identity(&self) -> (&str, &str, &str) {
+        (&self.host, &self.device, &self.revision)
+    }
 }
 
 fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
@@ -133,17 +142,16 @@ fn choices(
     mut devices: Vec<Target>,
     query: &str,
     mode: QueueMode,
-) -> Option<(Vec<Target>, Duration)> {
+) -> Option<(Vec<Target>, Duration, HashSet<String>)> {
     let mut fields = query.split('&');
     let wait = wait_duration(fields.next()?)?;
     let mut targets = Vec::new();
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     for field in fields {
         let (session, revision) = field.strip_prefix("candidate=")?.split_once('.')?;
-        if seen.len() >= 4 || seen.contains(&session) {
+        if seen.len() >= 4 || !seen.insert(session.to_owned()) {
             return None;
         }
-        seen.push(session);
         // Even discarded candidates count towards the limit. Never accept
         // malformed fields or allow the same session at two revisions.
         if mode == QueueMode::Automatic
@@ -163,7 +171,7 @@ fn choices(
     }
     // A nonempty, well-formed automatic request may have lost all matches
     // since discovery. wait_any will return NotConnected without dispatch.
-    (!seen.is_empty()).then_some((targets, wait))
+    (!seen.is_empty()).then_some((targets, wait, seen))
 }
 
 // New runners send a finer remaining budget alongside the old whole-second
@@ -251,14 +259,14 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         return error(&shared, StatusCode::NOT_FOUND, "No such device operation.");
     };
     let flexible = inspection.is_none() && session == "any";
-    let (targets, wait, mode) = if flexible {
+    let (targets, wait, mode, mut seen) = if flexible {
         let mut modes = headers.get_all(AUTOMATIC_QUEUE_HEADER).iter();
         let mode = match (modes.next(), modes.next()) {
             (None, _) => QueueMode::Explicit,
             (Some(value), None) if value == "1" => QueueMode::Automatic,
             _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue mode."),
         };
-        let Some((targets, wait)) =
+        let Some((targets, wait, seen)) =
             choices(devices, request.uri().query().unwrap_or_default(), mode)
         else {
             return error(
@@ -267,7 +275,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 "Check candidates and wait. List devices again.",
             );
         };
-        (targets, wait, mode)
+        (targets, wait, mode, seen)
     } else {
         let Some(target) = devices
             .into_iter()
@@ -285,7 +293,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 "Check the revision and queue wait. List devices again.",
             );
         };
-        (vec![target], wait, QueueMode::Explicit)
+        (vec![target], wait, QueueMode::Explicit, HashSet::new())
+    };
+    let mut refresh = headers.get_all(QUEUE_REFRESH_HEADER).iter();
+    let slots = match (refresh.next(), refresh.next()) {
+        (None, _) => 0,
+        (Some(value), None) if mode == QueueMode::Automatic && value == "1" => {
+            // Count even stale candidates in the original request.
+            4 - seen.len()
+        }
+        _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue refresh."),
     };
     let Some(wait) = remaining_wait(headers, mode, wait) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue budget.");
@@ -310,22 +327,70 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         )
         .await;
         let mut client = Circuit::new(client);
-        let candidates = || {
+        // Existing ticket futures borrow their targets. Append-only cells
+        // keep those references and the dispatch indices stable.
+        let extra: Vec<_> = (0..slots)
+            .map(|_| std::sync::OnceLock::<Target>::new())
+            .collect();
+        let all = || {
             targets
                 .iter()
-                .map(|t| (t.host.as_str(), t.device.as_str(), t.revision.as_str()))
+                .chain(extra.iter().filter_map(|slot| slot.get()))
         };
+        let candidates = || all().map(Target::identity);
         let admission = if let Some(until) = deadline {
             // One wait budget per account, even when CI rotates credentials.
             let Some(principal) = shared.device_principal(&hash) else {
                 return;
             };
-            tokio::select! {
-                biased;
-                _ = shared.shutdown.cancelled() => return,
-                _ = revoked(&shared, &hash) => return,
-                _ = client.read_u8() => return,
-                result = shared.wait_any(candidates(), &principal, until) => result,
+            let mut waiting = shared.wait_any(candidates(), &principal, until);
+            let mut remaining = extra.iter().peekable();
+            loop {
+                let refresh = remaining.peek().is_some()
+                    && until.saturating_duration_since(tokio::time::Instant::now())
+                        > Duration::from_secs(3);
+                tokio::select! {
+                    biased;
+                    _ = shared.shutdown.cancelled() => return,
+                    _ = revoked(&shared, &hash) => return,
+                    _ = client.read_u8() => return,
+                    result = &mut waiting => break result,
+                    _ = tokio::time::sleep(Duration::from_secs(2)), if refresh => {}
+                }
+                // No concurrent dispatch during the exchange. A stalled peer
+                // loses all tickets. Never reinterpret partial input as an action.
+                if !shared.allows_device_agent(&hash) {
+                    return;
+                }
+                let exchange = async {
+                    send(&mut client, &Reply::QueueRefresh, MAX_REQUEST).await?;
+                    receive::<Option<(String, String)>>(&mut client, 256).await
+                };
+                let Ok(Ok(update)) = timeout(Duration::from_secs(1), exchange).await else {
+                    return;
+                };
+                let Some((session, revision)) = update else {
+                    continue;
+                };
+                let Some(slot) = remaining.next() else {
+                    return;
+                };
+                if ![&session, &revision]
+                    .into_iter()
+                    .all(|id| id.len() == 43 && secrets::well_formed(id))
+                    || !seen.insert(session.clone())
+                {
+                    return;
+                }
+                let Some(current) = self::targets(&shared, &hash) else {
+                    return;
+                };
+                if let Some(target) = current.into_iter().find(|target| {
+                    target.summary["sessionId"] == session && target.revision == revision
+                }) {
+                    let added = slot.get_or_init(|| target);
+                    waiting.append(added.identity());
+                }
             }
         } else {
             let target = &targets[0];
@@ -374,7 +439,9 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 return;
             }
         };
-        let target = &targets[index];
+        let Some(target) = all().nth(index) else {
+            return;
+        };
         let _host_permit = circuit.permit;
         // Charge the selected host only, after queueing and any safe
         // reselection. Expiry drops both streams, even during an action.
@@ -455,7 +522,10 @@ async fn relay(
             session: session.into(),
             revision: target.revision.clone(),
         }
-    } else if matches!(hello, Reply::Selected { .. } | Reply::QueueInvalidated) {
+    } else if matches!(
+        hello,
+        Reply::Selected { .. } | Reply::QueueInvalidated | Reply::QueueRefresh
+    ) {
         // A Mac cannot choose a target or authorize rediscovery after dispatch.
         return Ok(());
     } else {
@@ -755,7 +825,7 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
             })
             .collect()
     };
-    let (rows, wait) = choices(
+    let (rows, wait, _) = choices(
         devices(),
         "wait=5&candidate=2.rev&candidate=0.rev",
         QueueMode::Explicit,
@@ -802,7 +872,9 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
         candidate(3),
         candidate(1)
     );
-    let (rows, wait) = pick(&query).unwrap();
+    let (rows, wait, seen) = pick(&query).unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.contains(&ids[0]));
     assert_eq!(wait, Duration::from_secs(3));
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].host, "host2");

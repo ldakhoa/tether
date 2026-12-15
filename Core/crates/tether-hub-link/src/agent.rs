@@ -228,6 +228,8 @@ pub enum Reply {
     /// Hub only. Every automatic queue ticket vanished before any Mac
     /// dispatch. Never infer this from a timeout, disconnect or error text.
     QueueInvalidated,
+    /// Hub only, before dispatch. Reply with one revision-bound alternative or null.
+    QueueRefresh,
     /// Hub-only response to an explicit choice among revision-bound targets.
     Selected {
         cold: bool,
