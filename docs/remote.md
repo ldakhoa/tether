@@ -49,6 +49,12 @@ list filter. **↓** and **↑** from the filter jump to the first and last avai
 Use the arrows to move, **Home** or **End** to jump, **Enter** to open, or **Escape** to
 return to the filter. Closed groups are skipped. Tab still reaches the other row actions.
 
+From a build, choose **Test…** to see how many compatible devices you can open on each
+Mac. A busy Mac can still let you resume your own session. When several Macs match,
+choose **Browse devices on all Macs** to search by Mac, device or model, filter by
+system version and show **Available only**. Turn that filter off to see why a device
+is unavailable. Opening a device leaves installation for you to confirm on its page.
+
 The dashboard estimates form factor from the model and platform, not the display name.
 Unrecognized devices appear under **Other**. An admin can choose **Edit Device Details**
 on a device to override its form factor for the team, or select **Automatic** to reset it.

@@ -4,7 +4,7 @@ import { Choice, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { BookOpen, ChevronRight, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, SlidersHorizontal, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
-import { useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
 import { ViewMenu } from './DeviceViews.tsx';
@@ -12,6 +12,7 @@ import { ViewMenu } from './DeviceViews.tsx';
 const factorIcons = new Map([['phone', Smartphone], ['tablet', Tablet], ['foldable', BookOpen], ['watch', Watch], ['tv', Tv], ['headset', Glasses], ['other', Monitor]]);
 
 export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolean }) {
+  const statusId = useId();
   const Symbol = factorIcons.get(device.factor ?? '') ?? (device.platform === 'iPadOS' ? Tablet : device.platform === 'watchOS' ? Watch
     : device.platform === 'tvOS' ? Tv : Smartphone);
   const favoriteLabel = `Favorite ${device.name} on ${device.host}`;
@@ -28,7 +29,7 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
         <div className="text-xs lg:w-[38%]">
           <div className="flex items-start gap-1.5" data-tone={device.status.tone}>
             <span className="fleet-dot" aria-hidden />
-            <span className="min-w-0 wrap-anywhere">{device.status.text}</span>
+            <span id={statusId} className="min-w-0 wrap-anywhere">{device.status.text}</span>
           </div>
           {device.waiting && <div className="pl-3 text-secondary">{device.waiting}</div>}
         </div>
@@ -51,7 +52,7 @@ export function Device({ device, canOpen }: { device: DeviceRow; canOpen: boolea
             onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
         </Tooltip>}
         <Button variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen}
-          aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
+          aria-describedby={statusId} aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
       </div>
     </div>
   );
@@ -65,8 +66,11 @@ export function WaitingSessions({ fleet }: { fleet: FleetView }) {
   </div>;
 }
 
-export function MacCard({ mac, children }: { mac: Omit<MacRow, 'open'>; children: ReactNode }) {
-  const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory], ['Free devices', mac.free]];
+export function MacCard({ mac, children, noteId, availability }: {
+  mac: Omit<MacRow, 'open'>; children: ReactNode; noteId?: string; availability?: string;
+}) {
+  const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory],
+    availability ? ['For this build', availability] : ['Free devices', mac.free]];
   return (
     <div className="fleet-card px-4 py-3">
       <div className="flex items-center gap-3">
@@ -89,7 +93,7 @@ export function MacCard({ mac, children }: { mac: Omit<MacRow, 'open'>; children
           </div>
         ))}
       </dl>
-      {mac.note && <p className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
+      {mac.note && <p id={noteId} className={`mt-2 text-xs ${mac.over ? 'text-error' : 'text-secondary'}`}>{mac.note}</p>}
       {mac.rescan && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-separator pt-2 text-xs text-secondary">
         <span role="status" className="min-w-28 flex-1">{mac.rescan.pending ? 'Requesting rescan…'
           : mac.rescan.wait ? `Rescan requested · retry in ${mac.rescan.wait}s` : 'Devices, runtimes and images'}</span>
