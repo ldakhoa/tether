@@ -155,6 +155,13 @@ pub enum FfiHubHolder {
     Agent,
 }
 
+#[derive(Clone, uniffi::Record)]
+pub struct FfiConfirmedSession {
+    pub device: String,
+    pub member: String,
+    pub session: String,
+}
+
 /// A device's session as the hub is told it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiHubSession {
@@ -323,7 +330,8 @@ pub trait FfiHubLinkHost: Send + Sync {
 
     /// The ids of every member of the fleet now: end the sessions of members not among them.
     /// Called in order, one at a time, when [`FfiHubLinkConfig::sessions`] is on.
-    async fn members(&self, ids: Vec<String>, administrators: Vec<String>);
+    async fn members(&self, ids: Vec<String>, administrators: Vec<String>, confirm: bool);
+    async fn confirmed_sessions(&self, sessions: Vec<FfiConfirmedSession>);
 
     fn manages_devices(&self) -> bool;
     fn agents_only(&self) -> bool;
@@ -457,8 +465,27 @@ impl HostActions for Actions {
         self.0.disconnect_grace(grace.as_secs()).await;
     }
 
-    async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
-        self.0.members(members, administrators).await;
+    fn supports_confirmation(&self) -> bool {
+        true
+    }
+
+    async fn roster(&self, members: Vec<String>, administrators: Vec<String>, confirm: bool) {
+        self.0.members(members, administrators, confirm).await;
+    }
+
+    async fn confirmed_sessions(&self, sessions: Vec<tether_hub_link::protocol::ConfirmedSession>) {
+        self.0
+            .confirmed_sessions(
+                sessions
+                    .into_iter()
+                    .map(|row| FfiConfirmedSession {
+                        device: row.device,
+                        member: row.member,
+                        session: row.session,
+                    })
+                    .collect(),
+            )
+            .await;
     }
 
     fn manages_devices(&self) -> bool {
@@ -716,7 +743,8 @@ mod tests {
         async fn session_grace(&self, _: u64) {}
         async fn disconnect_grace(&self, _: u64) {}
 
-        async fn members(&self, _: Vec<String>, _: Vec<String>) {}
+        async fn members(&self, _: Vec<String>, _: Vec<String>, _: bool) {}
+        async fn confirmed_sessions(&self, _: Vec<FfiConfirmedSession>) {}
 
         fn agents_only(&self) -> bool {
             false

@@ -100,6 +100,16 @@ pub trait HostActions: Send + Sync + 'static {
     /// hub's members change, one call at a time and in order.
     async fn members(&self, _members: Vec<String>, _administrators: Vec<String>) {}
 
+    fn supports_confirmation(&self) -> bool {
+        false
+    }
+
+    async fn roster(&self, members: Vec<String>, administrators: Vec<String>, _confirm: bool) {
+        self.members(members, administrators).await;
+    }
+
+    async fn confirmed_sessions(&self, _sessions: Vec<crate::protocol::ConfirmedSession>) {}
+
     fn manages_devices(&self) -> bool {
         false
     }
@@ -428,6 +438,13 @@ impl Link {
         let agents = self.cancel.child_token();
         let _end_agents = agents.clone().drop_guard();
         let mut capabilities = Vec::new();
+        let confirm = self.sessions
+            && self.actions.supports_confirmation()
+            && !self.actions.agents_only()
+            && !self.actions.single_use();
+        if confirm {
+            capabilities.push(crate::protocol::FEATURE_CONFIRM_SESSIONS.to_owned());
+        }
         let updates_grace = self.sessions && self.actions.supports_disconnect_grace();
         if updates_grace {
             capabilities.push(FEATURE_DISCONNECT_GRACE.to_owned());
@@ -485,6 +502,11 @@ impl Link {
         // keeps them to itself.
         let shares_sessions =
             self.sessions && features.iter().any(|feature| feature == FEATURE_SESSIONS);
+        let confirm = confirm
+            && shares_sessions
+            && features
+                .iter()
+                .any(|name| name == crate::protocol::FEATURE_CONFIRM_SESSIONS);
         if shares_sessions && let Some(grace) = session_grace {
             let _ = timeout(ACTION_TIMEOUT, self.actions.session_grace(grace)).await;
         }
@@ -654,7 +676,7 @@ impl Link {
                                 if self.sessions {
                                     // A roster is an authorization barrier. Do not let later
                                     // pairing, circuit or takeover requests overtake revocation.
-                                    let apply = self.actions.members(members, administrators);
+                                    let apply = self.actions.roster(members, administrators, confirm);
                                     tokio::select! {
                                         () = session.cancelled() => return Ended::Stopped,
                                         result = timeout(ACTION_TIMEOUT, apply) => {
@@ -704,9 +726,25 @@ impl Link {
                                         .await;
                                 });
                             }
+                            Ok(HubMessage::ConfirmedSessions { sessions }) => {
+                                if confirm {
+                                    if sessions.len() > MAX_DEVICES {
+                                        return dropped("Too many confirmed sessions.".into(), true);
+                                    }
+                                    let apply = self.actions.confirmed_sessions(sessions);
+                                    tokio::select! {
+                                        () = session.cancelled() => return Ended::Stopped,
+                                        result = timeout(ACTION_TIMEOUT, apply) => {
+                                            if result.is_err() {
+                                                return dropped("The Mac could not confirm sessions in time.".into(), true);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             // A newer hub's message this version does not know, or a repeated
                             // welcome: neither needs an answer.
-                            Ok(HubMessage::Welcome { .. } | HubMessage::ConfirmedSessions { .. }) | Err(_) => {}
+                            Ok(HubMessage::Welcome { .. }) | Err(_) => {}
                         },
                         Message::Close(frame) => return closed(frame),
                         _ => {}
@@ -1377,6 +1415,8 @@ mod tests {
     /// A Mac with one device held by a member, recording what the hub asked of it.
     #[derive(Default)]
     struct Holding {
+        negotiated: std::sync::Mutex<Vec<bool>>,
+        confirmations: std::sync::Mutex<Vec<Vec<crate::protocol::ConfirmedSession>>>,
         pairings: std::sync::Mutex<Vec<Option<MemberRef>>>,
         graces: std::sync::Mutex<Vec<Duration>>,
         member_lists: std::sync::Mutex<Vec<Vec<String>>>,
@@ -1386,6 +1426,20 @@ mod tests {
 
     #[async_trait::async_trait]
     impl HostActions for Holding {
+        fn supports_confirmation(&self) -> bool {
+            true
+        }
+
+        async fn roster(&self, members: Vec<String>, admins: Vec<String>, confirm: bool) {
+            self.members(members, admins).await;
+            self.negotiated.lock().unwrap().push(confirm);
+        }
+
+        async fn confirmed_sessions(&self, sessions: Vec<crate::protocol::ConfirmedSession>) {
+            assert_eq!(*self.negotiated.lock().unwrap(), [true]);
+            self.confirmations.lock().unwrap().push(sessions);
+        }
+
         async fn start_pairing(
             &self,
             _: &str,
@@ -1603,7 +1657,12 @@ mod tests {
         );
         assert_eq!(
             sent[0]["features"],
-            serde_json::json!(["sessions", "admission", "end_session"])
+            serde_json::json!([
+                "confirm_sessions_v1",
+                "sessions",
+                "admission",
+                "end_session"
+            ])
         );
         let devices = sent.iter().find(|m| m["type"] == "devices").unwrap();
         assert_eq!(devices["devices"][0]["session"]["holder"], "member");
@@ -1627,6 +1686,43 @@ mod tests {
         assert!(actions.graces.lock().unwrap().is_empty());
         // Given no member, the Mac treats the pairing as a person of its own.
         assert_eq!(*actions.pairings.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn confirmation_requires_mutual_support_and_follows_the_roster() {
+        for (features, confirm) in [
+            (vec!["sessions"], false),
+            (vec!["confirm_sessions_v1"], false),
+            (vec!["sessions", "confirm_sessions_v1"], true),
+        ] {
+            let (_, host) = link_with(
+                true,
+                serde_json::json!({"features":features}),
+                vec![
+                    serde_json::json!({"type":"members","members":["qa"]}),
+                    serde_json::json!({"type":"confirmed_sessions","sessions":[{"device":"phone","member":"qa","session":"original"}]}),
+                    serde_json::json!({"type":"confirmed_sessions","sessions":[]}),
+                    pairing_request(true),
+                ],
+            );
+            assert_eq!(*host.negotiated.lock().unwrap(), [confirm]);
+            let observed = host.confirmations.lock().unwrap();
+            if confirm {
+                assert_eq!(
+                    *observed,
+                    [
+                        vec![crate::protocol::ConfirmedSession {
+                            device: "phone".into(),
+                            member: "qa".into(),
+                            session: "original".into()
+                        }],
+                        vec![]
+                    ]
+                );
+            } else {
+                assert!(observed.is_empty());
+            }
+        }
     }
 
     #[test]

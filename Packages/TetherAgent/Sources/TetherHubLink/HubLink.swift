@@ -465,10 +465,18 @@ private final class LinkHost: FfiHubLinkHost {
     func singleUse() -> Bool { sessions?.fleetSingleUse == true }
     func managesDevices() -> Bool { sessions?.fleetAgentsOnly != true && owner?.offersManagement == true }
 
-    func members(ids: [String], administrators: [String]) async {
+    func members(ids: [String], administrators: [String], confirm: Bool) async {
         guard let owner, owner.isCurrent(generation: generation) else { return }
         await sessions?.endSessions(ofMembersNotIn: Set(ids), administrators: Set(administrators),
-                                    current: owner.membershipCheck(generation: generation))
+                                    requiresConfirmation: confirm, current: owner.membershipCheck(generation: generation))
+    }
+
+    func confirmedSessions(sessions rows: [FfiConfirmedSession]) async {
+        guard let owner, owner.isCurrent(generation: generation), !Task.isCancelled else { return }
+        let snapshot = Set(rows.map {
+            ConfirmedMemberSession(device: $0.device, member: $0.member, session: $0.session)
+        })
+        await sessions?.confirmMemberSessions(snapshot, current: owner.membershipCheck(generation: generation))
     }
 
     func admission(loadLimitPercent: UInt32?, agentDevices: UInt32?) async {
