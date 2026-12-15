@@ -247,6 +247,12 @@ Mac features are `manage_devices`, `end_session`, `transfer_session` and
 `disconnect_grace`. Every requested feature must be present. A capability
 does not grant permission to use it. Use `--json` to see model and capabilities.
 
+Both `tether-fleet flow run` and `tether-fleet run` accept `--kind`, `--model`,
+`--min-os`, `--max-os` and `--capabilities` as additional constraints on the
+initial selection. Other selection rules still apply. A mismatched `--session`
+fails even if another device qualifies. Filters do not follow subsequent
+inventory changes during admission.
+
 The MCP tool `list_devices` and HTTP `GET /api/v1/devices` accept the string
 fields `platform`, `kind`, `model`, `minOs`, `maxOs` and `capabilities`. The list
 can include busy or hidden devices. Listing creates no hold. Older hubs may

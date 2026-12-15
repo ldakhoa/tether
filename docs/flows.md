@@ -89,8 +89,14 @@ tether flow run smoke.yaml --hub https://hub.example.com --device 'Test iPhone' 
 tether flow run smoke.yaml --hub https://hub.example.com --device 'Test iPhone' --service-tier slim --keep push,photos
 tether flow run flows/*.yaml --hub https://hub.example.com --build 42 --parallel 4 --admission-timeout 90 --junit results.xml
 tether flow run flows/*.yaml --hub https://hub.example.com --platform android --parallel 2 --no-record
+tether flow run smoke.yaml --hub https://hub.example.com --model 'iPhone 17' --min-os 26 --max-os 26.3.1
 ```
 
+- Narrow the initial inventory with `--model`, `--kind`, `--min-os`, `--max-os`
+  and `--capabilities` using the [device list rules](fleet-cli.md#run-and-inspect-tests).
+  All constraints must match. Missing required metadata excludes a device.
+  A pin that fails a constraint stops selection. Duplicate names still need an
+  exact session ID even when only one of them meets the constraints.
 - With no selection, exactly one visible, compatible device must be booted and free. An explicit
   `--device` must uniquely match a name or display name, including hidden and busy entries. For
   duplicate names use `--session` with the exact `sessionId` from `list_devices`. A named device
