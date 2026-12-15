@@ -45,6 +45,13 @@ text and password entry. The test
 then verifies that resetting the last keyboard on the disposable iPhone simulator leaves its
 language list intact. These tests use no pasteboard.
 
+With Flutter on `PATH`, run `make test-flow-flutter FLOW_IOS=26-3`. The test
+generates an unsigned app in a temporary folder, builds it with the Flutter
+SDK and launches it on a disposable iPhone. It checks Unicode text, password
+masking, rejected and filtered edits, and focus changes. The first run can
+download Flutter artifacts and Dart packages. The fixture enables semantics
+so the test can locate fields by identifier.
+
 `make test-android-network DEBUG=1 FLOW_ANDROID_API=35` uses the same Android prerequisites
 and requires that no other emulator is running. A paired WebSocket client takes the disposable
 emulator offline through the daemon, ends the session, checks that validation leaves airplane

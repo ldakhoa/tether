@@ -4,16 +4,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 jobs="${JOBS:-6}"
 if [[ $# != 1 || ! $jobs =~ ^[1-8]$ || ${TETHER_HEAVY_HELD:-0} == 1 || ${TETHER_SIM_HELD:-0} == 1 ]]; then
-    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-services, test-flow-android, test-android-network or test-android-display outside a build or device session.' >&2
+    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-flutter, test-flow-services, test-flow-android, test-android-network or test-android-display outside a build or device session.' >&2
     exit 64
 fi
 package=Packages/TetherAgent
 expected=1
 export TETHER_ISOLATED_TEST_DEVICES=1
 case "$1" in
-    ios|ios-frame|services|keyboard)
+    ios|ios-frame|services|keyboard|flutter)
         suite=TouchReachLiveTests
-        if [[ $1 == services ]]; then
+        if [[ $1 == flutter ]]; then
+            suite=FrameworkFieldTests
+            package=Packages/TetherSimulator
+        elif [[ $1 == services ]]; then
             suite=SimulatorServiceTierLiveTests
             package=Packages/TetherSimulator
         elif [[ $1 == keyboard ]]; then
@@ -43,7 +46,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, android, network, display, ios-frame or android-frame.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, android, network, display, ios-frame or android-frame.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -87,7 +90,15 @@ if [[ $1 == *-frame ]]; then
         --test-reporter=spec --test-reporter-destination=stdout
         --test-reporter=junit --test-reporter-destination="$scratch/results.xml" Scripts/test-flow-fleet.mjs)
 fi
-if [[ $1 == ios || $1 == ios-frame || $1 == services || $1 == keyboard ]]; then
+if [[ $1 == flutter ]]; then
+    Scripts/heavy.sh Scripts/build-view-probe.sh
+    FLUTTER_SUPPRESS_ANALYTICS=true Scripts/heavy.sh bash Scripts/fixtures/flutter/build.sh "$scratch"
+    export TETHER_FIELD_FIXTURE="$scratch/sample/build/ios/iphonesimulator/Runner.app"
+    export TETHER_SIMULATOR_TEXT_APPS=dev.tether.fieldtest
+    export TETHER_SIMULATOR_WEB_TEXT_APPS=''
+    export TETHER_VIEWPROBE_LIBRARY="$PWD/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"
+fi
+if [[ $1 == ios || $1 == ios-frame || $1 == services || $1 == keyboard || $1 == flutter ]]; then
     booted="$(xcrun simctl list devices booted)"
     if [[ $booted == *TetherTest-* ]]; then
         echo 'Another test simulator is already running.' >&2
@@ -101,7 +112,7 @@ if [[ $1 == ios || $1 == ios-frame || $1 == services || $1 == keyboard ]]; then
     simulator="$(xcrun simctl create "$name" "com.apple.CoreSimulator.SimDeviceType.$model" "com.apple.CoreSimulator.SimRuntime.iOS-$version")"
     if [[ $1 == services ]]; then
         TETHER_SIM_TESTS=1 TETHER_SIM_SERVICE_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
-    elif [[ $1 == keyboard ]]; then
+    elif [[ $1 == keyboard || $1 == flutter ]]; then
         TETHER_SIM_TESTS=1 TETHER_SIM_KEYBOARD_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     else
         TETHER_REACH_LIVE_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"

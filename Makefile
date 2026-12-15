@@ -162,7 +162,7 @@ test: test-core test-packages test-web test-flow-fleet test-app ## All tests: Ru
 test-core: ## Rust tests
 	cd Core && ../$(HEAVY) cargo test -j $(JOBS) --workspace
 
-.PHONY: test-flow-fleet test-flow-ios test-flow-keyboard test-flow-services test-flow-android test-android-network test-android-display
+.PHONY: test-flow-fleet test-flow-ios test-flow-keyboard test-flow-flutter test-flow-services test-flow-android test-android-network test-android-display
 test-flow-fleet: standalone-cli fleet-cli ## Exercise both CLIs and the hub with isolated demo hosts
 	$(HEAVY) node --test Scripts/test-flow-fleet.mjs
 
@@ -171,6 +171,9 @@ test-flow-ios: bindings ## Exercise the CLI on a disposable iPhone simulator (FL
 
 test-flow-keyboard: ## Check replay keyboard reset on a disposable iPhone simulator (FLOW_IOS=26-3)
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh keyboard
+
+test-flow-flutter: ## Check direct typing on an iPhone simulator with the Flutter SDK on PATH
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh flutter
 
 test-flow-services: ## Check simulator service tiers on a disposable simulator (FLOW_IOS=26-3)
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh services
