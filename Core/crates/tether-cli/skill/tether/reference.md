@@ -743,7 +743,8 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 `--hub-token-file <path>` (join a team's fleet hub; every member of the hub can then pair a browser
 with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
 joined, or only the Mac with `--allow-display-sleep`). Only with explicit consent, `--fleet-agent-access`
-lets device tokens control this Mac's virtual devices. Use `--device-sessions` with `--session-grace
+lets device tokens control this Mac's virtual devices. On dedicated hosts add
+`--fleet-agents-only` to disable pairing and local MCP. It preserves device data. Use `--device-sessions` with `--session-grace
 <duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is
 one holder, and `release_device` gives a device back), `--load-limit <percent|off>` (no free device
 past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many

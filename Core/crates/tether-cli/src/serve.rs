@@ -48,6 +48,7 @@ pub struct Request {
     pub hub: Option<String>,
     pub hub_token_file: Option<String>,
     pub fleet_agent_access: bool,
+    pub fleet_agents_only: bool,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
     pub allow_display_sleep: bool,
     /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
@@ -186,6 +187,9 @@ pub fn plan(
         arguments.extend(["--hub".into(), hub.clone()]);
         if request.fleet_agent_access {
             arguments.push("--fleet-agent-access".into());
+        }
+        if request.fleet_agents_only {
+            arguments.push("--fleet-agents-only".into());
         }
         if let Some(path) = &request.hub_token_file {
             arguments.extend(["--hub-token-file".into(), path.clone()]);
@@ -744,6 +748,7 @@ mod tests {
                 hub: None,
                 hub_token_file: None,
                 fleet_agent_access: false,
+                fleet_agents_only: false,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -794,6 +799,25 @@ mod tests {
         assert_eq!(
             extract_pairing(r#"{"event":"pairing","code":"991122","port":"51234"}"#),
             Some(("991122".into(), 51234))
+        );
+
+        let dedicated = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                fleet_agents_only: true,
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(
+            dedicated
+                .arguments
+                .windows(2)
+                .any(|w| w == ["--fleet-agent-access", "--fleet-agents-only"])
         );
 
         // Device sessions and their grace period go to the daemon as they are.

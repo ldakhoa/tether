@@ -796,6 +796,31 @@ fn tunnel(p: &Parsed) -> Built {
     .without_launch())
 }
 
+fn check_agents_only(p: &Parsed) -> Result<(), String> {
+    if !p.has("fleet-agents-only") {
+        return Ok(());
+    }
+    if !p.has("fleet-agent-access") {
+        return Err("--fleet-agents-only needs --fleet-agent-access".into());
+    }
+    for flag in [
+        "http-port",
+        "tunnel",
+        "network",
+        "tailscale",
+        "allow-host",
+        "browser-microphone",
+        "browser-network-capture",
+    ] {
+        if p.has(flag) || !p.values(flag).is_empty() {
+            return Err(format!(
+                "--fleet-agents-only cannot be combined with --{flag}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn serve(p: &Parsed) -> Built {
     if p.has("no-launch") {
         return Err("--no-launch makes no sense here: serve starts tether-daemon itself".into());
@@ -867,6 +892,7 @@ fn serve(p: &Parsed) -> Built {
         return Err("--allow-display-sleep applies while joined to a hub and needs --hub".into());
     }
     let real_devices = real_devices(p)?;
+    check_agents_only(p)?;
     if p.has("fleet-agent-access") && (hub.is_none() || real_devices == Some(true)) {
         return Err(
             "--fleet-agent-access needs --hub and cannot be combined with --real-devices".into(),
@@ -926,6 +952,7 @@ fn serve(p: &Parsed) -> Built {
         hub,
         hub_token_file,
         fleet_agent_access: p.has("fleet-agent-access"),
+        fleet_agents_only: p.has("fleet-agents-only"),
         allow_display_sleep: p.has("allow-display-sleep"),
         real_devices,
         device_sessions: p.has("device-sessions"),
@@ -991,6 +1018,7 @@ fn hub(p: &Parsed) -> Built {
         .transpose()?;
     let real_devices = real_devices(p)?;
     let device_sound = device_sound(p)?;
+    check_agents_only(p)?;
     if p.has("fleet-agent-access") && real_devices == Some(true) {
         return Err("--fleet-agent-access cannot be combined with --real-devices".into());
     }
@@ -1008,6 +1036,7 @@ fn hub(p: &Parsed) -> Built {
             browser_network_capture: p.has("browser-network-capture"),
             allow_display_sleep: p.has("allow-display-sleep"),
             fleet_agent_access: p.has("fleet-agent-access"),
+            fleet_agents_only: p.has("fleet-agents-only"),
             real_devices,
             device_sound,
             browser_microphone: p.has("browser-microphone"),
@@ -1034,7 +1063,7 @@ fn hub(p: &Parsed) -> Built {
 }
 
 /// The options of `tether hub serve --join` that go to this Mac's side, as `tether serve`'s.
-const HUB_MAC_OPTIONS: [&str; 17] = [
+const HUB_MAC_OPTIONS: &[&str] = &[
     "name",
     "port",
     "allow",
@@ -1047,6 +1076,7 @@ const HUB_MAC_OPTIONS: [&str; 17] = [
     "browser-network-capture",
     "allow-display-sleep",
     "fleet-agent-access",
+    "fleet-agents-only",
     "real-devices",
     "no-real-devices",
     "device-sound",
@@ -3418,6 +3448,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
             Opt::flag(
+                "fleet-agents-only",
+                "With --fleet-agent-access: reserve the Mac for Fleet device tokens. No browser pairing or local MCP server. Existing device data is retained.",
+            ),
+            Opt::flag(
                 "fleet-agent-access",
                 "With --hub: let device tokens read screens, control virtual devices and request library installs. Incompatible with --real-devices.",
             ),
@@ -3565,6 +3599,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "allow-display-sleep",
                 "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::flag(
+                "fleet-agents-only",
+                "With --fleet-agent-access: reserve the Mac for Fleet device tokens. No browser pairing or local MCP server. Existing device data is retained.",
             ),
             Opt::flag(
                 "fleet-agent-access",
@@ -5261,6 +5299,7 @@ mod tests {
                 browser_network_capture: true,
                 allow_display_sleep: true,
                 fleet_agent_access: true,
+                fleet_agents_only: false,
                 ..Default::default()
             }))
         );
@@ -5780,6 +5819,7 @@ mod tests {
                 hub: None,
                 hub_token_file: None,
                 fleet_agent_access: false,
+                fleet_agents_only: false,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -5829,6 +5869,7 @@ mod tests {
                 hub: None,
                 hub_token_file: None,
                 fleet_agent_access: false,
+                fleet_agents_only: false,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -5862,7 +5903,21 @@ mod tests {
         assert_eq!(joined.hub.as_deref(), Some("https://fleet.example.com"));
         assert_eq!(joined.hub_token_file.as_deref(), Some("/tmp/hub-token"));
         assert!(joined.allow_display_sleep);
-        assert!(!joined.fleet_agent_access);
+        assert!(!joined.fleet_agent_access && !joined.fleet_agents_only);
+        let dedicated = ["--hub", "https://fleet.example.com", "--fleet-agents-only"];
+        assert!(built("serve", &dedicated).is_err());
+        assert!(built("hub", &["serve", "--join", "--fleet-agents-only"]).is_err());
+        let dedicated = [dedicated.as_slice(), &["--fleet-agent-access"]].concat();
+        assert!(
+            matches!(built("serve", &dedicated).unwrap().action, Action::Serve(request) if request.fleet_agents_only)
+        );
+        assert!(
+            built(
+                "serve",
+                &[&dedicated[..], &["--http-port", "1234"]].concat()
+            )
+            .is_err()
+        );
         let flags = ["--hub", "https://fleet.example.com", "--fleet-agent-access"];
         assert!(
             matches!(built("serve", &flags).unwrap().action, Action::Serve(request) if request.fleet_agent_access)

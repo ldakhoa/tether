@@ -575,6 +575,15 @@ the MCP client each opt in separately:
    if the model may see both live screens and failure images. This flag controls the tools
    offered by the CLI, not what the token itself permits.
 
+**Automation-only Mac.** On a dedicated Mac account, add `--fleet-agents-only`
+alongside `--fleet-agent-access` to either standalone command above. Use a separate
+state directory and restrict device tokens to trusted automation. The daemon uses
+an empty in-memory pairing store, refuses browser pairing and takeover, and leaves
+its local MCP socket closed. A token can still request live watch and approved
+tools. The flag does not limit which Fleet device tokens have access, prevent local
+OS users or other daemons from operating devices, or reset device data between jobs.
+Keep it off when developers need to use Web Remote on this host.
+
 Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
