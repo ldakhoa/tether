@@ -176,6 +176,21 @@ pub(crate) struct AgentLease<'a> {
 }
 
 impl AgentLease<'_> {
+    /// Queuing may span another owner's boot or shutdown.
+    pub(crate) fn cold(&self) -> Option<bool> {
+        let hosts = lock(&self.shared.hosts);
+        let host = hosts.get(self.host)?;
+        if host.connection != self.connection || !host.matches_agent(self.device, &self.revision) {
+            return None;
+        }
+        let row = host.devices.iter().find(|d| d.id == self.device)?;
+        match row.state.as_str() {
+            "shutdown" => Some(true),
+            "booted" => Some(false),
+            _ => None,
+        }
+    }
+
     pub async fn open(&self) -> Result<Circuit, CircuitError> {
         let circuit = self
             .shared

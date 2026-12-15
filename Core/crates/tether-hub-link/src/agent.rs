@@ -227,6 +227,7 @@ pub enum Reply {
     Ready,
     /// Hub-only response to an explicit choice among revision-bound targets.
     Selected {
+        cold: bool,
         session: String,
         revision: String,
     },

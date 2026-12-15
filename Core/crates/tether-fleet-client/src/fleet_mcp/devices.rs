@@ -575,6 +575,7 @@ impl Devices {
                     queue.ok_or("Missing wait.")?,
                 )
                 .await
+                .map(|(connection, _, _)| connection)
             } else {
                 Connection::open_queued(&self.dialer, &self.token, &id, revision, queue).await
             };
@@ -713,7 +714,7 @@ impl Connection {
         token: &str,
         choices: &[(&str, &str)],
         wait: u64,
-    ) -> Result<Self, ClaimError> {
+    ) -> Result<(Self, usize, bool), ClaimError> {
         if !(1..=4).contains(&choices.len()) || !(1..=300).contains(&wait) {
             return Err("Invalid device queue.".into());
         }
@@ -730,16 +731,26 @@ impl Connection {
             .map_err(|_| "Cannot queue devices. Check hub support, token and revisions.")?;
         let mut stream = WsByteStream::new(socket);
         match receive(&mut stream, MAX_REPLY).await.map_err(|_| LOST)? {
-            Reply::Selected { session, revision }
-                if choices.contains(&(session.as_str(), revision.as_str())) =>
-            {
-                Ok(Self {
-                    id: session,
-                    revision: Some(revision),
-                    recording: false,
-                    stream,
-                    timeline: None,
-                })
+            Reply::Selected {
+                session,
+                revision,
+                cold,
+            } => {
+                let index = choices
+                    .iter()
+                    .position(|&pair| pair == (session.as_str(), revision.as_str()))
+                    .ok_or(LOST)?;
+                Ok((
+                    Self {
+                        id: session,
+                        revision: Some(revision),
+                        recording: false,
+                        stream,
+                        timeline: None,
+                    },
+                    index,
+                    cold,
+                ))
             }
             Reply::Failed { message } => Err(ClaimError::Refused(message)),
             Reply::Waiting { reason } => Err(ClaimError::Waiting(reason)),

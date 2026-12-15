@@ -291,6 +291,12 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             Err(_) => return,
         };
         let target = &targets[index];
+        let cold = if flexible {
+            let Some(cold) = lease.cold() else { return };
+            Some(cold)
+        } else {
+            None
+        };
         let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
@@ -327,7 +333,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             _ = shared.shutdown.cancelled() => {}
             _ = lease.disconnected.cancelled() => {}
             _ = revoked(&shared, &hash) => {}
-            _ = relay(&shared, &hash, target, flexible, platform, client, Circuit::new(circuit.socket)) => {}
+            _ = relay(&shared, &hash, target, cold, platform, client, Circuit::new(circuit.socket)) => {}
         }
     });
     switching(accept)
@@ -343,7 +349,7 @@ async fn relay(
     shared: &Arc<Shared>,
     hash: &str,
     target: &Target,
-    flexible: bool,
+    cold: Option<bool>,
     platform: Platform,
     mut client: Circuit,
     mut host: Circuit,
@@ -351,8 +357,11 @@ async fn relay(
     let hello: Reply = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)).await??;
     let session = target.summary["sessionId"].as_str().unwrap();
     let ready = matches!(hello, Reply::Ready);
-    let reply = if flexible && ready {
+    let reply = if let Some(cold) = cold
+        && ready
+    {
         Reply::Selected {
+            cold,
             session: session.into(),
             revision: target.revision.clone(),
         }
