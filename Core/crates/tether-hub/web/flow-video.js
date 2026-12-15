@@ -12,12 +12,31 @@ const flowPlayer = (() => {
   function timeline(flow, index, length) {
     const { meta, chunks } = index;
     const steps = [];
+    const offsets = Array.isArray(meta.stepStartsMs) ? meta.stepStartsMs : [];
+    const attempts = Array.isArray(flow.attempts) ? flow.attempts : [];
     let start = millis(meta.flowStartMs) ? meta.flowStartMs : 0;
     for (const [position, step] of (flow.steps || []).entries()) {
-      const exact = Array.isArray(meta.stepStartsMs) ? meta.stepStartsMs[position] : null;
-      if (millis(exact) && exact >= (steps.at(-1)?.start ?? 0)) start = exact;
-      if (start < length) steps.push({ start, failed: step.status === 'failed', label: `${position + 1}. ${step.name}` });
+      const exact = offsets[position];
+      const estimated = !millis(exact) || exact < (steps.at(-1)?.start ?? 0);
+      if (!estimated) start = exact;
+      if (start >= length) break;
+      steps.push({ start, failed: step.status === 'failed', label: `${position + 1}. ${step.name}`, attempt: 0, position, estimated });
       if (millis(step.durationMs)) start += step.durationMs;
+    }
+    let offset = steps.length;
+    if (offset && offset === flow.steps.length && attempts[0]?.steps === offset) {
+      retries: for (let attempt = 1; attempt < Math.min(4, attempts.length); attempt++) {
+        const retry = attempts[attempt];
+        if (!millis(retry?.steps) || !retry.steps || retry.steps > 10000) break;
+        for (let position = 0; position < retry.steps; position++) {
+          const exact = offsets[offset++];
+          if (!millis(exact) || exact < steps.at(-1).start || exact >= length) break retries;
+          const name = flow.steps[position]?.name;
+          steps.push({ start: exact, attempt, position, estimated: false,
+            failed: position === retry.steps - 1 && retry.outcome === 'product',
+            label: name ? `${position + 1}. ${name}` : `Step ${position + 1}` });
+        }
+      }
     }
     const gaps = [];
     let next = 0;
@@ -56,7 +75,7 @@ const flowPlayer = (() => {
     overlay.replaceChildren(...circles);
   }
 
-  function controls(video, overlay, flow, index, length, signal) {
+  function controls(video, overlay, flow, index, length, signal, dialog, target, shortcuts) {
     const { steps, gaps } = timeline(flow, index, length);
     const marks = gestures(index.meta);
     const panel = element('div', 'movie-controls');
@@ -67,12 +86,20 @@ const flowPlayer = (() => {
     scrub.max = String(length);
     scrub.value = '0';
     scrub.setAttribute('aria-label', 'Video position');
-    const seek = time => { video.currentTime = time / 1000; };
+    const notice = element('p', 'detail');
+    notice.setAttribute('role', 'status');
+    let chosen = -1;
+    function seek(time, selected = -1) {
+      chosen = selected;
+      notice.textContent = '';
+      video.currentTime = time / 1000;
+      update();
+    }
     const jump = element('select');
     jump.setAttribute('aria-label', 'Jump to step');
     jump.append(element('option', '', 'Start of video'));
-    const marker = (label, kind, start, target) => {
-      const point = button('', true, () => seek(target));
+    const marker = (label, kind, start, time, selected = -1) => {
+      const point = button('', true, () => seek(time, selected));
       point.className = `movie-marker ${kind}`;
       point.title = label;
       point.setAttribute('aria-label', label);
@@ -85,12 +112,14 @@ const flowPlayer = (() => {
       const bar = marker(`Missing footage near ${clock(gap.start)} · Skip ahead`, 'gap', gap.start, gap.end);
       bar.style.width = `${100 * (gap.end - gap.start) / length}%`;
     }
-    for (const step of steps) {
-      const label = `${clock(step.start)} · ${step.label}${step.failed ? ' (failed)' : ''}`;
-      marker(label, step.failed ? 'failed' : 'step', step.start, step.start);
+    for (const [position, step] of steps.entries()) {
+      const attempt = flow.attempts?.length ? `Attempt ${step.attempt + 1} · ` : '';
+      const label = `${step.estimated ? '≈' : ''}${clock(step.start)} · ${attempt}${step.label}${step.failed ? ' (failed)' : ''}`;
+      marker(label, step.failed ? 'failed' : 'step', step.start, step.start, position);
       jump.append(element('option', '', label));
     }
-    jump.onchange = () => seek(steps[jump.selectedIndex - 1]?.start ?? 0);
+    const go = position => seek(steps[position]?.start ?? 0, position);
+    jump.onchange = () => go(jump.selectedIndex - 1);
     scrub.oninput = () => {
       const time = Number(scrub.value);
       const radius = Math.min(300, length * 0.012);
@@ -111,15 +140,44 @@ const flowPlayer = (() => {
     speed.onchange = () => { video.playbackRate = Number(speed.value); };
     row.append(toggle, time, speed);
     panel.append(markers, scrub, row);
-    if (steps.length) panel.append(jump);
+    const previous = button('Previous', true, () => go(jump.selectedIndex - 2));
+    const next = button('Next', true, () => go(jump.selectedIndex));
+    previous.setAttribute('aria-label', 'Previous step');
+    next.setAttribute('aria-label', 'Next step');
+    if (steps.length) {
+      const navigation = element('div', 'movie-steps');
+      navigation.append(previous, jump, next);
+      panel.append(navigation);
+      if (shortcuts) {
+        previous.setAttribute('aria-keyshortcuts', 'k');
+        next.setAttribute('aria-keyshortcuts', 'j');
+        previous.title = 'Previous step (K)';
+        next.title = 'Next step (J)';
+        dialog.addEventListener('keydown', event => {
+          if (event.defaultPrevented || event.repeat || event.isComposing || event.metaKey || event.ctrlKey ||
+              event.altKey || event.shiftKey || event.target.closest('select, input, textarea, [contenteditable]')) return;
+          const control = event.key === 'j' ? next : event.key === 'k' ? previous : null;
+          if (!control) return;
+          event.preventDefault();
+          control.click();
+        }, { signal });
+      }
+    }
+    panel.append(notice);
     let frame;
     function update() {
       const current = video.currentTime * 1000;
       time.textContent = `${clock(current)} / ${clock(length)}`;
       scrub.value = String(Math.round(current));
       scrub.setAttribute('aria-valuetext', time.textContent);
-      jump.selectedIndex = steps.findLastIndex(step => step.start <= current) + 1;
+      if (chosen >= 0 && Math.abs(steps[chosen].start - current) > 0.5) chosen = -1;
+      jump.selectedIndex = (chosen >= 0 ? chosen : steps.findLastIndex(step => step.start <= Math.round(current))) + 1;
+      if ((jump.selectedIndex <= 1 && document.activeElement === previous) ||
+          (jump.selectedIndex >= steps.length && document.activeElement === next)) toggle.focus({ preventScroll: true });
+      previous.disabled = jump.selectedIndex <= 1;
+      next.disabled = jump.selectedIndex >= steps.length;
       toggle.textContent = video.paused ? 'Play' : 'Pause';
+      if (!video.paused && notice.textContent) notice.textContent = '';
       draw(overlay, marks, current);
     }
     function tick() {
@@ -129,6 +187,16 @@ const flowPlayer = (() => {
     }
     for (const event of ['play', 'pause', 'seeked', 'timeupdate']) video.addEventListener(event, tick, { signal });
     signal.addEventListener('abort', () => cancelAnimationFrame(frame));
+    if (target) {
+      const position = steps.findIndex(step => step.position === target.step && step.attempt === target.attempt);
+      if (position < 0) notice.textContent = 'No video marker for this step. Showing the start of the recording.';
+      else {
+        const step = steps[position];
+        if (gaps.some(gap => gap.start <= step.start && step.start < gap.end)) {
+          notice.textContent = 'Footage is missing at this step. Showing the start of the recording.';
+        } else go(position);
+      }
+    }
     update();
     return panel;
   }
@@ -156,7 +224,7 @@ const flowPlayer = (() => {
     return { index, clip: file.slice(0, bytes, mime) };
   }
 
-  function open(dialog, path, flow, note, closed) {
+  function open(dialog, path, flow, note, closed, target, shortcuts) {
     const controller = new AbortController();
     const { signal } = controller;
     const header = element('div', 'toolbar');
@@ -200,8 +268,8 @@ const flowPlayer = (() => {
         const length = Number.isFinite(video.duration) ? Math.round(video.duration * 1000) : index.meta.durationMs;
         if (!millis(length) || !length) return failed();
         message.textContent = [note, index.gaps.length && 'Some footage is missing.'].filter(Boolean).join(' ');
-        dialog.append(frame, controls(video, overlay, flow, index, length, signal));
-        video.play().catch(() => {});
+        dialog.append(frame, controls(video, overlay, flow, index, length, signal, dialog, target, shortcuts));
+        if (!target) video.play().catch(() => {});
       }, { once: true, signal });
       url = URL.createObjectURL(clip);
       video.src = url;

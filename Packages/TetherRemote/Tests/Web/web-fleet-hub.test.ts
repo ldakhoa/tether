@@ -1714,14 +1714,89 @@ test('video markers follow the runner clock, estimate absent starts and skip mis
     chunks: [{ seq: 0, startMs: 0 }, { seq: 2, startMs: 500 }], gaps: [1, 3] };
   const timeline = player.timeline(flow, index, 780);
   assert.deepEqual(JSON.parse(JSON.stringify(timeline.steps)), [
-    { label: '1. Open', start: 50, failed: false }, { label: '2. Continue', start: 300, failed: false },
-    { label: '3. Save', start: 400, failed: true },
+    { label: '1. Open', start: 50, failed: false, attempt: 0, position: 0, estimated: true },
+    { label: '2. Continue', start: 300, failed: false, attempt: 0, position: 1, estimated: false },
+    { label: '3. Save', start: 400, failed: true, attempt: 0, position: 2, estimated: true },
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(timeline.gaps)), [{ start: 250, end: 500 }, { start: 500, end: 780 }]);
   const pinch = { startMs: 123, durationMs: 500, paths: [[0.5, 0.4, 0.5, 0], [0.5, 0.6, 0.5, 1]] };
   assert.deepEqual(player.gestures({ gestures: [pinch, null, { ...pinch, startMs: '22' }, { ...pinch, paths: [] },
     { ...pinch, paths: [[-1, 0, 1, 0]] }, { ...pinch, paths: [[1, 0, NaN, 0]] }] }), [pinch]);
   assert.equal(player.gestures({}).length, 0);
+});
+
+test('retry markers use the recorded step offsets without inventing names, times or later failures', () => {
+  const player = vm.runInNewContext(`${videoScript()}\nflowPlayer`);
+  const flow = {
+    steps: [{ name: 'tap', status: 'failed', durationMs: 600 }],
+    attempts: [{ steps: 1, outcome: 'product' }, { steps: 2, outcome: 'product' }, { steps: 2, outcome: 'passed' }],
+  };
+  const markers = (stepStartsMs: unknown[]) => JSON.parse(JSON.stringify(
+    player.timeline(flow, { meta: { stepStartsMs }, chunks: [], gaps: [] }, 5000).steps));
+  assert.deepEqual(markers([20, 950, 1300, 1600, 2450]).slice(1), [
+    { label: '1. tap', start: 950, attempt: 1, position: 0, failed: false, estimated: false },
+    { label: 'Step 2', start: 1300, attempt: 1, position: 1, failed: true, estimated: false },
+    { label: '1. tap', start: 1600, attempt: 2, position: 0, failed: false, estimated: false },
+    { label: 'Step 2', start: 2450, attempt: 2, position: 1, failed: false, estimated: false },
+  ]);
+  for (const invalid of [null, '2000', 0, -10, 5000, 9000, 1900.5]) {
+    assert.equal(markers([20, 950, invalid, 2500, 3000]).length, 2);
+  }
+  assert.equal(markers([]).length, 1);
+  assert.equal(markers([5100, 900]).length, 0);
+  flow.attempts[0].steps = 2;
+  assert.equal(markers([20, 950]).length, 1);
+});
+
+test('step video opens paused at a marker, handles gaps and honours keyboard preferences', async () => {
+  for (const mode of ['complete', 'gap', 'short', 'shortcuts-off', 'whole', 'equal']) {
+    const dialog = Object.assign(fakeNode('dialog'), { showModal() {}, close() {} });
+    const video = Object.assign(fakeNode('video'), {
+      duration: mode === 'short' ? 1 : 4, paused: true, currentTime: 0,
+      pause() { this.paused = true; }, load() {}, async play() { this.paused = false; },
+    });
+    const element = (tag: string, className = '', textContent = '') => tag === 'video' ? video :
+      Object.assign(fakeNode(tag), { className, textContent, style: {} });
+    const button = (label: string, enabled: boolean, action: () => void) => Object.assign(fakeNode('button'), {
+      disabled: !enabled, textContent: label, style: {}, click() { if (!this.disabled) action(); },
+    });
+    const gap = mode === 'gap';
+    const index = { ended: true, bytes: 8, meta: { formatVersion: 1, stepStartsMs: [0, 1200, mode === 'equal' ? 1200 : 2000] },
+      chunks: [{ seq: 0, startMs: 0 }, { seq: gap ? 2 : 1, startMs: 2000 }], gaps: gap ? [1] : [] };
+    const player = vm.runInNewContext(`${videoScript()}\nflowPlayer`, {
+      element, button, svg: fakeNode, AbortController, document: {}, window: new EventTarget(), cancelAnimationFrame() {}, URL,
+      fetch: async (path: string) => path.endsWith('/index') ? Response.json(index) :
+        new Response('0000ftyp', { headers: { 'Content-Length': '8' } }),
+    });
+    const flow = { name: 'Cart', video: { bytes: 8 }, steps: [{ name: 'tap' }, { name: 'back' }, { name: 'tap' }] };
+    const close = player.open(dialog, '/video', flow, '', () => {}, mode === 'whole' ? undefined : { attempt: 0, step: 1 }, mode !== 'shortcuts-off');
+    await settle();
+    video.listeners.get('loadedmetadata')!({});
+    assert.equal(video.paused, mode !== 'whole');
+    if (mode === 'short' || gap) {
+      assert.equal(video.currentTime, 0);
+      assert.match(texts(dialog).join(' '), gap ? /Footage is missing/ : /No video marker/);
+    } else if (mode !== 'whole') {
+      assert.equal(video.currentTime, 1.2);
+      const move = dialog.listeners.get('keydown');
+      if (mode === 'shortcuts-off') assert.equal(move, undefined);
+      else {
+        const next = { key: 'j', target: { closest: () => null }, preventDefault() {} };
+        for (const override of [{ repeat: true }, { ctrlKey: true }, { isComposing: true }, { target: { closest: () => true } }]) {
+          move!({ ...next, ...override });
+          assert.equal(video.currentTime, 1.2);
+        }
+        move!(next);
+        assert.equal(video.currentTime, mode === 'equal' ? 1.2 : 2);
+        move!({ ...next, key: 'k' });
+        assert.equal(video.currentTime, 1.2);
+        move!({ ...next, key: 'k' });
+        assert.equal(video.currentTime, 0);
+      }
+    }
+    close();
+    assert.equal(dialog.children.length, 0);
+  }
 });
 
 test('flow videos ignore supplied URLs and callbacks, load on demand and stop on sign-out', async () => {

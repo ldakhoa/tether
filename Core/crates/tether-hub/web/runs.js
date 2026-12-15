@@ -146,10 +146,13 @@ runHistory = (() => {
     if (!Number.isSafeInteger(video.bytes) || video.bytes <= 0 || video.bytes > 100 * 1024 * 1024) {
       return { note: note || 'No video frames were recorded.' };
     }
-    return { note, play: () => {
+    return { note, play: (target, shortcuts = false) => {
       if (!snapshot?.run?.flows.includes(flow)) return;
+      if (target && (!Number.isSafeInteger(target.step) || target.step < 0 ||
+          !Number.isSafeInteger(target.attempt) || target.attempt < 0 ||
+          !(target.attempt === 0 ? flow.steps?.[target.step] : target.step === 0 && flow.attempts?.[target.attempt]?.steps))) return;
       closeVideo?.();
-      closeVideo = flowPlayer.open(get('flow-video'), `${path}/video`, flow, note, () => { closeVideo = null; });
+      closeVideo = flowPlayer.open(get('flow-video'), `${path}/video`, flow, note, () => { closeVideo = null; }, target, shortcuts);
     } };
   }
 
@@ -191,7 +194,12 @@ runHistory = (() => {
       card.append(element('p', 'detail', attempts.join(' → ')), element('p', 'detail', 'Showing the first failure.'));
     }
     if (flow.failureMessage) card.append(element('p', 'failure', flow.failureMessage));
-    if (flow.movie?.play) card.append(button('Play Video', true, flow.movie.play));
+    if (flow.movie?.play) {
+      card.append(button('Play Video', true, () => flow.movie.play()));
+      flow.attempts?.forEach((attempt, index) => {
+        if (attempt.steps) card.append(button(`Attempt ${index + 1}`, true, () => flow.movie.play({ attempt: index, step: 0 })));
+      });
+    }
     if (flow.movie?.note) card.append(element('p', 'detail', flow.movie.note));
     if (flow.preview?.note) card.append(element('p', 'detail', flow.preview.note));
     if (flow.preview?.src) {
@@ -210,11 +218,12 @@ runHistory = (() => {
     details.open = flow.status === 'failed';
     details.append(element('summary', '', `${flow.steps.length} ${flow.steps.length === 1 ? 'step' : 'steps'}`));
     const list = element('ol');
-    for (const step of flow.steps) {
+    for (const [position, step] of flow.steps.entries()) {
       const row = element('li');
       const text = element('div', '', step.name);
       text.append(element('div', 'detail', [duration(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')));
       if (step.message) text.append(element('p', 'failure', step.message));
+      if (flow.movie?.play) text.append(button('View in video', true, () => flow.movie.play({ attempt: 0, step: position })));
       if (step.suggestions?.length) text.append(element('h3', '', 'Selectors to review'));
       for (const suggestion of step.suggestions || []) {
         text.append(element('pre', '', suggestion.yaml), copySnippet('Copy Selector', suggestion.yaml));
