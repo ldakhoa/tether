@@ -17,7 +17,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, leaseLimit, videoSettings = {}, liveName, deviceSet, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, videoSettings = {}, liveName, deviceSet, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -192,6 +192,17 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const adminControl = control
+    if (recovery) {
+        const { rehearse } = await import('./fixtures/fleet-restore.mjs')
+        return rehearse({
+            directory, hub, address, origin, serve, listening, request, read, account, control, tokenID,
+            login: async () => {
+                cookie = ''
+                await account({ action: 'sign_in', email: 'admin@example.com', password: adminPassword })
+            },
+            upload: uploadFixture,
+        })
+    }
     if (leaseLimit !== undefined) {
         assert.ok(!suite && !dedicated)
         const mac = await tokenID('Demo')
@@ -687,17 +698,17 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         writeFileSync(join(app, 'Program'), 'demo fixture', { mode: 0o755 })
         return execFileSync('/usr/bin/zip', ['-qr', '-', 'Notes.app'], { cwd: directory, env: {} })
     }
+    async function uploadFixture() {
+        const body = new FormData()
+        body.append('file', new Blob([archive()]), 'Notes.app.zip')
+        const response = await request('upload build', origin + '/api/v1/builds', {
+            method: 'POST', headers: { cookie, origin }, body, redirect: 'error',
+        })
+        assert.ok(response.ok, 'upload: ' + response.status)
+        return (await response.json()).id
+    }
     async function captureAgent({ uploadBuild = true, newToken = false, credential = control } = {}) {
-        let buildId
-        if (!liveName && uploadBuild) {
-            const body = new FormData()
-            body.append('file', new Blob([archive()]), 'Notes.app.zip')
-            const upload = await fetch(`${origin}/api/v1/builds`, {
-                method: 'POST', headers: { cookie, origin }, body, signal: AbortSignal.timeout(5000), redirect: 'error',
-            })
-            assert.ok(upload.ok, `upload: ${upload.status}`)
-            buildId = (await upload.json()).id
-        }
+        const buildId = !liveName && uploadBuild ? await uploadFixture() : undefined
         if (newToken) credential = await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
         const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
             ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
@@ -1273,6 +1284,9 @@ if (process.env.TETHER_LIVE_FRAME) {
         }
     })
 }
+
+test('offline snapshot restores build bytes and requires replaying post-backup revocations',
+    { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
     test('two browser accounts, an MCP client and queued CI contend without reviving ended sessions', async context => {

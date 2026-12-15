@@ -97,6 +97,24 @@ binaries together. Changes since the snapshot will be missing, including
 credential revocations. Reconcile access and pending deliveries before
 reopening the service. Never point two hubs at the same state directory.
 
+Rehearse this on a disposable loopback hub from a macOS checkout after
+building the standalone CLI and Fleet CLI. Use Node 24 or newer with
+`sqlite3` and `zip` installed.
+
+```sh
+Scripts/heavy.sh node --test --test-name-pattern='offline snapshot' Scripts/test-flow-fleet.mjs
+```
+
+The test copies stopped hub state, revokes a synthetic token, checks
+refusal of an incompatible SQLite schema on a separate copy and restores
+the original snapshot. It compares downloaded build bytes and verifies
+that the old token works again until revoked. In production, keep the
+restored service isolated while you reconcile changes against the saved
+post-backup state. Revoke affected credentials, check pool grants, review
+pending webhooks and verify access after a restart. This rehearsal uses
+one binary and a synthetic schema version. Test your specific version
+pair and backup medium separately.
+
 The hub serves Tether's browser page, so it needs the built page as well as itself. From a
 checkout of Tether:
 
