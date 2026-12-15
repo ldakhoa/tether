@@ -442,8 +442,7 @@ impl Fleet {
             candidates.truncate(1);
         }
         if let Some(limit) = self.parallel {
-            candidates.sort_by_key(|entry| entry.state != "booted");
-            candidates.truncate(limit.min(count));
+            rank_parallel(&mut candidates, limit.min(count));
         } else if candidates.len() != 1 {
             return Err("multiple matching fleet devices; use --session or --device".into());
         } else if candidates[0].busy {
@@ -481,6 +480,12 @@ struct Listing {
 struct Device {
     #[serde(default)]
     host: String,
+    #[serde(default)]
+    host_load: Option<String>,
+    #[serde(default)]
+    host_starting: bool,
+    #[serde(default)]
+    host_over_limit: bool,
     session_id: String,
     revision: Option<String>,
     name: String,
@@ -494,4 +499,89 @@ struct Device {
     state: String,
     busy: bool,
     hidden: bool,
+}
+
+// Only for unpinned parallel flows. Keep discovery order on ties. A Mac
+// still has final authority when a snapshot goes stale during connection.
+fn rank_parallel(devices: &mut Vec<Device>, limit: usize) {
+    let mut assigned = std::collections::HashMap::<String, usize>::new();
+    let count = limit.min(devices.len());
+    for i in 0..count {
+        let Some((offset, chosen)) = devices[i..].iter().enumerate().min_by_key(|(_, row)| {
+            let cold = row.state != "booted";
+            let pressure = match row.host_load.as_deref() {
+                Some("calm") => 0,
+                Some("busy") => 2,
+                Some("overloaded") => 3,
+                _ => 1,
+            };
+            (
+                row.host_over_limit,
+                cold && row.host_starting,
+                pressure == 3,
+                cold,
+                assigned.get(&row.host).copied().unwrap_or_default(),
+                pressure,
+            )
+        }) else {
+            break;
+        };
+        *assigned.entry(chosen.host.clone()).or_default() += 1;
+        devices[i..=i + offset].rotate_right(1);
+    }
+    devices.truncate(count);
+}
+
+#[cfg(test)]
+mod scheduling_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn candidate(host: &str, state: &str) -> Device {
+        serde_json::from_value(json!({
+            "host": host, "name":"phone", "displayName":"phone", "sessionId":"opaque",
+            "kind":"simulator", "platform":"iOS", "state":state, "busy":false, "hidden":false
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn respects_load_and_spreads_warm_jobs_without_reordering_ties() {
+        let mut a = candidate("a", "booted");
+        a.host_load = Some("calm".into());
+        let mut b = candidate("b", "booted");
+        b.host_load = Some("busy".into());
+        let mut blocked = candidate("c", "booted");
+        blocked.host_over_limit = true;
+        let mut rows = vec![
+            blocked,
+            b,
+            a,
+            candidate("a", "booted"),
+            candidate("d", "shutdown"),
+        ];
+        rank_parallel(&mut rows, 3);
+        assert_eq!(
+            rows.iter().map(|r| r.host.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "a"]
+        );
+    }
+
+    #[test]
+    fn prefers_available_cold_host_to_overload_and_another_start() {
+        let mut busy = candidate("a", "booted");
+        busy.host_load = Some("overloaded".into());
+        let mut starting = candidate("b", "shutdown");
+        starting.host_starting = true;
+        let mut rows = vec![
+            busy,
+            starting,
+            candidate("c", "shutdown"),
+            candidate("d", "shutdown"),
+        ];
+        rank_parallel(&mut rows, 1);
+        assert_eq!(rows[0].host, "c");
+        rank_parallel(&mut rows, 0);
+        assert!(rows.is_empty());
+    }
 }

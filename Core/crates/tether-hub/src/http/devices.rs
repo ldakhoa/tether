@@ -69,6 +69,8 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
                 "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
                 "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || entry["reserved"] == true,
+                "hostLoad": host["agent_load"], "hostStarting": host["agent_starting"],
+                "hostOverLimit": !host["overload"].is_null(),
                 "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
                 "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
             });

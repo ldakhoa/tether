@@ -843,6 +843,13 @@ impl Shared {
                     "devices": devices,
                 });
                 if for_agents && let Some(host) = live {
+                    // Use the Mac admission freshness window, which is shorter
+                    // than the dashboard's stale-report threshold.
+                    let fresh = load
+                        .filter(|load| load.received.elapsed() <= tether_hub_link::load::LOAD_FRESH_FOR)
+                        .map(|load| load.report);
+                    row["agent_load"] = level(fresh).into();
+                    row["agent_starting"] = fresh.is_some_and(|report| report.starting_device).into();
                     for (index, device) in devices.iter().enumerate() {
                         if let Some(revision) = host.agent_revisions.get(&device.id) {
                             row["devices"][index]["revision"] = revision.clone().into();

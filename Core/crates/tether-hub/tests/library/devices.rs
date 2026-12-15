@@ -211,6 +211,11 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
     assert_eq!(selected["items"].as_array().unwrap().len(), 1);
     assert_eq!(selected["items"][0]["model"], "Phone + Pro");
     assert!(selected["items"][0]["capabilities"].is_array());
+    let row = &selected["items"][0];
+    assert!(row["hostLoad"].is_string());
+    assert!(row["hostStarting"].is_boolean());
+    assert!(row["hostOverLimit"].is_boolean());
+    assert!(row.get("load").is_none());
     assert_eq!(
         ok(get("/api/v1/devices?platform=android&model=Phone+%2B+Pro").await)["items"],
         json!([])
