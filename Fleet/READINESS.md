@@ -1552,6 +1552,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E160 · Local P0-03, ed2983e7. Rebuilt both debug CLIs and the daemon and ran TETHER_TEST_IOS_LOGIN=1 bash Scripts/test-flow-live.sh ios-suite on a newly created iOS 26.3 test device. The shared daemon opened the test device set with the new shared lock. Cold native launch, signed markers, camera, reinstall, Watch, report and verified test device deletion passed. Suite 36.79 s. This does not exercise a dedicated simulator boot or hosted iOS 26.5.
 
+- E161 · Hosted [iOS 26.5 at 64254f74](https://github.com/ldakhoa/tether/actions/runs/49617599942/job/152803767465). Four fixture tests passed, daemon built with devicectl fallback, contention and frame passed. One loopback sample 589×1280 took 57.97 ms request to grant and 686.72 ms grant to PNG. The cold suite failed after 260.80 s with simctl terminate exceeding its 30 s deadline. This command follows successful marker verification. The phase and root cause of slowness remain unknown. No cold suite pass. The separate stopped worker test passed in 9.155 s.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

@@ -112,6 +112,7 @@ E157 Real two-account Android worker turnover with cf3a745c after shared discove
 E158 Local shared and dedicated custom CoreSimulator set contention at b09d0872.
 E159 Hosted Fleet checks at 64254f74, Core job logs and image and dashboard workflows.
 E160 Local signed cold simulator regression after custom set locking at ed2983e7.
+E161 Hosted 64254f74 iOS failure after launch and marker verification, separate frame and stopped provider results.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
