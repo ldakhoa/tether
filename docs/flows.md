@@ -48,6 +48,9 @@ distinct booted devices before any action starts, even when there are fewer file
 The usual holds and approval prompts still apply. There is no automatic retry on another device.
 
 On Apple simulators, characters outside the US keyboard layout may require Paste.
+For trusted UIKit test apps, the host can enable [direct typing](remote.md#direct-unicode-typing)
+to avoid both pasteboards. Launch the app through that host before the first input.
+An unconfirmed edit stops replay as an environment error, even for private inputs.
 If the same readable focused field stays unchanged after Paste, replay stops with
 an environment error. Check the field before trying again: an unchanged value
 doesn't prove the app refused Paste. The warning contains no field contents.

@@ -334,7 +334,7 @@ async fn rotation_reaches_the_browser_as_a_confirmation_and_a_missing_keyboard_n
 }
 
 #[tokio::test]
-async fn private_typing_reports_only_known_unchanged_field_warnings() {
+async fn private_typing_reports_only_known_field_warnings() {
     let harness = setup();
     for (warning, reason) in [
         (
@@ -344,6 +344,22 @@ async fn private_typing_reports_only_known_unchanged_field_warnings() {
         (
             "The focused field did not change after typing. Check the field before trying again.",
             "typing-unchanged",
+        ),
+        (
+            "Focus a field in an app enabled for direct typing on this Mac.",
+            "typing-focus",
+        ),
+        (
+            "Direct typing requires a native text field or text view.",
+            "typing-unsupported",
+        ),
+        (
+            "Launch the app through Tether and focus an editable field for direct typing.",
+            "typing-unavailable",
+        ),
+        (
+            "Direct typing was not confirmed. Check the field before trying again.",
+            "typing-unknown",
         ),
     ] {
         for mode in ["match", "verify"] {

@@ -302,6 +302,10 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
         if (typeof step === 'object' && 'type' in step) {
           if (response.reason === 'paste-unchanged') result.message = 'The focused field did not change after Paste. Check the field before trying again.';
           if (response.reason === 'typing-unchanged') result.message = 'The focused field did not change after typing. Check the field before trying again.';
+          if (response.reason === 'typing-focus') result.message = 'Focus a field in an app enabled for direct typing on this Mac.';
+          if (response.reason === 'typing-unsupported') result.message = 'Direct typing requires a native text field or text view.';
+          if (response.reason === 'typing-unavailable') result.message = 'Launch the app through Tether and focus an editable field for direct typing.';
+          if (response.reason === 'typing-unknown') result.message = 'Direct typing was not confirmed. Check the field before trying again.';
         }
       } else if (mode === 'verify' && press?.expect && result.evidence.reach && result.evidence.effect === 'failed') {
         const unmet = response.unmet_indices;

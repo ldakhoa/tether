@@ -17,11 +17,21 @@ const PASTE_UNCHANGED: &str =
     "The focused field did not change after Paste. Check the field before trying again.";
 const TYPING_UNCHANGED: &str =
     "The focused field did not change after typing. Check the field before trying again.";
+const DIRECT_FOCUS: &str = "Focus a field in an app enabled for direct typing on this Mac.";
+const DIRECT_UNSUPPORTED: &str = "Direct typing requires a native text field or text view.";
+const DIRECT_UNAVAILABLE: &str =
+    "Launch the app through Tether and focus an editable field for direct typing.";
+const DIRECT_UNKNOWN: &str =
+    "Direct typing was not confirmed. Check the field before trying again.";
 
 pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
     match (tool, message) {
         ("type_text", PASTE_UNCHANGED) => Some(PASTE_UNCHANGED),
         ("type_text", TYPING_UNCHANGED) => Some(TYPING_UNCHANGED),
+        ("type_text", DIRECT_FOCUS) => Some(DIRECT_FOCUS),
+        ("type_text", DIRECT_UNSUPPORTED) => Some(DIRECT_UNSUPPORTED),
+        ("type_text", DIRECT_UNAVAILABLE) => Some(DIRECT_UNAVAILABLE),
+        ("type_text", DIRECT_UNKNOWN) => Some(DIRECT_UNKNOWN),
         _ => None,
     }
 }

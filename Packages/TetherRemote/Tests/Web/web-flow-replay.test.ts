@@ -37,7 +37,14 @@ function run(steps: ReplayStep[], respond?: (call: Call) => RemoteResult | Promi
   return { calls, events, controller, inputs, options, messages: () => calls.map(call => JSON.parse(call.argumentsJson)) };
 }
 
-for (const [code, action] of [['paste-unchanged', 'Paste'], ['typing-unchanged', 'typing']]) {
+for (const [code, message] of [
+  ['paste-unchanged', 'The focused field did not change after Paste. Check the field before trying again.'],
+  ['typing-unchanged', 'The focused field did not change after typing. Check the field before trying again.'],
+  ['typing-focus', 'Focus a field in an app enabled for direct typing on this Mac.'],
+  ['typing-unsupported', 'Direct typing requires a native text field or text view.'],
+  ['typing-unavailable', 'Launch the app through Tether and focus an editable field for direct typing.'],
+  ['typing-unknown', 'Direct typing was not confirmed. Check the field before trying again.'],
+]) {
   test(`private replay only describes ${code} for a failed type step with the exact reason`, async () => {
     for (const mode of ['match', 'verify'] as const) {
       for (const variant of ['unchanged', 'other step', 'unknown', 'legacy']) {
@@ -50,7 +57,7 @@ for (const [code, action] of [['paste-unchanged', 'Paste'], ['typing-unchanged',
         assert.equal(trial.inputs.size, 0);
         assert.doesNotMatch(JSON.stringify(trial.events), /sensitive/);
         assert.equal(trial.events.at(-1)?.result?.message, variant === 'unchanged'
-          ? `The focused field did not change after ${action}. Check the field before trying again.`
+          ? message
           : 'The step failed. Check the device and the private input.');
       }
     }

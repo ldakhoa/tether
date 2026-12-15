@@ -269,6 +269,10 @@ pub async fn replay(
                     match problem.message.as_str() {
                         super::PASTE_UNCHANGED => report["reason"] = json!("paste-unchanged"),
                         super::TYPING_UNCHANGED => report["reason"] = json!("typing-unchanged"),
+                        super::DIRECT_FOCUS => report["reason"] = json!("typing-focus"),
+                        super::DIRECT_UNSUPPORTED => report["reason"] = json!("typing-unsupported"),
+                        super::DIRECT_UNAVAILABLE => report["reason"] = json!("typing-unavailable"),
+                        super::DIRECT_UNKNOWN => report["reason"] = json!("typing-unknown"),
                         _ => {}
                     }
                 }
