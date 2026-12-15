@@ -108,11 +108,16 @@ if (platform === 'android') {
     assert.equal(platform, 'ios')
     assert.equal(id, expected)
     assert.equal(serial, undefined)
-    const listing = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], { timeout: 10000 }))
+    const privateIOS = isolation === 'ios-private'
+    const set = process.env.TETHER_SIM_DEVICE_SET
+    const execute = privateIOS
+        ? (await import('./ios-session/private.mjs')).privateCommands(set)
+        : execFileSync
+    const listing = JSON.parse(execute('xcrun', ['simctl', 'list', 'devices', ...(privateIOS ? [] : ['booted']), '-j'], { timeout: 30000 }))
     assert.ok(Object.values(listing.devices).flat().some(device => device.udid === id))
-    if (isolation === 'ios-login') {
+    if (privateIOS || isolation === 'ios-login') {
         const { checkLogin } = await import('./ios-session/probe.mjs')
-        await checkLogin(id, loginProbe, listing)
+        await checkLogin(id, loginProbe, listing, execFileSync, undefined, privateIOS ? set : undefined)
         writeFileSync('login-ios', '', { flag: 'wx' })
     }
 }

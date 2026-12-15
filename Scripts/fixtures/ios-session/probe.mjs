@@ -4,9 +4,13 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export async function checkLogin(id, name, listing, execute = execFileSync, now = () => performance.now()) {
+export async function checkLogin(id, name, listing, execute = execFileSync, now = () => performance.now(), privateSet) {
     assert.match(id, /^[a-f0-9-]{36}$/i)
-    assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
+    if (privateSet) {
+        const { privateTarget, privateCommands } = await import('./private.mjs')
+        privateTarget(privateSet, name, listing, 'Booted')
+        execute = privateCommands(privateSet, process.cwd(), execute)
+    } else assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
     const targets = Object.values(listing.devices).flat().filter(device => device.name === name)
     assert.deepEqual(targets.map(device => device.udid), [id])
     assert.equal(targets[0].state, 'Booted')
