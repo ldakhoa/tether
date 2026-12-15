@@ -226,6 +226,31 @@ The first guest exited while its neighbor retained its original process
 and served another Watch frame. The second guest then exited and both
 private homes were removed. One successful trial, no cancellations.
 
+### Six consecutive windows, 16 December 2026
+
+[Raw counters](watch-pair-minute-2026-12-16.json) from 58b417b0 with
+the same binaries, hardware, AC power and runtime as the preceding check.
+Repeat with `TETHER_TEST_FLEET_LOGIN=1 TETHER_TEST_TWO_WORKER_WINDOWS=6`
+added to the warm pair command. One to six windows are supported, default
+one. The initial interval is at the root of the JSON. The other intervals
+are in `later`. Pressure samples and frame counts span the whole trial.
+
+| Window | Wall ms | Both emulators CPU % | Both daemons CPU % | Hub CPU % | First emulator peak RSS MiB | Second emulator peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 10598 | 966.8 | 44.6 | 0.4 | 3277.3 | 3680.4 |
+| 2 | 10568 | 878.9 | 48.2 | 0.5 | 3077.1 | 3800.4 |
+| 3 | 10539 | 626.2 | 39.9 | 0.3 | 2980.4 | 3818.3 |
+| 4 | 10513 | 368.7 | 38.0 | 0.3 | 1937.3 | 3658.6 |
+| 5 | 10460 | 284.8 | 36.7 | 0.3 | 2109.7 | 3296.2 |
+| 6 | 10457 | 22.5 | 37.0 | 0.3 | 2080.0 | 2779.4 |
+
+Both connections remained open for 63135 ms of measured intervals.
+The viewers received 2 and 37 additional PNGs with no scripted motion.
+Pressure stayed normal across 66 samples. Both guests exited independently.
+The marked decline in emulator CPU makes timing relative to boot important.
+A single quiet final interval cannot establish steady-state CPU. Repeat
+under sustained input before selecting concurrency limits.
+
 ### Local warm pair, 16 December 2026
 
 [Raw counters](watch-pair-2026-12-16.json) from fa96adc2 with 618105ae

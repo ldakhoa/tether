@@ -1528,6 +1528,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E148 · Local PERF, L1, L4 and L6, 947d1403 with 13f70c86 debug binaries. Eight fixture tests passed. [Two warm workers](WATCH-MEASUREMENTS.md#including-emulator-cpu-and-rss-16-december-2026) passed in 127.28 s including signed Android 15 login checks, pinned refusal, permitted alternative, two Watch connections and independent guest exit with both private homes removed. Both emulator processes averaged 9.5 logical CPUs combined during a single 10.569 s post-boot window on one M5 Pro. Eleven RSS samples per process with parent PID checks. No steady-state density or multi-Mac inference.
 
+- E149 · Local PERF and SAFE, 58b417b0 on 13f70c86 debug binaries. Nine resource and worker fixture tests passed. [Six windows](WATCH-MEASUREMENTS.md#six-consecutive-windows-16-december-2026) on one fresh Android pair passed in 179.98 s including subsequent signed native checks. Measured intervals totaled 63135 ms with normal pressure at all 66 samples and confirmed independent guest exit. Emulator process CPU dropped from 966.8% to 22.5% across the trial, 100% per logical CPU. No sustained input, steady-state or multi-host capacity claim.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
