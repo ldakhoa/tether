@@ -1548,6 +1548,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E158 · Local L5–6, b09d0872. At 158c7a67 a second SimulatorBackend explicitly pointed at an occupied private iOS 26.3 set could enumerate it. The same stopped-worker test now denies direct and symlink access, verifies normal owner inventory, retires the worker twice and reopens the set. Custom developer connections share a lock and refuse a live exclusive lock or leftover marker including a dangling symlink. Shared-first exclusion and release tested with a temporary directory. Simulator package passed 350 with 44 skipped. Daemon passed 116 with three skipped. No private simulator boot, pasteboard setting change or enforcement against unrelated native tools.
 
+- E159 · Hosted 64254f74. [Core](https://github.com/ldakhoa/tether/actions/runs/49617599936) passed with 2,201 macOS tests, 250 Linux hub and protocol tests and 134 Linux standalone tests. Counts overlap. The manual history benchmark was ignored on both platforms. Logs confirm both queue regressions in E152–153 passed on macOS and Linux. [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49617599904) and [hub image](https://github.com/ldakhoa/tether/actions/runs/49617599947) passed. These runs predate E154–158. Hosted iOS tracked separately.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
