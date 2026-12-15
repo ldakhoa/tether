@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -17,7 +17,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, videoSettings = {}, liveName, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, videoSettings = {}, liveName, deviceSet, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -103,7 +103,15 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             if (process.env[key]) deviceEnv[key] = process.env[key]
         }
     }
+    if (deviceSet) {
+        // CoreSimulator and the native suite must use the same Xcode and
+        // device set as the simctl that created this isolated test device.
+        deviceEnv.HOME = process.env.HOME
+        deviceEnv.DEVELOPER_DIR = process.env.DEVELOPER_DIR
+            || execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim()
+    }
     const daemon = start('tether-daemon', [
+        ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
         '--fleet-agent-access', ...(dedicated ? ['--fleet-agents-only'] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
@@ -145,10 +153,21 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     }
     if (liveName) {
         const expected = suite ? 'shutdown' : 'booted'
+        let previous
         const target = await until(`${expected} test device`, async () => {
-            const matches = (await devices()).filter(device => device.name === liveName
+            const inventory = await devices()
+            const matches = inventory.filter(device => device.name === liveName
                 && device.kind === (android ? 'emulator' : 'simulator'))
             assert.ok(matches.length <= 1, 'duplicate test device')
+            const events = new Set()
+            for (const line of daemon.output.split('\n').slice(0, -1)) {
+                let event
+                try { event = JSON.parse(line).event } catch { continue }
+                if (/^(started|error|hub_(connecting|connected|reconnecting|refused|failed))$/.test(event)) events.add(event)
+            }
+            const status = `Host ${[...events].join(',') || 'starting'}, ${inventory.length} devices, ${matches.length} matches`
+            if (previous !== status) progress(status)
+            previous = status
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
         progress('Test device ready')
@@ -312,6 +331,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         assert.equal(process.env.TETHER_SIM_HELD, '1')
         assert.match(liveName, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
         assert.ok(['ios', 'android'].includes(platform))
+        let deviceSet
         const android = platform === 'android'
         if (android) {
             assert.equal(process.env.TETHER_EMULATOR_AVD, liveName)
@@ -321,9 +341,13 @@ if (process.env.TETHER_LIVE_FRAME) {
             const listing = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j']))
             const matches = Object.values(listing.devices).flat().filter(device => device.name === liveName)
             assert.deepEqual(matches.map(device => device.udid), [process.env.TETHER_SIM_UDIDS])
+            const container = dirname(matches[0].dataPath)
+            assert.ok(isAbsolute(container))
+            assert.equal(basename(container), matches[0].udid)
+            deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame, externalSuite } = await fleet(context, { android, liveName, suite })
+        const { target, devices, captureAgent, watchFrame, externalSuite } = await fleet(context, { android, liveName, deviceSet, suite })
         if (suite) return externalSuite(target)
         const { call } = await captureAgent()
         const session = await call(target.sessionId, 'connect_device')
