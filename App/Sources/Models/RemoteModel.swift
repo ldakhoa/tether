@@ -47,6 +47,15 @@ final class RemoteModel {
     private(set) var allowsDeviceSound: Bool
     private(set) var allowsBrowserMicrophone: Bool
     private(set) var allowsSimulatorNetwork = false
+    static let pairingDurations = [5, 15, 30, 60, 120, 240, 1440]
+    private(set) var pairingMinutes: Int
+
+    func setPairingMinutes(_ minutes: Int) {
+        guard Self.pairingDurations.contains(minutes) else { return }
+        pairingMinutes = minutes
+        store?.set(minutes, forKey: Preferences.remotePairingMinutes)
+    }
+
     private(set) var pairing: RemotePairingState
     private(set) var clients: [PairedClient]
     /// Why loading, starting or revoking failed, when the service threw.
@@ -101,6 +110,8 @@ final class RemoteModel {
         self.service = service
         self.store = store
         self.openURL = openURL
+        let minutes = store?.integer(forKey: Preferences.remotePairingMinutes) ?? 0
+        pairingMinutes = Self.pairingDurations.contains(minutes) ? minutes : 60
         isEnabled = store?.object(forKey: Preferences.remoteControlEnabled) as? Bool ?? enabled
         browserAllowedHostsText = store?.string(forKey: Preferences.remoteBrowserAllowedHosts) ?? ""
         allowsBrowserNetwork = store?.bool(forKey: Preferences.remoteBrowserNetworkEnabled) ?? false
@@ -241,7 +252,7 @@ final class RemoteModel {
             await previous?.value
             guard let self, self.isPairing else { return }
             do {
-                try self.service.beginPairing()
+                try self.service.beginPairing(minutes: UInt32(self.pairingMinutes))
             } catch {
                 self.failure = error.localizedDescription
                 self.isPairing = false
@@ -377,7 +388,7 @@ final class RemoteModel {
         guard browser.isRunning else { return }
         browserFailure = nil
         do {
-            openURL(try service.beginBrowserPairing())
+            openURL(try service.beginBrowserPairing(minutes: UInt32(pairingMinutes)))
         } catch {
             browserFailure = "Could not open the browser: \(error.localizedDescription)"
         }
@@ -505,7 +516,7 @@ final class RemoteModel {
     }
 
     /// Turns browser access on as `startBrowserAccessForThisRun` does, then opens a pairing code
-    /// for a browser elsewhere and returns it with the page's links. A code lasts five minutes.
+    /// for a browser elsewhere and returns it with the page's links.
     /// It never replaces a code that is already open: while the code an earlier call opened has
     /// time left, that one comes back again, and while another code is open (the pairing sheet's
     /// for the iPhone app, or one from Settings ▸ Remote) the call is refused with a sentence and
@@ -523,7 +534,7 @@ final class RemoteModel {
         }
         let link: URL
         do {
-            link = try service.beginBrowserPairing()
+            link = try service.beginBrowserPairing(minutes: UInt32(pairingMinutes))
         } catch {
             throw RemoteRefusal("Pairing could not open: \(error.localizedDescription)")
         }
@@ -556,7 +567,7 @@ final class RemoteModel {
             return opened.expiresAt > Date() ? (code, opened.expiresAt, attemptsLeft) : nil
         }
         throw RemoteRefusal(
-            "Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired (within five minutes)."
+            "Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired."
         )
     }
 

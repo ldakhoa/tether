@@ -18,7 +18,7 @@ actor HostClientSession {
     let registry: DeviceRegistry
     let server: RemoteControlServer
     /// The client came through the browser's WebSocket; only browsers are offered tools.
-    let isBrowser: Bool
+    nonisolated let isBrowser: Bool
     var microphone: BrowserMicrophone?
     var microphoneStart: Task<Void, Never>?
     var microphoneWatch: Task<Void, Never>?
@@ -113,6 +113,7 @@ actor HostClientSession {
                 lastHeard = .now
                 let events = try link.receive(data)
                 for event in events {
+                    if closed { break }
                     await handle(event)
                 }
                 if closed || stopReading { break }
@@ -174,12 +175,15 @@ actor HostClientSession {
     private func handle(_ event: HostEvent) async {
         switch event {
         case .clientPaired(let client):
-            server.clientPaired(client)
+            server.clientPaired(client, browser: isBrowser)
         case .established(let clientID, let clientName, let version):
             self.clientID = clientID
             self.clientName = clientName
             self.version = version
-            server.sessionEstablished(self, clientID: clientID)
+            guard server.sessionEstablished(self, clientID: clientID) else {
+                await close(reason: .revoked)
+                return
+            }
             await joinDeviceSessions()
         case .rejected:
             // The refusal is queued; let it reach the client before closing.

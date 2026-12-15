@@ -128,6 +128,11 @@ quits. Turn off **Allow Fleet Access** to disconnect without forgetting the toke
 the saved token. To revoke it on the hub too, have the administrator remove the Mac with
 `tether hub host remove "Studio Mac"`.
 
+In the Mac app, new pairing codes expire after 60 minutes by default. Change this under
+Settings ▸ Remote ▸ New Pairing Codes Expire After. Each code pairs one device or browser
+and allows five attempts. With `tether serve`, the private link stays available for new
+browsers until the server stops or five attempts fail.
+
 ### Mirror and control
 
 - A single device, a live grid of several devices, or a canvas of up to nine (below).

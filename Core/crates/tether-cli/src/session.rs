@@ -266,7 +266,10 @@ impl Session {
     pub fn call(&mut self, name: &str, arguments: Map<String, Value>) -> Result<Value, Failure> {
         if name == "request_user" {
             eprintln!("Waiting for the person…");
-        } else if ASKS_FIRST.contains(&name) {
+        } else if ASKS_FIRST.contains(&name)
+            || (name == "manage_browser_clients"
+                && arguments.get("action").and_then(Value::as_str) != Some("clients"))
+        {
             eprintln!("Asking for approval…");
         }
         self.call_quietly(name, arguments)

@@ -31,6 +31,8 @@ enum Preferences {
     /// Not registered: `RemoteModel` reads it only in the live app, so a missing value means off.
     static let remoteControlEnabled = "RemoteControlEnabled"
     static let remoteFleetEnabled = "RemoteFleetEnabled"
+    /// Minutes before a newly issued pairing code expires. Defaults to one hour.
+    static let remotePairingMinutes = "RemotePairingMinutes"
     /// String, default empty: host names the browser page may also be reached under, separated by
     /// commas or spaces, such as an HTTPS proxy's name (Settings ▸ Remote). Kept only in the live
     /// app, like `remoteControlEnabled`.

@@ -349,6 +349,7 @@ pub enum ToolCall {
     Control(super::device_control::ControlCall),
     /// `start_browser_pairing`: remote control in a web browser.
     Browser(BrowserCall),
+    ManageBrowser(crate::browser_host::BrowserManagement),
     /// `list_webviews`, `inspect_webview_element`, `get_webview_html`, `get_webview_console` and
     /// `evaluate_webview_js`.
     Web(super::webview::WebCall),
@@ -489,6 +490,7 @@ impl ParsedCall {
             | ToolCall::BuildHistory(_)
             | ToolCall::Tether(_)
             | ToolCall::Browser(_)
+            | ToolCall::ManageBrowser(_)
             | ToolCall::Simulators(SimulatorsCall::Create { .. })
             | ToolCall::Simulators(SimulatorsCall::ListModels { .. }) => false,
             ToolCall::RequestUser { .. } => self.device.is_some(),
@@ -1182,6 +1184,9 @@ impl ToolCall {
             Tool::SetUpDeviceControl | Tool::RemoveDeviceControl => {
                 Self::Control(super::device_control::ControlCall::parse(tool, args)?)
             }
+            Tool::ManageBrowserClients => {
+                Self::ManageBrowser(super::browser::parse_management(args)?)
+            }
             Tool::StartBrowserPairing => Self::Browser(BrowserCall::parse(args)?),
             Tool::RequestReview
             | Tool::ListReviews
@@ -1309,6 +1314,7 @@ impl ToolCall {
                             | Tool::SetUpDeviceControl
                             | Tool::RemoveDeviceControl
                             | Tool::StartBrowserPairing
+                            | Tool::ManageBrowserClients
                     ) {
                         return Err(step_error(format!(
                             "{tool_name} cannot run inside a batch."
@@ -1488,6 +1494,7 @@ impl ToolCall {
             Self::Tether(call) => call.summary(),
             Self::Control(call) => call.summary(),
             Self::Browser(call) => call.summary(),
+            Self::ManageBrowser(action) => action.summary(),
             Self::Review(call) => call.summary(),
             Self::Web(call) => super::webview::summary(call),
             Self::ListSchemes { project } => format!(

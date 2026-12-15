@@ -206,6 +206,7 @@ public final class RemoteControlServer: Sendable {
         var pairing: RemotePairingState = .closed
         var pairingTask: Task<Void, Never>?
         var clients: [PairedClient]
+        var browserClientIDs: Set<String> = []
         var sessions: [UUID: HostClientSession] = [:]
         /// The sessions of devices that connected from the tailnet.
         var tailnetSessions: Set<UUID> = []
@@ -626,19 +627,33 @@ public final class RemoteControlServer: Sendable {
     /// The pairing state now, then every change.
     public func pairingUpdates() -> AsyncStream<RemotePairingState> { pairingBroadcaster.stream() }
 
-    /// Opens pairing with a new code for five minutes. Show the code, or a QR code of the `uri`, on
+    /// A reusable browser token for the lifetime of a standalone server.
+    /// No timer or pairing sheet is needed. The gate still enforces its failure budget.
+    public func beginBrowserSession() throws -> String {
+        guard browserPageURL != nil else { throw RemoteServerError.browserAccessOff }
+        return gate.openSession()
+    }
+
+    public var browserSessionAttemptsLeft: Int {
+        switch gate.status() {
+        case .open(_, _, let attempts), .coolingDown(_, _, let attempts): Int(attempts)
+        default: 0
+        }
+    }
+
+    /// Opens pairing with a new code. Show the code, or a QR code of the `uri`, on
     /// the Mac; the device enters it.
     /// `member` is the fleet member a hub asked for the code for: the pairing made with it is
     /// theirs (see `PairedClient.member`). Nil makes a pairing of someone at the Mac.
     @discardableResult
-    public func beginPairing(member: FleetMember? = nil) throws -> RemotePairingState {
+    public func beginPairing(minutes: UInt32 = 5, member: FleetMember? = nil) throws -> RemotePairingState {
         guard status.isRunning || status == .starting else { throw RemoteServerError.notRunning }
         let addresses = currentPairingAddresses()
         state.withLock {
             $0.pairingAddresses = addresses
             $0.pairingMember = member
         }
-        _ = gate.open()
+        _ = gate.openForMinutes(minutes: minutes)
         let pairing = Self.pairingState(gate.status(), hostID: hostID, hostName: hostName, addresses: addresses) ?? .closed
         setPairing(pairing)
         let task = Task { [weak self] in
@@ -713,6 +728,7 @@ public final class RemoteControlServer: Sendable {
         case .closed:
             return nil
         case .open(let code, let expiresIn, let attemptsLeft):
+            guard let expiresIn else { return nil }
             return .open(code: code, uri: uri(code), expiresAt: now.addingTimeInterval(expiresIn).rounded, attemptsLeft: Int(attemptsLeft))
         case .coolingDown(let code, let retryIn, let attemptsLeft):
             return .coolingDown(code: code, uri: uri(code), retryAt: now.addingTimeInterval(retryIn).rounded, attemptsLeft: Int(attemptsLeft))
@@ -728,10 +744,39 @@ public final class RemoteControlServer: Sendable {
     /// The paired devices now, then every change.
     public func pairedClientUpdates() -> AsyncStream<[PairedClient]> { clientsBroadcaster.stream() }
 
+    /// One row per browser identity even if it has several tabs open.
+    public var connectedBrowsers: [PairedClient] {
+        state.withLock { state in
+            let ids = Set(state.established.compactMap { session, id in
+                state.sessions[session]?.isBrowser == true ? id : nil
+            })
+            return state.clients.filter { ids.contains($0.id) }
+        }
+    }
+
+    /// Revoke browser identities, including offline ones, before closing their active tabs.
+    public func disconnectBrowsers(id: String?) async throws -> [String] {
+        let (removed, clients, sessions) = state.withLock { state in
+            let ids = state.browserClientIDs.filter { id == nil || id == $0 }
+            state.browserClientIDs.subtract(ids)
+            state.clients.removeAll { ids.contains($0.id) }
+            let sessions = state.established.compactMap { key, client in
+                ids.contains(client) ? state.sessions[key] : nil
+            }
+            return (ids, state.clients, sessions)
+        }
+        guard !removed.isEmpty else { return [] }
+        try credentials.saveClients(clients)
+        clientsBroadcaster.send(clients)
+        for session in sessions { await session.close(reason: .revoked) }
+        return removed.sorted()
+    }
+
     /// Forgets a paired device and disconnects it. It must pair again to connect.
     public func revoke(_ clientID: String) throws {
         let (clients, sessions, person) = state.withLock { state -> ([PairedClient], [HostClientSession], SessionPerson?) in
             let removed = state.clients.first { $0.id == clientID }
+            state.browserClientIDs.remove(clientID)
             state.clients.removeAll { $0.id == clientID }
             let ids = state.established.filter { $0.value == clientID }.map(\.key)
             // A member's sessions end with the last of their pairings.
@@ -802,7 +847,7 @@ public final class RemoteControlServer: Sendable {
         }
     }
 
-    func clientPaired(_ client: TrustedClient) {
+    func clientPaired(_ client: TrustedClient, browser: Bool) {
         let member = state.withLock { state in
             defer { state.pairingMember = nil }
             return state.pairingMember
@@ -813,6 +858,8 @@ public final class RemoteControlServer: Sendable {
         let clients = state.withLock { state in
             state.clients.removeAll { $0.id == paired.id }
             state.clients.append(paired)
+            if browser { state.browserClientIDs.insert(paired.id) }
+            else { state.browserClientIDs.remove(paired.id) }
             return state.clients
         }
         try? credentials.saveClients(clients)
@@ -825,20 +872,21 @@ public final class RemoteControlServer: Sendable {
         setPairing(.paired(paired))
     }
 
-    func sessionEstablished(_ session: HostClientSession, clientID: String) {
+    func sessionEstablished(_ session: HostClientSession, clientID: String) -> Bool {
         let clients = state.withLock { state -> [PairedClient]? in
             guard state.sessions[session.id] != nil else { return nil }
-            state.established[session.id] = clientID
+            // A reconnect may have taken a snapshot of the trust list before revocation.
             guard let index = state.clients.firstIndex(where: { $0.id == clientID }) else { return nil }
+            state.established[session.id] = clientID
             state.clients[index].lastConnectedAt = Date()
             return state.clients
         }
-        if let clients {
-            try? credentials.saveClients(clients)
-            clientsBroadcaster.send(clients)
-        }
+        guard let clients else { return false }
+        try? credentials.saveClients(clients)
+        clientsBroadcaster.send(clients)
         browserCapture.clientReturned(clientID)
         updateRunningStatus()
+        return true
     }
 
     func sessionEnded(_ session: HostClientSession) {
@@ -903,9 +951,9 @@ public final class RemoteControlServer: Sendable {
     /// Opens pairing (as `beginPairing()` does) and returns the page's address with the code in its
     /// fragment, `http://localhost:<port>/#pair=<code>`: opened in a browser on this Mac, the page
     /// pairs without asking for the code. The fragment never leaves the browser.
-    public func beginBrowserPairing() throws -> URL {
+    public func beginBrowserPairing(minutes: UInt32 = 5) throws -> URL {
         guard let page = browserPageURL else { throw RemoteServerError.browserAccessOff }
-        guard case .open(let code, _, _, _) = try beginPairing() else { throw RemoteServerError.notRunning }
+        guard case .open(let code, _, _, _) = try beginPairing(minutes: minutes) else { throw RemoteServerError.notRunning }
         return BrowserAccess.pairingURL(page: page, code: code)
     }
 

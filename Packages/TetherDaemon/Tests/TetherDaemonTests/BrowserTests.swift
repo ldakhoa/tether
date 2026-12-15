@@ -86,16 +86,26 @@ import TetherDaemonCore
     try await daemon.stop()
 }
 
-@Test func demoServesBrowserAndPairsThroughMCP() async throws {
+@Test(arguments: [false, true])
+func demoServesBrowserAndPairsThroughMCP(session: Bool) async throws {
     let daemon = try TestDaemon(arguments: [
-        "--web", "--web-port", "0", "--pair", "--allow", "start_browser_pairing",
+        "--web", "--web-port", "0", session ? "--session-pair" : "--pair", "--allow", "start_browser_pairing",
     ])
     let pairing = try await daemon.event("pairing")
     let port = try #require(pairing["port"].flatMap(UInt16.init))
     let code = try #require(pairing["code"])
     #expect(port != 0)
-    #expect(code.count == 6)
-    #expect(pairing["expires_at"].flatMap(ISO8601DateFormatter().date(from:)) ?? .distantPast > .now)
+    if session {
+        #expect(code.count == 42)
+        #expect(pairing["expires_at"] == nil)
+        let first = try await pairedBrowser(daemon)
+        first.close()
+        let second = try await pairedBrowser(daemon)
+        second.close()
+    } else {
+        #expect(code.count == 6)
+        #expect(pairing["expires_at"].flatMap(ISO8601DateFormatter().date(from:)) ?? .distantPast > .now)
+    }
     #expect(pairing["url"] == "http://localhost:\(port)/#pair=\(code)")
 
     let configURL = try #require(URL(string: "http://localhost:\(port)/config.json"))
@@ -111,6 +121,10 @@ import TetherDaemonCore
     let pairingText = try #require(content.first?["text"] as? String)
     let actual = try #require(JSONSerialization.jsonObject(with: Data(pairingText.utf8)) as? [String: Any])
     #expect(actual["code"] as? String == code)
+    if session {
+        #expect(actual["expires_at"] is NSNull)
+        #expect(actual["expires_in_seconds"] is NSNull)
+    }
     #expect(actual["port"] as? Int == Int(port))
     #expect(actual["allowed_hosts"] as? [String] == ["proxy.example"])
 

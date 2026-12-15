@@ -28,7 +28,7 @@ public struct DaemonApprovalPolicy: Sendable {
         if request.askedEveryTime {
             // Pairing cannot be remembered through the terminal, but explicitly naming it at
             // launch permits unattended use, as in the app's headless approval policy.
-            let permitsExplicitAllow = request.canStopAsking || request.tool == "start_browser_pairing"
+            let permitsExplicitAllow = request.canStopAsking || ["start_browser_pairing", "manage_browser_clients"].contains(request.tool)
             return permitsExplicitAllow && allowed.contains(request.actionKey) ? .allowedEarlier : nil
         }
         if allowed.contains(request.tool) { return .allowedEarlier }

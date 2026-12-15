@@ -24,7 +24,7 @@ protocol RemoteControlService: AnyObject, Sendable {
     func pairingUpdates() -> AsyncStream<RemotePairingState>
     /// Opens pairing with a new code. Throws while the server is off.
     @discardableResult
-    func beginPairing() throws -> RemotePairingState
+    func beginPairing(minutes: UInt32) throws -> RemotePairingState
     /// Closes pairing; the code shown stops working.
     func cancelPairing()
 
@@ -41,7 +41,7 @@ protocol RemoteControlService: AnyObject, Sendable {
     /// Opens pairing for a browser on this Mac and returns the page's address with the code in it.
     /// The page uses the code only when that browser is not paired yet. Throws while browser access
     /// is not running.
-    func beginBrowserPairing() throws -> URL
+    func beginBrowserPairing(minutes: UInt32) throws -> URL
     /// Sets the host names the browser page may also be reached under besides `localhost`, as
     /// typed (see `BrowserHostName(parsing:)`). Applies at once, running or not, and is kept for a
     /// server made later. Returns how the entries were read.
@@ -167,7 +167,7 @@ final class LiveRemoteControl: RemoteControlService {
     }
 
     @discardableResult
-    func beginPairing() throws -> RemotePairingState { try loaded().beginPairing() }
+    func beginPairing(minutes: UInt32) throws -> RemotePairingState { try loaded().beginPairing(minutes: minutes) }
 
     func cancelPairing() { current?.cancelPairing() }
 
@@ -185,7 +185,7 @@ final class LiveRemoteControl: RemoteControlService {
         current?.browserStatusUpdates() ?? Self.just(.off)
     }
 
-    func beginBrowserPairing() throws -> URL { try loaded().beginBrowserPairing() }
+    func beginBrowserPairing(minutes: UInt32) throws -> URL { try loaded().beginBrowserPairing(minutes: minutes) }
 
     @discardableResult
     func setBrowserAllowedHosts(_ entries: [String]) -> BrowserHostList {
@@ -458,14 +458,14 @@ final class FakeRemoteControl: RemoteControlService {
     var pairingsOpened: Int { state.withLock { $0.pairingsOpened } }
 
     @discardableResult
-    func beginPairing() throws -> RemotePairingState {
+    func beginPairing(minutes: UInt32) throws -> RemotePairingState {
         guard state.withLock({ $0.listening }) else { throw RemoteServerError.notRunning }
         state.withLock { $0.pairingsOpened += 1 }
         let name = hostName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let pairing = RemotePairingState.open(
             code: Self.demoCode,
             uri: "tether-remote://pair?v=1&host=demo-host&code=\(Self.demoCode)&name=\(name)",
-            expiresAt: Date().addingTimeInterval(300),
+            expiresAt: Date().addingTimeInterval(TimeInterval(minutes) * 60),
             attemptsLeft: 5
         )
         pairingBroadcaster.send(pairing)
@@ -479,9 +479,9 @@ final class FakeRemoteControl: RemoteControlService {
     var browserStatus: BrowserAccessStatus { browserBroadcaster.latest ?? .off }
     func browserStatusUpdates() -> AsyncStream<BrowserAccessStatus> { browserBroadcaster.stream() }
 
-    func beginBrowserPairing() throws -> URL {
+    func beginBrowserPairing(minutes: UInt32) throws -> URL {
         guard browserStatus.isRunning else { throw RemoteServerError.browserAccessOff }
-        try beginPairing()
+        try beginPairing(minutes: minutes)
         return URL(string: "\(Self.browserPage.absoluteString)#pair=\(Self.demoCode)")!
     }
 
@@ -578,7 +578,7 @@ final class FakeRemoteControl: RemoteControlService {
         return client
     }
 
-    /// Lets the open code run out, as five minutes without a device would.
+    /// Lets the open code run out, as reaching its deadline would.
     func expirePairing() {
         pairingBroadcaster.send(.expired)
     }

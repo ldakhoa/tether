@@ -29,6 +29,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var browserNetworkCapture = false
     public private(set) var allowedHosts: [String] = []
     public private(set) var pair = false
+    public private(set) var sessionPair = false
     public private(set) var keychain = false
     /// For tests: list these simulators (by UDID) through the real-device backend, which drives
     /// them as it drives a phone, and serve nothing else.
@@ -189,7 +190,9 @@ public struct DaemonOptions: Sendable {
             case "--boot-avd": options.bootAVDs.append(try value())
             case "--detached": options.detached = true
             case "--web", "--remote-browser": options.web = true
-            case "--web-if-available": webIfAvailable = true
+            case "--web-if-available", "--session-web-if-available":
+                webIfAvailable = true
+                options.sessionPair = flag == "--session-web-if-available"
             case "--web-root":
                 options.webRoot = path(try value())
                 options.web = true
@@ -219,7 +222,8 @@ public struct DaemonOptions: Sendable {
                 }
                 options.allowedHosts = BrowserHostList(parsing: options.allowedHosts + entries).names.map(\.description)
                 options.web = true
-            case "--pair":
+            case "--pair", "--session-pair":
+                options.sessionPair = flag == "--session-pair"
                 options.pair = true
                 options.web = true
             case "--keychain": options.keychain = true
@@ -314,11 +318,14 @@ public struct DaemonOptions: Sendable {
                 throw DaemonOptionError(message: "--fleet-simulator needs --fleet-agents-only and its own device set. Omit --device-set and TETHER_SIM_DEVICE_SET.")
             }
         }
+        if options.hub != nil, options.sessionPair {
+            throw DaemonOptionError(message: "Reusable browser links cannot be combined with --hub. Pair through the hub.")
+        }
         if options.fleetAgentsOnly {
             guard options.fleetAgentAccess else {
                 throw DaemonOptionError(message: "--fleet-agents-only needs --fleet-agent-access.")
             }
-            guard !options.pair, !options.network, !options.tailscale, !options.keychain, options.allowedHosts.isEmpty,
+            guard !options.pair, !webIfAvailable, !options.network, !options.tailscale, !options.keychain, options.allowedHosts.isEmpty,
                   !options.browserMicrophone, !options.browserNetworkCapture else {
                 throw DaemonOptionError(message: "--fleet-agents-only cannot enable browser sharing or pairing.")
             }

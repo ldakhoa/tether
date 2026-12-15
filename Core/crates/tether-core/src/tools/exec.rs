@@ -184,6 +184,16 @@ impl Executor<'_> {
                 // The host replaces the device's session itself.
                 return super::device_control::run(self.host, require(device)?, call).await;
             }
+            ToolCall::ManageBrowser(action) => {
+                let browser = self.host.browser.as_ref().ok_or_else(|| {
+                    ToolFailure::Failed("Browser management requires tether serve.".into())
+                })?;
+                let result = browser
+                    .manage_clients(action.clone())
+                    .await
+                    .map_err(ToolFailure::Failed)?;
+                return Ok(ToolOutput::text(result).with_summary(action.summary()));
+            }
             ToolCall::Browser(call) => {
                 return super::browser::run(self.host, call).await;
             }
@@ -839,6 +849,7 @@ impl Executor<'_> {
             | ToolCall::Tether(_)
             | ToolCall::Control(_)
             | ToolCall::Browser(_)
+            | ToolCall::ManageBrowser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
         }
     }

@@ -36,7 +36,7 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         let allowed = hub + ["--fleet-agent-access"]
         let options = try DaemonOptions.parse(allowed, environment: env)
         #expect(options.fleetAgentsOnly && options.deviceSessions && !options.realDevices)
-        for flag in ["--pair", "--network", "--tailscale", "--keychain", "--real-devices", "--browser-microphone", "--browser-network-capture"] {
+        for flag in ["--pair", "--session-pair", "--web-if-available", "--session-web-if-available", "--network", "--tailscale", "--keychain", "--real-devices", "--browser-microphone", "--browser-network-capture"] {
             #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(allowed + [flag], environment: env) }
         }
     }
@@ -44,6 +44,9 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
     @Test func fleetAgentsRequireExplicitAccessAndVirtualDevicesOnly() throws {
         let hub = ["--hub", "https://fleet.example.com"]
         let environment = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        for flag in ["--session-pair", "--session-web-if-available"] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + [flag], environment: environment) }
+        }
         let flag = ["--fleet-agent-access"]
         #expect(try !DaemonOptions.parse(hub, environment: environment).fleetAgentAccess)
         let enabled = try DaemonOptions.parse(hub + flag, environment: environment)

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use super::args::Args;
 use super::{ToolFailure, ToolHost, ToolOutput};
-use crate::browser_host::{BrowserPairing, BrowserPairingRequest};
+use crate::browser_host::{BrowserManagement, BrowserPairing, BrowserPairingRequest};
 
 pub const NAME: &str = "start_browser_pairing";
 
@@ -35,7 +35,7 @@ pub fn title() -> &'static str {
 }
 
 pub fn description() -> &'static str {
-    "Let a person elsewhere see and control this Mac's devices in a web browser, after the user approves. Turns remote control and browser access on until Tether quits (the person's saved settings stay as they are), opens a pairing code and returns JSON: the link on this Mac with the code in it (open it through an SSH forward of the port; ssh_forward is the command), the HTTPS links on the local network when network is true and on the Mac's Tailscale tailnet when tailscale is true, with the certificate fingerprint, the code, when it expires and how many tries it takes. The code works for five minutes and a few tries, and pairs one browser; calling again while it has time left returns the same code, and the call is refused while another pairing code (such as one for the iPhone app) is open. Use it only when the user asks for someone to watch or drive a device from elsewhere, and give that person the link and the code."
+    "Let a person elsewhere see and control this Mac's devices in a web browser, after the user approves. Turns remote control and browser access on until Tether quits (the person's saved settings stay as they are), opens a pairing code and returns JSON: the link on this Mac with the code in it (open it through an SSH forward of the port; ssh_forward is the command), the HTTPS links on the local network when network is true and on the Mac's Tailscale tailnet when tailscale is true, with the certificate fingerprint, the code, when it expires and how many tries it takes. Mac app codes pair one browser and expire after 60 minutes by default. Calling again returns the active browser code. A separate device code blocks this call. With tether serve the link is reusable until the server stops or five attempts fail. Use it only when the user asks for someone to watch or drive a device from elsewhere, and give that person the link and the code."
 }
 
 pub fn input_schema() -> Map<String, Value> {
@@ -56,6 +56,58 @@ pub fn input_schema() -> Map<String, Value> {
     schema.insert("type".into(), "object".into());
     schema.insert("properties".into(), Value::Object(properties));
     schema
+}
+
+pub fn management_schema() -> Map<String, Value> {
+    json!({
+        "type":"object", "required":["action"], "additionalProperties":false,
+        "properties":{
+            "action":{"type":"string","enum":["clients","disconnect","disconnect_all","rotate"]},
+            "id":{"type":"string","description":"Exact client id, required only for disconnect."}
+        }
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+pub fn parse_management(args: &Args) -> Result<BrowserManagement, ToolFailure> {
+    args.require_known_fields(&management_schema()["properties"])?;
+    let action = args.required_string("action")?;
+    if action != "disconnect" && args.has("id") {
+        return Err(args.invalid("id", "only valid for disconnect"));
+    }
+    match action.as_str() {
+        "clients" => Ok(BrowserManagement::Clients),
+        "disconnect" => Ok(BrowserManagement::Disconnect {
+            id: args.required_string("id")?,
+        }),
+        "disconnect_all" => Ok(BrowserManagement::DisconnectAll),
+        "rotate" => Ok(BrowserManagement::Rotate),
+        _ => Err(args.invalid("action", "clients, disconnect, disconnect_all or rotate")),
+    }
+}
+
+impl BrowserManagement {
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Clients => "List connected browsers".into(),
+            Self::Disconnect { id } => format!("Disconnect browser {id:?}"),
+            Self::DisconnectAll => "Disconnect all browsers and revoke all browser pairings".into(),
+            Self::Rotate => "Replace the private browser pairing link".into(),
+        }
+    }
+
+    pub fn effect(&self) -> &'static str {
+        match self {
+            Self::Rotate => {
+                "The old link stops working. The caller receives the new link. Connected browsers stay connected."
+            }
+            _ => {
+                "Disconnected browsers must pair again. Anyone with the current link can still pair."
+            }
+        }
+    }
 }
 
 // MARK: Parsing
@@ -104,7 +156,7 @@ impl BrowserCall {
     /// The question: title, detail and what completes "The user declined to …".
     pub fn approval(&self, client: &str) -> (String, String, String) {
         let mut detail = format!(
-            "{client} wants to let a web browser see and control this Mac's devices. If remote control is off, this turns it on until Tether quits, and while it is on the Mac is also advertised on the local network to the iPhone app (which still has to pair on its own). Browser access stays on until Tether quits too, and whoever gets the link and the code in the next five minutes can pair."
+            "{client} wants to let a web browser see and control this Mac's devices. If remote control is off, this turns it on until Tether quits, and while it is on the Mac is also advertised on the local network to the iPhone app (which still has to pair on its own). Browser access stays on until Tether quits too, and anyone with the link can pair while it is valid. A tether serve link can be reused until the server stops."
         );
         if self.request.network {
             detail.push_str(" The page is also served to other machines on this network.");
@@ -175,8 +227,7 @@ pub fn ssh_forward(port: u16) -> String {
 pub fn render(pairing: &BrowserPairing, now: SystemTime) -> String {
     let expires_in = pairing
         .expires_at
-        .duration_since(now)
-        .map_or(0, |left| left.as_secs());
+        .map(|end| end.duration_since(now).map_or(0, |left| left.as_secs()));
     let mut links = Map::new();
     links.insert("local".into(), json!(pairing.local_link));
     links.insert("network".into(), json!(pairing.network_links));
@@ -185,7 +236,11 @@ pub fn render(pairing: &BrowserPairing, now: SystemTime) -> String {
     object.insert("code".into(), json!(pairing.code));
     object.insert(
         "expires_at".into(),
-        json!(DateTime::<Utc>::from(pairing.expires_at).to_rfc3339_opts(SecondsFormat::Secs, true)),
+        json!(
+            pairing
+                .expires_at
+                .map(|end| DateTime::<Utc>::from(end).to_rfc3339_opts(SecondsFormat::Secs, true))
+        ),
     );
     object.insert("expires_in_seconds".into(), json!(expires_in));
     object.insert("attempts_left".into(), json!(pairing.attempts_left));
@@ -245,6 +300,20 @@ mod tests {
         assert_eq!(named.tools, [tool]);
         assert_eq!(named.named_every_time, [tool]);
         assert_eq!(named.names(), NAME);
+    }
+
+    #[test]
+    fn management_never_infers_a_wider_scope_from_bad_input() {
+        for input in [
+            json!({"action":"disconnect"}),
+            json!({"action":"disconnect","id":""}),
+            json!({"action":"disconnect_all","id":"abc"}),
+            json!({"action":"disconnect_all","client_id":"abc"}),
+            json!({"action":"remove"}),
+        ] {
+            let args = Args::new("manage_browser_clients", input.as_object().unwrap());
+            assert!(parse_management(&args).is_err());
+        }
     }
 
     #[test]
@@ -359,7 +428,7 @@ mod tests {
             allow_hosts: vec!["mac.example.ts.net".into()],
         };
         let answer = pairing(&request);
-        let now = answer.expires_at - Duration::from_secs(300);
+        let now = answer.expires_at.unwrap() - Duration::from_secs(300);
         let value: Value = serde_json::from_str(&render(&answer, now)).unwrap();
         assert_eq!(value["code"], "428913");
         assert_eq!(value["expires_in_seconds"], 300);
@@ -390,9 +459,11 @@ mod tests {
 
         // On this Mac only, the network fields are empty or left out; an expired code reads 0.
         let local = pairing(&BrowserPairingRequest::default());
-        let value: Value =
-            serde_json::from_str(&render(&local, local.expires_at + Duration::from_secs(1)))
-                .unwrap();
+        let value: Value = serde_json::from_str(&render(
+            &local,
+            local.expires_at.unwrap() + Duration::from_secs(1),
+        ))
+        .unwrap();
         assert_eq!(value["links"]["network"], json!([]));
         assert_eq!(value["links"]["tailnet"], json!([]));
         assert!(value.get("certificate_fingerprint").is_none());
@@ -404,7 +475,8 @@ mod tests {
         });
         lonely.tailnet_links.clear();
         lonely.tailnet_problem = Some("Tailscale is not connected on this Mac".into());
-        let value: Value = serde_json::from_str(&render(&lonely, lonely.expires_at)).unwrap();
+        let value: Value =
+            serde_json::from_str(&render(&lonely, lonely.expires_at.unwrap())).unwrap();
         assert_eq!(
             value["tailnet_problem"],
             "Tailscale is not connected on this Mac"

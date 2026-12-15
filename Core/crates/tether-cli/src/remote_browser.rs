@@ -451,6 +451,12 @@ pub fn lines(pairing: &Value, clock: &dyn Fn(&str) -> Option<String>) -> Vec<Str
         Some(n) => format!("; {n} tries"),
         None => String::new(),
     };
+    if pairing.get("expires_at").is_some_and(Value::is_null) {
+        out.push(format!(
+            "Session token: {code} (until the server stops{tries})"
+        ));
+        return out;
+    }
     out.push(format!(
         "Code:      {code}   (expires in {}{when}{tries})",
         duration(seconds)
@@ -514,6 +520,17 @@ mod tests {
         assert!(Request::new(false, &[]).unwrap().arguments().is_empty());
         let bad = Request::new(false, &["https://mac.example.ts.net".into()]).unwrap_err();
         assert!(bad.contains("is not a host name"), "{bad}");
+    }
+
+    #[test]
+    fn session_links_have_no_countdown() {
+        let mut value = pairing(false);
+        value["expires_at"] = Value::Null;
+        value["expires_in_seconds"] = Value::Null;
+        assert_eq!(
+            lines(&value, &fixed_clock).last().unwrap(),
+            "Session token: 428913 (until the server stops; 5 tries)"
+        );
     }
 
     #[test]

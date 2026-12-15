@@ -5,7 +5,7 @@ import TetherCore
 import TetherRemoteHost
 
 @MainActor
-final class DaemonBrowser: AgentBrowserControl {
+final class DaemonBrowser: AgentBrowserManager {
     struct Access: Sendable {
         let page: URL
         let networkPages: [URL]
@@ -23,6 +23,7 @@ final class DaemonBrowser: AgentBrowserControl {
     nonisolated static let captureTurnedOff =
         "Network capture in the browser is off on this host. Restart it with `tether serve --browser-network-capture` to turn it on."
 
+    nonisolated var managesBrowserClients: Bool { options.sessionPair }
     private let options: DaemonOptions
     private let registry: DeviceRegistry
     private let store: any RemoteSecureStore
@@ -33,6 +34,7 @@ final class DaemonBrowser: AgentBrowserControl {
     private var remote: RemoteControlServer?
     private var starting: Task<Void, any Error>?
     private var closed = false
+    private var sessionToken: String?
     private var pairingExpiry: (code: String, date: Date)?
 
     init(
@@ -43,8 +45,8 @@ final class DaemonBrowser: AgentBrowserControl {
         self.registry = registry
         self.recency = recency
         self.sessions = sessions
-        if options.fleetAgentsOnly {
-            // Never restore credentials issued by a previous shared developer host.
+        if options.fleetAgentsOnly || options.sessionPair {
+            // Never restore credentials issued by an earlier run or shared developer host.
             store = MemorySecureStore()
         } else if options.keychain {
             store = KeychainSecureStore(service: RemoteControlServer.keychainService)
@@ -82,6 +84,35 @@ final class DaemonBrowser: AgentBrowserControl {
     /// True while a paired browser client is authenticated and connected to this daemon.
     var hasConnectedBrowser: Bool {
         remote?.hasConnectedClients == true
+    }
+
+    private func sessionHost() throws -> RemoteControlServer {
+        guard options.sessionPair, let remote, !closed else {
+            throw DaemonOptionError(message: "No browser session is running. Start tether serve with browser access.")
+        }
+        return remote
+    }
+
+    func connectedBrowsers() throws -> [AgentBrowserClient] {
+        try sessionHost().connectedBrowsers.map {
+            AgentBrowserClient(id: $0.id, name: $0.name, fingerprint: $0.fingerprint)
+        }
+    }
+
+    func disconnectBrowsers(id: String?) async throws -> [String] {
+        let removed = try await sessionHost().disconnectBrowsers(id: id)
+        if id != nil, removed.isEmpty {
+            throw DaemonOptionError(message: "Unknown browser ID. Run tether remote clients to see connected browsers.")
+        }
+        return removed
+    }
+
+    func rotateBrowserLink() throws -> URL {
+        let host = try sessionHost()
+        guard let page = host.browserPageURL else { throw RemoteServerError.browserAccessOff }
+        let token = try host.beginBrowserSession()
+        sessionToken = token
+        return Self.link(page, code: token)
     }
 
     func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
@@ -189,7 +220,15 @@ final class DaemonBrowser: AgentBrowserControl {
         }
     }
 
-    private func openPairing(on host: RemoteControlServer) throws -> (code: String, expires: Date, attempts: Int) {
+    private func openPairing(on host: RemoteControlServer) throws -> (code: String, expires: Date?, attempts: Int) {
+        if options.sessionPair {
+            if sessionToken == nil { sessionToken = try host.beginBrowserSession() }
+            let attempts = host.browserSessionAttemptsLeft
+            guard let sessionToken, attempts > 0 else {
+                throw DaemonOptionError(message: "Too many failed attempts. Run tether remote rotate for a new link.")
+            }
+            return (sessionToken, nil, attempts)
+        }
         if let previous = pairingExpiry, previous.date > .now {
             switch host.pairingState {
             case .open(let code, _, _, let attempts), .coolingDown(let code, _, _, let attempts):
@@ -219,14 +258,21 @@ final class DaemonBrowser: AgentBrowserControl {
     }
 
     nonisolated static func reportPairing(_ pairing: AgentBrowserPairing, apiOnly: Bool, output: DaemonOutput) {
-        let expiry = pairing.expiresAt.ISO8601Format()
-        let message = apiOnly
-            ? "Browser endpoints at \(pairing.localLink). Use code \(pairing.code) on the separately hosted page before \(expiry)."
-            : "Open \(pairing.localLink) to pair. Code \(pairing.code) expires at \(expiry)."
-        output.emit("pairing", message, fields: [
-            "url": pairing.localLink.absoluteString, "code": pairing.code, "expires_at": expiry,
-            "port": String(pairing.port),
-        ])
+        let expiry = pairing.expiresAt?.ISO8601Format()
+        let message: String
+        if let expiry {
+            message = apiOnly
+                ? "Browser endpoints at \(pairing.localLink). Use code \(pairing.code) on the separately hosted page before \(expiry)."
+                : "Open \(pairing.localLink) to pair. Code \(pairing.code) expires at \(expiry)."
+        } else {
+            let instruction = apiOnly
+                ? "Browser endpoints at \(pairing.localLink). Paste \(pairing.code) on the separately hosted page."
+                : "Open \(pairing.localLink) to pair."
+            message = "\(instruction) Keep this link private. It works until the server stops or five attempts fail."
+        }
+        var fields = ["url": pairing.localLink.absoluteString, "code": pairing.code, "port": String(pairing.port)]
+        fields["expires_at"] = expiry
+        output.emit("pairing", message, fields: fields)
         reportNetwork(pairing.networkLinks, fingerprint: pairing.certificateFingerprint, problem: pairing.networkProblem, output: output)
         reportTailnet(pairing.tailnetLinks, fingerprint: pairing.certificateFingerprint, problem: pairing.tailnetProblem, output: output)
     }

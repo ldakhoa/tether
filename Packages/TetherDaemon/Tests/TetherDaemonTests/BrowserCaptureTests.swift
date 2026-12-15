@@ -158,12 +158,37 @@ private let iPhone = "FAKE-IPHONE"
     try await daemon.stop()
 }
 
+@Test func restartingServeInvalidatesTheLinkAndBrowserIdentity() async throws {
+    let state = URL(filePath: "/tmp/td-state-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: state) }
+    let arguments = ["--web-api-only", "--web-port", "0", "--session-pair", "--state-dir", state.path]
+    let first = try TestDaemon(arguments: arguments)
+    let link = try await first.event("pairing")
+    let browser = try await pairedBrowser(first)
+    let hostID = browser.mac.id
+    browser.close()
+    try await first.stop()
+
+    let second = try TestDaemon(arguments: arguments)
+    let next = try await second.event("pairing")
+    #expect(link["code"] != next["code"])
+    let fresh = try await pairedBrowser(second)
+    #expect(fresh.mac.id != hostID)
+    fresh.close()
+    try await second.stop()
+}
+
 /// Pairs with the daemon over its WebSocket as the page does.
-func pairedBrowser(_ daemon: TestDaemon) async throws -> RemoteSession {
+func pairedBrowser(
+    _ daemon: TestDaemon, using identity: ClientCredentials? = nil, reconnect: PairedMac? = nil, token: String? = nil
+) async throws -> RemoteSession {
     let pairing = try await daemon.event("pairing")
     let port = try #require(pairing["port"].flatMap(UInt16.init))
     let code = try #require(pairing["code"])
-    let credentials = try ClientCredentials(store: MemorySecureStore(), deviceName: "Test Browser")
+    let credentials = try identity ?? ClientCredentials(store: MemorySecureStore(), deviceName: "Test Browser")
+    let connection = try reconnect.map {
+        try RemoteClientConnection.connect(config: credentials.config, host: $0.pairedHost)
+    } ?? RemoteClientConnection.pair(config: credentials.config, code: token ?? code)
     let options = NWProtocolWebSocket.Options(.version13)
     options.autoReplyPing = true
     options.setAdditionalHeaders([("Origin", "http://localhost:\(port)")])
@@ -172,8 +197,67 @@ func pairedBrowser(_ daemon: TestDaemon) async throws -> RemoteSession {
     let url = try #require(URL(string: "ws://localhost:\(port)/ws"))
     return try await RemoteSession.open(
         endpoint: .hostPort(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port))),
-        connection: try RemoteClientConnection.pair(config: credentials.config, code: code),
+        connection: connection,
         credentials: credentials, timeout: .seconds(10),
         channel: RemoteChannel(connection: NWConnection(to: .url(url), using: parameters), framing: .webSocket)
     )
+}
+
+@Test func managingBrowserSessionsKeepsTheDaemonAndOtherClientsRunning() async throws {
+    let daemon = try TestDaemon(arguments: [
+        "--web-api-only", "--web-port", "0", "--session-pair", "--allow", "manage_browser_clients",
+    ])
+    let pairing = try await daemon.event("pairing")
+    let client = try TestMCP(socket: daemon.socket)
+    _ = try client.initialize()
+    func manage(_ action: String, id: String? = nil) throws -> [String: Any] {
+        var arguments = ["action": action]
+        arguments["id"] = id
+        let response = try client.call("manage_browser_clients", arguments: arguments)
+        try #require(response["isError"] as? Bool != true)
+        let content = try #require(response["content"] as? [[String: Any]])
+        let text = try #require(content.first?["text"] as? String)
+        return try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+    func connected() throws -> Set<String> {
+        let list = try #require(manage("clients")["clients"] as? [[String: String]])
+        return Set(list.compactMap { $0["id"] })
+    }
+    let a = try ClientCredentials(store: MemorySecureStore(), deviceName: "First")
+    let b = try ClientCredentials(store: MemorySecureStore(), deviceName: "Second")
+    let first = try await pairedBrowser(daemon, using: a)
+    let tab = try await pairedBrowser(daemon, using: a, reconnect: first.mac)
+    let other = try await pairedBrowser(daemon, using: b)
+    #expect(try connected() == [a.clientID, b.clientID])
+    let url = try #require(manage("rotate")["url"] as? String)
+    let token = try #require(URL(string: url)?.fragment?.dropFirst("pair=".count))
+    #expect(String(token) != pairing["code"])
+    #expect(try await !other.tools().isEmpty)
+    #expect(try manage("disconnect", id: a.clientID)["disconnected"] as? [String] == [a.clientID])
+    #expect(try connected() == [b.clientID])
+    for session in [first, tab] {
+        await #expect(throws: (any Error).self) { _ = try await session.tools() }
+    }
+    await #expect(throws: (any Error).self) {
+        _ = try await pairedBrowser(daemon, using: a, reconnect: first.mac)
+    }
+    let fresh = try await pairedBrowser(daemon, token: String(token))
+    #expect(try connected().count == 2)
+    #expect(try (manage("disconnect_all")["disconnected"] as? [String])?.count == 2)
+    #expect(try connected().isEmpty)
+    await #expect(throws: (any Error).self) { _ = try await fresh.tools() }
+    await #expect(throws: (any Error).self) { _ = try await pairedBrowser(daemon) }
+    try await daemon.stop()
+}
+
+@Test func listingBrowsersNeedsNoApprovalAndAllowAllDoesNotPermitRotation() async throws {
+    let daemon = try TestDaemon(arguments: ["--web-api-only", "--web-port", "0", "--session-pair", "--allow", "all"])
+    _ = try await daemon.event("pairing")
+    let client = try TestMCP(socket: daemon.socket)
+    _ = try client.initialize()
+    let list = try client.call("manage_browser_clients", arguments: ["action": "clients"])
+    #expect(list["isError"] as? Bool != true)
+    let denied = try client.call("manage_browser_clients", arguments: ["action": "rotate"])
+    #expect(denied["isError"] as? Bool == true)
+    try await daemon.stop()
 }

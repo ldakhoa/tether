@@ -158,6 +158,42 @@ pub fn show(result: &Value, output: &Output) -> i32 {
         exit::FAILED
     };
 
+    if !is_error
+        && output.tool == "manage_browser_clients"
+        && let Some(value) = texts
+            .first()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+    {
+        if output.json {
+            print_json(&value);
+        } else if let Some(clients) = value["clients"].as_array() {
+            if clients.is_empty() {
+                println!("No browsers connected.");
+            }
+            for client in clients {
+                let id = client["id"].as_str().unwrap_or_default();
+                let name = client["name"].as_str().unwrap_or_default();
+                println!(
+                    "{}  {}  ({})",
+                    id.escape_default(),
+                    name.escape_debug(),
+                    client["fingerprint"].as_str().unwrap_or_default()
+                );
+            }
+        } else if let Some(url) = value["url"].as_str() {
+            println!("New private link: {url}");
+            println!("The old link is invalid. Existing pairings still work.");
+        } else if let Some(ids) = value["disconnected"].as_array() {
+            match ids.len() {
+                0 => println!("No browser pairings to revoke."),
+                1 => println!("Revoked one browser pairing."),
+                n => println!("Revoked {n} browser pairings."),
+            }
+        } else {
+            print_json(&value);
+        }
+        return code;
+    }
     if output.json {
         print_json(result);
         if output.save_to.is_some() && !is_error {

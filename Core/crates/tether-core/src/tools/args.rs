@@ -24,6 +24,21 @@ impl<'a> Args<'a> {
         ToolFailure::Invalid(format!("{}: \"{key}\" is required.", self.tool))
     }
 
+    /// A misspelled scope must not silently widen a destructive operation.
+    pub(super) fn require_known_fields(&self, properties: &Value) -> Result<(), ToolFailure> {
+        if let Some(key) = self
+            .values
+            .keys()
+            .find(|key| properties.get(*key).is_none())
+        {
+            return Err(ToolFailure::Invalid(format!(
+                "{}: unknown argument {key:?}.",
+                self.tool
+            )));
+        }
+        Ok(())
+    }
+
     pub fn value(&self, key: &str) -> Option<&'a Value> {
         self.values.get(key).filter(|v| !v.is_null())
     }

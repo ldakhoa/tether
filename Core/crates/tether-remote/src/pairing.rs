@@ -1,6 +1,6 @@
 //! The host's pairing window and its rate limits.
 //!
-//! Pairing is only possible while the person has the pairing sheet open on the Mac, which
+//! The Mac app opens a timed pairing window, which
 //! [`PairingGate::open`] models: it makes a fresh 6-digit code that lasts a few minutes. Then:
 //!
 //! - one attempt at a time, so guesses cannot run in parallel;
@@ -8,6 +8,8 @@
 //! - after [`MAX_ATTEMPTS_PER_CODE`] wrong codes the code is spent and the person has to start
 //!   again on the Mac;
 //! - a successful pairing spends the code too.
+//!
+//! A serve session instead uses a reusable random token with the same failure limits.
 //!
 //! An attacker on the network therefore gets at most 5 guesses per code out of a million, and
 //! SPAKE2 makes sure a guess can only be tested by actually connecting.
@@ -34,7 +36,7 @@ pub enum PairingStatus {
     Closed,
     Open {
         code: String,
-        expires_in: Duration,
+        expires_in: Option<Duration>,
         attempts_left: u32,
     },
     /// A wrong code was entered; the next attempt is allowed after `retry_in`.
@@ -50,7 +52,7 @@ pub enum PairingStatus {
 #[derive(Debug)]
 struct Offer {
     code: String,
-    expires_at: Instant,
+    expires_at: Option<Instant>,
     attempts_left: u32,
 }
 
@@ -59,6 +61,7 @@ struct State {
     offer: Option<Offer>,
     spent: bool,
     in_flight: bool,
+    generation: u64,
     consecutive_failures: u32,
     retry_at: Option<Instant>,
 }
@@ -74,6 +77,7 @@ pub struct PairingGate {
 pub struct PairingTicket {
     gate: Arc<PairingGate>,
     code: String,
+    generation: u64,
     finished: bool,
 }
 
@@ -88,20 +92,38 @@ impl PairingGate {
     }
 
     pub fn open_at(&self, now: Instant) -> PairingOffer {
+        self.open_for(now, CODE_LIFETIME)
+    }
+
+    pub fn open_for(&self, now: Instant, lifetime: Duration) -> PairingOffer {
         let code = random_code();
+        self.install(code.clone(), Some(now + lifetime));
+        PairingOffer {
+            code,
+            expires_in: lifetime,
+        }
+    }
+
+    /// Seven independent six-digit groups give ~139 bits of entropy while passing
+    /// through the same numeric normalization as a manually entered code.
+    pub fn open_session(&self) -> String {
+        let token: String = (0..7).map(|_| random_code()).collect();
+        self.install(token.clone(), None);
+        token
+    }
+
+    fn install(&self, code: String, expires_at: Option<Instant>) {
         let mut state = self.lock();
+        state.generation = state.generation.wrapping_add(1);
+        state.in_flight = false;
         state.offer = Some(Offer {
-            code: code.clone(),
-            expires_at: now + CODE_LIFETIME,
+            code,
+            expires_at,
             attempts_left: MAX_ATTEMPTS_PER_CODE,
         });
         state.spent = false;
         state.consecutive_failures = 0;
         state.retry_at = None;
-        PairingOffer {
-            code,
-            expires_in: CODE_LIFETIME,
-        }
     }
 
     pub fn close(&self) {
@@ -128,7 +150,9 @@ impl PairingGate {
                 },
                 _ => PairingStatus::Open {
                     code: offer.code.clone(),
-                    expires_in: offer.expires_at.saturating_duration_since(now),
+                    expires_in: offer
+                        .expires_at
+                        .map(|end| end.saturating_duration_since(now)),
                     attempts_left: offer.attempts_left,
                 },
             },
@@ -157,19 +181,31 @@ impl PairingGate {
         Ok(PairingTicket {
             gate: Arc::clone(self),
             code,
+            generation: state.generation,
             finished: false,
         })
     }
 
-    fn finish(&self, success: bool, now: Instant) {
+    fn finish(&self, generation: u64, success: bool, now: Instant) -> bool {
         let mut state = self.lock();
+        // Rotation invalidates outstanding handshakes without charging their attempts
+        // to the replacement token or releasing its reserved slot.
+        if generation != state.generation || state.offer.is_none() {
+            return false;
+        }
         state.in_flight = false;
         if success {
-            state.offer = None;
+            if state
+                .offer
+                .as_ref()
+                .is_some_and(|offer| offer.expires_at.is_some())
+            {
+                state.offer = None;
+            }
             state.spent = false;
             state.consecutive_failures = 0;
             state.retry_at = None;
-            return;
+            return true;
         }
         state.consecutive_failures += 1;
         let delay =
@@ -182,11 +218,12 @@ impl PairingGate {
                 state.spent = true;
             }
         }
+        false
     }
 
     fn expire(state: &mut State, now: Instant) {
         if let Some(offer) = &state.offer
-            && offer.expires_at <= now
+            && offer.expires_at.is_some_and(|end| end <= now)
         {
             state.offer = None;
             state.spent = true;
@@ -205,21 +242,21 @@ impl PairingTicket {
         &self.code
     }
 
-    pub fn succeeded(mut self) {
+    pub fn succeeded(mut self) -> bool {
         self.finished = true;
-        self.gate.finish(true, Instant::now());
+        self.gate.finish(self.generation, true, Instant::now())
     }
 
     pub fn failed(mut self, now: Instant) {
         self.finished = true;
-        self.gate.finish(false, now);
+        self.gate.finish(self.generation, false, now);
     }
 }
 
 impl Drop for PairingTicket {
     fn drop(&mut self) {
         if !self.finished {
-            self.gate.finish(false, Instant::now());
+            self.gate.finish(self.generation, false, Instant::now());
         }
     }
 }
@@ -453,6 +490,56 @@ fn percent_decode(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_token_survives_time_and_success_but_not_close_or_five_failures() {
+        let gate = Arc::new(PairingGate::new());
+        let token = gate.open_session();
+        assert_eq!(token.len(), 42);
+        assert_eq!(normalize_code(&token), token);
+        let mut now = Instant::now() + Duration::from_secs(86400);
+        for _ in 0..2 {
+            let ticket = gate.begin(now).unwrap();
+            assert_eq!(ticket.code(), token);
+            ticket.succeeded();
+        }
+        gate.close();
+        assert!(gate.begin(now).is_err());
+        assert_ne!(gate.open_session(), token);
+        for _ in 0..MAX_ATTEMPTS_PER_CODE {
+            gate.begin(now).unwrap().failed(now);
+            now += MAX_DELAY;
+        }
+        assert_eq!(gate.status_at(now), PairingStatus::Spent);
+    }
+
+    #[test]
+    fn rotation_invalidates_a_pending_handshake() {
+        let gate = Arc::new(PairingGate::new());
+        gate.open_session();
+        let old = gate.begin(Instant::now()).unwrap();
+        gate.open_session();
+        let current = gate.begin(Instant::now()).unwrap();
+        assert!(!old.succeeded());
+        assert!(matches!(
+            gate.begin(Instant::now()),
+            Err(Rejection::PairingBusy)
+        ));
+        assert!(current.succeeded());
+    }
+
+    #[test]
+    fn custom_lifetime_expires_at_deadline() {
+        let gate = PairingGate::new();
+        let now = Instant::now();
+        let lifetime = Duration::from_secs(3600);
+        gate.open_for(now, lifetime);
+        assert!(matches!(
+            gate.status_at(now + CODE_LIFETIME),
+            PairingStatus::Open { .. }
+        ));
+        assert_eq!(gate.status_at(now + lifetime), PairingStatus::Spent);
+    }
 
     #[test]
     fn codes_are_six_digits() {

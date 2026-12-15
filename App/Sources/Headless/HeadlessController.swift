@@ -137,7 +137,7 @@ final class HeadlessController {
     }
 
     /// `--remote-browser`: turns browser access on and says how to reach the page. Prints no
-    /// pairing code: a code lasts five minutes and five tries and would sit in the log, so the page
+    /// pairing code: a code has a time limit and five tries and would sit in the log, so the page
     /// is given here and `tether remote browser` opens a code when someone is ready to use it. A
     /// failure (the page's port is taken) is an error line; the run goes on without it.
     private func startRemoteBrowser() {

@@ -711,8 +711,9 @@ impl HostConnection {
                         .get_remote_static()
                         .map(<[u8]>::to_vec)
                         .ok_or(ProtocolError::InvalidKey)?;
-                    if let Some(attempt) = self.attempt.take() {
-                        attempt.succeeded();
+                    if !self.attempt.take().is_some_and(PairingTicket::succeeded) {
+                        self.reject(Rejection::PairingNotOpen, events);
+                        return Ok(());
                     }
                     events.push(HostEvent::ClientPaired(TrustedClient {
                         client_id: client_id.clone(),

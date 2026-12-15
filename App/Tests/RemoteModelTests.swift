@@ -87,6 +87,22 @@ struct RemoteModelTests {
         #expect(locked.health == .failed)
     }
 
+    @Test func pairingLifetimeAppliesToNewCodesAndPersists() async throws {
+        let defaults = scratchDefaults()
+        let model = RemoteModel(service: FakeRemoteControl.demo(), store: defaults)
+        #expect(model.pairingMinutes == 60)
+        let first = try await model.startBrowserPairing()
+        #expect(abs(first.expiresAt.timeIntervalSinceNow - 3600) < 5)
+        model.setPairingMinutes(15)
+        let existing = try await model.startBrowserPairing()
+        #expect(existing.expiresAt == first.expiresAt)
+
+        let next = RemoteModel(service: FakeRemoteControl.demo(), store: defaults)
+        #expect(next.pairingMinutes == 15)
+        let second = try await next.startBrowserPairing()
+        #expect(abs(second.expiresAt.timeIntervalSinceNow - 900) < 5)
+    }
+
     @Test func pairingShowsACodeAndClosesWhenADevicePairs() async {
         let fake = FakeRemoteControl()
         let model = RemoteModel(service: fake, store: nil)
@@ -500,7 +516,7 @@ struct RemoteForThisRunTests {
         // Open in Browser in Settings opens a code without the sheet.
         model.openInBrowser()
         #expect(fake.pairingsOpened == 1)
-        await #expect(throws: RemoteRefusal("Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired (within five minutes).")) {
+        await #expect(throws: RemoteRefusal("Another pairing code is open on this Mac, from Settings \u{25B8} Remote, and was left as it is; ask again once it is used, cancelled or expired.")) {
             try await model.startBrowserPairing()
         }
         #expect(fake.pairingsOpened == 1)

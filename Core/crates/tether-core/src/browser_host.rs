@@ -26,11 +26,10 @@ pub struct BrowserPairingRequest {
 /// An open pairing code and the addresses a browser opens to use it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserPairing {
-    /// The six digits a browser enters, or reads from a link's `#pair=` fragment.
+    /// The code or session token a browser enters, or reads from a link's `#pair=` fragment.
     pub code: String,
-    /// When the code stops working. A call before then returns the same code; one after opens a
-    /// fresh one.
-    pub expires_at: SystemTime,
+    /// The deadline for a single-use code, or None for a reusable server session.
+    pub expires_at: Option<SystemTime>,
     /// How many wrong tries the code takes before it closes.
     pub attempts_left: u32,
     /// `http://localhost:<port>/#pair=<code>`: the page on this Mac, with the code in the
@@ -61,9 +60,25 @@ pub struct BrowserPairing {
     pub turned_on_remote: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BrowserManagement {
+    Clients,
+    Disconnect { id: String },
+    DisconnectAll,
+    Rotate,
+}
+
 /// The app's browser access to remote control.
 #[async_trait]
 pub trait BrowserHost: Send + Sync {
+    fn manages_clients(&self) -> bool {
+        false
+    }
+
+    async fn manage_clients(&self, _action: BrowserManagement) -> Result<String, String> {
+        Err("Browser management requires tether serve.".into())
+    }
+
     /// Turns remote control and browser access on for this run when they are off (the person's
     /// saved settings stay as they are), applies `request`, opens a pairing code (replacing one
     /// that is open) and returns it with the page's addresses. Fails with a sentence for the
@@ -90,9 +105,16 @@ pub mod fake {
     pub struct FakeBrowserHost {
         requests: Mutex<Vec<BrowserPairingRequest>>,
         refusal: Mutex<Option<String>>,
+        manages_clients: bool,
     }
 
     impl FakeBrowserHost {
+        /// Offer the standalone server's browser tools when checking its tool catalog.
+        pub fn with_client_management(mut self) -> Self {
+            self.manages_clients = true;
+            self
+        }
+
         /// The requests it was given, in order.
         pub fn requests(&self) -> Vec<BrowserPairingRequest> {
             self.requests.lock().unwrap().clone()
@@ -110,7 +132,7 @@ pub mod fake {
         let tailscale = request.tailscale;
         BrowserPairing {
             code: "428913".into(),
-            expires_at: SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_000_300),
+            expires_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_000_300)),
             attempts_left: 5,
             local_link: format!("http://localhost:{PORT}/#pair=428913"),
             port: PORT,
@@ -140,6 +162,10 @@ pub mod fake {
 
     #[async_trait]
     impl BrowserHost for FakeBrowserHost {
+        fn manages_clients(&self) -> bool {
+            self.manages_clients
+        }
+
         async fn start_browser_pairing(
             &self,
             request: BrowserPairingRequest,

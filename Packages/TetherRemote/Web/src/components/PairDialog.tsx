@@ -13,6 +13,7 @@ interface PairDialogProps {
 }
 
 const CODE_DIGITS = 6;
+const SESSION_DIGITS = 42;
 
 export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -70,7 +71,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
   }
 
   const normalized = normalizeCode ? normalizeCode(codeValue) : codeValue.replace(/\D/g, '');
-  const submitDisabled = isPairing || normalized.length !== CODE_DIGITS || rateLimited;
+  const submitDisabled = isPairing || ![CODE_DIGITS, SESSION_DIGITS].includes(normalized.length) || rateLimited;
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     // The page's policy allows no form submission; the code goes over the WebSocket.
@@ -99,7 +100,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
         <p id="pair-description" className="text-[12.5px] leading-relaxed text-secondary">
           In Tether on the Mac, open <strong className="font-medium text-primary">Settings ▸ Remote</strong>,
           click <strong className="font-medium text-primary">Pair a Device…</strong>, and enter the code it shows.
-          Without the app, run <code className="whitespace-nowrap">tether remote browser</code> on the Mac for the code.
+          For <code>tether serve</code>, paste the token from the link or open the link directly. Otherwise, run <code className="whitespace-nowrap">tether remote browser</code> on the Mac for the code.
         </p>
         <label htmlFor="pair-code" className="visually-hidden">Pairing code</label>
         <input
@@ -109,7 +110,7 @@ export function PairDialog({ open, state, normalizeCode, onSubmit }: PairDialogP
           type="text"
           inputMode="numeric"
           autoComplete="one-time-code"
-          maxLength={9}
+          maxLength={SESSION_DIGITS}
           spellCheck={false}
           placeholder="123 456"
           required

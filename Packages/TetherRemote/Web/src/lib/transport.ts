@@ -140,7 +140,7 @@ export function writeBytes(socket: Pick<WebSocket, 'send'>, bytes: Uint8Array): 
  * Removes it from the address bar at once, so it is not kept in the history or bookmarked.
  */
 export function takePairingCode(): string | null {
-  const match = /(?:^#|&)pair=([0-9 ]{6,9})(?:&|$)/.exec(location.hash);
+  const match = /(?:^#|&)pair=([0-9 ]{6,9}|[0-9]{42})(?:&|$)/.exec(location.hash);
   if (location.hash) {
     history.replaceState(null, '', location.pathname + location.search);
   }

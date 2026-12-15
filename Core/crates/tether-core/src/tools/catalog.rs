@@ -139,6 +139,7 @@ pub enum Tool {
     RemoveDeviceControl,
     StartBrowserPairing,
     ReleaseDevice,
+    ManageBrowserClients,
     RequestReview,
     ListReviews,
     GetReview,
@@ -158,7 +159,7 @@ pub struct Annotations {
 }
 
 impl Tool {
-    pub const ALL: [Self; 137] = [
+    pub const ALL: [Self; 138] = [
         Self::ListDevices,
         Self::BootDevice,
         Self::ShutdownDevice,
@@ -291,6 +292,7 @@ impl Tool {
         Self::RemoveDeviceControl,
         Self::StartBrowserPairing,
         Self::ReleaseDevice,
+        Self::ManageBrowserClients,
         Self::RequestReview,
         Self::ListReviews,
         Self::GetReview,
@@ -479,6 +481,7 @@ impl Tool {
             Self::SetUpDeviceControl | Self::RemoveDeviceControl => {
                 super::device_control::name(self)
             }
+            Self::ManageBrowserClients => "manage_browser_clients",
             Self::StartBrowserPairing => super::browser::name(),
             Self::ReleaseDevice => "release_device",
             Self::RequestReview
@@ -594,6 +597,7 @@ impl Tool {
                 | Self::SetUpDeviceControl
                 | Self::RemoveDeviceControl
                 | Self::StartBrowserPairing
+                | Self::ManageBrowserClients
                 | Self::PasteText
                 | Self::GetClipboard
                 | Self::GetPasteboard
@@ -640,7 +644,7 @@ impl Tool {
     pub fn asking(self, copies_mac_file: bool) -> Asking {
         if self.erases_data() || self == Self::PasteText || self == Self::SetUpDeviceControl {
             Asking::EveryTime
-        } else if self == Self::StartBrowserPairing {
+        } else if matches!(self, Self::StartBrowserPairing | Self::ManageBrowserClients) {
             Asking::EveryTimeUnlessNamed
         } else if self == Self::EvaluateWebviewJs || (self == Self::WriteAppFile && copies_mac_file)
         {
@@ -791,6 +795,7 @@ impl Tool {
             Self::SetUpDeviceControl | Self::RemoveDeviceControl => {
                 super::device_control::title(self)
             }
+            Self::ManageBrowserClients => "Manage browser clients",
             Self::StartBrowserPairing => super::browser::title(),
             Self::ReleaseDevice => "Release device",
             Self::RequestReview
@@ -1023,6 +1028,9 @@ impl Tool {
             Self::SetUpDeviceControl | Self::RemoveDeviceControl => {
                 super::device_control::description(self)
             }
+            Self::ManageBrowserClients => {
+                "List connected browsers on tether serve, revoke one client by id or all browser pairings, or rotate the private pairing link without disconnecting current clients. Only rotate or disconnect when explicitly requested."
+            }
             Self::StartBrowserPairing => super::browser::description(),
             Self::ReleaseDevice => {
                 "Say you are done with a device, so that a person can use it at once. On this Mac each device is kept for one holder at a time: your calls on a free device keep it for the agents until you release it or stop calling for a few minutes, and a person who wants it meanwhile can only watch or take control from you. Call this when your work on the device is finished. A simulator your calls started is shut down; one that was already running is left running."
@@ -1113,6 +1121,7 @@ impl Tool {
                     | Self::LoadEmulatorSnapshot
                     | Self::DeleteEmulatorSnapshot
                     | Self::UnpairDevice
+                    | Self::ManageBrowserClients
             )),
             idempotent: Some(matches!(
                 self,
@@ -1151,7 +1160,10 @@ impl Tool {
             // and the code can open.
             open_world: matches!(
                 self,
-                Self::OpenUrl | Self::EvaluateWebviewJs | Self::StartBrowserPairing
+                Self::OpenUrl
+                    | Self::EvaluateWebviewJs
+                    | Self::StartBrowserPairing
+                    | Self::ManageBrowserClients
             ),
         }
     }
@@ -1917,6 +1929,7 @@ impl Tool {
             Self::SetUpDeviceControl | Self::RemoveDeviceControl => {
                 super::device_control::input_schema(self)
             }
+            Self::ManageBrowserClients => super::browser::management_schema(),
             Self::StartBrowserPairing => super::browser::input_schema(),
             Self::ReleaseDevice => object(props(&[("device", required_device)]), &["device"]),
             Self::DownloadAppData => object(
@@ -2249,7 +2262,7 @@ pub fn instructions() -> &'static str {
      A real iPhone or iPad mirrors as it is; touching, typing and reading its screen need control set up, which set_up_device_control does (only when the user asks; remove_device_control takes it off): input then goes to the device live, and describe_ui uses Tether's test runner. \
      To get text off a device, select it and call copy_selection; set_clipboard puts text on a device's clipboard without pasting it, and get_clipboard reads what is on it (the user is asked). \
      get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
-     When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code that lasts a few minutes: give them to that person and do not call it otherwise. \
+     When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code or reusable session token: give them to that person and do not call it otherwise. \
      Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, reading a device's clipboard with get_clipboard, resetting the keychain, deleting a simulator, unpairing a device or setting up control of one (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings, opening browser pairing and running JavaScript in a web page ask the user first; if they decline, do not retry."
 }
 
@@ -2355,7 +2368,7 @@ pub fn tools_that_ask() -> Vec<Tool> {
 
 /// Reads `--allow`: `all`, or tool names separated by commas. `all` covers every tool that asks
 /// but the ones that erase data and the calls that are asked every time unless stopped or named
-/// (`evaluate_webview_js`, `write_app_file` with `source`, `start_browser_pairing`); naming one
+/// (`evaluate_webview_js`, `write_app_file` with `source`, `start_browser_pairing`, `manage_browser_clients`); naming one
 /// of those allows it for the run, since the person chose it by name. A tool that erases data may be named, and still
 /// asks. A name that is not a tool that asks is refused with the valid names.
 pub fn parse_allow(text: &str) -> Result<AllowList, String> {
@@ -2467,7 +2480,8 @@ mod tests {
             [
                 Tool::EvaluateWebviewJs,
                 Tool::WriteAppFile,
-                Tool::StartBrowserPairing
+                Tool::StartBrowserPairing,
+                Tool::ManageBrowserClients
             ]
         );
         assert!(!list.tools.contains(&Tool::StartBrowserPairing));
@@ -2535,7 +2549,8 @@ mod tests {
             [
                 Tool::EvaluateWebviewJs,
                 Tool::WriteAppFile,
-                Tool::StartBrowserPairing
+                Tool::StartBrowserPairing,
+                Tool::ManageBrowserClients
             ]
         );
     }

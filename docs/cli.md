@@ -68,6 +68,10 @@ tether clear-app-data com.example.Notes --device <id>  # permanently clear one t
 tether mcp fleet https://hub.example.com       # read fleet reports over stdio, with a view token
 tether mcp replay --device <id>                # allow one local virtual device to be driven by flows
 tether remote browser                         # a link and a code for remote control in a browser
+tether remote clients                         # list browsers connected to tether serve
+tether remote rotate                          # replace the pairing link, keeping current sessions
+tether remote disconnect <id>                 # revoke one browser pairing
+tether remote disconnect --all                # revoke all browser pairings
 ```
 
 For [direct fleet runs](flows.md#run-on-a-fleet), set `TETHER_HUB_API_TOKEN` to a device control

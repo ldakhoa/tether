@@ -1108,6 +1108,18 @@ impl ToolSession {
         &self,
         call: &ToolCall,
     ) -> Result<Option<Approval>, ToolFailure> {
+        if let ToolCall::ManageBrowser(action) = call {
+            if matches!(action, crate::browser_host::BrowserManagement::Clients) {
+                return Ok(None);
+            }
+            let what = action.summary();
+            let client = locked(&self.client).name.clone();
+            return Ok(Some(Approval {
+                title: format!("{what}?"),
+                detail: format!("{client} requests this change. {}", action.effect()),
+                what: what.to_lowercase(),
+            }));
+        }
         if let ToolCall::Browser(call) = call {
             let client = locked(&self.client).name.clone();
             let (title, detail, what) = call.approval(&client);
@@ -1484,8 +1496,9 @@ fn launch_allow_hint(request: &ApprovalRequest, tool: Tool) -> Option<String> {
     if !request.asked_every_time {
         return Some(format!("--allow {} (or --allow all)", request.tool));
     }
-    (request.can_stop_asking || tool == Tool::StartBrowserPairing)
-        .then(|| format!("--allow {}", request.action_key))
+    (request.can_stop_asking
+        || matches!(tool, Tool::StartBrowserPairing | Tool::ManageBrowserClients))
+    .then(|| format!("--allow {}", request.action_key))
 }
 
 /// Why a call that needs approval did not run when nobody could be asked. Never says the person

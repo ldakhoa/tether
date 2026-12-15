@@ -103,7 +103,7 @@ Tether may offer more tools than this file lists.
   HTTPS links with `network` and with `tailscale` (the MagicDNS name first) and their certificate
   fingerprint, why there are no tailnet links when the Mac is on no tailnet, an SSH forward
   command, the code, when it expires and how many tries
-  it takes. A code pairs one browser and lasts five minutes; calling again while it has time left
+  it takes. A tether serve link is reusable until the server stops or five attempts fail. A Mac app code pairs one browser and lasts 60 minutes by default. Calling again while it has time left
   returns the same code, and the call is refused while another pairing code (such as one for the
   iPhone app) is open. Only when the person asks for someone elsewhere to watch or drive a device.
 
@@ -800,12 +800,22 @@ build/standalone/bin/tether-mcp to use MCP without Tether.app.
 ## Remote control in a web browser
 
 Tether can serve a page that mirrors and controls this Mac's devices in a web browser elsewhere,
-once that browser pairs with a six-digit code.
+once that browser pairs using the link or code.
 
 ### Standalone browser UI without Tether.app
 
 With `make standalone` built, `tether serve` finds the browser assets in `build/standalone/web/`,
-starts the MCP socket and the browser page on port 48632, and prints a pairing link:
+starts the MCP socket and the browser page on port 48632, and prints a private pairing link.
+You can reuse it until the server stops or five attempts fail. Restarting the server requires
+a new link for every browser.
+
+On a running `tether serve`, `tether remote clients --json` lists connected browsers.
+When explicitly requested, use `tether remote disconnect <id>` to revoke one browser or
+`tether remote disconnect --all` to revoke all pairings, including offline clients.
+`tether remote rotate` prints a new private link and keeps current clients connected.
+Rotate before revoking access for someone who still has the original link. These commands
+use `manage_browser_clients`. Changes require approval unless the server was started with
+`--allow manage_browser_clients`.
 
 ```sh
 tether serve
@@ -850,7 +860,7 @@ On a Mac nobody sits at (a build machine, a CI runner) running Tether.app, a wor
    data as one object. Post the link and the code where the person will see them.
 3. The person forwards the port and opens the link, or opens a network or tailnet link (checking
    the certificate fingerprint on the browser's warning page against the printed one), and the
-   browser pairs. A code lasts five minutes and a few tries and pairs one browser; running the
+   browser pairs. A Mac app code lasts 60 minutes by default and pairs one browser. Running the
    command again before then prints the same code, and afterwards opens a new one. While another
    pairing code is open (the iPhone app's pairing sheet), it is refused and that code stays.
 

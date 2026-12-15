@@ -162,6 +162,7 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("resolve_note", "review resolve"),
     ("save_review", "review save"),
     ("start_browser_pairing", "remote browser"),
+    ("manage_browser_clients", "remote clients"),
     ("get_device_settings", "device-settings"),
     ("set_device_setting", "device-settings set"),
     ("set_location", "location set"),
@@ -755,9 +756,46 @@ fn headless(p: &Parsed) -> Built {
 }
 
 fn remote(p: &Parsed) -> Built {
-    let verb = positional(p, 0, "action: browser")?;
+    let verb = positional(p, 0, "action: browser, clients, disconnect or rotate")?;
     if verb != "browser" {
-        return Err(format!("unknown action \"{verb}\"; use browser"));
+        if [
+            "network",
+            "tailscale",
+            "tunnel",
+            "allow-host",
+            "public-origin",
+            "device",
+        ]
+        .iter()
+        .any(|key| p.has(key) || p.value(key).is_some())
+        {
+            return Err("browser access options apply only to remote browser".into());
+        }
+        let mut args = Map::new();
+        let action = match (verb, p.positionals.get(1), p.has("all")) {
+            ("clients" | "rotate", None, false) => verb,
+            ("disconnect", Some(id), false) if !id.trim().is_empty() => {
+                args.insert("id".into(), json!(id));
+                "disconnect"
+            }
+            ("disconnect", None, true) => "disconnect_all",
+            ("disconnect", _, _) => {
+                return Err("use remote disconnect <id> or remote disconnect --all".into());
+            }
+            ("clients" | "rotate", _, _) => {
+                return Err(format!("remote {verb} takes no id or --all"));
+            }
+            _ => {
+                return Err(format!(
+                    "unknown action \"{verb}\"; use browser, clients, disconnect or rotate"
+                ));
+            }
+        };
+        args.insert("action".into(), json!(action));
+        return Ok(plan("manage_browser_clients", args)?.without_launch());
+    }
+    if p.has("all") || p.positionals.len() != 1 {
+        return Err("remote browser takes no id or --all".into());
     }
     if p.value("device").is_some() {
         return Err("--device makes no sense here: the page shows every device".into());
@@ -3375,7 +3413,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source and start_browser_pairing: name those to allow them). Tools that erase data still ask.",
+                "Let these tools run without asking, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing and manage_browser_clients: name those to allow them). Tools that erase data still ask.",
             ),
             Opt::flag(
                 "no-notifications",
@@ -3400,7 +3438,7 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 0,
-        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request); evaluate_webview_js and write_app_file with source are asked every time, so they take y, d (don't ask again for that agent, saved) and n, with no a; start_browser_pairing takes only y and n, since nothing is ever saved for it; done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file. --remote-browser turns on remote control in a web browser until the run ends and prints the page's address and an SSH forward when it is up (a remote event); it prints no pairing code, since a code lasts five minutes: run `tether remote browser` (with the same --socket, which the remote event includes) when someone needs to pair, and add start_browser_pairing to --allow when nobody is at this Mac to approve it.",
+        notes: "Prints one line per event: devices as they come and go, each agent tool call, approvals, requests for you, start and stop (--json: one JSON object per line; --verbose adds the app's log). The MCP server is on for the whole run, whatever Settings ▸ MCP says, and that setting does not change. Type an answer when asked: y allows once, a allows that tool for the rest of the run, n denies (or declines a request); evaluate_webview_js and write_app_file with source are asked every time, so they take y, d (don't ask again for that agent, saved) and n, with no a; start_browser_pairing takes only y and n, since nothing is ever saved for it; done says you finished on the device, status shows the server and devices, quit quits. With several open requests, add the number shown: y 2. Approvals and requests also come as Mac notifications; whichever you answer first wins. Control-C quits as Quit Tether does. It refuses (exit 6) while another Tether serves the socket: quit that one with `tether app quit`, or pass --socket to run beside it. Tether listens on a Unix socket, so there is no port. `tether app open --headless` runs it in the background instead, with its events in a log file. --remote-browser turns on remote control in a web browser until the run ends and prints the page's address and an SSH forward when it is up (a remote event); it prints no pairing code, since a code has a time limit: run `tether remote browser` (with the same --socket, which the remote event includes) when someone needs to pair, and add start_browser_pairing to --allow when nobody is at this Mac to approve it.",
         example: "tether headless
   tether headless --allow install_app,open_url --json
   tether headless --remote-browser --allow start_browser_pairing
@@ -3540,7 +3578,7 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::value(
                 "allow",
                 "all|tools",
-                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source and start_browser_pairing: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
+                "Let these tools run without asking anyone, for this run only (all: every tool that asks, except evaluate_webview_js, write_app_file with source, start_browser_pairing and manage_browser_clients: name those to allow them). Tools that erase data are never pre-approved: each call asks here, or in the terminal of the tether command that made it.",
             ),
             Opt::value(
                 "http-port",
@@ -3559,7 +3597,7 @@ pub static COMMANDS: &[Cmd] = &[
             ),
         ],
         max_positionals: 0,
-        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it also starts pairing by default. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. While joined (and while it retries a lost link), the Mac does not go to sleep when idle, and neither does its display unless --allow-display-sleep is given; closing a laptop's lid still sleeps it. A Mac joined to a hub leaves out the real iPhones, iPads and Android devices connected to it, so a phone plugged in to charge is not shown to the team; --real-devices offers them, and --no-real-devices leaves them out of any run. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
+        notes: "Starts standalone tether-daemon directly without requiring Tether.app (install it with `make install-cli` or set TETHER_DAEMON). Listens on the MCP Unix socket. When the browser assets are installed, it prints a private link reusable until the server stops or five pairing attempts fail. Browser pairings last for this run only. For a separately hosted page, use --web-api-only and forward /config.json and /ws from the page's origin. Pass --tunnel to expose a page served by Tether via cloudflared, --public-origin for an existing HTTPS reverse proxy, or --http-port to run the authenticated loopback HTTP MCP bridge beside the daemon. --hub joins a fleet hub (docs/fleet.md): the hub lists this Mac's devices and serves the page, so this Mac serves only the browser endpoints and opens no pairing code of its own at startup. Joining is consent: every member of the hub can pair a browser with this Mac without anyone at the Mac approving, and the terminal names who did (never the code). What a paired browser may do is unchanged: tool approvals still come here or from --allow. The token never goes on the command line, where other users see it in ps. While joined (and while it retries a lost link), the Mac does not go to sleep when idle, and neither does its display unless --allow-display-sleep is given; closing a laptop's lid still sleeps it. A Mac joined to a hub leaves out the real iPhones, iPads and Android devices connected to it, so a phone plugged in to charge is not shown to the team; --real-devices offers them, and --no-real-devices leaves them out of any run. Control-C stops the daemon and any tunnel cleanly, and the hub shows the Mac as not connected at once.",
         example: "tether serve
   tether serve --hub https://fleet.example.com --hub-token-file ~/.tether-hub-token
   tether serve --android-only --boot-avd Pixel_9_Pro_Fold
@@ -3727,9 +3765,10 @@ are left out unless --real-devices is given.",
     Cmd {
         name: "remote",
         group: Group::Control,
-        summary: "Open browser pairing and print the links for a person elsewhere.",
-        usage: "browser [--network] [--tailscale] [--allow-host <name>]… [--tunnel | --public-origin <url>] [--json]",
+        summary: "Open browser pairing or manage browsers connected to tether serve.",
+        usage: "browser [--network] [--tailscale] [--allow-host <name>]… [--tunnel | --public-origin <url>] | clients | disconnect <id> | disconnect --all | rotate [--json]",
         options: &[
+            Opt::flag("all", "With disconnect, revoke all browser pairings, including offline browsers."),
             Opt::flag(
                 "network",
                 "Also serve the page over HTTPS on this Mac's local network, until Tether quits.",
@@ -3753,9 +3792,13 @@ are left out unless --real-devices is given.",
                 "Use an existing HTTPS reverse proxy at this origin (adds its host to --allow-host and prints its pairing link).",
             ),
         ],
-        max_positionals: 1,
-        notes: "Turns remote control and browser access on until Tether quits when they are off (Settings ▸ Remote does not change), opens a pairing code and prints the link on this Mac with the code in it, an SSH forward to open it from another machine, the HTTPS links and certificate fingerprint with --network, the tailnet links (the MagicDNS name first) with --tailscale, or why there are none, the code and when it expires. --tunnel starts cloudflared on this Mac, allows its temporary trycloudflare.com host for this run, prints the public pairing link and holds the tunnel open until Control-C. --public-origin allows an existing HTTPS reverse proxy's host and prints its pairing link without starting cloudflared. A code lasts five minutes and a few tries, and pairs one browser; running the command again while it has time left prints the same code, and it is refused (exit 1) while another pairing code, such as one for the iPhone app, is open. The person at the Mac approves every time, unless `tether headless` runs with --allow start_browser_pairing; the command waits and exits 4 if they decline. --json prints the same data as one object (code, expires_at, expires_in_seconds, attempts_left, links.local, links.network, links.tailnet, public_url, port, ssh_forward, certificate_fingerprint, network_problem, tailnet_problem, allowed_hosts). Never starts Tether: it exits 3 when Tether is not running, and 1 when the page cannot be served, for example when another program has its port.",
-        example: "tether remote browser
+        max_positionals: 2,
+        notes: "On tether serve, clients lists connected browsers. Disconnect revokes saved access and closes every tab for the selected browser. Rotate replaces the link and keeps existing pairings. To block a browser that still has the link, rotate first and then disconnect it. For unattended changes pass --allow manage_browser_clients to tether serve. Remote browser turns remote control and browser access on until Tether quits when they are off (Settings ▸ Remote does not change), opens a pairing code and prints the link on this Mac with the code in it, an SSH forward to open it from another machine, the HTTPS links and certificate fingerprint with --network, the tailnet links (the MagicDNS name first) with --tailscale, or why there are none, the code and when it expires. --tunnel starts cloudflared on this Mac, allows its temporary trycloudflare.com host for this run, prints the public pairing link and holds the tunnel open until Control-C. --public-origin allows an existing HTTPS reverse proxy's host and prints its pairing link without starting cloudflared. With tether serve the link is reusable until the server stops or five attempts fail. Mac app codes last 60 minutes by default and pair one browser. In the app, running the command again while it has time left prints the same code, and it is refused (exit 1) while another pairing code, such as one for the iPhone app, is open. The person at the Mac approves every time, unless `tether headless` runs with --allow start_browser_pairing; the command waits and exits 4 if they decline. --json prints the same data as one object (code, expires_at, expires_in_seconds, attempts_left, links.local, links.network, links.tailnet, public_url, port, ssh_forward, certificate_fingerprint, network_problem, tailnet_problem, allowed_hosts). Never starts Tether: it exits 3 when Tether is not running, and 1 when the page cannot be served, for example when another program has its port.",
+        example: "tether remote clients
+  tether remote disconnect <id>
+  tether remote disconnect --all
+  tether remote rotate
+  tether remote browser
   tether remote browser --network --json
   tether remote browser --tailscale
   tether remote browser --tunnel
@@ -5660,6 +5703,38 @@ mod tests {
         );
         assert!(help.contains("with no a"), "{help}");
         assert!(help.contains("name those to allow them"), "{help}");
+    }
+
+    #[test]
+    fn remote_management_requires_an_explicit_scope() {
+        for (words, expected) in [
+            (vec!["clients"], json!({"action":"clients"})),
+            (vec!["rotate"], json!({"action":"rotate"})),
+            (
+                vec!["disconnect", "abcd"],
+                json!({"action":"disconnect","id":"abcd"}),
+            ),
+            (
+                vec!["disconnect", "--all"],
+                json!({"action":"disconnect_all"}),
+            ),
+        ] {
+            assert!(built("remote", &words).unwrap().never_launches);
+            assert_eq!(
+                tool_and_args("remote", &words),
+                ("manage_browser_clients".into(), expected)
+            );
+        }
+        for words in [
+            vec!["disconnect"],
+            vec!["disconnect", "abc", "--all"],
+            vec!["clients", "--all"],
+            vec!["rotate", "--network"],
+            vec!["clients", "--allow-host", "example.org"],
+            vec!["browser", "abc"],
+        ] {
+            assert!(built("remote", &words).is_err());
+        }
     }
 
     #[test]

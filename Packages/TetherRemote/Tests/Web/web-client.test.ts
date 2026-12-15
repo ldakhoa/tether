@@ -631,6 +631,26 @@ check('renames credentials stored with the old "on this Mac" wording, keeping th
   assert.equal(JSON.parse(items.get('tether.remote.v1')).clientName, browserName());
 });
 
+check('accepts timed codes and reusable session links and clears their fragments', () => {
+  const token = '012345'.repeat(7);
+  let cleared = '';
+  Object.assign(globalThis, {
+    location: { pathname: '/', search: '?bench', hash: '' },
+    history: { replaceState: (_state, _title, url) => { cleared = url; } },
+  });
+  try {
+    for (const [input, expected] of [['123 456', '123456'], [token, token], [token.slice(1), null]]) {
+      location.hash = '#pair=' + input;
+      cleared = '';
+      assert.equal(transport.takePairingCode(), expected);
+      assert.equal(cleared, '/?bench');
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, 'location');
+    Reflect.deleteProperty(globalThis, 'history');
+  }
+});
+
 check('connects to its own address at /ws, wss beside https', () => {
   const { webSocketURL, INSECURE_CONTEXT_MESSAGE } = transport;
   assert.equal(webSocketURL('http://localhost:52800/'), 'ws://localhost:52800/ws');

@@ -728,7 +728,7 @@ pub enum PairingStatus {
     Closed,
     Open {
         code: String,
-        expires_in: Duration,
+        expires_in: Option<Duration>,
         attempts_left: u32,
     },
     CoolingDown {
@@ -930,6 +930,17 @@ impl RemotePairingGate {
     /// Opens pairing with a fresh code, replacing any earlier one.
     pub fn open(&self) -> PairingOffer {
         self.inner.open()
+    }
+
+    pub fn open_for_minutes(&self, minutes: u32) -> PairingOffer {
+        self.inner.open_for(
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(u64::from(minutes) * 60),
+        )
+    }
+
+    pub fn open_session(&self) -> String {
+        self.inner.open_session()
     }
 
     pub fn close(&self) {

@@ -4,8 +4,9 @@ import Testing
 
 /// What a demo daemon offers is every tool but the ones the core says need Tether.app. A new tool
 /// that does not work here fails this test until it does, or is listed with its reason.
-@Test func theDaemonOffersEveryToolButThoseThatNeedTheApp() async throws {
-    let daemon = try TestDaemon()
+@Test(arguments: [false, true])
+func theDaemonOffersEveryToolButThoseThatNeedTheApp(session: Bool) async throws {
+    let daemon = try TestDaemon(arguments: session ? ["--web-api-only", "--web-port", "0", "--session-pair"] : [])
     _ = try await daemon.event("started")
     let client = try TestMCP(socket: daemon.socket)
     _ = try client.initialize()
@@ -26,6 +27,7 @@ import Testing
         .subtracting(needingAWatch)
         .subtracting(needingARealDevice)
         .subtracting(needingSessions)
+        .subtracting(session ? [] : ["manage_browser_clients"])
     #expect(
         expected.subtracting(offered).sorted() == [],
         """

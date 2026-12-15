@@ -2217,7 +2217,8 @@ mod skill {
                 tether_core::app_host::fake::FakeAppHost::default().controlling(),
             ));
             host.browser = Some(Arc::new(
-                tether_core::browser_host::fake::FakeBrowserHost::default(),
+                tether_core::browser_host::fake::FakeBrowserHost::default()
+                    .with_client_management(),
             ));
             // A Mac that keeps one person per device offers `release_device`.
             host.holds = Some(Arc::new(
@@ -4106,7 +4107,7 @@ fn serve_launches_standalone_daemon_without_mac_app() {
     assert!(
         std::fs::read_to_string(&args_file)
             .unwrap()
-            .ends_with("--demo\n--web-if-available\n")
+            .ends_with("--demo\n--session-web-if-available\n")
     );
 
     // Default `tether serve` starts the paired browser UI too.
@@ -4120,7 +4121,7 @@ fn serve_launches_standalone_daemon_without_mac_app() {
     assert_eq!(
         recorded,
         format!(
-            "--socket\n{}\n--demo\n--web\n--pair\n--web-port\n48639\n",
+            "--socket\n{}\n--demo\n--web\n--session-pair\n--web-port\n48639\n",
             scratch.display()
         )
     );
@@ -4138,7 +4139,7 @@ fn serve_launches_standalone_daemon_without_mac_app() {
         );
         assert_eq!(ran.code, 0, "{}", ran.stderr);
         let recorded = std::fs::read_to_string(&args_file).unwrap();
-        assert!(recorded.ends_with(&format!("--web\n--pair\n{}\n", web_args.join("\n"))));
+        assert!(recorded.ends_with(&format!("--web\n--session-pair\n{}\n", web_args.join("\n"))));
     }
 
     let ran = run(

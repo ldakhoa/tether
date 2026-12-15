@@ -121,7 +121,12 @@ Interactive terminal commands while attached: `y` (allow once), `a` (allow for t
 ## Browser UI
 
 When the browser assets are installed, `tether serve` starts automatic pairing and prints a
-browser pairing URL.
+private browser pairing URL. Reuse it until the server stops or five attempts fail.
+Browser pairings from this run are discarded on shutdown. From a second terminal, run
+`tether remote clients` to see connected browsers and `tether remote disconnect <id>` to revoke
+one pairing or `tether remote disconnect --all` to revoke them all. Use `tether remote rotate`
+to replace the shared link without disconnecting anyone. Rotate before disconnecting someone
+who still has the link.
 
 ```sh
 tether serve                                          # http://localhost:48632/#pair=<code>

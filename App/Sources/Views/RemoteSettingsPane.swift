@@ -27,6 +27,13 @@ struct RemoteSettingsPane: View {
                 LabeledContent("Status") {
                     StatusLine(text: remote.statusText, color: remote.health.color, healthy: remote.health != .failed)
                 }
+                Picker("New Pairing Codes Expire After", selection: Binding(
+                    get: { remote.pairingMinutes }, set: { remote.setPairingMinutes($0) }
+                )) {
+                    ForEach(RemoteModel.pairingDurations, id: \.self) { minutes in
+                        Text(Duration.seconds(minutes * 60).formatted(.units(allowed: [.hours, .minutes]))).tag(minutes)
+                    }
+                }
                 LabeledContent {
                     Button("Pair a Device…") { remote.beginPairing() }
                         .disabled(!remote.isEnabled)
@@ -473,7 +480,7 @@ struct PairingSheet: View {
             ContentUnavailableView {
                 Label("The Code Has Expired", systemImage: "clock.badge.xmark")
             } description: {
-                Text("Codes work for five minutes and a few tries. Show a new one to keep pairing.")
+                Text("The time or attempt limit was reached. Show a new one to keep pairing.")
             } actions: {
                 Button("Show a New Code") { remote.beginPairing() }
             }

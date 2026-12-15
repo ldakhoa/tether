@@ -101,8 +101,31 @@ pass `--public-origin https://<name>.<tailnet>.ts.net`.
 
 Open the printed `http://localhost:48632/#pair=<code>` (or `Public: https://…/#pair=<code>` with
 `--tunnel`) in your browser to mirror and control devices while running `tether` commands in another
-terminal. To pair additional browsers later without restarting, start with
-`--allow start_browser_pairing` and run `tether remote browser` (or `tether remote browser --tunnel`):
+terminal. Keep the link private. Anyone with it can pair while the server runs. You can use
+the same link for multiple browsers, even hours later. Five failed attempts disable new pairings.
+Stopping the server with Control-C invalidates the link and all browser pairings. Use the new
+link after restarting.
+
+Manage a running `tether serve` from another terminal. If you set `--socket`, use the same
+socket for these commands. Each command supports `--json`.
+
+```sh
+tether remote clients             # connected browser IDs, names and fingerprints
+tether remote rotate              # print a new private link, keeping existing pairings
+tether remote disconnect <id>     # revoke one browser and close all of its tabs' connections
+tether remote disconnect --all    # revoke every browser pairing, including offline browsers
+```
+
+To remove access for someone who knows the link, rotate first, then disconnect their browser.
+Rotation also restores pairing after five failed attempts. For a tunnel or proxy, replace the
+old URL's `#pair=…` fragment with the one from the new local link. Keep the new URL private.
+
+Listing requires no prompt. To approve changes in advance, start the server with
+`tether serve --allow manage_browser_clients`. This also allows agents with access to that MCP
+server to disconnect browsers and request new links. `--allow all` excludes these changes.
+
+When running `tether-daemon --pair` directly, each code pairs one browser. To request more codes
+without restarting, allow `start_browser_pairing` and run `tether remote browser`.
 
 ```sh
 tether-daemon --web --pair --allow start_browser_pairing

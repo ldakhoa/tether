@@ -21,9 +21,10 @@ public struct AgentBrowserPairingRequest: Equatable, Sendable {
 
 /// An open pairing code and the addresses a browser opens to use it.
 public struct AgentBrowserPairing: Equatable, Sendable {
-    /// The six digits.
+    /// A one-time code or reusable session token.
     public var code: String
-    public var expiresAt: Date
+    /// Nil when the token lasts for the server process.
+    public var expiresAt: Date?
     public var attemptsLeft: Int
     /// `http://localhost:<port>/#pair=<code>`.
     public var localLink: URL
@@ -48,7 +49,7 @@ public struct AgentBrowserPairing: Equatable, Sendable {
 
     public init(
         code: String,
-        expiresAt: Date,
+        expiresAt: Date?,
         attemptsLeft: Int,
         localLink: URL,
         port: UInt16,
@@ -84,12 +85,59 @@ public protocol AgentBrowserControl: AnyObject, Sendable {
     @MainActor func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing
 }
 
+/// Standalone browser management. The agent response excludes client public keys.
+public struct AgentBrowserClient: Encodable, Sendable {
+    public let id: String
+    public let name: String
+    public let fingerprint: String
+
+    public init(id: String, name: String, fingerprint: String) {
+        self.id = id
+        self.name = name
+        self.fingerprint = fingerprint
+    }
+}
+
+public protocol AgentBrowserManager: AgentBrowserControl {
+    nonisolated var managesBrowserClients: Bool { get }
+    @MainActor func connectedBrowsers() throws -> [AgentBrowserClient]
+    @MainActor func disconnectBrowsers(id: String?) async throws -> [String]
+    @MainActor func rotateBrowserLink() throws -> URL
+}
+
 /// `AgentBrowserControl` as the core's browser host.
 final class BrowserAdapter: FfiBrowserHost {
     private let control: any AgentBrowserControl
 
     init(_ control: any AgentBrowserControl) {
         self.control = control
+    }
+
+    func managesClients() -> Bool {
+        (control as? any AgentBrowserManager)?.managesBrowserClients == true
+    }
+
+    func manageClients(action: BrowserManagement) async throws -> String {
+        guard let manager = control as? any AgentBrowserManager, manager.managesBrowserClients else {
+            throw FfiBrowserError.Refused(message: "Browser management requires tether serve.")
+        }
+        do {
+            let encoder = JSONEncoder()
+            let data: Data
+            switch action {
+            case .clients:
+                data = try await encoder.encode(["clients": manager.connectedBrowsers()])
+            case .disconnect(let id):
+                data = try await encoder.encode(["disconnected": manager.disconnectBrowsers(id: id)])
+            case .disconnectAll:
+                data = try await encoder.encode(["disconnected": manager.disconnectBrowsers(id: nil)])
+            case .rotate:
+                data = try await encoder.encode(["url": manager.rotateBrowserLink().absoluteString])
+            }
+            return String(decoding: data, as: UTF8.self)
+        } catch {
+            throw FfiBrowserError.Refused(message: error.localizedDescription)
+        }
     }
 
     func startBrowserPairing(request: FfiBrowserPairingRequest) async throws -> FfiBrowserPairing {

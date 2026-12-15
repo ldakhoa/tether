@@ -9,7 +9,17 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use tether_core::browser_host::{BrowserHost, BrowserPairing, BrowserPairingRequest};
+use tether_core::browser_host::{
+    BrowserHost, BrowserManagement, BrowserPairing, BrowserPairingRequest,
+};
+
+#[uniffi::remote(Enum)]
+pub enum BrowserManagement {
+    Clients,
+    Disconnect { id: String },
+    DisconnectAll,
+    Rotate,
+}
 
 /// What the agent asked for, besides browser access on this Mac.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -26,7 +36,7 @@ pub struct FfiBrowserPairingRequest {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiBrowserPairing {
     pub code: String,
-    pub expires_at: SystemTime,
+    pub expires_at: Option<SystemTime>,
     pub attempts_left: u32,
     pub local_link: String,
     pub port: u16,
@@ -59,6 +69,9 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for FfiBrowserError {
 #[uniffi::export(with_foreign)]
 #[async_trait]
 pub trait FfiBrowserHost: Send + Sync {
+    fn manages_clients(&self) -> bool;
+    async fn manage_clients(&self, action: BrowserManagement) -> Result<String, FfiBrowserError>;
+
     /// Turns remote control and browser access on for this run when they are off, applies the
     /// request, opens a pairing code and returns it with the page's addresses.
     async fn start_browser_pairing(
@@ -71,6 +84,17 @@ pub struct BrowserHostAdapter(pub Arc<dyn FfiBrowserHost>);
 
 #[async_trait]
 impl BrowserHost for BrowserHostAdapter {
+    fn manages_clients(&self) -> bool {
+        self.0.manages_clients()
+    }
+
+    async fn manage_clients(&self, action: BrowserManagement) -> Result<String, String> {
+        self.0
+            .manage_clients(action)
+            .await
+            .map_err(|FfiBrowserError::Refused { message }| message)
+    }
+
     async fn start_browser_pairing(
         &self,
         request: BrowserPairingRequest,
@@ -116,6 +140,13 @@ mod tests {
 
     #[async_trait]
     impl FfiBrowserHost for Recorder {
+        fn manages_clients(&self) -> bool {
+            false
+        }
+        async fn manage_clients(&self, _: BrowserManagement) -> Result<String, FfiBrowserError> {
+            unreachable!()
+        }
+
         async fn start_browser_pairing(
             &self,
             request: FfiBrowserPairingRequest,
@@ -128,7 +159,7 @@ mod tests {
             self.requests.lock().unwrap().push(request);
             Ok(FfiBrowserPairing {
                 code: "123456".into(),
-                expires_at: SystemTime::UNIX_EPOCH + Duration::from_secs(60),
+                expires_at: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(60)),
                 attempts_left: 5,
                 local_link: "http://localhost:48632/#pair=123456".into(),
                 port: 48632,
