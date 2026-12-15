@@ -860,6 +860,14 @@ fn check_agents_only(p: &Parsed) -> Result<(), String> {
     if p.value("fleet-simulator").is_some() && p.value("fleet-emulator").is_some() {
         return Err("Specify only one Fleet device per worker.".into());
     }
+    if let Some(idle) = p.value("fleet-worker-idle") {
+        if p.value("fleet-simulator").is_none() && p.value("fleet-emulator").is_none() {
+            return Err(
+                "--fleet-worker-idle requires --fleet-simulator or --fleet-emulator".into(),
+            );
+        }
+        tether_hub_link::sessions::parse_grace(idle, "--fleet-worker-idle")?;
+    }
     for option in ["fleet-simulator", "fleet-emulator"] {
         let Some(spec) = p.value(option) else {
             continue;
@@ -1040,6 +1048,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agents_only: p.has("fleet-agents-only"),
         fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
         fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+        fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
         allow_display_sleep: p.has("allow-display-sleep"),
         real_devices,
         device_sessions: p.has("device-sessions"),
@@ -1126,6 +1135,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agents_only: p.has("fleet-agents-only"),
             fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
             fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+            fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
             real_devices,
             device_sound,
             browser_microphone: p.has("browser-microphone"),
@@ -1168,6 +1178,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "fleet-agents-only",
     "fleet-simulator",
     "fleet-emulator",
+    "fleet-worker-idle",
     "real-devices",
     "no-real-devices",
     "device-sound",
@@ -3785,6 +3796,11 @@ pub static COMMANDS: &[Cmd] = &[
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
             Opt::value(
+                "fleet-worker-idle",
+                "duration",
+                "Retire an unclaimed disposable worker after 10s to 24h. Omit to wait indefinitely.",
+            ),
+            Opt::value(
                 "fleet-emulator",
                 "profile@system-image",
                 "With --fleet-agents-only, create a private Android emulator, retire it after the first lease and exit.",
@@ -3946,6 +3962,11 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "allow-display-sleep",
                 "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::value(
+                "fleet-worker-idle",
+                "duration",
+                "Retire an unclaimed disposable worker after 10s to 24h. Omit to wait indefinitely.",
             ),
             Opt::value(
                 "fleet-emulator",
@@ -5860,6 +5881,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_idle: None,
                 ..Default::default()
             }))
         );
@@ -6414,6 +6436,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_idle: None,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -6466,6 +6489,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_idle: None,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -6526,6 +6550,35 @@ mod tests {
         let emulator = [&dedicated[..], &["--fleet-emulator", "phone@image"]].concat();
         assert!(matches!(built("serve", &emulator).unwrap().action,
             Action::Serve(request) if request.fleet_emulator.as_deref() == Some("phone@image")));
+        let idle = ["--fleet-worker-idle", "15m"];
+        assert!(built("serve", &[&dedicated[..], &idle].concat()).is_err());
+        assert!(
+            built(
+                "serve",
+                &[&emulator[..], &["--fleet-worker-idle", "9s"]].concat()
+            )
+            .is_err()
+        );
+        assert!(
+            matches!(built("serve", &[&emulator[..], &idle].concat()).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_idle.as_deref() == Some("15m"))
+        );
+        assert!(
+            built(
+                "hub",
+                &[
+                    "serve",
+                    "--join",
+                    "--fleet-agent-access",
+                    "--fleet-agents-only",
+                    "--fleet-simulator",
+                    "phone@ios",
+                    "--fleet-worker-idle",
+                    "24h"
+                ]
+            )
+            .is_ok()
+        );
         for extra in [
             vec!["--demo"],
             vec!["--fleet-simulator", "phone@runtime"],

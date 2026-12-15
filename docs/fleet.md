@@ -607,6 +607,13 @@ needs a new worker, with a new device ID. Wait for the daemon's retirement messa
 and successful exit before considering cleanup complete. A runner's release
 acknowledgement alone does not establish deletion.
 
+For either disposable worker, add `--fleet-worker-idle 15m` to retire an unused
+device. The timer starts just before connecting to the hub, so offline time counts.
+Choose 10 seconds to 24 hours using `s`, `m` or `h`. Without this option the
+worker waits indefinitely. The first Mac grant cancels this timer. Refused claims
+do not extend it. Active sessions keep their existing expiry and disconnect rules.
+Shared hosts reject the option.
+
 For `tether-fleet run` on the same Mac, set `TETHER_SIM_DEVICE_SET` **only in
 the runner environment** to the absolute path of `FleetDevices` in the daemon
 state directory. Native identity checks then query that set. The child driver

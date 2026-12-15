@@ -51,6 +51,7 @@ pub struct Request {
     pub fleet_agents_only: bool,
     pub fleet_simulator: Option<String>,
     pub fleet_emulator: Option<String>,
+    pub fleet_worker_idle: Option<String>,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
     pub allow_display_sleep: bool,
     /// `--real-devices` (`Some(true)`) or `--no-real-devices` (`Some(false)`); `None` leaves the
@@ -198,6 +199,9 @@ pub fn plan(
         }
         if let Some(spec) = &request.fleet_emulator {
             arguments.extend(["--fleet-emulator".into(), spec.clone()]);
+        }
+        if let Some(idle) = &request.fleet_worker_idle {
+            arguments.extend(["--fleet-worker-idle".into(), idle.clone()]);
         }
         if let Some(path) = &request.hub_token_file {
             arguments.extend(["--hub-token-file".into(), path.clone()]);
@@ -759,6 +763,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_idle: None,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
