@@ -105,6 +105,7 @@ E150 Hosted iOS job 152777481157 at db592813, Apple simulator 26.5, including fa
 E151 Local iOS suite, signed fixture and simulated launch timeout tests at 287b3d79.
 E152 Local queue revision regression in fleet/circuit_tests.rs at eb18b11b.
 E153 Local hub admission and expiry regressions at aed7263f.
+E154 Local Fleet CLI release acknowledgement failures, including product and signal precedence at c6fc6501.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
