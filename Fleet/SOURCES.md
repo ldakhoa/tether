@@ -34,6 +34,8 @@ E64 tracks L6 and P1-02 for negotiated runner reporting deadlines.
 E65 expands Android P0-03 device isolation checks. E66 covers L6 preboot
 termination and E67 covers L1 takeover and revocation. E68 records hosted
 checks and E69 covers AUTH for agent spectators and idle tabs.
+E70 covers AUTH and L1 roster ordering and administrator authority.
+E71 repeats the local Android worker check and tracks loopback failures.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
