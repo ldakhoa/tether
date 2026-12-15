@@ -39,6 +39,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
     public private(set) var fleetAgentsOnly = false
+    public private(set) var fleetWorkerPool: URL?
     public private(set) var fleetWorkerLimit: Int?
     public private(set) var fleetWorkerWarm = false
     public private(set) var fleetWorkerIdle: TimeInterval?
@@ -109,6 +110,8 @@ public struct DaemonOptions: Sendable {
           --fleet-emulator <profile>@<system-image>
                                With --fleet-agents-only, serve a new private Android emulator.
                                Retire it after the first lease and exit.
+          --fleet-worker-pool <path>
+                               Reserve a numbered slot in a private local pool before provisioning.
           --fleet-worker-limit <count>
                                Supply 1–16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.
           --fleet-worker-warm  Boot the disposable device before joining. Requires --fleet-worker-idle.
@@ -272,6 +275,12 @@ public struct DaemonOptions: Sendable {
             case "--device-sound": options.deviceSound = true
             case "--browser-microphone": options.browserMicrophone = true
             case "--no-device-sound": options.deviceSound = false
+            case "--fleet-worker-pool":
+                let text = try value()
+                guard options.fleetWorkerPool == nil, text.hasPrefix("/") else {
+                    throw DaemonOptionError(message: "Specify --fleet-worker-pool once with an absolute path.")
+                }
+                options.fleetWorkerPool = path(text)
             case "--fleet-worker-limit":
                 let text = try value()
                 guard options.fleetWorkerLimit == nil, let limit = Int(text), (1...16).contains(limit),
@@ -341,6 +350,9 @@ public struct DaemonOptions: Sendable {
         options.realDevices = realDevices ?? (options.hub == nil)
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
+        if options.fleetWorkerPool != nil, options.fleetEmulator == nil, options.fleetSimulator == nil {
+            throw DaemonOptionError(message: "--fleet-worker-pool requires --fleet-emulator or --fleet-simulator.")
         }
         if options.fleetWorkerLimit != nil, !options.detached || !options.fleetWorkerWarm {
             throw DaemonOptionError(message: "--fleet-worker-limit requires --detached and --fleet-worker-warm.")

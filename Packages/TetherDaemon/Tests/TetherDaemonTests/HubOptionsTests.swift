@@ -17,10 +17,17 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
     @Test func idleExpiryOnlyAppliesToDisposableWorkers() throws {
         let host = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only"]
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let pool = ["--fleet-worker-pool", "/tmp/private pool"]
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(host + pool, environment: env) }
         let idle = ["--fleet-worker-idle", "10s"]
         #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(host + idle, environment: env) }
         for option in ["--fleet-emulator", "--fleet-simulator"] {
             let worker = host + [option, "phone@runtime"]
+            #expect(try DaemonOptions.parse(worker + pool, environment: env).fleetWorkerPool?.path == pool[1])
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(worker + pool + pool, environment: env) }
+            #expect(throws: DaemonOptionError.self) {
+                try DaemonOptions.parse(worker + ["--fleet-worker-pool", "relative"], environment: env)
+            }
             let warm = ["--fleet-worker-warm"]
             let limit = ["--fleet-worker-limit", "2"]
             let base = worker + idle + warm

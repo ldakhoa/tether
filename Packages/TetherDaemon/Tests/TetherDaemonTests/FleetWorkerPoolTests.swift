@@ -76,3 +76,47 @@ struct FleetWorkerPoolTests {
         }
     }
 }
+
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_IMAGE"] != nil))
+struct FleetWorkerPoolLiveTests {
+    @Test func separateDaemonsShareCapacityBeforeProvisioning() async throws {
+        let image = try #require(ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_IMAGE"])
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        let pool = root.appending(path: "pool")
+        let slot = pool.appending(path: "1")
+        try manager.createDirectory(at: slot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: root) }
+        func launch(_ name: String) throws -> TestDaemon {
+            try TestDaemon(arguments: [
+                "--no-real-devices", "--hub", "http://127.0.0.1:1", "--state-dir", root.appending(path: name).path,
+                "--fleet-agent-access", "--fleet-agents-only", "--fleet-worker-pool", pool.path,
+                "--fleet-emulator", "phone@" + image,
+            ], demo: false, environment: ["TETHER_HUB_TOKEN": "thub_host_test", "TETHER_SIM_DEVICE_SET": ""])
+        }
+        func expectFull(_ name: String) async throws {
+            let refused = try launch(name)
+            let event = try await refused.event("error")
+            #expect(event["message"]?.contains("No free Fleet worker slot") == true)
+            #expect(!refused.output.contains("provisioned"))
+            #expect(!manager.fileExists(atPath: root.appending(path: name + "/FleetAVDs").path))
+        }
+        let first = try launch("a")
+        _ = try await first.event("started")
+        let claimed = try await first.event("pool_reserved")
+        #expect(claimed["pool_slot"] == "1")
+        try await expectFull("b")
+        try await first.stop()
+        let retired = try await first.event("retired")
+        #expect(retired["worker_generation"] == claimed["worker_generation"])
+        #expect(retired["pool_slot"] == "1")
+        #expect(try manager.contentsOfDirectory(atPath: slot.path).isEmpty)
+        do {
+            let interrupted = try launch("c")
+            _ = try await interrupted.event("started")
+            // TestDaemon sends SIGKILL and waits on deinit. No AVD is booted.
+        }
+        #expect(manager.fileExists(atPath: slot.appending(path: FleetWorkerPool.marker).path))
+        try await expectFull("d")
+    }
+}

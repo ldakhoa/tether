@@ -79,6 +79,21 @@ public enum Daemon {
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
         let physical = options.demo || options.androidOnly || !options.realDevices
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
+        let reservation = try options.fleetWorkerPool.map(FleetWorkerPool.init)
+        // A log correlation ID is never used for admission or cleanup.
+        let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
+        var generation = dedicated ? ["worker_generation": UUID().uuidString] : [:]
+        if let reservation {
+            generation["pool_slot"] = String(reservation.number)
+            output.emit("pool_reserved", "Reserved local worker capacity.", fields: generation)
+        }
+        var retired = false
+        var provisioned = false
+        defer {
+            if !retired && (reservation != nil || provisioned) {
+                output.emit("cleanup_unconfirmed", "Worker retirement unconfirmed. Inspect private state and any pool slot.", fields: generation)
+            }
+        }
         let privateSet: FleetDeviceSet?
         let slot: (any FleetWorkerSlot)?
         let registry: DeviceRegistry
@@ -106,15 +121,8 @@ public enum Daemon {
             privateSet = nil
             slot = nil
         }
-        // A log correlation ID is never used for admission or cleanup.
-        let generation = slot == nil ? [:] : ["worker_generation": UUID().uuidString]
-        var retired = false
-        defer {
-            if slot != nil, !retired {
-                output.emit("cleanup_unconfirmed", "Worker retirement unconfirmed. Inspect the private state directory.", fields: generation)
-            }
-        }
         if let slot {
+            provisioned = true
             registry = DeviceRegistry(backends: [slot])
             // Seal admission synchronously, then allow the hub link to flush
             // its release reply before disconnecting the single-use worker.
@@ -168,6 +176,7 @@ public enum Daemon {
             if let slot {
                 admission.workerReady = {
                     do {
+                        try reservation?.verify()
                         try FleetWorkerCapacity.check(at: state)
                         try slot.verifyForClaim(warm: options.fleetWorkerWarm)
                         return true
@@ -260,6 +269,7 @@ public enum Daemon {
             if options.fleetWorkerWarm, let slot {
                 guard !shutdown.requested else { throw CancellationError() }
                 let began = ContinuousClock.now
+                try reservation?.verify()
                 try await shutdown.prepare { try await slot.warmUp() }
                 let rows = await registry.refresh()
                 guard rows.count == 1, rows.first?.id == slot.created.id, rows.first?.state == .booted else {
@@ -298,6 +308,7 @@ public enum Daemon {
             await server.stop()
             if let slot {
                 try await slot.retire()
+                try reservation?.release()
                 retired = true
                 output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation)
                 if error is CancellationError, shutdown.requested { return false }
@@ -405,6 +416,7 @@ public enum Daemon {
                 throw DaemonOptionError(message: "Unconfirmed cleanup. Inspect \(slot.created.name) (\(slot.created.id)).")
             }
             try await slot.retire()
+            try reservation?.release()
             retired = true
             output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).", fields: generation)
         } else {
