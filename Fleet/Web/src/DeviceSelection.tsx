@@ -1,6 +1,7 @@
 import { ListChecks, Star, StarOff, X } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button.tsx';
+import { deviceRange } from './deviceRange.ts';
 import type { DeviceRow, FleetView } from './dashboard.ts';
 
 export function useDeviceSelection(fleet: FleetView) {
@@ -8,6 +9,7 @@ export function useDeviceSelection(fleet: FleetView) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const anchor = useRef<HTMLInputElement | null>(null);
   const restore = useRef(false);
   const views = fleet.deviceViews;
   const devices = selection ? fleet.groups.flatMap(group => group.entries) : [];
@@ -23,6 +25,7 @@ export function useDeviceSelection(fleet: FleetView) {
   }, [views, selection, selected]);
 
   function close() {
+    anchor.current = null;
     restore.current = true;
     select(null);
     setError(null);
@@ -32,7 +35,7 @@ export function useDeviceSelection(fleet: FleetView) {
     if (!selection) return null;
     const count = entries.filter(entry => selection.has(entry.key)).length;
     return <label className={`inline-flex size-6 shrink-0 cursor-pointer items-center justify-center ${row ? 'after:absolute after:inset-0' : ''}`}>
-      <input type="checkbox" aria-label={label} checked={count > 0 && count === entries.length}
+      <input type="checkbox" data-device-key={row ? entries[0].key : undefined} aria-label={label} checked={count > 0 && count === entries.length}
         ref={input => { if (input) input.indeterminate = count > 0 && count < entries.length; }}
         data-list-item={row ? 'main' : undefined} data-list-key={row ? `select:${entries[0].key}` : undefined}
         className="size-4 cursor-pointer accent-primary" disabled={pending || !entries.length}
@@ -43,9 +46,20 @@ export function useDeviceSelection(fleet: FleetView) {
         }}
         onChange={event => {
           const next = new Set(selection);
-          for (const entry of entries) {
-            if (event.target.checked) next.add(entry.key);
-            else next.delete(entry.key);
+          const input = event.currentTarget;
+          let keys = entries.map(entry => entry.key);
+          const previous = anchor.current;
+          if (row && previous?.isConnected && !previous.closest('details:not([open])')
+            && event.nativeEvent instanceof MouseEvent && event.nativeEvent.shiftKey) {
+            const rows = input.closest('#fleet-overview')?.querySelectorAll<HTMLInputElement>('input[data-device-key]');
+            const visible = Array.from(rows ?? []).filter(item => !item.closest('details:not([open])'));
+            keys = deviceRange(visible.map(item => item.dataset.deviceKey!), previous.dataset.deviceKey!, keys[0]);
+          } else {
+            anchor.current = row ? input : null;
+          }
+          for (const key of keys) {
+            if (input.checked) next.add(key);
+            else next.delete(key);
           }
           select(next);
           setError(null);
@@ -79,6 +93,7 @@ export function useDeviceSelection(fleet: FleetView) {
         {checkbox(devices, 'Select all matching devices')}
         <span role="status" className="tabular-nums">{pending ? 'Saving…' : `${selected.length} selected`}</span>
       </div>
+      {!pending && selected.length === 1 && <span className="hidden pr-2 text-muted-foreground lg:inline">Shift-click to select a range</span>}
       <Button size="sm" variant="ghost" className="max-sm:px-1.5" disabled={pending || !selected.some(device => !device.favorite)}
         onClick={() => save(true)}><Star size={14} aria-hidden className="max-sm:hidden" />Favorite</Button>
       <Button size="sm" variant="ghost" className="max-sm:px-1.5" disabled={pending || !selected.some(device => device.favorite)}
