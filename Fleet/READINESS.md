@@ -1667,6 +1667,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E217 · Local b18891d2 · make standalone-cli fleet-cli DEBUG=1 JOBS=4 followed by TETHER_TEST_SHUTDOWN_LOSS=1 TETHER_TEST_SUITE_TIMEOUT=1 TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite passed in 50.12 s on Node 24.22.3. Sandbox, Keychain and camera state retained on reinstall. Pinned claim refused during shutdown, replacement denied after SIGKILL. Verified native stop before manual recovery, timeout shutdown, cleared markers and removal of the disposable test simulator. Separate daemon run with warnings as errors, CLI doctor, iOS 26.3 and Android API 35 arm64 images had 128 passes, 3 skips (clipboard, physical browser and network replay). Includes stopped provisioning and contention, no private iOS boot.
 
+- E218 · [Hosted iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49658888993/job/152951771566) passed on 82c268aa. Pinned contention, owner loss, retired Watch and successor release verified. One loopback MCP + WS sample reached grant in 100.73 ms and first 589×1280 PNG 891.26 ms later. Cold suite passed in 328.97 s including synthetic sandbox, Keychain, camera, reinstall, native identity, Watch and JUnit. First launch 72.906 s did not exercise the extended 120–240 s window. First terminate 105.303 s is close to the 120 s limit. Both test simulators removed. XML confirmed 13 ownership, 9 pool and 1 stopped private simulator pass. Does not establish consistent performance, private boot, or coverage of c6627c89 and 208823ab.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
