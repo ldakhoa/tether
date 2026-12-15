@@ -73,7 +73,7 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     progress('Pinned refusal, alternate grant and independent retirement verified for two ' + state + ' devices')
 }
 
-async function watchPair(first, second, watchFrame, processes) {
+export async function watchPair(first, second, watchFrame, processes, sample = sampleWindow, readPressure = pressure) {
     const samples = [{}, {}]
     const levels = []
     // Use one sampling window beginning only after both first PNGs.
@@ -82,9 +82,9 @@ async function watchPair(first, second, watchFrame, processes) {
     const observe = check => {
         checks.push(check)
         if (checks.length === 2) {
-            both.resolve(sampleWindow(processes, () => {
+            both.resolve(sample(processes, () => {
                 for (const verify of checks) verify()
-                levels.push(pressure())
+                levels.push(readPressure())
                 assert.ok([1, 2].includes(levels.at(-1)), 'memory pressure unsafe')
             }))
         }
