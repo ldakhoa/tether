@@ -170,6 +170,7 @@ E215 P0-03 · 208823ab, daemon device-directory binding and substituted-director
 E216 Hosted Core at 82c268aa, Actions 49658888983. Counts are per job and overlap.
 E217 P0-04 / P1-02 · b18891d2 local rebuild. iOS 26.3 shared recovery with Node 24.22.3, daemon tests with Android 15 and iOS stopped provisioning.
 E218 P0-02 · 82c268aa, GitHub Actions iOS 26.5 job 152951771566. Hosted pass following E197. Separate from newer directory guards.
+E219 P0-03 · f759d3ac, d5ed5e55, b696f81b. Scripts/test-flow-live.sh ios-private-suite, docs/fleet-cli.md. Hosted positive run pending.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
