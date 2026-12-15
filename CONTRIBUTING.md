@@ -37,8 +37,9 @@ the emulator. It needs the Google APIs ARM64 image, Android SDK build tools and 
 checks fail if the selected tests don't run. See [CLI flow checks](Core/README.md#checks) for
 the corresponding iPhone and Android tests through MCP.
 
-`make test-flow-keyboard FLOW_IOS=26-3` checks that resetting the last keyboard on a disposable
-iPhone simulator leaves its language list intact. It doesn't type or change the Mac's keyboard.
+`make test-flow-keyboard FLOW_IOS=26-3` checks a UIKit field that refuses one code and accepts
+another, then verifies that resetting the last keyboard on the disposable iPhone simulator
+leaves its language list intact. Both codes are typed inside the simulator without a pasteboard.
 
 `make test-android-network DEBUG=1 FLOW_ANDROID_API=35` uses the same Android prerequisites
 and requires that no other emulator is running. A paired WebSocket client takes the disposable

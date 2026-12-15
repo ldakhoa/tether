@@ -19,6 +19,7 @@ case "$1" in
         elif [[ $1 == keyboard ]]; then
             suite=SimulatorReplayKeyboardLiveTests
             package=Packages/TetherSimulator
+            expected=2
         fi
         version="${FLOW_IOS:-26-3}"
         if [[ ! $version =~ ^[0-9]{2}-[0-9]+$ ]]; then

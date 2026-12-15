@@ -37,14 +37,50 @@ struct SimulatorReplayKeyboardTests {
     }
 }
 
-@Suite(.enabled(if: LiveSimulator.enabled && ProcessInfo.processInfo.environment["TETHER_SIM_KEYBOARD_TESTS"] == "1"))
+@Suite(.serialized, .enabled(if: LiveSimulator.enabled && ProcessInfo.processInfo.environment["TETHER_SIM_KEYBOARD_TESTS"] == "1"))
 struct SimulatorReplayKeyboardLiveTests {
-    @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
+    private func requireDisposableDevice() async throws {
         let environment = ProcessInfo.processInfo.environment
         let identifier = try #require(LiveSimulator.udid)
         try #require(environment["TETHER_ISOLATED_TEST_DEVICES"] == "1" && environment["TETHER_SIM_UDIDS"] == identifier)
         let device = try #require(try await SimulatorBackend().devices().first { $0.id.rawValue == identifier })
         try #require(device.name.hasPrefix("TetherTest-Flow-") && device.platform == .iOS && device.state == .booted)
+    }
+
+    @Test(.timeLimit(.minutes(3))) func distinguishesRejectedAndAcceptedTyping() async throws {
+        try await requireDisposableDevice()
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = try await AccessibilityFixtureApp.build(in: directory)
+        try await SimulatorSessionLiveTests().withSession { session in
+            try await session.installApp(at: app)
+            var options = AppLaunchOptions()
+            options.arguments = ["--check-typing"]
+            try await session.launchApp(bundleID: AccessibilityFixtureApp.bundleID, options: options)
+            let deadline = ContinuousClock.now + .seconds(30)
+            var field: UIElement?
+            while ContinuousClock.now < deadline {
+                field = try? await session.uiTree().flattened().first { $0.identifier == "codeField" }
+                if field != nil { break }
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            let frame = try #require(field).frame
+            try await session.tap(at: CGPoint(x: frame.midX, y: frame.midY))
+            try await Task.sleep(for: .seconds(1))
+            try #require(await session.pasteField()?.identifier == "codeField")
+            await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
+                try await session.typeText("0000")
+            }
+            try await session.typeText("1234")
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(await session.pasteField()?.value == "1234")
+            try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2))) func resetsTheDisposableSimulatorsSelectionWithoutChangingLanguages() async throws {
+        try await requireDisposableDevice()
         try await SimulatorSessionLiveTests().withSession { session in
             let original = try await session.guest.readDefault(domain: "-g", key: "AppleLanguages")
             try await session.guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "KeyboardLastUsed", "-string", "emoji"],

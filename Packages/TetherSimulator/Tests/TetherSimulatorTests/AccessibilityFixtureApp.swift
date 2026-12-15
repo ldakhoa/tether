@@ -89,9 +89,26 @@ enum AccessibilityFixtureApp {
             func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
                 guard let scene = scene as? UIWindowScene else { return }
                 let window = UIWindow(windowScene: scene)
-                window.rootViewController = ProfileViewController()
+                window.rootViewController = CommandLine.arguments.contains("--check-typing") ? CodeViewController() : ProfileViewController()
                 window.makeKeyAndVisible()
                 self.window = window
+            }
+        }
+
+        final class CodeViewController: UIViewController, UITextFieldDelegate {
+            override func viewDidLoad() {
+                super.viewDidLoad()
+                view.backgroundColor = .white
+                let field = UITextField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
+                field.accessibilityIdentifier = "codeField"
+                field.autocorrectionType = .no
+                field.borderStyle = .roundedRect
+                field.delegate = self
+                view.addSubview(field)
+            }
+
+            func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+                !string.contains("0")
             }
         }
 
