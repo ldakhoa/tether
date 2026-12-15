@@ -1,12 +1,38 @@
-// Only a newly provisioned, stopped AVD in this harness's private temporary
-// directory. Never boot it, follow an ini path or clear a real worker's fence.
+// Only a newly provisioned AVD in this harness's private temporary
+// directory. Never follow an ini path or clear a real worker's fence.
 import assert from 'node:assert/strict'
-import { lstatSync, readdirSync, renameSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { lstatSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 
-export async function crashColdWorker({ daemon, target, directory, captureAgent, devices, inventoryRows,
-    assertWatchEnded, startDaemon, until }) {
-    assert.equal(target.state, 'shutdown')
+// Observe the child of our specific daemon. Never send a termination
+// signal by PID or infer ownership from a free emulator port.
+function guestPID(parent, name) {
+    const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 3000 })
+    const ids = rows.split('\n').map(line => line.trim().split(/\s+/, 3))
+        .filter(([, ppid, command]) => Number(ppid) === parent && command.endsWith('/qemu-system-aarch64-headless'))
+    assert.equal(ids.length, 1)
+    const pid = Number(ids[0][0])
+    assert.ok(Number.isSafeInteger(pid) && pid > 1)
+    const ini = join(process.env.HOME, 'Library/Caches/TemporaryItems/avd/running', 'pid_' + pid + '.ini')
+    const fields = readFileSync(ini, 'utf8').split(/\r?\n/)
+    assert.ok(fields.includes('avd.id=' + name) || fields.includes('avd.name=' + name))
+    return pid
+}
+
+function gone(pid) {
+    try {
+        process.kill(pid, 0)
+        return false
+    } catch (error) {
+        if (error.code === 'ESRCH') return true
+        throw error
+    }
+}
+
+export async function crashWorker({ daemon, target, directory, captureAgent, devices, inventoryRows,
+    assertWatchEnded, startDaemon, until, warm, watchFrame, progress }) {
+    assert.equal(target.state, warm ? 'booted' : 'shutdown')
     assert.match(target.name, /^Fleet-CI-[a-f0-9-]{36}$/i)
     const home = join(directory, 'daemon', 'FleetAVDs')
     const names = [target.name + '.avd', target.name + '.ini']
@@ -24,8 +50,11 @@ export async function crashColdWorker({ daemon, target, directory, captureAgent,
     const before = identity()
     const { agent, call } = await captureAgent()
     const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
-    await until('cold worker lease', async () => (await devices()).some(row =>
-        row.sessionId === target.sessionId && row.revision === target.revision && row.state === 'shutdown' && row.busy))
+    if (warm) assert.ok(await watchFrame(session.watchUrl))
+    await until('worker lease', async () => (await devices()).some(row =>
+        row.sessionId === target.sessionId && row.revision === target.revision && row.state === target.state && row.busy))
+    const pid = warm ? guestPID(daemon.pid, target.name) : undefined
+    const start = performance.now()
     assert.ok(daemon.kill('SIGKILL'))
     await daemon.done
     assert.equal(daemon.signalCode, 'SIGKILL')
@@ -39,6 +68,10 @@ export async function crashColdWorker({ daemon, target, directory, captureAgent,
     assert.ok((restart.output + restart.errors).includes('Cannot create a fresh Android home'))
     assert.doesNotMatch(restart.output, /"event"\s*:\s*"(provisioned|started|warmed|retired)"/)
     assert.deepEqual(await inventoryRows(), [])
+    if (warm) {
+        await until('abandoned emulator exit', () => gone(pid), 2750)
+        progress('Observed abandoned emulator exit within ' + Math.ceil(performance.now() - start) + ' ms')
+    }
     assert.deepEqual(identity(), before)
     // Simulate operator isolation only after both test processes exited.
     // The harness removes the entire disposable root after the suite.

@@ -517,6 +517,16 @@ For an operational worker, follow the [private AVD recovery guidance](fleet.md)
 before restarting. A missing hub entry alone cannot establish that a running
 emulator has stopped.
 
+To exercise daemon loss with a running guest, add
+`TETHER_TEST_FLEET_WARM=1` to the command above. Use an Apple silicon
+Mac and Android Emulator 37.3.10. Allow several minutes for SDK idle
+shutdown. The test verifies a Watch frame, identifies the headless child
+by its parent and AVD announcement, and kills only the test daemon.
+It waits for the original process to disappear before moving the private
+test directory. If exit cannot be confirmed, leave the directory offline
+and inspect the process and storage. This case runs separately from hub
+loss, storage pressure and automatic replenishment.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run

@@ -45,9 +45,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const storage = process.env.TETHER_TEST_WORKER_STORAGE === '1'
     if (storage) assert.ok(worker && !warm, 'storage test requires a cold Android worker')
     const hostLoss = process.env.TETHER_TEST_WORKER_HOST_LOSS === '1'
-    if (hostLoss) assert.ok(worker && !warm && !parallel && !storage, 'host loss requires one isolated cold worker')
+    if (hostLoss) assert.ok(worker && !replenish && !parallel && !storage, 'host loss requires one isolated worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
-    if (offlineRetirement) assert.ok(warm && !replenish, 'hub loss requires a single warm Android worker')
+    if (offlineRetirement) assert.ok(warm && !replenish && !hostLoss, 'hub loss requires a single warm Android worker')
     if (worker) {
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -336,10 +336,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             }
             let verifyReplacement
             if (hostLoss) {
-                const { crashColdWorker } = await import('./fixtures/fleet-host-loss.mjs')
-                verifyReplacement = await crashColdWorker({
+                const { crashWorker } = await import('./fixtures/fleet-host-loss.mjs')
+                verifyReplacement = await crashWorker({
                     daemon, target: await liveTarget(), directory, captureAgent, devices, inventoryRows,
-                    assertWatchEnded, startDaemon, until,
+                    assertWatchEnded, startDaemon, until, warm, watchFrame, progress,
                 })
                 daemon = startDaemon()
             }
@@ -348,7 +348,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             const idle = await liveTarget()
             if (verifyReplacement) {
                 await verifyReplacement(idle)
-                progress('Cold host loss retired Watch, blocked restart and fenced stale claims')
+                progress('Host loss retired Watch, blocked restart and fenced stale claims')
             }
             await confirmRetirement()
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
