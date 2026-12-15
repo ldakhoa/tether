@@ -294,10 +294,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         deviceEnv.DEVELOPER_DIR = process.env.DEVELOPER_DIR
             || execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim()
     }
+    let daemonOrigin = origin
+    if (process.env.TETHER_TEST_LINK_DELAY_MS !== undefined) {
+        assert.ok(liveName && !suite && process.env.TETHER_TEST_FLEET_INPUT === '1')
+        const { delayedHub } = await import('./fixtures/fleet-delay.mjs')
+        daemonOrigin = await delayedHub(context, address, Number(process.env.TETHER_TEST_LINK_DELAY_MS))
+    }
     const startDaemon = (credential = host, state = 'daemon', endpoint = socket) => start('tether-daemon', [
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
-        '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
+        '--allow-display-sleep', '--hub', daemonOrigin, '--state-dir', state, '--socket', endpoint,
         '--fleet-agent-access', ...(dedicated || worker || privateIOS ? ['--fleet-agents-only'] : []),
         ...(privateIOS ? ['--fleet-worker-idle', '5m', '--fleet-simulator',
             'com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-' + process.env.FLOW_IOS] : []),
@@ -1455,6 +1461,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             if (measure) await measure('released', attempt)
             context.diagnostic('Fleet Watch ' + JSON.stringify({
                 transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
+                daemonOneWayDelayMs: Number(process.env.TETHER_TEST_LINK_DELAY_MS ?? 0),
                 platform, attempt, inputMs: sample.inputMs, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),
