@@ -1639,6 +1639,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E203 · P0-04 · Local f8088012 with 0c68a5bf binaries. Two cold iOS 26.3 runs on separate disposable iPhone 17 simulators observed refusal during shutdown. The second used TETHER_TEST_SHUTDOWN_RACE=1 TETHER_TEST_SUITE_TIMEOUT=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite. The hub showed no busy owner and state unavailable. An MCP client with a second token pinned the current revision and received already in use while the exact marker still existed. Verified native shutdown and empty journal after both the normal and timed out command. Verified simulator removal. Demo restart test passed again with the specific refusal asserted. This covers a naturally occurring shutdown window, not deliberate native process loss.
 
+- E204 · P0-04 · Local 66b250c5 with 0c68a5bf binaries. TETHER_TEST_SHUTDOWN_RACE=1 TETHER_TEST_SUITE_TIMEOUT=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite passed on a disposable Pixel 5 AVD. The second token received already in use during unowned shutdown. Confirmed the exact daemon child PID against the AVD discovery record before each release. Both processes exited and the shared shutdown directory was empty by the native checks at 21.314 s and 28.142 s from test start. An unrelated emulator remained running. Does not demonstrate Android daemon death during cleanup.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

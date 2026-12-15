@@ -155,6 +155,7 @@ E200 Shared device shutdown restart and hosted runner evidence from SessionClean
 E201 Local shared daemon recovery and CLI admission evidence from Scripts/test-flow-fleet.mjs at 4ede03dd.
 E202 Local iOS cold release and timeout through CoreSimulator at 57b2a2fb. Demo video reruns on an isolated temporary volume.
 E203 Live shared shutdown contention from Scripts/test-flow-fleet.mjs and docs/fleet-cli.md at f8088012.
+E204 Android 15 shutdown contention and guest process checks in Scripts/test-flow-fleet.mjs at 66b250c5.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
