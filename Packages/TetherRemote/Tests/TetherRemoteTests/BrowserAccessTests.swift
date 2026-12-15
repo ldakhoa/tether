@@ -4,6 +4,7 @@ import Synchronization
 import TetherCore
 import TetherCoreTesting
 import Testing
+import TetherRemoteKit
 @testable import TetherRemoteClient
 @testable import TetherRemoteHost
 
@@ -96,11 +97,17 @@ struct BrowserLoopback {
         guard case .open(let code, _, _, _) = try server.beginPairing(member: member) else { throw TestFailure("pairing did not open") }
         let port = port ?? httpPort
         let connection = try RemoteClientConnection.pair(config: credentials.config, code: code)
-        return try await RemoteSession.open(
-            endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
-            connection: connection, credentials: credentials, timeout: .seconds(10),
-            channel: webSocketChannel(origin: origin ?? "http://localhost:\(port)", port: port)
-        )
+        do {
+            return try await RemoteSession.open(
+                endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
+                connection: connection, credentials: credentials, timeout: .seconds(10),
+                channel: webSocketChannel(origin: origin ?? "http://localhost:\(port)", port: port)
+            )
+        } catch RemoteSessionError.timedOut {
+            throw TestFailure("Timed out waiting for the pairing handshake after opening the WebSocket.")
+        } catch ChannelError.timedOut {
+            throw TestFailure("Timed out opening the loopback WebSocket before pairing.")
+        }
     }
 
     /// The status a raw WebSocket upgrade request to the page server gets, read from its first
