@@ -700,6 +700,46 @@ not revoke an active lease. Cleanup remains available. This is a local safety
 floor. Size storage for the actual image, installed apps and concurrent
 jobs. The check reserves no space and does not coordinate multiple daemons.
 
+#### Limit simultaneous disposable workers
+
+On one Mac, run participating workers under the same dedicated account.
+Create a private directory on local storage and one numbered subdirectory
+per simultaneous worker. This example allows two workers.
+
+```sh
+pool="$HOME/FleetWorkerPool"
+mkdir -m 700 "$pool"
+mkdir -m 700 "$pool/1" "$pool/2"
+```
+
+Pass `--fleet-worker-pool "$pool"` to each `tether serve` or
+`tether hub … --join` worker with `--fleet-emulator` or `--fleet-simulator`.
+Give each concurrent daemon its own host token and private state directory.
+Use numbers 1 through 16. Gaps are fine. Keep all directories owned by
+the worker account, private and free of symlinks. Do not change the pool
+while workers are running.
+
+Each generation reserves one slot before provisioning, including during
+warmup and idle time. A full pool refuses startup. Unlike
+`--fleet-worker-limit`, which counts successive devices in one process,
+this bounds concurrent workers across participating processes. Each
+replacement competes for a slot again. This local cap does not reserve
+disk space, enforce hub access policy or cover daemons outside the pool.
+
+Keep private JSON logs. Match `pool_reserved`, `provisioned` and `retired`
+by `worker_generation` and `pool_slot`. A crash or startup failure after
+reservation can leave an empty `.tether-occupied` directory even before
+`provisioned`. The daemon only removes it after confirmed retirement.
+If cleanup is uncertain, stop automatic restarts and keep the slot closed.
+Before manual recovery, stop the pool, confirm all daemons have exited,
+identify the exact generation and state directory from the logs, and
+verify its guest has exited and private storage has been cleaned up.
+Use `rmdir` only on the original empty marker for that slot. Never remove
+a changed or nonempty marker or delete the pool recursively. If ownership
+or cleanup cannot be established, leave it quarantined.
+
+#### Disposable workers
+
 **Single-use iOS simulator (experimental).** Use a dedicated macOS account and
 an isolated test hub. Without [pool restrictions](#restrict-device-control-by-pool),
 any enabled device-control token on the hub can take the first lease.
@@ -744,7 +784,7 @@ and successful exit before considering cleanup complete. A runner's release
 acknowledgement alone does not establish deletion.
 
 For automated supervision, capture the daemon's `--json` output in a
-private log. Each `provisioned` event starts a fresh `worker_generation`
+private log. Each `provisioned` event identifies a fresh `worker_generation`
 UUID. Match `warmed` (when present) and `retired` by that field. A
 `cleanup_unconfirmed` event means the daemon could not confirm retirement.
 Missing terminal events also require inspection, including after process

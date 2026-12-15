@@ -53,7 +53,10 @@ and `simulator_cleanup` in the JSON `common` group when the directory
 can be inspected. It exits 1 if `FleetAVDs` exists, the private
 `FleetDevices` set contains a pending marker or UUID entry, or inspection
 fails. An active worker can have those same markers. Do not remove them
-on the strength of this check.
+on the strength of this check. A separate
+[local capacity pool](fleet.md#limit-simultaneous-disposable-workers)
+passed via `--fleet-worker-pool` is outside this check. Inspect its
+numbered slot and generation logs separately, even when doctor exits 0.
 
 The check reads directory metadata and simulator entry names only.
 It does not contact the hub, take a lock or invoke device tools. Exit 0
