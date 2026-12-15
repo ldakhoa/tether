@@ -70,7 +70,8 @@ cargo install wasm-bindgen-cli --version <the crate's wasm-bindgen version> --lo
 The CLI's version must equal the `wasm-bindgen` version pinned in
 `crates/tether-remote-wasm/Cargo.toml`; the script stops with the exact command when it does not.
 After a build, `node --test Packages/TetherRemote/Tests/Web/` checks the generated modules and the
-page's source modules.
+page's source modules. Run `make test-fleet-web` to build and test the
+[Fleet dashboard](../Fleet/README.md) independently.
 
 Protocol version 3 adds the foldable state advertised by `PostureChanged`, the `SetPosture`
 request and display-scoped touches. Versions 1 and 2 keep their existing message shapes. See
