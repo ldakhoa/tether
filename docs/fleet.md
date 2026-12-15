@@ -720,7 +720,9 @@ Use numbers 1 through 16. Gaps are fine. Keep all directories owned by
 the worker account, private and free of symlinks. Do not change the pool
 while workers are running.
 
-Each generation reserves one slot before provisioning, including during
+Each generation checks the catalog and private guest state before reserving
+a slot. An invalid template, leftover Android home or stale simulator blocks
+startup without consuming another slot. The reservation covers provisioning,
 warmup and idle time. A full pool refuses startup. Unlike
 `--fleet-worker-limit`, which counts successive devices in one process,
 this bounds concurrent workers across participating processes. Each

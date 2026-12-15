@@ -1590,6 +1590,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E179 · Local pooled worker generation record. Verified the logged UUID while a real daemon held a stopped Android 15 guest and after SIGKILL of its successor. The original state no longer matched the reused slot. Missing and oversized attributes, directory swaps, copied records, malformed bytes and sensitive strings covered. Mac daemon 122 passed, 3 skipped (clipboard, network replay and physical browser). Fleet CLI 54 passed including macOS metadata checks, strict Clippy and fmt. Requires local xattrs. Identity assists diagnosis only. No proof of guest exit or automatic orphan deletion.
 
+- E180 · Reproduced a stopped Android 15 daemon restart consuming a second slot after SIGKILL. Now a stale home fails before reservation, the original stays quarantined and an independent daemon can acquire and retire in slot 2. Fake iOS catalog and unlisted UUID checks also reject before reservation. Local daemon with warnings as errors passed 122, skipped 3 (physical browser, clipboard, network replay). Includes stopped private iOS lifecycle. No guest boot in this regression. A crash between reservation and writing guest state still needs separate recovery coverage.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

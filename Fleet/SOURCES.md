@@ -131,6 +131,7 @@ E176 P0-03 P1-02 · Android 15 warm login, policy rotation and lease expiry on b
 E177 Local L1–4 · Scripts/test-flow-fleet.mjs with TETHER_TEST_FLEET_BROWSER=1 and debug builds through 7f48f5e9.
 E178 P0-02 P0-03 · GitHub Actions 49628919219 job 152844296153 at a49b56f5, hosted macOS and iOS 26.5.
 E179 L6 · a49589eb, d1a60058, ecc09bbc. FleetWorkerPool.swift, doctor/worker.rs and separateDaemonsShareCapacityBeforeProvisioning.
+E180 Local P1-02 restart regression in FleetWorkerPoolLiveTests and preflight coverage in FleetSimulatorSlotTests.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
