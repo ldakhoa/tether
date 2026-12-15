@@ -83,6 +83,13 @@ It then checks Watch access and receives a WSS frame. Only the Node test
 process trusts the temporary CA. MCP uses loopback HTTP. This test does
 not exercise public ACME issuance, DNS or renewal of an active stream.
 
+Add `TETHER_TEST_FLEET_RACE=1` to either command to race the admin and QA
+accounts for the same device. While the winner holds it, the other token
+queues through Caddy with a 15-second query and 250 ms remaining. The check
+expects the hub's queue expiry reply within five seconds. After the owner
+exits and its successor releases, the test requires a WSS grant for the
+same session and revision, a release acknowledgement and an idle device.
+
 ## What to send
 
 1. Serve HTTPS at the public origin, accept only its host and port, and pass WebSocket upgrades

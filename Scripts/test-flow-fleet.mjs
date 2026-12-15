@@ -854,6 +854,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const original = JSON.parse(replies[winner].content[0].text)
         assert.equal(original.sessionId, sessionId)
         assert.ok(await watchFrame(original.watchUrl))
+        const checkQueue = publicOrigin && (await import('./fixtures/fleet-https.mjs')).queueProbe
+        // Submit the competing account's token, never the current holder's.
+        const token = loser === 0 ? control.token : adminControl.token
+        if (checkQueue) await checkQueue(publicOrigin, token, { sessionId, revision }, true)
         const next = clients[loser]
         assert.match(await next.call(sessionId, 'connect_device', { revision, waitSeconds: 1 }, true), /queue wait expired/)
         const owner = clients[winner].agent
@@ -878,6 +882,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         await until('successor release', async () => (await devices()).some(row =>
             row.sessionId === sessionId && row.revision === revision && !row.busy))
+        if (checkQueue) {
+            await checkQueue(publicOrigin, token, { sessionId, revision }, false)
+            await until('WSS queue release', async () => (await devices()).some(row =>
+                row.sessionId === sessionId && row.revision === revision && !row.busy))
+            progress('WSS queue expired while held and confirmed grant and release after handoff')
+        }
         progress('Concurrent pinned claims, owner loss, retired Watch and successor release verified')
     }
     async function interruptRetirement(target) {
