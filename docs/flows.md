@@ -1390,6 +1390,10 @@ entire run. The CLI does not share physical devices.
 
 Open the watch link printed on stderr or choose **Watch** on the running report. Each parallel
 device gets its own link. In CI, links stay out of the log but the report still offers Watch.
+Once the hub links the device to a run, **Open Run** opens its report in a new tab.
+The link stays available in the current tab after sharing ends. Reopening an expired
+watch link cannot recover the report. Use **Runs** to find it again.
+
 With `--record-hub`, frames come from `watch_frame` over the runner's existing device connection at step boundaries
 and during selector polling. An unchanged image or a blocking device call can leave the screen
 still for a while. This is not continuous video. A watch failure stops sharing for that device

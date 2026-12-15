@@ -9,6 +9,8 @@ const connectWatchDashboard = (() => {
   const status = get('status');
   const retry = get('retry');
   const signIn = get('sign-in');
+  const report = get('report');
+  const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
   const id = location.hash.slice(1);
   const actions = {
     boot: 'Start device', shutdown: 'Shut down device', install: 'Install build',
@@ -45,6 +47,10 @@ const connectWatchDashboard = (() => {
     status.dataset.state = name;
     status.textContent = messages[name];
     signIn.hidden = name !== 'access';
+    if (name === 'access') {
+      report.hidden = true;
+      report.removeAttribute('href');
+    }
     retry.hidden = !['full', 'access', 'retrying'].includes(name);
     if (canvas.hidden) placeholder.textContent = name === 'live' ? 'Waiting for the device screen…' : messages[name];
   }
@@ -312,6 +318,10 @@ const connectWatchDashboard = (() => {
     let event;
     try { event = JSON.parse(data); } catch { return; }
     if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+    if ((event.state === 'live' || event.state === 'lagged') && typeof event.runId === 'string' && uuid.test(event.runId)) {
+      report.setAttribute('href', `/?run=${event.runId}#runs`);
+      report.hidden = false;
+    }
     if (event.state === 'live') {
       backoff = 1000;
       state('live');
@@ -351,7 +361,7 @@ const connectWatchDashboard = (() => {
   function openSocket() {
     closeSocket();
     if (finished || paused) return;
-    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) return state('invalid');
+    if (!uuid.test(id)) return state('invalid');
     state('connecting');
     const url = new URL(`/api/watch/${id}`, location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';

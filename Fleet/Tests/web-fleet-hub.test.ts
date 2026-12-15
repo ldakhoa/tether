@@ -1047,6 +1047,24 @@ function watchPage() {
   return { context, socket, sockets, canvas, line, timers, get, lifecycle };
 }
 
+test('only hub watch states link a run, including late attachment and recovery after dropped events', () => {
+  const runId = '0362c1a2-7476-455f-beef-657eabe89a39';
+  for (const state of ['live', 'lagged']) {
+    const { socket, get } = watchPage();
+    const report = get('watch-report');
+    socket.emit({ action: 'tap', flow: 1, step: 1, status: 'passed', runId });
+    for (const value of [null, [runId], '//example.net', runId + '&case=1', runId + '#runs']) {
+      socket.emit({ state, runId: value });
+    }
+    assert.equal(report.getAttribute('href'), null);
+    socket.emit({ state, runId });
+    assert.equal(report.hidden, false);
+    assert.equal(report.getAttribute('href'), `/?run=${runId}#runs`);
+    socket.emit({ state: 'ended' });
+    assert.equal(report.getAttribute('href'), `/?run=${runId}#runs`);
+  }
+});
+
 test('watch is receive-only, coalesces steps, draws gestures and keeps the last screen on reconnect', async () => {
   const { context, socket, sockets, canvas, line, timers, get } = watchPage();
   socket.onmessage!({ data: new ArrayBuffer(8) });
