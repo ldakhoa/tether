@@ -264,9 +264,30 @@ static NSNumber *TVPFlutterClient(UIView *view) {
     return [client isKindOfClass:NSNumber.class] && [client integerValue] > 0 ? client : nil;
 }
 
-static NSString *TVPFlutterValue(id<UITextInput> input) {
+static NSString *TVPInputValue(id<UITextInput> input) {
     UITextRange *range = [input textRangeFromPosition:input.beginningOfDocument toPosition:input.endOfDocument];
     return range ? [[input textInRange:range] copy] : nil;
+}
+
+// Flutter formatters and React Native controlled values can overwrite UIKit's
+// immediate result on the next frame. Observe the original responder only.
+static void TVPConfirmFrameworkEdit(UIView *view, UIWindow *window, NSNumber *client, NSString *before,
+                                    BOOL same, void (^finish)(NSString *)) {
+    id<UITextInput> input = (id<UITextInput>)view;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        NSString *status = @"unknown";
+        @try {
+            if (view.isFirstResponder && view.window == window && window.isKeyWindow && !window.hidden &&
+                UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+                !input.markedTextRange && (!client || [client isEqual:TVPFlutterClient(view)])) {
+                NSString *after = TVPInputValue(input);
+                if (after) status = ![before isEqualToString:after] ? @"changed" : same ? @"identical" : @"unchanged";
+            }
+        } @catch (NSException *exception) {
+            status = @"unknown";
+        }
+        finish(status);
+    });
 }
 
 static NSString *TVPInsertFlutterText(UIView *view, NSString *text, void (^finish)(NSString *)) {
@@ -276,24 +297,11 @@ static NSString *TVPInsertFlutterText(UIView *view, NSString *text, void (^finis
     NSNumber *client = TVPFlutterClient(view);
     UITextRange *selection = input.selectedTextRange;
     if (!client || !selection || input.markedTextRange || !window.isKeyWindow) return @"unavailable";
-    NSString *before = TVPFlutterValue(input);
+    NSString *before = TVPInputValue(input);
     if (!before) return @"unavailable";
     BOOL same = [[input textInRange:selection] isEqualToString:text];
     [input insertText:text];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        NSString *status = @"unknown";
-        @try {
-            if (view.isFirstResponder && view.window == window && window.isKeyWindow && !window.hidden &&
-                UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
-                !input.markedTextRange && [client isEqual:TVPFlutterClient(view)]) {
-                NSString *after = TVPFlutterValue(input);
-                if (after) status = ![before isEqualToString:after] ? @"changed" : same ? @"identical" : @"unchanged";
-            }
-        } @catch (NSException *exception) {
-            status = @"unknown";
-        }
-        finish(status);
-    });
+    TVPConfirmFrameworkEdit(view, window, client, before, same, finish);
     return nil;
 }
 
@@ -337,6 +345,11 @@ static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString
         if (!view.isFirstResponder || !window.isKeyWindow || view.window != window || input.markedTextRange ||
             application.applicationState != UIApplicationStateActive || ![selection isEqual:input.selectedTextRange]) return @"unknown";
         [input insertText:text];
+        if ([view isKindOfClass:NSClassFromString(@"RCTUITextField")] ||
+            [view isKindOfClass:NSClassFromString(@"RCTUITextView")]) {
+            TVPConfirmFrameworkEdit(view, window, nil, before, same, finish);
+            return nil;
+        }
         NSString *after = (field ? ((UITextField *)view).text : ((UITextView *)view).text) ?: @"";
         return ![before isEqualToString:after] ? @"changed" : same ? @"identical" : @"unchanged";
     }
