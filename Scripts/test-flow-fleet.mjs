@@ -40,6 +40,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
     if (replenish) assert.ok(warm, 'replenishment needs a warm Android worker')
+    const storage = process.env.TETHER_TEST_WORKER_STORAGE === '1'
+    if (storage) assert.ok(worker && !warm, 'storage test requires a cold Android worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
     if (offlineRetirement) assert.ok(warm && !replenish, 'hub loss requires a single warm Android worker')
     if (worker) {
@@ -334,6 +336,26 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
             assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
             progress('Unclaimed worker retired')
+            if (storage) {
+                const { withWorkerVolume } = await import('./fixtures/fleet-storage.mjs')
+                await withWorkerVolume(async (state, pressure) => {
+                    daemon = startDaemon(host, state)
+                    const row = await until('cold storage worker', async () =>
+                        (await devices()).find(device => device.capabilities.includes('single_use')))
+                    assert.equal(row.state, 'shutdown')
+                    assert.ok(existsSync(join(state, 'FleetAVDs', row.name + '.ini')))
+                    const { agent, call } = await captureAgent()
+                    const claim = failure => call(row.sessionId, 'connect_device', { revision: row.revision }, failure)
+                    const { before, low } = await pressure(async () => {
+                        assert.match(await claim(true), /free disk space and memory/)
+                    })
+                    assert.equal((await claim(false)).sessionId, row.sessionId)
+                    await call(row.sessionId, 'disconnect_device')
+                    agent.stdin.end()
+                    await confirmRetirement()
+                    progress(`Storage refusal and recovery verified at ${before} and ${low} MiB`)
+                })
+            }
             if (offlineRetirement) {
                 daemon = startDaemon()
                 const interrupted = await liveTarget()

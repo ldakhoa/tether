@@ -466,6 +466,20 @@ neither the key nor the token. No external account is used. Cloud backup,
 system accounts, identity providers and hardware-backed keys need separate
 verification.
 
+To test free space changing after provisioning, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_WORKER_STORAGE=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+This adds a cold worker on a temporary 4480 MiB APFS sparse image.
+It requires 8 GiB free on the Mac's temporary volume. The harness
+allocates 512 MiB inside the image, checks that the Mac refuses the
+first claim below 4 GiB free, removes the file and claims the same
+revision. This extra worker never boots. If retirement fails, inspect
+the image at the reported path before removing it. The normal pair
+of cold jobs runs on the regular temporary volume.
+
 For hub loss during a warm single-use lease, run
 
 ```sh
