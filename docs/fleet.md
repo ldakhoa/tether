@@ -625,7 +625,16 @@ Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or 
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
 disappear, its reported identity change or the Mac reconnect, a stale revision prevents
-a new claim. List devices again and review the new choice. One stdio connection
+a new claim. List devices again and review the new choice.
+
+To wait for a pinned device, pass its revision and `waitSeconds` (1–300) to MCP
+`connect_device`. Omit it for immediate admission. The hub orders waiters by arrival
+for that device on the current Mac connection. A different device can proceed.
+Each Mac accepts up to 32 queued requests, including up to four per token.
+A disconnect cancels the wait. A replacement Mac or changed device requires
+new discovery. The Mac still decides ownership and may refuse a grant.
+
+One stdio connection
 holds one device at a time. Hidden devices are still eligible. Boot a stopped device with
 `boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
 Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a
@@ -956,7 +965,7 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   least 95% in use, for at most the same time.
 - **Fleet flow runs.** Instead of keeping a stopped device in the Mac's queue, the CLI releases
   it and waits between attempts. `--admission-timeout` sets the budget per
-  device (600 seconds by default). See [Run on a fleet](flows.md#run-on-a-fleet) for the limits
+  worker (600 seconds by default). See [Run on a fleet](flows.md#run-on-a-fleet) for the limits
   and how parallel runs handle timeouts.
 - **The agents' cap.** Devices the agents started and still hold count against a cap: half the
   Mac's memory in gigabytes, at least 1 and at most 8, an Android emulator counting as two (the
