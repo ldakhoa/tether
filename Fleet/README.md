@@ -55,4 +55,7 @@ The test starts a disposable loopback hub and demo daemon. QA opens and
 resumes a Fake iPhone. A separate admin browser tries the same URL before
 and after pairing. An admin device token checks screenshot refusal while
 QA has the phone and a PNG after release. The ended URL must stay closed.
-This check does not exercise native devices or public TLS.
+QA then watches an MCP agent. The agent can still read the UI tree with
+the takeover dialog open. After QA confirms, the old agent loses access
+and its exit must leave the new browser session intact. This check does
+not exercise native devices or public TLS.

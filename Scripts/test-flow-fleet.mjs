@@ -644,7 +644,14 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         const inspect = () => request('admin inspection', origin + '/api/v1/sessions/' + phone.sessionId + '/screenshot', {
             headers: { authorization: 'Bearer ' + adminControl.token }, redirect: 'error',
         })
-        await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until })
+        const { agent, call } = await captureAgent({ uploadBuild: false })
+        const claim = () => call(phone.sessionId, 'connect_device', { revision: phone.revision })
+        const query = (failure = false) => call(phone.sessionId, 'query_ui_tree', {}, failure)
+        async function stopAgent() {
+            agent.stdin.end()
+            await until('displaced MCP process exit', () => agent.exitCode !== null)
+        }
+        await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until, claim, query, stopAgent })
     }
     return { browserContention, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }

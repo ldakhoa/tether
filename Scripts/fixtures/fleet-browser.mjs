@@ -32,7 +32,7 @@ function browser() {
     }
 }
 
-export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until }) {
+export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, query, stopAgent }) {
     const qa = browser()
     const admin = browser()
     try {
@@ -71,6 +71,26 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         qa.run(['reload'])
         await until('expired link refusal', () => qa.evaluate('document.body.innerText.includes("This session has ended or is not yours")'))
         await until('no new hold', async () => (await busy()) === false)
+
+        await claim()
+        qa.run(['open', origin])
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
+        await until('agent spectator', () => qa.evaluate('document.body.innerText.includes("An agent is driving Fake iPhone")'))
+        await query()
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control…', '--exact'])
+        await query()
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control', '--exact'])
+        await until('QA control after takeover', picture)
+        const takeover = qa.evaluate('new URL(location.href).searchParams.get("session")')
+        assert.ok(takeover && takeover !== session)
+        await query(true)
+        await stopAgent()
+        qa.run(['reload'])
+        await until('retained browser ownership after agent exit', picture)
+        assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), takeover)
+        assert.equal(await busy(), true)
+        qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
+        await until('released takeover', async () => (await busy()) === false)
     } finally {
         try { qa.run(['close']) } finally { admin.run(['close']) }
     }
