@@ -65,6 +65,15 @@ starts a loopback hub, connects through Fleet MCP and waits up to 12 seconds for
 PNG on an authenticated watch WebSocket. It then disconnects and checks that the hold clears.
 This exercises the read-only watch feed. It doesn't measure interactive video latency.
 
+Both Fleet workflows set `TETHER_TEST_FLEET_RACE=1` on frame checks. This
+first races two device tokens for the same revision. The losing client must
+time out while the winner holds the device, then acquire it after the test
+kills the winning MCP process. A new viewer must see the old Watch link as
+ended and receive a PNG from the new one. The subsequent timed claim uses
+an already viewed device. Omit this flag for baseline performance runs.
+For distinct Admin and QA accounts, combine it with the
+[local Caddy check](Fleet/WATCH-MEASUREMENTS.md#optional-local-reverse-proxy-check).
+
 The **Fleet simulator frame** workflow runs the iPhone frame check on GitHub-hosted
 macOS runners for pull requests into `main` that change Core, Packages, Scripts,
 the Makefile or the workflow. It selects the newest installed iOS runtime (26 or

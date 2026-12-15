@@ -32,6 +32,8 @@ jobs:
       - name: Build the daemon, bindings and both CLIs
         run: make standalone-cli fleet-cli
       - name: Receive an iPhone frame through the hub
+        env:
+          TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
         run: bash Scripts/test-flow-live.sh ios-suite
@@ -44,6 +46,8 @@ jobs:
       - name: Check Android search, touch and silent recording
         run: bash Scripts/test-flow-live.sh android
       - name: Receive an Android frame through the hub
+        env:
+          TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
         run: bash Scripts/test-flow-live.sh android-suite

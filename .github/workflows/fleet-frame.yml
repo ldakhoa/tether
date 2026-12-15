@@ -59,6 +59,8 @@ jobs:
         id: build
         run: make standalone-cli fleet-cli
       - name: Receive a simulator frame over an authenticated Fleet watch connection
+        env:
+          TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
