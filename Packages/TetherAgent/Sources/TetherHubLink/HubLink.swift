@@ -459,6 +459,8 @@ private final class LinkHost: FfiHubLinkHost {
         return result
     }
 
+    func agentsOnly() -> Bool { sessions?.fleetAgentsOnly == true }
+    func singleUse() -> Bool { sessions?.fleetSingleUse == true }
     func managesDevices() -> Bool { sessions?.fleetAgentsOnly != true && owner?.offersManagement == true }
 
     func members(ids: [String], administrators: [String]) async {

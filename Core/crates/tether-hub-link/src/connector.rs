@@ -37,6 +37,14 @@ pub trait HostActions: Send + Sync + 'static {
         false
     }
 
+    fn agents_only(&self) -> bool {
+        false
+    }
+
+    fn single_use(&self) -> bool {
+        false
+    }
+
     fn agent(
         &self,
         _device: String,
@@ -444,6 +452,12 @@ impl Link {
             }
             if self.actions.allows_agents() {
                 capabilities.push(FEATURE_DEVICE_AGENT.to_owned());
+                if self.actions.agents_only() {
+                    capabilities.push(crate::protocol::FEATURE_AGENTS_ONLY.to_owned());
+                    if self.actions.single_use() {
+                        capabilities.push(crate::protocol::FEATURE_SINGLE_USE.to_owned());
+                    }
+                }
             }
         }
         let hello = HostMessage::Hello {

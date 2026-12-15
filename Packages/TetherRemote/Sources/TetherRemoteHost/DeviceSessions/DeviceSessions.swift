@@ -116,7 +116,8 @@ public actor DeviceSessions {
     public nonisolated let clock: any SessionClock
     let shutDown: @Sendable (String) async throws -> Void
     public nonisolated let fleetAgentsOnly: Bool
-    private let afterSingleUse: (@Sendable () -> Void)?
+    public nonisolated var fleetSingleUse: Bool { afterSingleUse != nil }
+    private nonisolated let afterSingleUse: (@Sendable () -> Void)?
     private var spent = false
     private var unusedDeadline: Date?
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope

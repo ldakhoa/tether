@@ -326,6 +326,8 @@ pub trait FfiHubLinkHost: Send + Sync {
     async fn members(&self, ids: Vec<String>, administrators: Vec<String>);
 
     fn manages_devices(&self) -> bool;
+    fn agents_only(&self) -> bool;
+    fn single_use(&self) -> bool;
 
     /// The fleet's load limit in percent (none: no limit) and the agents' cap per Mac (none: the
     /// Mac works it out). Called after each welcome from a hub that sets them, when
@@ -372,6 +374,14 @@ impl HostActions for Actions {
 
     fn reports_runtimes(&self) -> bool {
         true
+    }
+
+    fn agents_only(&self) -> bool {
+        self.0.agents_only()
+    }
+
+    fn single_use(&self) -> bool {
+        self.0.single_use()
     }
 
     fn allows_agents(&self) -> bool {
@@ -707,6 +717,14 @@ mod tests {
         async fn disconnect_grace(&self, _: u64) {}
 
         async fn members(&self, _: Vec<String>, _: Vec<String>) {}
+
+        fn agents_only(&self) -> bool {
+            false
+        }
+
+        fn single_use(&self) -> bool {
+            false
+        }
 
         fn manages_devices(&self) -> bool {
             false

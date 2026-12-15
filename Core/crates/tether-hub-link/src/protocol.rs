@@ -64,6 +64,9 @@ pub const RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// that Mac.
 pub const FEATURE_SESSIONS: &str = "sessions";
 pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
+/// Mac policy for this connection. Missing features make no isolation promise.
+pub const FEATURE_AGENTS_ONLY: &str = "agents_only_v1";
+pub const FEATURE_SINGLE_USE: &str = "single_use_v1";
 
 /// The feature that says a side keeps a Mac's devices within what the Mac can take: a load limit
 /// on new sessions, one start at a time, and a cap on the devices agents keep running. A Mac
