@@ -276,7 +276,10 @@ pub async fn handle(
         }
         (
             Method::GET | Method::HEAD,
-            "/dashboard/ui.js" | "/dashboard/ui.css" | "/dashboard/THIRD-PARTY-LICENSES.txt",
+            "/dashboard/ui.js"
+            | "/dashboard/ui.css"
+            | "/dashboard/selectorReview.js"
+            | "/dashboard/THIRD-PARTY-LICENSES.txt",
         ) => match shared.page.as_ref().and_then(|page| page.file(&path[1..])) {
             Some(file) => secure(&shared, static_file(request.headers(), file)),
             None => error(&shared, StatusCode::NOT_FOUND, "Nothing here."),

@@ -115,6 +115,7 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
         let folder = config.web_root.as_ref().unwrap().join("dashboard");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("ui.js"), "script").unwrap();
+        std::fs::write(folder.join("selectorReview.js"), "review").unwrap();
         std::fs::write(folder.join("ui.js.br"), "compressed").unwrap();
         std::fs::write(folder.join("ui.css"), "style").unwrap();
         std::fs::write(folder.join("THIRD-PARTY-LICENSES.txt"), "credits").unwrap();
@@ -138,6 +139,7 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
     }
     for (path, kind, text) in [
         ("ui.js", "text/javascript", "script"),
+        ("selectorReview.js", "text/javascript", "review"),
         ("ui.css", "text/css", "style"),
         ("THIRD-PARTY-LICENSES.txt", "text/plain", "credits"),
     ] {
