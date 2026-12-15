@@ -33,15 +33,25 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     }
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
+    const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
+    const privateAVDs = join(directory, 'daemon', 'FleetAVDs')
+    if (worker) {
+        assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
+        assert.equal(process.env.TETHER_SIM_HELD, '1')
+        assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'a single-use worker cannot serve two jobs')
+    }
     const children = []
     context.after(async () => {
         for (const child of children.reverse()) {
             if (child.exitCode === null && child.signalCode === null) {
                 child.kill('SIGTERM')
-                await Promise.race([child.done, delay(2000, null, { ref: false })])
+                await Promise.race([child.done, delay(worker ? 60000 : 2000, null, { ref: false })])
                 if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
             }
             await child.done
+        }
+        if (worker && existsSync(privateAVDs)) {
+            throw new Error('Unconfirmed emulator retirement. Inspect ' + privateAVDs)
         }
         rmSync(directory, { recursive: true, force: true })
     })
@@ -116,7 +126,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
-        '--fleet-agent-access', ...(dedicated ? ['--fleet-agents-only'] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
+        '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
+        ...(worker ? ['--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
     async function watchFrame(link) {
@@ -147,6 +158,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     async function devices() {
         assert.equal(daemon.signalCode, null, 'device host terminated by signal')
         assert.equal(daemon.exitCode, null, 'device host exited')
+        return inventoryRows()
+    }
+    async function inventoryRows() {
         const response = await request('device inventory', `${origin}/api/v1/devices`, {
             headers: { authorization: `Bearer ${control.token}` },
             redirect: 'error',
@@ -159,7 +173,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         let previous
         const target = await until(`${expected} test device`, async () => {
             const inventory = await devices()
-            const matches = inventory.filter(device => device.name === liveName
+            const matches = inventory.filter(device => (worker ? /^Fleet-CI-[a-f0-9-]{36}$/i.test(device.name) : device.name === liveName)
                 && device.kind === (android ? 'emulator' : 'simulator'))
             assert.ok(matches.length <= 1, 'duplicate test device')
             const events = new Set()
@@ -192,6 +206,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             previous = status
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
+        if (worker) {
+            assert.equal((await devices()).length, 1)
+            assert.ok(!existsSync(socket))
+            assert.ok(existsSync(join(privateAVDs, target.name + '.ini')))
+            deviceEnv.ANDROID_AVD_HOME = privateAVDs
+        }
         progress('Test device ready')
         return { target, devices, watchFrame, captureAgent, externalSuite }
     }
@@ -284,7 +304,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
-            process.execPath, driver, android ? 'android' : 'ios', android ? liveName : process.env.TETHER_SIM_UDIDS], env)
+            process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS], env)
         await until('suite driver to confirm its native device', () => {
             assert.equal(child.exitCode, null, 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
@@ -312,7 +332,16 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.deepEqual(completed.flows.map(flow => [flow.name, flow.status]), [
             ['Native identity', 'passed'], ['Optional check', 'skipped'],
         ])
-        await until('suite hold release', async () => (await held())?.busy === false)
+        if (worker) {
+            await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
+            await daemon.done
+            assert.equal(daemon.exitCode, 0)
+            assert.match(daemon.output, /"event"\s*:\s*"retired"/)
+            assert.ok(!existsSync(privateAVDs))
+            await until('single-use device removed', async () => (await inventoryRows()).length === 0)
+        } else {
+            await until('suite hold release', async () => (await held())?.busy === false)
+        }
         assert.equal(completed.watchSessionIds, undefined)
         const retired = new WebSocket(`ws://${address}/api/watch/${active.watchSessionIds[0]}`, { headers: { origin, cookie } })
         try {
