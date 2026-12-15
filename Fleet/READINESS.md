@@ -1602,6 +1602,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E185 · Local default-set iPhone 17, FLOW_IOS=26-3 TETHER_TEST_FLEET_RACE=1 bash Scripts/test-flow-live.sh ios-frame. Pinned contention, killing the winning MCP client, retiring its Watch and releasing the successor passed. One 589×1280 loopback PNG took 3.60 ms request to grant and 257.17 ms grant to PNG. Node test 6.55 s excludes the memory pressure wait and simulator boot. Removal verified. Does not resolve the hosted failure at 0d8e96e9 or test a private CI simulator.
 
+- E186 · Hosted [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49635521303/job/152867975262) failed in initial loopback hub readiness before Watch. No evidence of a frame or claim in that step. The separate signed cold suite passed in 260.32 s including 91.21 s for first terminate. Both test simulators were removed. Five pool tests and one stopped simulator lifecycle passed, Android skipped. 2492f48f waits on complete stderr lines with explicit early exit and signal handling. Live hub startup gets 90 s instead of 120 polls at nominal 100 ms, other startup gets 12 s. Frame checks unchanged. Local 27 fixture tests and one real hub with demo queue passed. Underlying hosted delay unknown. Hosted verification required.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

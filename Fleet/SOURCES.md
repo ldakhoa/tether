@@ -137,6 +137,7 @@ E182 Hosted 0d8e96e9 Dashboard and image workflows. Both precede 6fd45229.
 E183 Local Android 15 worker reuse and contention, harness a6619000 with dd4c8f8e debug binaries. See WATCH-MEASUREMENTS.md and watch-pair-dd4c8f8e.json.
 E184 Hosted Core workflow 49635521315 at 0d8e96e9, before E181 and the queue changes.
 E185 Local iOS 26.3 frame race with dd4c8f8e debug binaries and a6619000 harness.
+E186 Hosted iOS at 0d8e96e9, local listening tests at 2492f48f.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
