@@ -245,6 +245,10 @@ public enum Daemon {
             DaemonStayAwake.follow($0.statusUpdates(), hub: $0.hub, kind: options.stayAwake, output: output)
         }
         hubLink?.setAllowsAgents(options.fleetAgentAccess)
+        if let idle = options.fleetWorkerIdle {
+            await sessions?.expireUnusedWorker(after: idle)
+            output.emit("waiting", "Unused worker will retire after \(Int(idle)) seconds.")
+        }
         hubLink?.start()
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)

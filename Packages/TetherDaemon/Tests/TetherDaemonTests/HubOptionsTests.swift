@@ -14,6 +14,24 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func idleExpiryOnlyAppliesToDisposableWorkers() throws {
+        let host = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only"]
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let idle = ["--fleet-worker-idle", "10s"]
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(host + idle, environment: env) }
+        for option in ["--fleet-emulator", "--fleet-simulator"] {
+            let worker = host + [option, "phone@runtime"]
+            #expect(try DaemonOptions.parse(worker, environment: env).fleetWorkerIdle == nil)
+            #expect(try DaemonOptions.parse(worker + idle, environment: env).fleetWorkerIdle == 10)
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(worker + idle + idle, environment: env) }
+            for bad in ["9s", "25h", "-30", "never"] {
+                #expect(throws: DaemonOptionError.self) {
+                    try DaemonOptions.parse(worker + ["--fleet-worker-idle", bad], environment: env)
+                }
+            }
+        }
+    }
+
     @Test func androidWorkerRequiresAnExclusiveProfileAndImage() throws {
         let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]

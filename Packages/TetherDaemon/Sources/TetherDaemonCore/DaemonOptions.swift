@@ -39,6 +39,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
     public private(set) var fleetAgentsOnly = false
+    public private(set) var fleetWorkerIdle: TimeInterval?
     public private(set) var fleetEmulator: (template: String, runtime: String)?
     public private(set) var fleetSimulator: (template: String, runtime: String)?
     /// What stays awake while this Mac is joined to the hub.
@@ -106,6 +107,9 @@ public struct DaemonOptions: Sendable {
           --fleet-emulator <profile>@<system-image>
                                With --fleet-agents-only, serve a new private Android emulator.
                                Retire it after the first lease and exit.
+          --fleet-worker-idle <duration>
+                               Retire a disposable worker if still unclaimed after 10s to 24h.
+                               Omit to wait indefinitely. Does not interrupt a lease.
           --hub-token-file <path>
                                Read this Mac's host token from a file only you can read (default:
                                the TETHER_HUB_TOKEN environment variable)
@@ -263,6 +267,12 @@ public struct DaemonOptions: Sendable {
             case "--device-sound": options.deviceSound = true
             case "--browser-microphone": options.browserMicrophone = true
             case "--no-device-sound": options.deviceSound = false
+            case "--fleet-worker-idle":
+                let text = try value()
+                guard options.fleetWorkerIdle == nil, let idle = Self.duration(text), (10...86_400).contains(idle) else {
+                    throw DaemonOptionError(message: "Specify --fleet-worker-idle once with a duration from 10s to 24h.")
+                }
+                options.fleetWorkerIdle = idle
             case "--session-grace":
                 let text = try value()
                 guard let grace = Self.duration(text), (10...86_400).contains(grace) else {
@@ -316,6 +326,9 @@ public struct DaemonOptions: Sendable {
         options.realDevices = realDevices ?? (options.hub == nil)
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
+        if options.fleetWorkerIdle != nil, options.fleetSimulator == nil, options.fleetEmulator == nil {
+            throw DaemonOptionError(message: "--fleet-worker-idle requires --fleet-simulator or --fleet-emulator.")
         }
         if options.fleetEmulator != nil {
             guard options.fleetAgentsOnly, !options.demo, options.bootAVDs.isEmpty, options.deviceSet == nil,
