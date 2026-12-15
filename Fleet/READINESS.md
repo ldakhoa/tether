@@ -282,8 +282,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   18 tests passed. A private iPhone 17 was created, retired and its directory
   reopened. Simulated interrupted provisioning, a substituted marker, a
   replaced directory and a UUID absent from inventory blocked reuse. The
-  marker requires manual inspection after interruption. No forced process
-  kill, filesystem power-loss durability, automatic reaping or booted
+  marker requires manual inspection after interruption. E20 covers a process kill. No filesystem
+  power-loss durability, automatic reaping or booted
   cross-user isolation proven.
 
 - E19 · Local 37dbf8c6, 2026-12-15. Run
@@ -295,6 +295,15 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   pair checked expiry, waiting through release, refusal of the old owner and
   final release. The Mac was simulated. Multiple independent accounts and
   network loss remain open.
+
+- E20 · Local d91d5e09, 2026-12-15. The E18 filter passed 19 tests.
+  An isolated test subprocess received SIGKILL with the marker set before
+  simulator creation. A new worker refused the directory. After inspecting
+  and clearing the marker, the test reopened it without a stale lock. Kill
+  during native boot and teardown still needs proof. f89d018c adds initial
+  host inventory counts, filtered backend diagnostics and comparison with
+  the browser inventory for the hosted discovery failure. The local debug
+  daemon built and the Node syntax check passed. Hosted retest pending.
 
 ## Measurement and release protocol
 
