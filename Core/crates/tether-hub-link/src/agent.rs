@@ -343,7 +343,14 @@ pub(crate) async fn serve(
     library_transfers: bool,
 ) {
     let mut lease = Lease(Some(agent.clone()));
-    match timeout(Duration::from_secs(10), agent.claim()).await {
+    // The hub waits for Ready before sending any request. A closed
+    // circuit or premature input must cancel provider preparation too.
+    let claim = tokio::select! {
+        biased;
+        _ = stream.read_u8() => return,
+        result = timeout(Duration::from_secs(10), agent.claim()) => result,
+    };
+    match claim {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             let reply = match error {

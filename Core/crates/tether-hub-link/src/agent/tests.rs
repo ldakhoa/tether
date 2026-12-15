@@ -185,6 +185,8 @@ fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
 #[derive(Default)]
 struct Mac {
     releases: AtomicUsize,
+    preparing: Notify,
+    slow_claim: AtomicBool,
     slow_release: AtomicBool,
     releasing: Notify,
     finish_release: Notify,
@@ -198,6 +200,10 @@ struct Mac {
 #[async_trait::async_trait]
 impl DeviceAgent for Mac {
     async fn claim(&self) -> Result<(), ClaimError> {
+        if self.slow_claim.load(Ordering::SeqCst) {
+            self.preparing.notify_one();
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 
@@ -421,4 +427,29 @@ async fn a_release_timeout_never_claims_success_or_aborts_cleanup() {
         .await
         .unwrap();
     released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnect_interrupts_provider_preparation_without_waiting_for_claim_timeout() {
+    for disconnect in [true, false] {
+        let mac = Arc::new(Mac::default());
+        mac.slow_claim.store(true, Ordering::SeqCst);
+        let (client, host) = duplex(4096);
+        let task = tokio::spawn(serve(host, mac.clone(), false));
+        mac.preparing.notified().await;
+        let start = Instant::now();
+        if disconnect {
+            drop(client);
+        }
+        task.await.unwrap();
+        assert_eq!(
+            start.elapsed(),
+            if disconnect {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(10)
+            }
+        );
+        released(&mac).await;
+    }
 }
