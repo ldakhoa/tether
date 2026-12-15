@@ -80,3 +80,36 @@ func dedicatedProviderRejectsUnsafeStateBeforeCreatingStorage(option: String) as
     try manager.removeItem(at: link)
     #expect(try manager.contentsOfDirectory(atPath: state.path).isEmpty)
 }
+
+@Test func sharedDaemonsCannotOverlapDedicatedWorkerState() async throws {
+    let manager = FileManager.default
+    let state = manager.temporaryDirectory.appending(path: UUID().uuidString)
+    try manager.createDirectory(at: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? manager.removeItem(at: state) }
+    let arguments = ["--state-dir", state.path]
+    let first = try TestDaemon(arguments: arguments)
+    _ = try await first.event("started")
+    let link = state.appending(path: "shared-link")
+    try manager.createSymbolicLink(at: link, withDestinationURL: state)
+    let viaLink = ["--state-dir", link.path]
+    let second = try TestDaemon(arguments: viaLink)
+    _ = try await second.event("started")
+    #expect(throws: DaemonOptionError.self) { try FleetWorkerRoot(state) }
+    try await first.stop()
+    #expect(throws: DaemonOptionError.self) { try FleetWorkerRoot(state) }
+    try await second.stop()
+
+    do {
+        let owner = try FleetWorkerRoot(state)
+        defer { withExtendedLifetime(owner) {} }
+        for path in [arguments, viaLink] {
+            let blocked = try TestDaemon(arguments: path)
+            let event = try await blocked.event("error")
+            #expect(event["message"]?.contains("Cannot lock") == true)
+            #expect(!blocked.output.contains("started"))
+        }
+    }
+    let replacement = try TestDaemon(arguments: arguments)
+    _ = try await replacement.event("started")
+    try await replacement.stop()
+}

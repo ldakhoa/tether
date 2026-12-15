@@ -1,16 +1,23 @@
 import Darwin
 import Foundation
 
-/// Serialize dedicated workers across both providers and all generations.
+/// Ordinary daemons can coexist. Dedicated workers exclude every other
+/// daemon in the same state directory across both providers and all generations.
 /// The provider-specific fences still handle process death and retirement.
 final class FleetWorkerRoot: Sendable {
     private let descriptor: Int32
     private let directory: URL
 
-    init(_ directory: URL) throws {
-        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the private worker state directory.") }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+    init(_ directory: URL, dedicated: Bool = true) throws {
+        // Preserve existing developer symlink paths but lock the actual directory.
+        let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC
+        let fd = open(directory.path, dedicated ? flags | O_NOFOLLOW : flags)
+        guard fd >= 0 else {
+            throw DaemonOptionError(message: dedicated
+                ? "Cannot open the private worker state directory."
+                : "Cannot open the daemon state directory.")
+        }
+        guard flock(fd, (dedicated ? LOCK_EX : LOCK_SH) | LOCK_NB) == 0 else {
             close(fd)
             throw DaemonOptionError(message: "Cannot lock the worker state directory. Use a separate directory per worker.")
         }

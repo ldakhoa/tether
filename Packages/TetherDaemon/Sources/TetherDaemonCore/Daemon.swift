@@ -47,7 +47,7 @@ public enum Daemon {
         defer { if scratch { try? FileManager.default.removeItem(at: state) } }
 
         let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
-        let workerRoot = dedicated ? try FleetWorkerRoot(state) : nil
+        let workerRoot = try FleetWorkerRoot(state, dedicated: dedicated)
         defer { withExtendedLifetime(workerRoot) {} }
 
         // Keep the signal handler installed across generations. Only a completed
@@ -55,7 +55,7 @@ public enum Daemon {
         let limit = options.fleetWorkerLimit ?? 1
         for index in 0..<limit {
             guard !shutdown.requested, !Task.isCancelled else { break }
-            try workerRoot?.verify(simulator: options.fleetSimulator != nil)
+            if dedicated { try workerRoot.verify(simulator: options.fleetSimulator != nil) }
             if index > 0 {
                 output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
             }

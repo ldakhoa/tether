@@ -730,7 +730,10 @@ all generations and verifies its identity before provisioning each device.
 Both dedicated providers use this lock. Existing `FleetAVDs` blocks iOS,
 and an existing `FleetDevices` directory, even empty, blocks Android.
 Use a fresh directory when changing platforms. Keep developer and
-dedicated state separate. Shared developer daemons do not take this lock.
+dedicated state separate. Updated developer daemons take a shared lock on their
+state directory, so they cannot run there alongside a dedicated worker.
+Older daemons do not participate. Stop them before assigning a worker
+directory. A lock does not remove data left by previous processes.
 
 The daemon locks the private `FleetDevices` directory under its state directory,
 requires an empty simulator set and exposes only the newly created simulator.
