@@ -111,6 +111,7 @@ struct WireScreen: Decodable, Sendable {
 /// The hello result, and also the shape of `<pid>.json` beside the socket (which has `protocol`
 /// as a range and `startedAt`, and no state).
 struct WireHello: Decodable, Sendable {
+    var typingOnly: Bool?
     var `protocol`: Int?
     var supported: WireRange?
     var processID: Int32

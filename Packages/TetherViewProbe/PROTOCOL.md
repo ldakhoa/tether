@@ -5,6 +5,21 @@ small library (`Probe/Sources`) that it inserts into the app when it launches it
 SDK and is not changed on disk. This document describes how the probe is loaded and found, and the
 protocol it speaks on its socket. `ViewProbeClient` in this package is the Mac side.
 
+## Typing mode
+
+For [direct typing](../../docs/remote.md#direct-unicode-typing), the host sets
+`TETHER_VIEWPROBE_TYPING_HOST` to its PID and uses a separate private `tether-typing`
+socket directory without discovery files. Both ends check the peer PID. The client
+checks the simulator UDID, process ID, bundle ID, protocol version and `typingOnly: true`
+in `hello` before sending text. In this mode the only other method is `insertText`,
+with a `text` string of up to 256 KiB in UTF-8. The inspector rejects this method.
+
+The app checks the active window, first responder and UIKit edit permission on the main
+thread. It compares values locally and returns only a status. A changed value gives
+`changed`, replacing an identical selection gives `identical`, and no visible change
+otherwise gives `unchanged`. Other outcomes are `refused`, `unsupported`, `unavailable`
+and `unknown`. A lost reply after dispatch is treated as unknown and never retried.
+
 ## Loading
 
 The probe is a dynamic library for the iOS Simulator (`TetherViewProbe.dylib`, arm64 and x86_64),

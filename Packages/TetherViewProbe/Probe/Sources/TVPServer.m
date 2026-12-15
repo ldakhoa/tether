@@ -20,6 +20,7 @@ os_log_t TVPLog(void);
 
 /// Requests are small; anything larger is refused.
 static const uint32_t TVPMaximumRequestBytes = 1 << 20;
+static pid_t TVPTypingHost;
 /// Connections served at once. Each has its own thread.
 static const int TVPMaximumConnections = 4;
 /// A connection that sends nothing for this long is closed.
@@ -200,6 +201,10 @@ static TVPReply *TVPHello(NSDictionary *params, NSInteger *agreedVersion) {
     NSMutableDictionary *result = [TVPAppInfo() mutableCopy];
     result[@"protocol"] = @(version);
     result[@"supported"] = supported;
+    if (TVPTypingHost) {
+        result[@"typingOnly"] = @YES;
+        return [TVPReply result:result attachment:nil];
+    }
     __block NSDictionary *snapshot = nil;
     // A short wait, well inside a client's hello timeout: the hello answers even when the main
     // thread is busy (an app still launching, say), with the state "busy".
@@ -228,12 +233,94 @@ static TVPReply *TVPImageReply(UIImage *image, NSError *error, NSDictionary *ext
     return [TVPReply result:result attachment:png];
 }
 
+static BOOL TVPAllowsEdit(id<UITextInput> input, UITextRange *selection, NSString *text, BOOL field) {
+    NSInteger start = [input offsetFromPosition:input.beginningOfDocument toPosition:selection.start];
+    NSInteger count = [input offsetFromPosition:selection.start toPosition:selection.end];
+    if (start < 0 || count < 0) return NO;
+    NSRange range = NSMakeRange(start, count);
+    if (field) {
+        UITextField *target = (UITextField *)input;
+        id<UITextFieldDelegate> delegate = target.delegate;
+        if (@available(iOS 26.0, *)) {
+            if ([delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRanges:replacementString:)])
+                return [delegate textField:target shouldChangeCharactersInRanges:@[[NSValue valueWithRange:range]] replacementString:text];
+        }
+        return ![delegate respondsToSelector:@selector(textField:shouldChangeCharactersInRange:replacementString:)] ||
+            [delegate textField:target shouldChangeCharactersInRange:range replacementString:text];
+    }
+    UITextView *target = (UITextView *)input;
+    id<UITextViewDelegate> delegate = target.delegate;
+    if (@available(iOS 26.0, *)) {
+        if ([delegate respondsToSelector:@selector(textView:shouldChangeTextInRanges:replacementText:)])
+            return [delegate textView:target shouldChangeTextInRanges:@[[NSValue valueWithRange:range]] replacementText:text];
+    }
+    return ![delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)] ||
+        [delegate textView:target shouldChangeTextInRange:range replacementText:text];
+}
+
+static NSString *TVPInsertText(NSString *text) {
+    UIApplication *application = UIApplication.sharedApplication;
+    if (application.applicationState != UIApplicationStateActive) return @"unavailable";
+    UIWindow *window = nil;
+    for (UIScene *scene in application.connectedScenes) {
+        if (scene.activationState != UISceneActivationStateForegroundActive || ![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindow *key = ((UIWindowScene *)scene).keyWindow;
+        if (!key) continue;
+        if (window) return @"unavailable";
+        window = key;
+    }
+    if (!window || window.hidden) return @"unavailable";
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+    for (NSUInteger visited = 0; stack.count && visited < 10000; visited++) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        if (!view.isFirstResponder) {
+            [stack addObjectsFromArray:view.subviews];
+            continue;
+        }
+        BOOL field = [view isKindOfClass:UITextField.class];
+        if (!field && ![view isKindOfClass:UITextView.class]) return @"unsupported";
+        if (field ? !((UITextField *)view).enabled : !((UITextView *)view).editable) return @"refused";
+        id<UITextInput> input = (id<UITextInput>)view;
+        if (input.markedTextRange || view.window != window) return @"unavailable";
+        NSString *before = [(field ? ((UITextField *)view).text : ((UITextView *)view).text) copy] ?: @"";
+        UITextRange *selection = input.selectedTextRange;
+        if (!selection) return @"unavailable";
+        BOOL same = [[input textInRange:selection] isEqualToString:text];
+        BOOL allowed = TVPAllowsEdit(input, selection, text, field);
+        NSString *current = (field ? ((UITextField *)view).text : ((UITextView *)view).text) ?: @"";
+        if (![before isEqualToString:current]) return @"unknown";
+        if (!allowed || (field ? !((UITextField *)view).enabled : !((UITextView *)view).editable)) return @"refused";
+        if (!view.isFirstResponder || !window.isKeyWindow || view.window != window || input.markedTextRange ||
+            application.applicationState != UIApplicationStateActive || ![selection isEqual:input.selectedTextRange]) return @"unknown";
+        [input insertText:text];
+        NSString *after = (field ? ((UITextField *)view).text : ((UITextView *)view).text) ?: @"";
+        return ![before isEqualToString:after] ? @"changed" : same ? @"identical" : @"unchanged";
+    }
+    return @"unavailable";
+}
+
 static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *agreedVersion) {
     if ([method isEqualToString:@"hello"]) return TVPHello(params, agreedVersion);
     if (*agreedVersion == 0) {
         return [TVPReply error:TVPMakeError(@"handshakeRequired", @"Send hello before any other request.")];
     }
     __block NSError *error = nil;
+    if (TVPTypingHost) {
+        if (![method isEqualToString:@"insertText"]) return [TVPReply error:TVPMakeError(@"unknownMethod", @"Typing only.")];
+        NSString *text = params[@"text"];
+        if (![text isKindOfClass:NSString.class] || !text.length || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 262144)
+            return [TVPReply error:TVPMakeError(@"badRequest", @"Invalid text.")];
+        __block NSString *status = @"unknown";
+        if (!TVPRunOnMain(1, ^{
+            @try {
+                status = TVPInsertText(text);
+            } @catch (NSException *exception) {
+                status = @"unknown";
+            }
+        })) return [TVPReply error:TVPBusyError()];
+        return [TVPReply result:@{@"status": status} attachment:nil];
+    }
     if ([method isEqualToString:@"hierarchy"]) {
         __block NSDictionary *result = nil;
         if (!TVPRunOnMain(TVPMainThreadTimeout, ^{ result = TVPHierarchy(params, &error); })) return [TVPReply error:TVPBusyError()];
@@ -341,6 +428,14 @@ static void TVPAcceptLoop(int listener) {
             close(fd);
             continue;
         }
+        if (TVPTypingHost) {
+            pid_t peer = 0;
+            socklen_t length = sizeof peer;
+            if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) || peer != TVPTypingHost) {
+                close(fd);
+                continue;
+            }
+        }
         if (atomic_fetch_add(&TVPConnectionCount, 1) >= TVPMaximumConnections) {
             atomic_fetch_sub(&TVPConnectionCount, 1);
             TVPSendReply(fd, @0, [TVPReply error:TVPMakeError(@"tooManyConnections",
@@ -404,7 +499,7 @@ static void TVPStart(NSString *directory, NSString *expectedBundleID) {
     address.sun_len = (unsigned char)SUN_LEN(&address);
     unlink(path);  // left by an earlier process with the same pid
     // The info file first: whoever finds the socket can read it straight away.
-    TVPWriteInfoFile(infoPath);
+    if (!TVPTypingHost) TVPWriteInfoFile(infoPath);
     if (bind(listener, (struct sockaddr *)&address, sizeof address) != 0) {
         os_log_error(TVPLog(), "Not starting: bind failed (%{darwin.errno}d)", errno);
         close(listener);
@@ -434,6 +529,11 @@ __attribute__((constructor)) static void TVPInitialize(void) {
     NSString *directoryString = [NSString stringWithUTF8String:directory];
     NSString *bundleString = [NSString stringWithUTF8String:bundleID];
     if (!directoryString || !bundleString) return;
+    const char *typingHost = getenv("TETHER_VIEWPROBE_TYPING_HOST");
+    if (typingHost) {
+        TVPTypingHost = [NSString stringWithUTF8String:typingHost].intValue;
+        if (TVPTypingHost <= 0) return;
+    }
     // Leave the loader's initializer quickly; set up on a background queue.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ TVPStart(directoryString, bundleString); });
 }

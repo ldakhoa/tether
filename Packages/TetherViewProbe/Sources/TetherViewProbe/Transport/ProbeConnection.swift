@@ -37,8 +37,16 @@ final class ProbeConnection: Sendable {
     }
 
     /// Connects to the socket at `path`. Throws `ProbeConnectFailure`.
-    static func open(path: String, timeout: Duration, maximumFrameLength: Int) async throws -> ProbeConnection {
+    static func open(path: String, timeout: Duration, maximumFrameLength: Int, expectedPID: Int32? = nil) async throws -> ProbeConnection {
         let fd = try await Task.detached { try connectSocket(path: path, timeout: timeout) }.value
+        if let expectedPID {
+            var peer: pid_t = 0
+            var length = socklen_t(MemoryLayout<pid_t>.size)
+            guard expectedPID > 0, getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0, peer == expectedPID else {
+                Darwin.close(fd)
+                throw ProbeConnectFailure.refused
+            }
+        }
         let connection = ProbeConnection(path: path, fd: fd, maximumFrameLength: maximumFrameLength)
         connection.startReading()
         return connection
