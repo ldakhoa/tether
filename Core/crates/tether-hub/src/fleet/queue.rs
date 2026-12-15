@@ -121,10 +121,16 @@ impl Shared {
         let ready = Arc::new(Notify::new());
         let (ticket, disconnected) = {
             let mut hosts = lock(&self.hosts);
-            let host = hosts
-                .get_mut(id)
-                .filter(|h| h.matches_agent(device, revision))
-                .ok_or(CircuitError::NotConnected)?;
+            let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+            if Instant::now() >= deadline {
+                return Err(CircuitError::TimedOut);
+            }
+            // Only waiting consumes queue slots. An idle device with no
+            // earlier tickets remains usable even when a sibling is saturated.
+            match self.reserve_locked(host, id, device, revision) {
+                Err(CircuitError::Busy | CircuitError::Overloaded) => {}
+                result => return result,
+            }
             if host.queue.0.len() >= 32
                 || host
                     .queue

@@ -136,6 +136,51 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     }
     let (mut receiver, one) = connect("one");
     let (_other, two) = connect("two");
+    // Fill every waiting slot for A. The account and Mac queue limits
+    // should bound waiting, without making idle B inaccessible.
+    {
+        let held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        let wait = Duration::from_secs(5);
+        let owners: Vec<_> = (0..8).map(|i| format!("owner-{i}")).collect();
+        let mut tickets = Vec::new();
+        for owner in &owners {
+            for _ in 0..4 {
+                let mut ticket = Box::pin(shared.wait_agent("one", "a", &one["a"], owner, wait));
+                tokio::select! {
+                    biased;
+                    _ = &mut ticket => panic!("expected to wait for A"),
+                    _ = std::future::ready(()) => {}
+                }
+                tickets.push(ticket);
+            }
+        }
+        assert!(matches!(
+            shared
+                .wait_agent("one", "a", &one["a"], "extra", wait)
+                .await,
+            Err(CircuitError::Busy)
+        ));
+        let idle = shared
+            .wait_agent("one", "b", &one["b"], &owners[0], wait)
+            .await
+            .expect("saturation on A must not block idle B");
+        assert!(matches!(
+            shared
+                .wait_agent("one", "b", &one["b"], "extra", wait)
+                .await,
+            Err(CircuitError::Busy)
+        ));
+        drop(idle);
+        drop(held);
+        assert!(matches!(
+            shared
+                .wait_agent("one", "a", &one["a"], "extra", wait)
+                .await,
+            Err(CircuitError::Busy)
+        ));
+        drop(tickets);
+        assert!(shared.reserve_agent("one", "a", &one["a"]).is_ok());
+    }
     // One request can wait across two Macs but never dispatches both.
     let choices = || {
         [

@@ -1188,6 +1188,16 @@ impl Shared {
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
         let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+        self.reserve_locked(host, id, device, revision)
+    }
+
+    fn reserve_locked<'a>(
+        &'a self,
+        host: &mut LiveHost,
+        id: &'a str,
+        device: &'a str,
+        revision: &str,
+    ) -> Result<AgentLease<'a>, CircuitError> {
         if !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
