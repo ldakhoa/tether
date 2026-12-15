@@ -28,24 +28,32 @@ struct AndroidFrameworkFieldTests {
     }
 
     private func exercise(_ session: AndroidSession, app: URL) async throws {
+        // Gboard can open its first-run stylus tutorial over the next field.
+        // This emulator is created for one test and deleted immediately afterwards.
+        let setting = try await session.adb.shell("settings put secure stylus_handwriting_enabled 0")
+        try #require(setting.succeeded)
         try await session.pressButton(.home)
         try await session.installApp(at: app)
         _ = try await session.launchApp(bundleID: "dev.tether.fieldtest", options: AppLaunchOptions())
         func waitForField(_ name: String, focused: Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(30)
+            var state = "missing"
             while ContinuousClock.now < deadline {
                 let tree = try await session.uiTree()
-                if let field = tree.first(where: { $0.identifier == name }),
-                   field.traits.contains("focused") == focused {
+                if let field = tree.first(where: { $0.identifier == name }) {
+                    let hasFocus = field.traits.contains("focused")
+                    state = "focus=\(hasFocus)"
                     do {
-                        if (try await session.imeLayout().keyboard != nil) == focused { return }
-                    } catch DeviceError.operationFailed("The Android keyboard or display changed. Check again.") {
-                        // The keyboard animated between the two layout observations.
+                        let shown = try await session.imeLayout().keyboard != nil
+                        state += " keyboard=\(shown)"
+                        if hasFocus == focused && shown == focused { return }
+                    } catch DeviceError.operationFailed(let message) {
+                        state += " " + message
                     }
                 }
                 try await Task.sleep(for: .milliseconds(250))
             }
-            throw DeviceError.timedOut("Flutter field \(name) and keyboard")
+            throw DeviceError.timedOut("Framework field \(name), expected focus and keyboard=\(focused), last read \(state)")
         }
 
         try await waitForField("plainField", focused: false)

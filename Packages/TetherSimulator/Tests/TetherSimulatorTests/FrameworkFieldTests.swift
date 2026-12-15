@@ -25,17 +25,30 @@ struct FrameworkFieldTests {
                     if let tree = try? await session.uiTree(), let match = tree.flattened().first(where: matching) { return match }
                     try await Task.sleep(for: .milliseconds(250))
                 }
-                throw DeviceError.operationFailed("Missing Flutter fixture element: \(description)")
+                throw DeviceError.operationFailed("Missing framework fixture element: \(description)")
+            }
+            func keyboardKeys() async throws -> Set<String> {
+                let tree = try await session.uiTree()
+                let keys = tree.flattened().filter { $0.role == "Button" && $0.center.y >= tree.frame.height * 0.35 }
+                let names = keys.flatMap { [$0.identifier, $0.label] }.compactMap { $0?.lowercased() }
+                return Set(names).intersection(["space", "delete", "shift", "more", "emoji", "dictation", "next keyboard"])
             }
             func focus(_ name: String) async throws {
                 let field = try await waitFor(name) { $0.identifier == name && $0.role == "TextField" }
+                if name == "plainField" { #expect(try await keyboardKeys().isEmpty) }
                 try await session.tap(at: field.center)
                 try await Task.sleep(for: .milliseconds(800))
+                #expect(try await keyboardKeys().count >= 2)
             }
             let sample = "Đặng 東京🙂"
             try await focus("plainField")
             try await session.typeText(sample)
-            _ = try await waitFor("plain text") { $0.identifier == "plainField" && $0.value == sample }
+            let plain = try await waitFor("plain text") { $0.identifier == "plainField" && $0.value == sample }
+            if environment["TETHER_FIELD_FRAMEWORK"] == "react-native" {
+                #expect(plain.traits.contains("focused"))
+                #expect(plain.traits.contains("nonSecure"))
+                #expect(await session.pasteField()?.identifier == "plainField")
+            }
             _ = try await waitFor("plain callback") { $0.label == "plainFieldAccepted" }
 
             try await focus("secureField")

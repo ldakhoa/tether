@@ -235,8 +235,10 @@ other apps, web views, or when it cannot identify the foreground app or active f
 If delivery is uncertain, check the field before retrying. Tether never resends the text
 automatically. US keyboard input and explicit clipboard actions are unchanged.
 
-Flutter text fields in the same trusted apps can also receive Unicode directly.
-The helper checks the active Flutter text client again after 200 ms. A formatter
+Flutter and React Native text fields in the same trusted apps can also receive
+Unicode directly. After 200 ms, the helper checks the original Flutter text
+client or React Native field again. This gives the app time to apply a formatter
+or restore a controlled value from JavaScript. A formatter
 that removes the whole edit stops replay. If it keeps only some characters, the
 change counts as input. Use a separate assertion when the exact value matters.
 A focus change during this check can leave the edit unconfirmed even when
@@ -247,6 +249,10 @@ reported field identifiers and the secure trait on the password field, but
 didn't report which field had focus. Flow Capture keeps typed values private
 when it can't verify focus and a nonsecure field. Direct typing doesn't grant
 permission to export those values.
+
+With [React Native 0.85.3](../Scripts/fixtures/react-native/) on iOS 26.3, the
+simulator reported focus and the value of the ordinary field. The password field
+reported focus and its secure trait without returning the value.
 
 For apps that embed trusted pages, set `TETHER_SIMULATOR_WEB_TEXT_APPS=dev.example.web`
 and follow the same launch steps. This enables both native and WKWebView edits for those
