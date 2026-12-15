@@ -381,11 +381,13 @@ private final class LinkHost: FfiHubLinkHost {
     }
 
     func devices() async -> [FfiHubDevice] {
+        let devices = await desk.devices()
         let inventory = await sessions?.fleetInventory()
+        if inventory?.retiring == true { return [] }
         let held = inventory?.held ?? []
         let waits = await sessions?.startWaits() ?? [:]
         let byDevice = Dictionary(held.map { ($0.deviceID, $0) }, uniquingKeysWith: { first, _ in first })
-        return await desk.devices().map { device in
+        return devices.map { device in
             hubDevice(
                 device,
                 session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) },

@@ -88,6 +88,7 @@ struct SessionCleanupTests {
         clock.advance(by: 1)
         #expect(await sessions.claimAgent("one", owner: "first") != .granted)
         await sessions.tick()
+        #expect(await sessions.fleetInventory().retiring)
         await sessions.endAll()
         #expect(ends.withLock { $0 } == 1)
     }
@@ -110,6 +111,7 @@ struct SessionCleanupTests {
         #expect(ends.withLock { $0 } == 0)
         await sessions.endAll()
         await shared.endAll()
+        #expect(await !shared.fleetInventory().retiring)
         #expect(ends.withLock { $0 } == 1)
     }
 
@@ -126,8 +128,12 @@ struct SessionCleanupTests {
         #expect(await sessions.renewAgent("one", owner: "first") == nil)
         #expect(await sessions.agentDone("one", agent: .agent(name: "other")) == false)
         #expect(ends.withLock { $0 } == 0)
+        #expect(await !sessions.fleetInventory().retiring)
         try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
         await sessions.update(devices: devices)
+        let snapshot = await sessions.fleetInventory()
+        #expect(snapshot.retiring)
+        #expect(snapshot.held.isEmpty && snapshot.unavailable.isEmpty)
         #expect(await sessions.claimAgent("one", owner: "first") != .granted)
         #expect(await sessions.claimAgent("one", owner: "second") != .granted)
         await sessions.endAll()

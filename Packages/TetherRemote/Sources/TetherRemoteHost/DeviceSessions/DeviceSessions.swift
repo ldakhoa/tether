@@ -188,14 +188,15 @@ public actor DeviceSessions {
         holds.map { $0.value.state(for: $0.key) }.sorted { $0.deviceID < $1.deviceID }
     }
 
-    /// Snapshot both in one actor turn so the hub cannot see a gap between a hold and cleanup.
-    public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String]) {
+    /// A spent worker is never available, even after successful shutdown.
+    /// Snapshot retirement alongside holds so release cannot look like fresh capacity.
+    public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String], retiring: Bool) {
         var unavailable: [String: String] = [:]
         for id in failedShutdowns.union(shutdowns.keys) {
             guard let refusal = cleanupRefusal(id) else { continue }
             unavailable[id] = SessionWording.refusal(refusal, deviceName: name(of: id), canTakeOver: false, now: clock.now)
         }
-        return (states(), unavailable)
+        return (states(), unavailable, spent)
     }
 
     public func state(of deviceID: String) -> DeviceSessionState? {
