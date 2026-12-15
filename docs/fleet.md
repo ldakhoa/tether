@@ -747,6 +747,9 @@ a guest or consume a slot. The daemon leaves it untouched.
 Startup checks all numbered slots before taking the first free one. If a
 published record still identifies this state directory, startup fails even
 if no guest files exist yet. Renaming the directory preserves its identity.
+Moving the original occupancy marker between numbered slots, or renumbering
+a slot within the pool, still blocks that state. Only the original slot
+and unchanged record can pass the daemon's release checks.
 Keep using the original pool and state directory during recovery. Moving
 to another pool, recreating the directory or losing the record can break
 that association. Existing occupancy markers still block their own slots.

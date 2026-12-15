@@ -29,6 +29,7 @@ REQUIRED = {
         "concurrentReservationsAndStaleRelease()",
         "failedPreflightDoesNotConsumeTheLastSlot()",
         "interruptedPreparationDoesNotPublishOrDestroyCapacity()",
+        "movedOccupancyStillFencesItsStateAfterProcessLoss()",
         "orphanBeforeGuestCreationBlocksOnlyItsOriginalState()",
         "refusesPublicDirectoriesAndSymlinks()",
         "replacedStateAndMissingOrAlteredRecordBlockRelease()",

@@ -99,6 +99,33 @@ struct FleetWorkerPoolTests {
         #expect(manager.fileExists(atPath: later.appending(path: FleetWorkerPool.marker).path))
     }
 
+    @Test func movedOccupancyStillFencesItsStateAfterProcessLoss() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let state = root.appending(path: "state")
+        let independent = root.appending(path: "independent")
+        let original = root.appending(path: "16")
+        let renamed = root.appending(path: "2")
+        let spare = root.appending(path: "1")
+        for directory in [state, independent, original] { try create(directory) }
+        _ = try FleetWorkerPool(root, state: state)
+        try manager.moveItem(at: original, to: renamed)
+        try create(spare)
+        // Renumbering a slot after a crash is not a release.
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: state) }
+        try #require(manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        // Nor is moving just its occupied directory into another numbered slot.
+        try create(original)
+        let marker = original.appending(path: FleetWorkerPool.marker)
+        try manager.moveItem(at: renamed.appending(path: FleetWorkerPool.marker), to: marker)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: state) }
+        try #require(manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        let other = try FleetWorkerPool(root, state: independent)
+        #expect(other.number == 1)
+        try other.release()
+        #expect(manager.fileExists(atPath: marker.path))
+    }
+
     @Test func unconfirmedExitAndUnexpectedContentBlockReuse() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }

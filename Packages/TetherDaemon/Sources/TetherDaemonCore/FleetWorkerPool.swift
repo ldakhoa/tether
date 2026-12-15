@@ -67,11 +67,15 @@ final class FleetWorkerPool: Sendable {
             if errno == ENOATTR || errno == ERANGE || errno == ENOENT { return }
             throw DaemonOptionError(message: "Cannot read the Fleet pool generation.")
         }
+        // Moving the slot or its marker cannot retire a generation. Match
+        // the original state and marker inodes even if the slot changed.
+        // This can only deny startup. Release still checks every field.
         let parts = String(decoding: bytes.prefix(count), as: UTF8.self)
-            .split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2, UUID(uuidString: String(parts[0])) != nil else { return }
-        let identities = try [state, slot, occupant].map(identity)
-        if parts[1] == ([name] + identities).joined(separator: ":") {
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 8, UUID(uuidString: String(parts[0])) != nil else { return }
+        let stateID = try identity(state)
+        let markerID = try identity(occupant)
+        if parts[2...3].joined(separator: ":") == stateID && parts[6...7].joined(separator: ":") == markerID {
             throw DaemonOptionError(message: "Worker state already reserved in Fleet pool slot \(name). Inspect cleanup before restarting.")
         }
     }
