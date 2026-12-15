@@ -548,6 +548,14 @@ failure. It also checks that Watch ends and the private AVD disappears.
 Use a single warm worker without automatic replenishment or crash
 injection. This exercises a connected Mac with a healthy daemon.
 
+The manual Fleet virtual devices workflow combines this check with
+`TETHER_TEST_FLEET_LOGIN=1`. Its dedicated Mac needs a JDK with
+`javac` and `keytool` on PATH, Android SDK platform 35 and Build
+Tools 35.0.0 under `ANDROID_HOME` to sign the disposable test APK.
+The selected emulator API does not change these build dependencies.
+The workflow requires the default branch, `TETHER_DEVICE_CI=1` and
+the `tether-virtual-devices` runner group.
+
 For daemon loss with a leased but stopped Android device, run
 
 ```sh
