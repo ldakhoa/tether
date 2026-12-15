@@ -16,10 +16,12 @@ let package = Package(
     ],
     dependencies: packages.map { .package(path: "../\($0)") } + [.package(path: "../TetherRemote")],
     targets: [
+        .target(name: "FleetFileOperations"),
         .target(
             name: "TetherDaemonCore",
             dependencies: packages.map { .product(name: $0, package: $0) }
                 + [
+                    "FleetFileOperations",
                     .product(name: "TetherCoreTesting", package: "TetherCore"),
                     .product(name: "TetherRemoteHost", package: "TetherRemote"),
                     .product(name: "TetherHubLink", package: "TetherAgent"),

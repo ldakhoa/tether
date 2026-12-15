@@ -1,4 +1,5 @@
 import Darwin
+import FleetFileOperations
 import Foundation
 
 /// One new Android home per worker. Existence alone blocks another worker
@@ -113,8 +114,7 @@ final class FleetAVDHome: Sendable {
             try verify()
             // Traverse only the held folder, even if its name is swapped
             // after verification. Never cross mounts or follow .ini paths.
-            let flags = removefile_flags_t(REMOVEFILE_RECURSIVE | REMOVEFILE_KEEP_PARENT)
-            guard removefileat(folder, ".", nil, flags) == 0 else {
+            guard FleetRemoveContents(folder) == 0 else {
                 throw DaemonOptionError(message: "Could not retire Fleet AVD contents.")
             }
             try verify()
