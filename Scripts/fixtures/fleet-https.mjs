@@ -1,32 +1,30 @@
 // Optional local HTTPS exercise. Only this Node test process trusts the
 // temporary certificate. Never install it in the system trust store.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { getCACertificates, setDefaultCACertificates } from 'node:tls'
 import { setTimeout as delay } from 'node:timers/promises'
+import { certificates } from './fleet-certificates.mjs'
 
 export async function proxy(context, directory, upstream, children) {
     assert.notEqual(process.env.NODE_TLS_REJECT_UNAUTHORIZED, '0')
     const probe = createServer()
     probe.listen(0, '127.0.0.1')
     await once(probe, 'listening')
-    const address = '127.0.0.1:' + probe.address().port
+    const { port } = probe.address()
+    const address = '127.0.0.1:' + port
     await new Promise(resolve => probe.close(resolve))
     const origin = 'https://' + address
-    const cert = join(directory, 'test.pem')
-    const key = join(directory, 'key.pem')
-    execFileSync('openssl', ['req', '-new', '-x509', '-nodes', '-newkey', 'rsa:2048',
-        '-days', '1', '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',
-        '-keyout', key, '-out', cert], { stdio: 'pipe', timeout: 15000 })
+    const { ca, admin, rotate } = certificates(directory, port)
     const previous = getCACertificates()
-    setDefaultCACertificates([readFileSync(cert, 'utf8')])
+    setDefaultCACertificates([ca])
     context.after(() => setDefaultCACertificates(previous))
     writeFileSync(join(directory, 'Caddyfile'), `{
-    admin off
+    admin ${admin}
     auto_https off
     skip_install_trust
 }
@@ -49,7 +47,7 @@ ${origin} {
         try {
             const response = await fetch(origin + '/healthz', { redirect: 'error', signal: AbortSignal.timeout(1000) })
             if (response.status === 200 && response.headers.get('x-tether-hub') === 'ok'
-                && await response.text() === 'ok\n') return origin
+                && await response.text() === 'ok\n') return { origin, rotate }
         } catch { /* listener not ready yet */ }
         await delay(100)
     }

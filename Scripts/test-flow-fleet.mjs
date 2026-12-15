@@ -220,7 +220,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.ok(!suite, 'HTTPS test requires a frame run')
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
         const { proxy } = await import('./fixtures/fleet-https.mjs')
-        publicOrigin = await proxy(context, directory, address, children)
+        const tls = await proxy(context, directory, address, children)
+        publicOrigin = tls.origin
         hub.kill('SIGINT')
         await hub.done
         assert.equal(hub.exitCode, 0)
@@ -232,6 +233,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         cookie = ''
         await account({ action: 'sign_in', email: 'qa@example.com', password })
         assert.ok(cookie.startsWith('__Host-tether-hub='))
+        await tls.rotate()
+        progress('Verified replacement certificate on a fresh TLS connection')
         control = await account({ action: 'token', name: 'QA device', host: false, write: false, devices: true })
         // Check the Watch authorization gates before the timed claim.
         const watch = publicOrigin + '/api/watch/' + randomUUID()

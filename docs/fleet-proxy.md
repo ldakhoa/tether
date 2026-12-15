@@ -43,6 +43,37 @@ HTTPS with HTTP/3 support at the edge. Independent delivery would require a sepa
 authenticated media channel with loss recovery at the Mac and browser. Fleet currently
 [adapts the video rate and resolution](remote.md#browsers-and-the-stream) at the endpoints.
 
+## Check a certificate replacement
+
+After replacing a certificate, verify the hostname, chain and expiration
+from a teammate's network over a new connection. Check the hub response
+and then open a fresh authenticated Watch session. A browser with a
+pooled connection might still be using the previous certificate.
+Keep TLS verification enabled.
+
+```sh
+curl --fail --show-error --include https://fleet.example.com/healthz
+```
+
+Expect HTTP 200, the header `X-Tether-Hub: ok` and body `ok`.
+Also check the proxy's renewal logs and alert before expiry.
+
+To exercise the handoff locally, build the standalone and Fleet CLIs on
+a Mac with Node 26, Caddy 2, OpenSSL 3 or newer and the corresponding
+[virtual device prerequisites](fleet-cli.md). Run one platform at a time.
+
+```sh
+TETHER_TEST_FLEET_HTTPS=1 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+TETHER_TEST_FLEET_HTTPS=1 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+```
+
+The fixture starts its own loopback Caddy instance with a private Unix
+admin socket. After QA sign-in it replaces the certificate and key under
+the same temporary CA, reloads the proxy and checks the new fingerprint.
+It then checks Watch access and receives a WSS frame. Only the Node test
+process trusts the temporary CA. MCP uses loopback HTTP. This test does
+not exercise public ACME issuance, DNS or renewal of an active stream.
+
 ## What to send
 
 1. Serve HTTPS at the public origin, accept only its host and port, and pass WebSocket upgrades
