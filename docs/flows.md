@@ -1023,7 +1023,16 @@ Supply the entire final value with `--secret QUERY`. Without `clear`, typing sta
 cursor. On Android emulators `clear: true` requires Android 13 or newer and the current
 Android helper. It replaces the text directly in a visible, focused, editable field on the
 main display. The helper accepts up to 64 KiB of UTF-8 without null bytes. This path doesn't
-use a clipboard. On an iPhone or iPad simulator, clearing uses Select All and Delete before
+use a clipboard.
+
+The Android helper checks focus again after 250 ms. For ordinary fields it also checks
+the text and, when available, the cursor position. A formatter that removes characters
+or an app that advances focus can leave an edit unconfirmed even if the app received it.
+Check the result before retrying. Password fields skip the value and cursor checks.
+A framework can still report a predicted value, so use a subsequent assertion on the
+app's response when acceptance matters.
+
+On an iPhone or iPad simulator, clearing uses Select All and Delete before
 normal typing. Use test data: the focused app can display, transform or reject the value.
 
 `ime_action` asks an Android 11+ emulator for the focused field's own keyboard action. On

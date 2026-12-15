@@ -208,7 +208,7 @@ struct AndroidTouchMapTests {
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try Data("Ldev/tether/agent/FocusedField;".utf8).write(to: temporary)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        for answer in ["", "applied\nprivate", "failed"] {
+        for answer in ["", "applied\nprivate", "failed", "unconfirmed"] {
             let adb = TouchTransport([.noRoot], answer: answer)
             await #expect(throws: DeviceError.operationFailed("Android did not confirm the action. Check the focused field before trying again.")) {
                 try await AndroidAgentClient.perform(.replace("private"), apiLevel: 33, dexURL: temporary, over: adb)

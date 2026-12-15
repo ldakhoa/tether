@@ -88,6 +88,22 @@ final class FocusedField {
             if (region.op(bounds, Region.Op.INTERSECT)) return "not-editable";
         }
         if (!field.getActionList().contains(action)) return "unsupported";
-        return field.performAction(action.getId(), options) ? "applied" : "rejected";
+        boolean secure = field.isPassword();
+        if (!field.performAction(action.getId(), options)) return "rejected";
+        if (options == null) return "applied";
+        // Virtual accessibility nodes can echo the requested value before the
+        // framework processes formatters and focus changes.
+        android.os.SystemClock.sleep(250);
+        if (!field.refresh() || !field.isFocused() || field.getWindowId() != windowID
+                || !field.isEditable() || !field.isEnabled() || !field.isVisibleToUser()) return "unconfirmed";
+        if (secure != field.isPassword()) return "unconfirmed";
+        if (secure) return "applied";
+        CharSequence expected = options.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE);
+        // ACTION_SET_TEXT places the cursor at the end. Flutter predicts the
+        // value even when all input is filtered out, leaving the old cursor.
+        int cursor = field.getTextSelectionEnd();
+        if (cursor >= 0 && cursor != expected.length()) return "unconfirmed";
+        CharSequence actual = field.isShowingHintText() ? null : field.getText();
+        return android.text.TextUtils.equals(expected, actual == null ? "" : actual) ? "applied" : "unconfirmed";
     }
 }
