@@ -13,10 +13,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+const PASTE_UNCHANGED: &str =
+    "The focused field did not change after Paste. Check the field before trying again.";
+const TYPING_UNCHANGED: &str =
+    "The focused field did not change after typing. Check the field before trying again.";
+
 pub fn paste_warning(tool: &str, message: &str) -> Option<&'static str> {
-    const UNCHANGED: &str =
-        "The focused field did not change after Paste. Check the field before trying again.";
-    (tool == "type_text" && message == UNCHANGED).then_some(UNCHANGED)
+    match (tool, message) {
+        ("type_text", PASTE_UNCHANGED) => Some(PASTE_UNCHANGED),
+        ("type_text", TYPING_UNCHANGED) => Some(TYPING_UNCHANGED),
+        _ => None,
+    }
 }
 
 #[derive(Serialize)]

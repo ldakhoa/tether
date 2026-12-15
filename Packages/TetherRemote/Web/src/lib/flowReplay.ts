@@ -298,9 +298,11 @@ export async function replayFlow({ connection, screen, steps, mode, inputs, obse
           result.observed = await readChanges(before, () => readTree(connection, deviceId), active, wait).catch(() => null);
         }
       } else if (privateFlow) {
-        result.message = typeof step === 'object' && 'type' in step && response.reason === 'paste-unchanged'
-          ? 'The focused field did not change after Paste. Check the field before trying again.'
-          : 'The step failed. Check the device and the private input.';
+        result.message = 'The step failed. Check the device and the private input.';
+        if (typeof step === 'object' && 'type' in step) {
+          if (response.reason === 'paste-unchanged') result.message = 'The focused field did not change after Paste. Check the field before trying again.';
+          if (response.reason === 'typing-unchanged') result.message = 'The focused field did not change after typing. Check the field before trying again.';
+        }
       } else if (mode === 'verify' && press?.expect && result.evidence.reach && result.evidence.effect === 'failed') {
         const unmet = response.unmet_indices;
         const count = changes(press.expect).length;

@@ -334,23 +334,32 @@ async fn rotation_reaches_the_browser_as_a_confirmation_and_a_missing_keyboard_n
 }
 
 #[tokio::test]
-async fn private_paste_reports_only_the_known_unchanged_field_warning() {
+async fn private_typing_reports_only_known_unchanged_field_warnings() {
     let harness = setup();
-    let warning =
-        "The focused field did not change after Paste. Check the field before trying again.";
-    for mode in ["match", "verify"] {
-        for message in [warning.to_owned(), format!("{warning} fake-input")] {
-            harness.phone().set_typing_failure(Some(&message));
-            let result = report(
-                &harness,
-                json!({"mode":mode,"step":{"type":{"secret":"INPUT_1"}},"input":"fake-input🐈"}),
-            )
-            .await;
-            assert_eq!(result["status"], "failed");
-            assert_eq!(result["kind"], "environment");
-            assert_eq!(result["reason"] == "paste-unchanged", message == warning);
-            assert_eq!(result["message"] == warning, message == warning);
-            assert!(!result.to_string().contains("fake-input"));
+    for (warning, reason) in [
+        (
+            "The focused field did not change after Paste. Check the field before trying again.",
+            "paste-unchanged",
+        ),
+        (
+            "The focused field did not change after typing. Check the field before trying again.",
+            "typing-unchanged",
+        ),
+    ] {
+        for mode in ["match", "verify"] {
+            for message in [warning.to_owned(), format!("{warning} fake-input")] {
+                harness.phone().set_typing_failure(Some(&message));
+                let arguments = json!({
+                    "mode":mode, "step":{"type":{"secret":"INPUT_1"}}, "input":"fake-input🐈"
+                });
+                let result = report(&harness, arguments).await;
+                assert_eq!(result["status"], "failed");
+                assert_eq!(result["kind"], "environment");
+                assert_eq!(result["reason"] == reason, message == warning);
+                assert_eq!(result["reason"].is_null(), message != warning);
+                assert_eq!(result["message"] == warning, message == warning);
+                assert!(!result.to_string().contains("fake-input"));
+            }
         }
     }
 }

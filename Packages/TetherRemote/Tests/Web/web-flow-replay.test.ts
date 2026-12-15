@@ -37,23 +37,25 @@ function run(steps: ReplayStep[], respond?: (call: Call) => RemoteResult | Promi
   return { calls, events, controller, inputs, options, messages: () => calls.map(call => JSON.parse(call.argumentsJson)) };
 }
 
-test('private replay only describes unchanged paste for a failed type step with the exact reason', async () => {
-  for (const mode of ['match', 'verify'] as const) {
-    for (const variant of ['unchanged', 'other step', 'unknown', 'legacy']) {
-      const steps = variant === 'other step' ? ['back' as const, typed] : [typed, 'back' as const];
-      const reason = variant === 'legacy' ? undefined : variant === 'unknown' ? 'paste-unchanged sensitive' : 'paste-unchanged';
-      const trial = run(steps, call => JSON.parse(call.argumentsJson).mode === 'check'
-        ? reply(ready) : reply({ ...failed, evidence: {}, message: 'sensitive', reason }), 'sensitive');
-      assert.equal(await replayFlow({ ...trial.options, mode }), 'failed');
-      assert.equal(trial.calls.length, 3);
-      assert.equal(trial.inputs.size, 0);
-      assert.doesNotMatch(JSON.stringify(trial.events), /sensitive/);
-      assert.equal(trial.events.at(-1)?.result?.message, variant === 'unchanged'
-        ? 'The focused field did not change after Paste. Check the field before trying again.'
-        : 'The step failed. Check the device and the private input.');
+for (const [code, action] of [['paste-unchanged', 'Paste'], ['typing-unchanged', 'typing']]) {
+  test(`private replay only describes ${code} for a failed type step with the exact reason`, async () => {
+    for (const mode of ['match', 'verify'] as const) {
+      for (const variant of ['unchanged', 'other step', 'unknown', 'legacy']) {
+        const steps = variant === 'other step' ? ['back' as const, typed] : [typed, 'back' as const];
+        const reason = variant === 'legacy' ? undefined : variant === 'unknown' ? `${code} sensitive` : code;
+        const trial = run(steps, call => JSON.parse(call.argumentsJson).mode === 'check'
+          ? reply(ready) : reply({ ...failed, evidence: {}, message: 'sensitive', reason }), 'sensitive');
+        assert.equal(await replayFlow({ ...trial.options, mode }), 'failed');
+        assert.equal(trial.calls.length, 3);
+        assert.equal(trial.inputs.size, 0);
+        assert.doesNotMatch(JSON.stringify(trial.events), /sensitive/);
+        assert.equal(trial.events.at(-1)?.result?.message, variant === 'unchanged'
+          ? `The focused field did not change after ${action}. Check the field before trying again.`
+          : 'The step failed. Check the device and the private input.');
+      }
     }
-  }
-});
+  });
+}
 
 test('the exact export including launch is checked in full before any action and replayed in order', async () => {
   const steps = [press, { visible: { id: 'done' } }];

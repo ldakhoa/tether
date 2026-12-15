@@ -1561,12 +1561,18 @@ fn screenshot_disconnect_stops_retries_but_a_refusal_keeps_the_hold() {
 
 #[test]
 fn unchanged_paste_is_actionable_without_leaking_or_retrying_private_input() {
-    let warning =
-        "The focused field did not change after Paste. Check the field before trying again.";
-    for refusal in [
-        warning,
+    check_unchanged_field(
+        "The focused field did not change after Paste. Check the field before trying again.",
         "The focused field did not change after Paste. Check the field before trying again. private-input-never-echo",
-    ] {
+    );
+    check_unchanged_field(
+        "The focused field did not change after typing. Check the field before trying again.",
+        "The focused field did not change after typing. Check the field before trying again. private-input-never-echo",
+    );
+}
+
+fn check_unchanged_field(warning: &'static str, unsafe_message: &'static str) {
+    for refusal in [warning, unsafe_message] {
         let world = allow();
         file(
             &world,

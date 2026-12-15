@@ -265,8 +265,12 @@ pub async fn replay(
             if let Err(problem) = result {
                 report["status"] = json!("failed");
                 report["kind"] = json!(problem.kind);
-                if step.name == "type" && super::paste_warning(Tool::TypeText.name(), &problem.message).is_some() {
-                    report["reason"] = json!("paste-unchanged");
+                if step.name == "type" {
+                    match problem.message.as_str() {
+                        super::PASTE_UNCHANGED => report["reason"] = json!("paste-unchanged"),
+                        super::TYPING_UNCHANGED => report["reason"] = json!("typing-unchanged"),
+                        _ => {}
+                    }
                 }
                 report["message"] = json!(problem.message);
                 if mode == Mode::Verify && !problem.unmet_indices.is_empty() {
