@@ -174,6 +174,7 @@ E219 P0-03 · f759d3ac, d5ed5e55, b696f81b. Scripts/test-flow-live.sh ios-privat
 E220 L3–4 / P1-01 · f6193998, 6cd8216a, 87c4dd3b. Scripts/test-flow-fleet.mjs five-host loopback regression and fleet/circuit_tests.rs. Hosted test of this change pending.
 E221 L3 · a7c0e74d, local cargo test -p tether-hub --lib rotating_supply_under_continuous -- --nocapture.
 E222 Hosted CI at 6b0bc288. Core 49664953075, Dashboard 49664953033 and hub image 49664953072. Subsequent scheduler changes local.
+E223 PERF · c3fb37cf, bdf0a7f0 and 8ad4c59d. Local WSS input trials with controlled daemon delay. See Fleet/WATCH-MEASUREMENTS.md.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

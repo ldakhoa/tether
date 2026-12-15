@@ -1677,6 +1677,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E222 · [Hosted Core](https://github.com/ldakhoa/tether/actions/runs/49664953075) on 6b0bc288 passed. Format, Clippy and tests reported 2,213 Rust passes and 1 ignored, Linux standalone 136 passes, Linux hub and protocol 257 passes and 1 ignored. Overlapping suites. Linux loopback Action passed 11 including disposable policy and queue inputs. [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49664953033) passed 144 with zero skipped. [Docker image](https://github.com/ldakhoa/tether/actions/runs/49664953072) passed. These jobs predate E220–221 and do not exercise a hosted Android device.
 
+- E223 · PERF · Local debug builds at 6cd8216a with the c3fb37cf harness, Node 26.8.1 and Caddy 2.10.0. Four 10-tap trials succeeded with 0 and 50 ms one-way delay between Mac daemon and hub. The first 100-tap Android 15 trial with variable gaps (bdf0a7f0) failed waiting for red. A separate new emulator with 8ad4c59d reproduced a missing red image after tap one with no matching click in the app log. Both failures preceded further taps and neither command was replayed. The first short gap was 251 ms. No proof of the exact loss point. Seven timing tests passed including missing diagnostic, no replay and variable cadence. Do not count failed trials as successful samples.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
