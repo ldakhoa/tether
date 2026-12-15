@@ -20,9 +20,9 @@ class Decoder {
   decode(chunk) { this.chunks.push(chunk); }
   close() { this.state = 'closed'; }
 
-  deliver(close = () => {}) {
+  deliver(close = () => {}, displayWidth = 100, displayHeight = 200) {
     const { timestamp } = this.chunks.shift();
-    this.output({ timestamp, displayWidth: 100, displayHeight: 200, close });
+    this.output({ timestamp, displayWidth, displayHeight, close });
   }
 }
 
@@ -91,6 +91,7 @@ async function session(t) {
     takeOutgoing: () => new Uint8Array(),
     free() {},
     frameDisplayed() {},
+    hostToClientUs() { return undefined; },
     frameSkipped() {},
   };
   const protocol = {
@@ -112,12 +113,12 @@ async function session(t) {
   };
   deliver({ type: 'established', version: 4 });
 
-  const tile = (preview = true) => {
+  const tile = (preview = true, stageId = '') => {
     const changes = [];
     const context = { setTransform() {}, rotate() {}, drawImage() {} };
     const canvas = { getContext: () => context, style: {}, hidden: true };
     const mirror = new Mirror({
-      connection, protocol, canvas, stage: { dataset: {}, clientWidth: 300, clientHeight: 400 },
+      connection, protocol, canvas, stage: { id: stageId, dataset: {}, clientWidth: 300, clientHeight: 400 },
       preview: preview ? GRID_PREVIEW : undefined,
       onChange: () => {
         if (changes.at(-1) !== mirror.status) changes.push(mirror.status);
@@ -129,10 +130,10 @@ async function session(t) {
   return {
     sent, socket, frames, deliver, tile, connection,
     requests: () => sent.filter((message) => message.type === 'startStream'),
-    refresh: () => {
+    refresh: (timestamp = performance.now() + 50) => {
       const callbacks = [...frames.values()];
       frames.clear();
-      for (const callback of callbacks) callback(performance.now() + 50);
+      for (const callback of callbacks) callback(timestamp);
     },
   };
 }
@@ -182,7 +183,7 @@ test('fleet limits hold through previews, resizing and replacing a stream at a d
   Decoder.instances.at(-1).deliver();
   browser.refresh();
   mirror.layout();
-  mirror.setStreamLimits({ displayScale: 6 });
+  mirror.setDisplayScale(6);
   context.mock.timers.tick(500);
   const larger = browser.requests()[2];
   assert.equal(larger.maxLongSide, 1000);
@@ -191,15 +192,178 @@ test('fleet limits hold through previews, resizing and replacing a stream at a d
   browser.deliver(resized);
   await Promise.resolve();
   await Promise.resolve();
-  mirror.setStreamLimits({ displayScale: 8 });
+  mirror.setDisplayScale(8);
   context.mock.timers.tick(500);
   assert.equal(browser.requests().length, 3);
-  mirror.setStreamLimits({ maxFps: 24 });
+  // Three consecutive seconds of slow decoding lower Fleet FPS without changing size.
+  let now = performance.now();
+  context.mock.method(performance, 'now', () => now);
+  for (let i = 0; i < 18 && browser.requests().length === 3; i++) {
+    browser.deliver({ ...frame(3), captureTimeUs: (i + 1) * 200_000 });
+    now += 65;
+    Decoder.instances.at(-1).deliver(undefined, 500, 1000);
+    browser.refresh();
+    now += 135;
+  }
   context.mock.timers.tick(500);
   const slower = browser.requests()[3];
   assert.equal(slower.maxLongSide, 1000);
   assert.equal(slower.maxFps, 24);
   browser.deliver(started(slower, 4));
+});
+
+test('reversing a zoom keeps the decoder while a settled zoom requests the sharper size', async (t) => {
+  const f = await session(t);
+  const { mirror } = f.tile(false, 'stage');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const opening = mirror.show('phone');
+  const reply = started(f.requests()[0], 1);
+  Object.assign(reply.result.info, { width: 200, height: 400 });
+  f.deliver(reply, frame(1));
+  await opening;
+  Decoder.instances[0].deliver();
+  f.refresh();
+  const advance = (ms: number) => {
+    for (let n = 0; n < ms; n += 10) t.mock.timers.tick(10);
+  };
+  mirror.zoomIn();
+  advance(500);
+  mirror.zoomOut();
+  advance(800);
+  assert.equal(f.requests().length, 1);
+  assert.equal(Decoder.instances[0].state, 'configured');
+  mirror.zoomIn();
+  advance(800);
+  assert.equal(f.requests().length, 2);
+  assert.ok(f.requests()[1].maxLongSide > 400);
+});
+
+test('the first picture of a newly selected device fills the empty stage and subsequent frames wait for refresh', async (t) => {
+  const f = await session(t);
+  const { mirror, canvas } = f.tile(false, 'stage');
+  const first = mirror.show('ios');
+  f.deliver(started(f.requests()[0], 1), frame(1));
+  await first;
+  Decoder.instances[0].deliver();
+  f.refresh();
+  assert.equal(mirror.status, 'live');
+
+  const second = mirror.show('android');
+  assert.equal(canvas.hidden, true);
+  f.deliver(started(f.requests()[1], 2), frame(1), frame(2));
+  await second;
+  let closed = 0;
+  Decoder.instances[1].deliver(() => { closed += 1; });
+  assert.equal(canvas.hidden, false);
+  assert.equal(mirror.status, 'live');
+  assert.equal(closed, 1);
+  f.deliver({ ...frame(2), captureTimeUs: 19000, keyframe: false, parameterSets: [] });
+  Decoder.instances[1].deliver(() => { closed += 1; });
+  assert.equal(closed, 1);
+  f.refresh();
+  assert.equal(closed, 2);
+});
+
+for (const platform of ['ios', 'android'] as const) {
+  test(`a mismatched first picture cannot reveal the previous device while switching to ${platform}`, async (t) => {
+    const f = await session(t);
+    const { mirror, canvas } = f.tile(false, 'stage');
+    const first = mirror.show('old');
+    f.deliver(started(f.requests()[0], 1), frame(1));
+    await first;
+    Decoder.instances[0].deliver();
+    f.refresh();
+    assert.equal(canvas.hidden, false);
+
+    const shown = t.mock.method(f.connection, 'frameDisplayed');
+    const skipped = t.mock.method(f.connection, 'frameSkipped');
+    const next = mirror.show('next', {
+      ...device(1), id: 'next', platform, kind: platform === 'ios' ? 'simulator' : 'emulator',
+    });
+    f.deliver(started(f.requests()[1], 2), frame(2));
+    await next;
+    let closed = 0;
+    Decoder.instances[1].deliver(() => { closed += 1; }, 200, 100);
+    assert.equal(closed, 1);
+    assert.equal(canvas.hidden, true);
+    assert.equal(mirror.status, 'starting');
+    assert.deepEqual(skipped.mock.calls.map(call => call.arguments), [[2, 3]]);
+    f.refresh();
+    assert.equal(shown.mock.callCount(), 0);
+
+    f.deliver({ ...frame(2), captureTimeUs: 19000, keyframe: false, parameterSets: [] });
+    Decoder.instances[1].deliver(() => { closed += 1; });
+    assert.equal(closed, 2);
+    assert.equal(canvas.hidden, false);
+    assert.equal(mirror.status, 'live');
+    f.refresh();
+    assert.deepEqual(shown.mock.calls.map(call => call.arguments), [[2, 19000, 3]]);
+  });
+}
+
+test('early painting releases the picture now but counts it only on refresh, never after switching', async (t) => {
+  const f = await session(t);
+  const { mirror } = f.tile(false);
+  const shown = t.mock.method(f.connection, 'frameDisplayed');
+  const skipped = t.mock.method(f.connection, 'frameSkipped');
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const opening = mirror.show('phone', { ...device(0), id: 'phone' });
+  const reply = started(f.requests()[0], 1);
+  reply.result.info.codec = 'h264';
+  f.deliver(reply);
+  await opening;
+  let closed = 0;
+  const decode = (index: number) => {
+    now = index * 1000 / 60 + 2;
+    f.deliver({ ...frame(1), captureTimeUs: Math.round(index * 1_000_000 / 60) });
+    Decoder.instances[0].deliver(() => { closed += 1; });
+  };
+  for (let i = 0; i < 30; i++) {
+    decode(i);
+    now += 3;
+    f.refresh(now);
+  }
+  assert.equal(shown.mock.callCount(), 30);
+  decode(30);
+  assert.equal(closed, 31);
+  assert.equal(shown.mock.callCount(), 30);
+  now += 3;
+  f.refresh(now);
+  assert.equal(shown.mock.callCount(), 31);
+  assert.deepEqual(shown.mock.calls.at(-1).arguments, [1, 500_000, 3]);
+  decode(31);
+  assert.equal(closed, 32);
+  mirror.stop();
+  f.refresh(now + 3);
+  assert.equal(shown.mock.callCount(), 31);
+  assert.equal(skipped.mock.callCount(), 1);
+});
+
+test('canvas mirrors keep both platforms at full rate and accept deltas after a short absence', async (t) => {
+  const f = await session(t);
+  const ios = f.tile(false).mirror;
+  const android = f.tile(false).mirror;
+  const opens = [
+    ios.show('sim', { ...device(0), id: 'sim' }),
+    android.show('avd', { ...device(1), id: 'avd', kind: 'emulator', platform: 'android' }),
+  ];
+  const [a, b] = f.requests();
+  assert.deepEqual([a.maxFps, b.maxFps], [60, 60]);
+  f.deliver(started(a, 1), frame(1), started(b, 2), frame(2));
+  await Promise.all(opens);
+  for (const decoder of Decoder.instances) decoder.deliver();
+  f.refresh();
+  document.visibilityState = 'hidden';
+  document.dispatchEvent(new Event('visibilitychange'));
+  document.visibilityState = 'visible';
+  document.dispatchEvent(new Event('visibilitychange'));
+  f.deliver({ ...frame(2), captureTimeUs: 3000, keyframe: false, parameterSets: [] });
+  assert.deepEqual(Decoder.instances.map((decoder) => decoder.chunks.length), [0, 1]);
+  assert.equal(f.requests().length, 2);
+  assert.equal(f.sent.filter((message) => message.type === 'requestKeyframe').length, 2);
+  assert.equal(ios.status, 'live');
+  assert.equal(android.status, 'live');
 });
 
 test('grid previews start concurrently, decode only their own frames and become live independently', async (t) => {

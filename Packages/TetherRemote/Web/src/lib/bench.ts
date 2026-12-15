@@ -8,7 +8,7 @@
 //
 //   frameReceived   the frame's bytes arrived from the socket (Connection)
 //   frameDecoded    the decoder returned it (Mirror, or later a worker)
-//   frameDrawn      it was drawn on the page's surface, in the animation frame of a refresh (Mirror)
+//   frameDrawn      it was drawn on the page's surface, at or before a refresh (Mirror)
 //   frameSkipped    it was decoded and passed over for a newer one at a refresh (Mirror)
 //   frameDropped    the page threw it away, and why
 //
@@ -50,6 +50,8 @@ interface FrameRecord {
 interface Refresh {
   /** The animation frame's timestamp. */
   t: number;
+  /** When the recorder's animation callback actually ran, absent on older traces. */
+  callbackMs?: number;
   /** `captureTimeUs` of the last video frame drawn before it, or null when none was yet. */
   shown: number | null;
 }
@@ -220,7 +222,7 @@ export interface BenchReport {
   stageMs: {
     /** Bytes arrived to the decoder's output. */
     arrivalToDecoded: { median: number; p95: number } | null;
-    /** Decoder's output to drawn: the wait for the refresh that shows it included. */
+    /** Decoder's output to the draw, which can precede the refresh that shows it. */
     decodedToDrawn: { median: number; p95: number } | null;
   };
   mainThread: {
@@ -939,7 +941,7 @@ export class Bench {
 
   /** An animation frame ran at `timestampMs`: it shows the last frame drawn. */
   recordRefresh(timestampMs: number): void {
-    this.#refreshes.push({ t: timestampMs, shown: this.#lastDrawn });
+    this.#refreshes.push({ t: timestampMs, callbackMs: this.#now(), shown: this.#lastDrawn });
   }
 
   recordLongTask(startMs: number, durationMs: number): void {

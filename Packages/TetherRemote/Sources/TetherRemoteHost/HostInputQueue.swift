@@ -13,11 +13,13 @@ enum HostInputCoalescer {
     static func coalesce(_ messages: [ClientMessage]) -> [ClientMessage] {
         var result: [ClientMessage] = []
         result.reserveCapacity(messages.count)
-        for (index, message) in messages.enumerated() {
-            if index + 1 < messages.count, isSuperseded(message, by: messages[index + 1]) { continue }
-            result.append(message)
-        }
+        for message in messages { append(message, to: &result) }
         return result
+    }
+
+    static func append(_ message: ClientMessage, to pending: inout [ClientMessage]) {
+        if let previous = pending.last, isSuperseded(previous, by: message) { pending.removeLast() }
+        pending.append(message)
     }
 
     /// Whether `next` moves the same fingers on the same target as `message`, both being moves only.
@@ -42,42 +44,52 @@ enum HostInputCoalescer {
     }
 }
 
-/// A client's input, waiting to be applied one message at a time by a single consumer. Messages
-/// that pile up while one is being applied are taken together and coalesced before the next one
-/// goes out (`HostInputCoalescer`), so a slow device catches up with the newest position instead
-/// of replaying every move it missed.
+/// One consumer per busy device, up to the number of tiles in a full browser canvas.
+/// A native client keeps its single ordered queue. An empty batch means a device is
+/// being served, so new input joins that consumer even across a stream replacement.
 final class HostInputQueue: Sendable {
     private struct State {
-        var pending: [ClientMessage] = []
+        var pending: [String: [ClientMessage]] = [:]
+        var waiting: [String] = []
+        var running = 0
         var finished = false
     }
 
+    private let parallelism: Int
     private let state = Mutex(State())
     private let wake: AsyncStream<Void>.Continuation
     private let wakeups: AsyncStream<Void>
 
-    init() {
+    init(parallelism: Int = 1) {
+        self.parallelism = max(1, parallelism)
         (wakeups, wake) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
-    /// Queues a message. Ignored once the queue is finished.
-    func send(_ message: ClientMessage) {
-        let accepted = state.withLock { state in
+    /// Only the first message for an idle device needs to wake the dispatcher.
+    func send(_ message: ClientMessage, to deviceID: String = "") {
+        let target = parallelism == 1 ? "" : deviceID
+        let queued = state.withLock { state in
             guard !state.finished else { return false }
-            state.pending.append(message)
-            return true
+            let first = state.pending[target] == nil
+            if first { state.waiting.append(target) }
+            HostInputCoalescer.append(message, to: &state.pending[target, default: []])
+            return first && state.running < parallelism
         }
-        if accepted { wake.yield() }
+        if queued { wake.yield() }
     }
 
-    /// Applies queued messages in order until the queue is finished or the calling task is
-    /// cancelled. Call it from one task only: that is what keeps delivery serial.
-    func run(_ apply: @Sendable (ClientMessage) async -> Void) async {
-        for await _ in wakeups {
-            for message in HostInputCoalescer.coalesce(drain()) {
-                if Task.isCancelled { return }
-                await apply(message)
+    func run(_ apply: @escaping @Sendable (ClientMessage) async -> Void) async {
+        await withDiscardingTaskGroup { group in
+            for await _ in wakeups {
+                while let target = startNext() {
+                    if parallelism == 1 {
+                        await serve(target, apply)
+                    } else {
+                        group.addTask { await self.serve(target, apply) }
+                    }
+                }
             }
+            group.cancelAll()
         }
     }
 
@@ -85,15 +97,48 @@ final class HostInputQueue: Sendable {
     func finish() {
         state.withLock { state in
             state.finished = true
+            state.waiting.removeAll()
             state.pending.removeAll()
         }
         wake.finish()
     }
 
-    private func drain() -> [ClientMessage] {
+    private func startNext() -> String? {
         state.withLock { state in
-            defer { state.pending.removeAll(keepingCapacity: true) }
-            return state.pending
+            guard state.running < parallelism, !state.waiting.isEmpty else { return nil }
+            state.running += 1
+            return state.waiting.removeFirst()
+        }
+    }
+
+    private func serve(_ target: String, _ apply: @Sendable (ClientMessage) async -> Void) async {
+        var served = false
+        while !Task.isCancelled {
+            // Retire the consumer under the same lock as send, so an arrival
+            // during its last suspension can never get stranded or race it.
+            let (batch, notify) = state.withLock { state -> ([ClientMessage], Bool) in
+                let messages = state.pending[target] ?? []
+                if messages.isEmpty {
+                    state.pending[target] = nil
+                } else if served && !state.waiting.isEmpty {
+                    // A busy device cannot monopolize a slot while another is waiting.
+                    state.waiting.append(target)
+                } else {
+                    state.pending[target] = []
+                    return (messages, false)
+                }
+                state.running -= 1
+                return ([], !state.waiting.isEmpty)
+            }
+            if batch.isEmpty {
+                if notify { wake.yield() }
+                return
+            }
+            served = true
+            for message in batch {
+                guard !Task.isCancelled else { return }
+                await apply(message)
+            }
         }
     }
 }

@@ -464,6 +464,12 @@ devices, excluding Watch and TV), scroll up from the bottom Home-indicator strip
 chin to return to the Home screen (momentum is absorbed briefly so Home does not trigger twice), or
 click and drag up from the bottom chin to perform a bottom-edge Home / App Switcher swipe.
 
+The first wheel movement goes out at the end of the event. The page groups subsequent deltas
+by display refresh. Browsers that report `pointerrawupdate` can also send the first mouse drag
+position before the next refresh. The matching `pointermove` is sent only if the position
+changed again. A display switch or rotation releases the old gesture. In Canvas, only the
+selected device accepts keys and paste, even if the previous tile still has keyboard focus.
+
 Pinch on a trackpad over the live picture to pinch the device, where it takes multi-touch: two
 fingers go down either side of the pointer, as far apart as the Mac app puts them, spread and close
 with the gesture and lift when it ends. Near an edge the pair moves inwards so both stay on the
@@ -1152,7 +1158,7 @@ encoder's target bitrate at the start and end, and the presenter's added delay o
 
 `--trace <dir>` also keeps what the presenter saw in each scenario, as
 `<dir>/<label>-<scenario>.json`: every frame's capture time and the times it arrived, was decoded,
-drawn or dropped, and every refresh's timestamp and the frame it showed, from five seconds before the
+drawn or dropped, and each refresh's timestamp, callback time and frame shown, from five seconds before the
 window (no device names or identifiers). `scripts/replay.ts` feeds such a trace through `Presenter`,
 which has no DOM, and prints the replay beside the page's own figures from the same report code:
 
@@ -1165,8 +1171,9 @@ Frames are handed to the presenter when the decoder returned them. Refreshes run
 animation-frame timestamps while the presenter wants them. A recorded Duo display switch clears the
 presenter's queue and timing history. `--set name=value` changes a presenter option to try another
 rule on the same delivery. Frames the page threw away before they reached the presenter stay thrown
-away. The replay estimates the page's clock at a refresh from the timestamp plus the median time
-from refresh to draw. A same-display stream replacement can also clear the page's presenter and
+away. The replay orders decodes and refreshes by the time the recorder's animation callback ran.
+For older traces it estimates that time from the timestamp plus the median lag from refresh to
+draw. A same-display stream replacement can also clear the page's presenter and
 has no dedicated event in the trace. The replay starts with only the history in the trace.
 
 ### Browser input to H.264 pixels
@@ -1214,7 +1221,8 @@ the combined frame and gesture distributions. `--trace` saves the raw timeline a
 
 On a 60 FPS H.264 simulator stream, the host watches for repeated pairs of display updates
 within one third of a frame interval. After two pairs within 200 ms, it gives each new tick
-up to one third of an interval to collect its second update. The latest picture then goes
+up to one third of an interval to collect its second update. The wait ends as soon as the
+second update arrives. The latest picture then goes
 through normal rate limiting. This prevents extra compositor callbacks from consuming the
 encoder's burst allowance. The window expires after 200 ms without another pair and resets
 on a display change or keyframe request.
@@ -1223,9 +1231,9 @@ With `?bench` in the address, `src/lib/bench.ts` records what happened to every 
 exposes `globalThis.tetherBench`. Without it nothing is recorded and no animation-frame loop runs;
 the page's calls are `bench?.frameDrawn(...)`, a null check. The calls, each with the frame's
 `captureTimeUs`, are `frameReceived` (`connection.ts`, when the socket's message arrives),
-`frameDecoded` (the decoder's output), `frameDrawn` (the picture is on the page's surface; it
-names the timestamp of the animation frame it was drawn in, so that refresh counts as showing it
-whichever animation-frame callback runs first), `frameSkipped` (decoded and passed over for a newer
+`frameDecoded` (the decoder's output), `frameDrawn` (the picture is on the page's surface, with
+the refresh timestamp when drawn in an animation callback, or awaiting the next refresh when
+drawn between callbacks), `frameSkipped` (decoded and passed over for a newer
 frame at a refresh), `frameDropped`, `framesDiscarded`, `keyframeRequested` and `decoderReset`
 (`mirror.ts`), and for the Duo's 3D model `modelFrameReceived`, `modelFrameDecoded`, `modelFrameAcknowledged` and
 `modelFramePainted` (`connection.ts`, `mirror.ts`, `foldable3d.ts`). Every buffer is bounded
@@ -1300,8 +1308,8 @@ population's.
   the refresh that showed the frame less it; the capture time is converted to the page's clock
   with the estimate the protocol makes from pings (`Connection.hostToClientUs`), median and 95th
   percentile.
-- **Stage times**: bytes arrived to the decoder's output, and the decoder's output to drawn, which
-  includes the wait for the refresh that shows the frame (see "Showing frames on the refresh").
+- **Stage times**: bytes arrived to the decoder's output, and the decoder's output to the draw.
+  An early paint can finish before the refresh that shows the frame.
 - **Main thread**: long tasks (`PerformanceObserver`, `longtask`, tasks over 50 ms) that began in
   the window, their count, total and longest duration, and the 95th percentile and maximum of the
   gaps between animation frames.
@@ -1341,7 +1349,10 @@ with a simulated stream and display:
   interval before the next frame, so a refresh shows it where it belongs instead of passing it
   over. A frame within half an interval of the step the one before took is a second, newer picture
   of that step (a source that published the step again a few milliseconds later): it takes the same
-  place, so the refresh shows it and passes over the older picture. A source without a cadence
+  place, so the refresh shows it and passes over the older picture. After a slow stretch, a
+  fitted interval longer than the display's can keep mistaking new frames for these updates.
+  When the two captures are more than half a step apart and the earlier one did not jump a
+  step, the presenter starts the fit again. A source without a cadence
   (an idle screen that sends a frame now and then) never holds a line for long, so its frames are
   placed at their capture times and shown as they come.
 - A frame is due at its place on the timeline plus a delay common to all frames, and a refresh
@@ -1362,7 +1373,7 @@ with a simulated stream and display:
   again. Not while the person's hand is on the device (every touch and key the page sends, and for a
   second after the last): what they watch then answers their own finger, and waiting for the late
   frames would hold every frame back by most of a refresh to save a few repeats a second, so the
-  delay then leaves the latest twelve frames a second late by default. For a simulator streaming
+  delay then leaves the latest twelve frames a second late by default. For a simulator or emulator streaming
   H.264 at 60 FPS the mirror caps this allowance at five. Recurring bursts around a refresh then
   get smoothed during gestures too. While the requirements span less than two seconds the
   allowance shrinks with them. It always lets one frame arrive late so that a burst of motion
@@ -1377,6 +1388,28 @@ with a simulated stream and display:
   `interactiveLateFramesPerSecond` for `interactiveHoldMs` after an input), and `scripts/replay.ts`
   takes them with `--set`. Replay does not apply input events. To approximate a continuous gesture,
   set `lateFramesPerSecond` to the interactive value for the stream.
+- On a flat 60 FPS H.264 simulator or emulator screen, the canvas can start drawing between
+  refreshes. Once the stream cadence matches the display within 5%, the presenter can submit
+  one waiting frame due by the next refresh. It spaces paints by at least three quarters of a
+  refresh interval on this path and reserves that refresh so another arrival cannot overwrite
+  the picture. It waits for the usual callback after a missing step or if a late sample
+  expiring before the callback could make that picture overdue. During input, a pair of
+  frames can arrive together after the first missed its refresh. If both arrive in the
+  first three quarters of the interval, the second belongs to the next refresh and their
+  timeline positions are at least three quarters of an interval apart, the page can
+  release the missed frame and draw the second early. If a frame was already waiting at
+  the previous refresh, or more than two are queued, the callback chooses among
+  them so a newer update can still win. The benchmark measures the draw and the
+  next refresh separately.
+  Replay models the refresh decision without the early paint.
+- At the callback, a single picture that rounded up to a two-step gap can still fill the
+  otherwise empty refresh if the captures were less than 1.75 steps apart and the source
+  matches the display rate. The next arrival still corrects the timeline as usual.
+  If it confirms a late capture, the presenter keeps the timing sample it would have
+  taken for a queued correction. This preserves smoothing when successive late pictures
+  fall on either side of the callback.
+  After an idle screen, a first picture decoded
+  between the refresh timestamp and its callback can appear at that refresh.
 - A frame that was due a refresh ago lets the frames before it go at once, rather than at the next
   refresh, so that the decoder gets its pictures back while it catches up after a pause. A full
   queue shows its oldest frame rather than nothing.
@@ -1384,8 +1417,9 @@ with a simulated stream and display:
   stream or display the page has left are discarded, never shown. The Duo's 3D picture uploads the
   video and paints the shell in the same animation frame.
 
-The protocol client's latency figure is taken at the refresh that shows a frame, so it includes the
-wait.
+The protocol client's latency figure is taken at the refresh that shows a frame. An early paint
+releases the decoder's picture immediately. The client counts it at the next refresh only if
+the stream is still active and the picture has not been replaced.
 
 ## Tests
 

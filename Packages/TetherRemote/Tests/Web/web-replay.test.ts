@@ -99,6 +99,21 @@ check('the callback lag is the median time from the refresh that first showed a 
   assert.equal(callbackLag(snapshot([], [])), 0);
 });
 
+check('replay uses each callback time even when paints preceded their refreshes', () => {
+  const frames: Frame[] = [1001, 1025, 1033].map((decodedMs, i) => ({
+    captureUs: 1_000_000 + i * 16_000, bytes: 1, keyframe: false, arrivedMs: decodedMs, decodedMs, drawnMs: decodedMs,
+  }));
+  const timeline = snapshot(frames, [1008, 1024, 1040].map((t, i) => ({
+    t, callbackMs: t + [0.2, 2, 0.5][i], shown: frames[i].captureUs,
+  })));
+  const trace = { name: 'variable lag', fromMs: 1000, toMs: 1050, timeline };
+  const result = replay(trace);
+  assert.equal(result.lagMs, 0.5);
+  assert.deepEqual(result.log.map((entry) => entry.nowMs), [1008.2, 1026, 1040.5]);
+  assert.deepEqual(result.timeline.refreshes, timeline.refreshes);
+  assert.deepEqual(replay({ ...trace, timeline: result.timeline }).log, result.log);
+});
+
 check('refreshes while no frame is waiting and none came lately keep showing the last frame, and the presenter is not run', () => {
   // Five frames, then nothing for two seconds: the loop stops 250 ms after the last frame.
   const trace = arrivalTrace(1);

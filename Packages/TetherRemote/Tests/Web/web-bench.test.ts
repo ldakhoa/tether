@@ -332,6 +332,7 @@ check('a frame drawn in an animation frame belongs to that refresh whichever cal
   r.at(32.3).recordRefresh(32);
   const refreshesSeen = r.bench.snapshot().refreshes;
   assert.deepEqual(refreshesSeen.map((refresh) => refresh.shown), [1000, 17_000]);
+  assert.deepEqual(refreshesSeen.map((refresh) => refresh.callbackMs), [16.2, 32.3]);
   const report = r.bench.report(0, 40);
   assert.equal(report.overwritten, 0);
   assert.equal(report.repeated.count, 0);

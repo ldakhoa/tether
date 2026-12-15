@@ -94,6 +94,9 @@ struct FramePacerTests {
         let steady = encoded.filter { $0.arrived >= ticks[5] }
         #expect(steady.map(\.arrived) == Array(latest.dropFirst(5)))
         #expect(steady.allSatisfy { $0.at - $0.arrived < 5.6 })
+        for (index, picture) in steady.enumerated() where (index + 5).isMultiple(of: 4) {
+            #expect(picture.at == picture.arrived)
+        }
         #expect(encoded.last?.arrived == arrivals.last)
     }
 

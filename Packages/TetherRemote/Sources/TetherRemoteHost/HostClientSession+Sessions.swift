@@ -35,16 +35,21 @@ extension HostClientSession {
         ))
     }
 
+    enum Admission {
+        case allowed(SessionAccessGrant?)
+        case denied
+    }
+
     /// Whether the message may reach its device. A device someone else holds refuses it: a
     /// request gets a `Failed` reply, input an `InputRefused` (once for its reason).
-    func admitsUnderSessions(_ message: ClientMessage) async -> Bool {
-        guard let sessions = server.deviceSessions else { return true }
+    func admitsUnderSessions(_ message: ClientMessage) async -> Admission {
+        guard let sessions = server.deviceSessions else { return .allowed(nil) }
         if case .callTool(let requestID, _, let tool, _) = message, DeviceSessions.managementTools.contains(tool),
            !(await sessions.mayManageDevices(id)) {
             link.send(.reply(requestId: requestID, result: .failed(RemoteError(
                 code: .unsupported, message: "Only fleet administrators can create or delete devices."
             ))))
-            return false
+            return .denied
         }
         switch message {
         case .boot(let requestID, let deviceID), .shutdown(let requestID, let deviceID),
@@ -54,7 +59,7 @@ extension HostClientSession {
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(
                     code: .unsupported, message: "The Mac does not allow this action on this device."
                 ))))
-                return false
+                return .denied
             }
         default: break
         }
@@ -62,9 +67,15 @@ extension HostClientSession {
             if case .stopStream(let streamID) = message, let deviceID = streams[streamID]?.deviceID {
                 await sessions.release(id, deviceID)
             }
-            return true
+            return .allowed(nil)
         }
-        guard let refusal = await sessions.open(id, target.deviceID, for: target.access) else { return true }
+        let decision: (SessionRefusal?, SessionAccessGrant?)
+        if case .startStream = message {
+            decision = await sessions.openStream(id, target.deviceID)
+        } else {
+            decision = (await sessions.open(id, target.deviceID, for: target.access), nil)
+        }
+        guard let refusal = decision.0 else { return .allowed(decision.1) }
         let sentence = SessionWording.refusal(
             refusal, deviceName: await sessions.deviceName(target.deviceID), canTakeOver: version >= 10, now: sessions.clock.now
         )
@@ -73,7 +84,7 @@ extension HostClientSession {
         } else {
             refuse("input", on: target.deviceID, SessionRefusalMessage(errorDescription: sentence))
         }
-        return false
+        return .denied
     }
 
     /// `ShowDevices`, `EndSession` and `TakeOver` (protocol version 10). A host that keeps no

@@ -116,6 +116,36 @@ test('wheel coalesces deltas in both axes and ends 120 ms after the last event',
   assert.equal(f.frames.size, 0);
 });
 
+test('the first scroll reaches the device before refresh and successive deltas still coalesce', async (t) => {
+  const f = fixture(t);
+  f.wheel();
+  await Promise.resolve();
+  assert.deepEqual(f.touches(), [finger('began', 0.5, 0.5), finger('moved', 0.5, 0.4)]);
+  f.wheel();
+  await Promise.resolve();
+  f.wheel();
+  await Promise.resolve();
+  assert.equal(f.sent.length, 2);
+  f.refresh();
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.touches().slice(2), [finger('moved', 0.5, 0.2), finger('ended', 0.5, 0.2)]);
+});
+
+test('a pending scroll cannot cross a stream change, cancellation or destruction', async (t) => {
+  const f = fixture(t);
+  f.wheel();
+  f.mirror.streamId++;
+  await Promise.resolve();
+  f.wheel();
+  f.input.cancelAll();
+  f.wheel();
+  f.input.destroy();
+  await Promise.resolve();
+  f.refresh();
+  t.mock.timers.tick(200);
+  assert.deepEqual(f.sent, []);
+});
+
 test('wheel clamps both axes, converts line and page deltas and reverses immediately at the edge', (t) => {
   const f = fixture(t);
   f.wheel({ deltaMode: 2, deltaX: 1, deltaY: -1 });
@@ -762,6 +792,86 @@ test('a recording gets clicks and drags without turning Show Touches on', (conte
   dispatch('pointerdown', pointer);
   assert.deepEqual(recorded, [[{ id: 2, x: 70, y: 140 }], [{ id: 2, x: 80, y: 140 }], []]);
   assert.deepEqual(rings, []);
+});
+
+test('a raw drag start beats the next animation frame without duplicating coalesced motion', (t) => {
+  const f = fixture(t);
+  Object.assign(window, { onpointerrawupdate: null });
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, buttons: 1, clientX: 170, clientY: 190, altKey: true };
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointerrawupdate', { ...pointer, clientX: 180 });
+  assert.deepEqual(f.touches().map(t => t.phase), ['began', 'began', 'moved', 'moved']);
+  f.dispatch('pointermove', { ...pointer, clientX: 180 });
+  f.dispatch('pointerrawupdate', { ...pointer, clientX: 185 });
+  assert.equal(f.sent.length, 2);
+  f.dispatch('pointermove', { ...pointer, clientX: 190 });
+  assert.equal(f.touches()[4].x, 0.7);
+  f.dispatch('pointerup', pointer);
+  assert.equal(f.sent.length, 4);
+});
+
+test('a normal move, cancellation or release can come before the first raw sample', (t) => {
+  const f = fixture(t);
+  Object.assign(window, { onpointerrawupdate: null });
+  const pointer = { pointerType: 'mouse', pointerId: 3, button: 0, buttons: 1, clientX: 170, clientY: 190 };
+  f.dispatch('pointerdown', pointer);
+  f.dispatch('pointermove', pointer);
+  f.dispatch('pointerrawupdate', { ...pointer, clientX: 180 });
+  f.dispatch('pointerup', pointer);
+  f.dispatch('pointerdown', pointer);
+  f.input.cancelAll();
+  f.dispatch('pointerrawupdate', pointer);
+  assert.deepEqual(f.touches().map(t => t.phase), ['began', 'moved', 'ended', 'began', 'cancelled']);
+});
+
+test('changing stream or orientation cancels a two-finger drag even on the same device', (t) => {
+  const f = fixture(t);
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190, altKey: true };
+  for (const change of [{ orientation: 'landscapeLeft' }, { streamId: 2 }]) {
+    f.sent.length = 0;
+    f.dispatch('pointerdown', pointer);
+    Object.assign(f.mirror, change);
+    f.input.syncDisplay();
+    f.dispatch('pointermove', pointer);
+    f.dispatch('pointerup', pointer);
+    assert.deepEqual(f.touches().map(t => t.phase), ['began', 'began', 'cancelled', 'cancelled']);
+  }
+});
+
+test('an inspector tap lifts before the next drag, and its timer cannot lift that drag', (t) => {
+  const f = fixture(t);
+  const tap = () => f.input.tapAt({ x: 25, y: 150 }, { width: 100, height: 200 });
+  const pointer = { pointerType: 'mouse', pointerId: 1, button: 0, clientX: 170, clientY: 190 };
+  assert.ok(tap());
+  f.dispatch('pointerdown', pointer);
+  assert.equal(tap(), false);
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.touches().map(t => t.phase), ['began', 'ended', 'began']);
+  f.dispatch('pointerup', pointer);
+  assert.ok(tap());
+  f.mirror.touchTarget = { type: 'touches', deviceId: 'another' };
+  f.input.syncDisplay();
+  t.mock.timers.tick(120);
+  assert.deepEqual(f.touches().slice(3).map(t => t.phase), ['ended', 'began', 'cancelled']);
+  assert.ok(f.sent.every(message => message.deviceId === 'test-phone'));
+});
+
+test('a deselected Canvas stage with stale focus no longer receives keys or paste', (t) => {
+  const f = fixture(t);
+  f.mirror.capabilities.keyboard = true;
+  (globalThis as any).document.activeElement = f.stage;
+  const type = () => {
+    f.dispatch('keydown', { key: 'a', code: 'KeyA' });
+    document.dispatchEvent(Object.assign(new Event('paste', { cancelable: true }), {
+      clipboardData: { getData: () => 'test' },
+    }));
+  };
+  f.input.setCapturesKeyboard(false, false);
+  type();
+  assert.deepEqual(f.sent, []);
+  f.input.setCapturesKeyboard(false, true);
+  type();
+  assert.deepEqual(f.sent.map(m => m.type), ['key', 'text']);
 });
 
 test('a tap the page makes goes where the element is, however the screen is turned', (t) => {

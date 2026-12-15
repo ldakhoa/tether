@@ -17,8 +17,8 @@
 // skips. The page's animation loop runs only while the presenter wants refreshes; the replay
 // does the same over the recorder's refresh timestamps. Recorded display switches clear the queue
 // and timing history, as the page does. A stream replacement that did not change the display is
-// not recorded separately. The clock the page read when a refresh ran is estimated from the
-// median lag between a frame's refresh and the moment the page drew it.
+// not recorded separately. For older recordings without callback times, estimate them from
+// the median lag between a frame's refresh and the moment the page drew it.
 
 import { readFileSync } from 'node:fs';
 import { buildReport, quantile } from '../src/lib/bench.ts';
@@ -60,12 +60,14 @@ export interface Replayed {
   skipped: number;
   /** Every refresh the presenter was run for, in order. */
   log: RefreshEntry[];
-  /** The lag between a refresh's timestamp and the page's clock when its callback ran, in ms. */
+  /** Median callback lag, also used where the recorder did not save the callback time. */
   lagMs: number;
 }
 
-/** The median lag from the refresh that first showed a frame to the moment it was drawn. */
+/** Early paints can precede a refresh by most of a frame. Prefer the callback clock itself. */
 export function callbackLag(timeline: BenchSnapshot): number {
+  const observed = timeline.refreshes.flatMap(({ t, callbackMs }) => callbackMs === undefined ? [] : [callbackMs - t]);
+  if (observed.length) return quantile(observed, 0.5);
   const firstShown = new Map<number, number>();
   for (const refresh of [...timeline.refreshes].sort((a, b) => a.t - b.t)) {
     if (refresh.shown !== null && !firstShown.has(refresh.shown)) firstShown.set(refresh.shown, refresh.t);
@@ -95,7 +97,9 @@ export function replay(trace: Trace, options: PresenterOptions = {}): Replayed {
   }
   for (const t of timeline.displaySwitches ?? []) events.push({ t, kind: 'switch' });
   const refreshes = [...timeline.refreshes].sort((a, b) => a.t - b.t);
-  for (const refresh of refreshes) events.push({ t: refresh.t + lagMs, kind: 'refresh', timestamp: refresh.t });
+  for (const refresh of refreshes) {
+    events.push({ t: refresh.callbackMs ?? refresh.t + lagMs, kind: 'refresh', timestamp: refresh.t });
+  }
   // Stable sort gives decodes, switches, then refreshes the same order when the clock ties.
   events.sort((a, b) => a.t - b.t);
 
@@ -142,7 +146,7 @@ export function replay(trace: Trace, options: PresenterOptions = {}): Replayed {
       });
       running = presenter.wantsRefresh(event.t);
     }
-    replayedRefreshes.push({ t: timestamp, shown: lastDrawn });
+    replayedRefreshes.push({ t: timestamp, callbackMs: event.t, shown: lastDrawn });
   }
   const replayed: BenchSnapshot = { ...timeline, frames, refreshes: replayedRefreshes };
   return { timeline: replayed, report: buildReport(replayed, trace.fromMs, trace.toMs), given, shown, skipped, log, lagMs };

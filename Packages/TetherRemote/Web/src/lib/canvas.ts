@@ -472,8 +472,3 @@ export function canvasSubtitle(count: number, selected: Device | null): string {
   const devices = `${count} ${count === 1 ? 'device' : 'devices'}`;
   return selected ? `${devices} · ${selected.name}` : devices;
 }
-
-/** The frame rate a canvas device streams at: the selected one at full rate, the others lower. */
-export function canvasFrameRate(selected: boolean): number {
-  return selected ? 60 : 30;
-}

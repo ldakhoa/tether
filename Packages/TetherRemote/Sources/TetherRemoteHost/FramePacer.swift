@@ -45,6 +45,9 @@ struct FramePacer {
         defer { lastUpdate = now }
         guard let lastUpdate else { return }
         if now - lastUpdate <= span {
+            // The second picture has arrived. Its deadline was for a missing partner,
+            // so only the normal spacing and rate limits can still hold it back.
+            collectUntil = nil
             if let lastPair, now - lastPair < window { pairingUntil = now + window }
             lastPair = now
         } else if let pairingUntil, now < pairingUntil {

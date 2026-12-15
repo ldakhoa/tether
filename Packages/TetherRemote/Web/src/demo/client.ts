@@ -111,7 +111,7 @@ export class DemoClient implements WasmClient {
     queueMicrotask(() => session.handle(message as ClientMessage));
   }
 
-  ping(_nowUs: number): void {}
+  ping(_nowUs: number): void { this.#push({ type: 'pong' }); }
   sendFeedback(): void {}
 
   /**

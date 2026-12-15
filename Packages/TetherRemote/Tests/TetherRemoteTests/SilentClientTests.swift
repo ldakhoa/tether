@@ -1,6 +1,8 @@
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
+import TetherCoreTesting
 @testable import TetherRemoteClient
 @testable import TetherRemoteHost
 
@@ -10,6 +12,80 @@ import TetherCore
 /// silent for too long. A running page pings every second and stays.
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct SilentClientTests {
+    @Test func browserInputDoesNotWaitForAnUnrelatedDevice() async throws {
+        let backend = SlowStartBackend()
+        let loop = try await BrowserLoopback(backend: backend)
+        defer { loop.cleanUp() }
+        let client = try await browserSession(loop)
+        defer {
+            backend.gate.continuation.finish()
+            client.close(.closedByClient)
+        }
+        client.startBackgroundWork()
+        client.send(.text(deviceId: "SLOW", text: "a"))
+        try await eventually("the first device is waiting for its session") { backend.opening.withLock { $0 } }
+        let replied = Mutex(false)
+        let rotation = Task {
+            let result = try await client.request {
+                .setOrientation(requestId: $0, deviceId: "FAKE-IPHONE", orientation: .landscapeLeft)
+            }
+            replied.withLock { $0 = true }
+            return result
+        }
+        try await eventually("the second device rotated while the first was still opening") { replied.withLock { $0 } }
+        #expect(try await rotation.value == .done)
+    }
+
+    @Test func endingASessionWhileOpeningDoesNotPublishTheLateStream() async throws {
+        let backend = SlowStartBackend()
+        let sessions = DeviceSessions(shutDown: { _ in })
+        let loop = try await BrowserLoopback(deviceSessions: sessions, backend: backend)
+        defer { loop.cleanUp() }
+        let client = try await browserSession(loop)
+        defer {
+            client.close(.closedByClient)
+            backend.gate.continuation.finish()
+        }
+        let pending = Task {
+            let request = StreamRequest(deviceId: "SLOW", maxFps: 60, maxLongSide: 320, codecs: [.mjpeg])
+            return try await client.request { .startStream(requestId: $0, request: request) }
+        }
+        try await eventually("the emulator started opening") { backend.opening.withLock { $0 } }
+        await sessions.endAll()
+        backend.gate.continuation.finish()
+        guard case .failed = try await pending.value else { throw TestFailure("published a stream after the session ended") }
+    }
+
+    @Test func aSlowStreamStartDoesNotBlockPingsOrAnotherDevice() async throws {
+        let backend = SlowStartBackend()
+        let loop = try await BrowserLoopback(backend: backend)
+        defer { loop.cleanUp() }
+        let client = try await browserSession(loop)
+        defer {
+            client.close(.closedByClient)
+            backend.gate.continuation.finish()
+        }
+        let first = Task {
+            let request = StreamRequest(deviceId: "SLOW", maxFps: 60, maxLongSide: 320, codecs: [.mjpeg])
+            return try await client.request { .startStream(requestId: $0, request: request) }
+        }
+        try await eventually("the emulator started opening") { backend.opening.withLock { $0 } }
+        client.startBackgroundWork()
+        let second = Task {
+            let request = StreamRequest(deviceId: "FAKE-IPHONE", maxFps: 60, maxLongSide: 320, codecs: [.mjpeg])
+            return try await client.request { .startStream(requestId: $0, request: request) }
+        }
+        try await eventually("pongs and the iPhone stream while the emulator is opening") {
+            client.clock.roundTripUs() != nil && loop.server.liveCounts.value(.runningPipelines) == 1
+        }
+        guard case .streamStarted(let phone) = try await second.value else { throw TestFailure("no phone stream") }
+        #expect(phone.deviceId == "FAKE-IPHONE")
+        backend.gate.continuation.finish()
+        guard case .streamStarted(let emulator) = try await first.value else { throw TestFailure("no emulator stream") }
+        #expect(emulator.deviceId == "SLOW")
+        #expect(emulator.streamId != phone.streamId)
+    }
+
     @Test func aSilentBrowserIsClosedAndItsStreamStopped() async throws {
         let loop = try await BrowserLoopback()
         defer { loop.cleanUp() }
@@ -57,5 +133,26 @@ struct SilentClientTests {
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: loop.credentials)
         _ = try await client.handshake(timeout: .seconds(5))
         return client
+    }
+}
+
+private final class SlowStartBackend: DeviceBackend {
+    let id = "fake"
+    let displayName = "Test Devices"
+    let gate = AsyncStream<Void>.makeStream()
+    let opening = Mutex(false)
+    private let backend = FakeBackend(devices: FakeBackend.sampleDevices() + [
+        DeviceDescriptor(id: "SLOW", name: "Test Emulator", kind: .emulator, platform: .android,
+                         osVersion: "15", modelName: "Test", modelIdentifier: "test", state: .booted, backendID: "fake")
+    ])
+
+    func devices() async throws -> [DeviceDescriptor] { try await backend.devices() }
+    func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { backend.deviceChanges() }
+    func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        if id == "SLOW" {
+            opening.withLock { $0 = true }
+            for await _ in gate.stream {}
+        }
+        return try await backend.openSession(for: id)
     }
 }

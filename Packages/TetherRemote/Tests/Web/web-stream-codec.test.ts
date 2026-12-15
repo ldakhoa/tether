@@ -126,8 +126,9 @@ for (const preference of ['auto', 'h264'] as const) {
     const connection = {
       protocolVersion: 5,
       config: { fleetHub: true, fleetVideoLink: 'external', streamSizes: { external: 300 } },
-      on(name: string, handler: (frame: object) => void) {
-        if (name === 'videoFrame') deliver = handler;
+      on() { return () => {}; },
+      onVideoFrame(streamId: number, handler: (frame: object) => void) {
+        deliver = handler;
         return () => {};
       },
       async startStream({ codecs, maxLongSide }, signal, started) {

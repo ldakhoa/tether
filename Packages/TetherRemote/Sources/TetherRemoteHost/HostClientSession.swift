@@ -7,7 +7,7 @@ import TetherRemoteKit
 
 /// One connected client: its handshake, its subscriptions and streams, and the input it sends.
 ///
-/// Input runs through one serial queue, so touches reach the device in the order the person made
+/// Browser input is serial per device, so touches reach each device in the order the person made
 /// them even while a slow command (a boot, a screenshot) is still running. Moves that pile up
 /// behind a slow delivery are coalesced to the newest (`HostInputQueue`), so the device never
 /// falls further and further behind the pointer. Tool calls run in tasks of their own, off that
@@ -42,15 +42,17 @@ actor HostClientSession {
     /// Follows the registry closing sessions, so a stream does not outlive its session.
     private var closingTask: Task<Void, Never>?
     private(set) var streams: [UInt32: StreamPipeline] = [:]
+    /// Preparing an encoder or opening an emulator can take many refreshes. Keep reading
+    /// browser pings and input while it runs, preserving replacement order on each device.
+    private var starting: [String: Task<Void, Never>] = [:]
     private var nextStreamID: UInt32 = 1
     private var sessions: [String: any DeviceSession] = [:]
-    private let input = HostInputQueue()
+    private let input: HostInputQueue
     private var inputTask: Task<Void, Never>?
     /// The newest fold each device was asked for, by its request, from when the request arrives
     /// until it is applied. An earlier one still waiting or under way gives way to it.
     private var newestFold: [String: UInt32] = [:]
-    /// The fold being applied now.
-    private var runningFold: (deviceID: String, task: Task<ReplyResult, any Error>)?
+    private var runningFolds: [String: Task<ReplyResult, any Error>] = [:]
     /// The reason each device last refused input, as told to the client. A gesture refused for
     /// one reason is reported once, not once per touch; a device that takes input again forgets it.
     private var refusedInput: [String: String] = [:]
@@ -72,6 +74,7 @@ actor HostClientSession {
         self.registry = registry
         self.server = server
         self.isBrowser = isBrowser
+        input = HostInputQueue(parallelism: isBrowser ? 9 : 1)
         self.liveCounts = server.liveCounts
         self.soundGate = SoundGate(link: link)
         liveCounts.add(.sessions)
@@ -89,7 +92,7 @@ actor HostClientSession {
     /// otherwise keep running here until it wakes, if it ever does.
     func run(handshakeTimeout: Duration, silenceLimit: Duration? = nil) async {
         let input = self.input
-        inputTask = Task {
+        inputTask = Task { [weak self] in
             await input.run { [weak self] message in await self?.applyInput(message) }
         }
         let closings = registry.sessionClosings()
@@ -160,8 +163,10 @@ actor HostClientSession {
         replays.removeAll()
         input.finish()
         inputTask?.cancel()
-        runningFold?.task.cancel()
+        for fold in runningFolds.values { fold.cancel() }
         newestFold.removeAll()
+        for task in starting.values { task.cancel() }
+        starting.removeAll()
         await server.deviceSound.unregister(id)
         for stream in streams.values { await stream.stop() }
         streams.removeAll()
@@ -196,7 +201,7 @@ actor HostClientSession {
     }
 
     private func handle(_ message: ClientMessage) async {
-        guard await admitsUnderSessions(message) else { return }
+        guard case .allowed(let grant) = await admitsUnderSessions(message) else { return }
         switch message {
         case .subscribeDevices:
             subscribeDevices()
@@ -224,6 +229,8 @@ actor HostClientSession {
                 await sessions?.endStart(deviceID)
             }
         case .shutdown(let requestID, let deviceID):
+            await starting[deviceID]?.value
+            guard !closed else { return }
             if microphone?.deviceID == deviceID { stopMicrophone() }
             let id = DeviceID(deviceID)
             for (streamID, stream) in streams where stream.deviceID == deviceID {
@@ -242,13 +249,18 @@ actor HostClientSession {
                 }
             }
         case .startStream(let requestID, let request):
-            await startStream(requestID: requestID, request: request)
+            if isBrowser {
+                await startBrowserStream(requestID: requestID, request: request, grant: grant)
+            } else {
+                await startStream(requestID: requestID, request: request, grant: grant)
+            }
         case .stopStream(let streamID):
+            guard let stream = streams[streamID] else { return }
             if microphone?.streamID == streamID { stopMicrophone() }
-            if let deviceID = streams[streamID]?.deviceID, let replay = replays[deviceID] { toolCalls[replay.call]?.cancel() }
-            await streams[streamID]?.stop(allowQueuedTouches: true)
+            if let replay = replays[stream.deviceID] { toolCalls[replay.call]?.cancel() }
+            await stream.stop(allowQueuedTouches: true)
             // Keep the touch coordinates until all earlier input has been handled.
-            input.send(message)
+            input.send(message, to: stream.deviceID)
         case .requestKeyframe(let streamID):
             await streams[streamID]?.requestKeyframe()
         case .feedback(let feedback):
@@ -262,10 +274,14 @@ actor HostClientSession {
             // slider: a fold still easing toward an earlier one stops where it is, and the next
             // starts from there at the speed it had.
             newestFold[deviceID] = requestID
-            if let runningFold, runningFold.deviceID == deviceID { runningFold.task.cancel() }
-            input.send(message)
-        case .touches, .button, .text, .key, .setOrientation, .screenshot, .foldableTouches:
-            input.send(message)
+            runningFolds[deviceID]?.cancel()
+            input.send(message, to: deviceID)
+        case .touches(let deviceID, _), .button(let deviceID, _), .text(let deviceID, _), .key(let deviceID, _),
+             .setOrientation(_, let deviceID, _), .screenshot(_, let deviceID):
+            input.send(message, to: deviceID)
+        case .foldableTouches(let streamID, _, _):
+            guard let stream = streams[streamID] else { return }
+            input.send(message, to: stream.deviceID)
         case .listTools(let requestID):
             listTools(requestID: requestID)
         case .callTool(let requestID, let deviceID, let tool, let argumentsJSON):
@@ -844,8 +860,25 @@ actor HostClientSession {
         }
     }
 
-    private func startStream(requestID: UInt32, request: StreamRequest) async {
+    private func startBrowserStream(requestID: UInt32, request: StreamRequest, grant: SessionAccessGrant?) async {
+        let id = request.deviceId
+        // Bound work even when the caller sends more requests than a full canvas.
+        if let previous = starting[id] {
+            await previous.value
+        } else if starting.count >= 9 {
+            await starting.values.first?.value
+        }
+        guard !closed else { return }
+        starting[id] = Task {
+            defer { starting[id] = nil }
+            await startStream(requestID: requestID, request: request, grant: grant)
+        }
+    }
+
+    private func startStream(requestID: UInt32, request: StreamRequest, grant: SessionAccessGrant?) async {
         do {
+            guard !closed else { return }
+            guard grant?.isValid != false else { throw DeviceError.operationFailed("The device session ended.") }
             let codecs: [VideoCodec] = request.codecs.isEmpty ? [.h264] : request.codecs.filter {
                 $0 == .h264 || (version >= 5 && $0 == .mjpeg)
             }
@@ -853,6 +886,8 @@ actor HostClientSession {
                 throw DeviceError.unsupported("any video format this device can decode")
             }
             let session = try await deviceSession(request.deviceId)
+            guard !closed else { return }
+            guard grant?.isValid != false else { throw DeviceError.operationFailed("The device session ended.") }
             guard let display = session.display else { throw DeviceError.unsupported("a live display") }
             let streamID = nextStreamID
             nextStreamID += 1
@@ -878,6 +913,7 @@ actor HostClientSession {
                 liveCounts: liveCounts
             )
             let info = try await pipeline.prepare()
+            guard !closed else { await pipeline.stop(); return }
             guard !session.remoteAccessEnded else {
                 await pipeline.stop()
                 throw DeviceError.operationFailed("The Mac stopped sharing this device.")
@@ -887,12 +923,18 @@ actor HostClientSession {
                     await stream.retireFoldableModel()
                 }
             }
+            // Shutdown, a registry refresh or a reconnect may have retired this session
+            // while the encoder was being prepared. Never publish a stream for it.
+            guard !closed, grant?.isValid != false, !session.remoteAccessEnded, sessions[request.deviceId] === session else {
+                await pipeline.stop()
+                throw DeviceError.operationFailed("The device's connection changed while starting the stream.")
+            }
             streams[streamID] = pipeline
             link.send(.reply(requestId: requestID, result: .streamStarted(info)))
             await pipeline.run()
             if server.microphones.enabled { await reportMicrophone(pipeline) }
         } catch {
-            link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
+            if !closed { link.send(.reply(requestId: requestID, result: .failed(RemoteError(error)))) }
         }
     }
 
@@ -912,6 +954,7 @@ actor HostClientSession {
     // MARK: Input, in order
 
     private func applyInput(_ message: ClientMessage) async {
+        guard !closed else { return }
         switch message {
         case .stopStream(let streamID):
             streams[streamID] = nil
@@ -969,9 +1012,9 @@ actor HostClientSession {
     private func fold(_ deviceID: String, to target: RemoteFoldTarget, requestID: UInt32) async -> ReplyResult {
         guard newestFold[deviceID] == requestID else { return .done }
         let task = Task { try await foldDevice(deviceID, to: target) }
-        runningFold = (deviceID, task)
+        runningFolds[deviceID] = task
         defer {
-            runningFold = nil
+            runningFolds[deviceID] = nil
             if newestFold[deviceID] == requestID { newestFold[deviceID] = nil }
         }
         do {

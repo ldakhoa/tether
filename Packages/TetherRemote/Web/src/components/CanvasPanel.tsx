@@ -14,7 +14,7 @@ import type {
   ReactNode, Ref,
 } from 'react';
 import {
-  DEVICE_DRAG_TYPE, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, addCandidates, addRefusal, bodyPoints, canvasFrameRate, fitViewport, memberBox, moveMember,
+  DEVICE_DRAG_TYPE, MAX_ZOOM, MIN_ZOOM, ZOOM_STEP, addCandidates, addRefusal, bodyPoints, fitViewport, memberBox, moveMember,
   panBy, resizeFromCorner, revealBox, sameViewport, stageMargin, toCanvas, wheelZoomFactor, zoomAbout, zoomTo,
 } from '../lib/canvas.ts';
 import type { Body, CanvasMember, DeviceShapeHint, Viewport } from '../lib/canvas.ts';
@@ -742,7 +742,7 @@ const CanvasDevice = memo(function CanvasDevice({
         hinge: hingeRef.current,
         foldPanels: foldPanelsRef.current,
       },
-      maxFps: canvasFrameRate(selectedRef.current),
+      displayScale: zoom,
       onChange: () => {
         if (!mounted) return;
         input?.syncDisplay();
@@ -818,12 +818,17 @@ const CanvasDevice = memo(function CanvasDevice({
     }
   }, [streams, id, connection, protocol, codecPreference]);
 
-  // The selected device at full rate, the others lower; each sized for how large it is drawn.
+  // Changing selection must leave every decoder running. Only a change in drawn size needs a new stream.
   useEffect(() => {
-    engineRef.current?.mirror.setStreamLimits({ maxFps: canvasFrameRate(selected), displayScale: zoom });
-  }, [selected, zoom]);
-  useEffect(() => engineRef.current?.input.setCapturesKeyboard(capturesKeyboard), [capturesKeyboard]);
-  useEffect(() => engineRef.current?.input.setHeld(held), [held]);
+    engineRef.current?.mirror.setDisplayScale(zoom);
+  }, [zoom]);
+  // Route the next keystroke with the selection, including when the controller
+  // was just recreated and the inspector still owns the stage.
+  useLayoutEffect(() => {
+    const input = engineRef.current?.input;
+    input?.setCapturesKeyboard(capturesKeyboard, selected);
+    input?.setHeld(held);
+  }, [capturesKeyboard, selected, held, connection, protocol, codecPreference, id]);
 
   const margin = stageMargin(box, showsFrame);
   const live = view.status === 'live';

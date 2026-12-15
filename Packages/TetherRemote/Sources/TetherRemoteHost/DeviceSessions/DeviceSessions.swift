@@ -213,6 +213,14 @@ public actor DeviceSessions {
         settle()
     }
 
+    /// Capture the exact hold in the same actor turn as admission, including agent spectators.
+    func openStream(_ connection: UUID, _ deviceID: String) -> (SessionRefusal?, SessionAccessGrant?) {
+        guard connections[connection] != nil else { return (.notHeld, nil) }
+        if let refusal = open(connection, deviceID, for: .view) { return (refusal, nil) }
+        guard let hold = holds[deviceID] else { return (.notHeld, nil) }
+        return (nil, hold.accessGrant)
+    }
+
     func openSound(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
         guard deviceScope(deviceID) == .full, connections[connection] != nil,
               open(connection, deviceID, for: .view) == nil else { return nil }

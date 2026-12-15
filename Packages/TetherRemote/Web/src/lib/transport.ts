@@ -80,8 +80,8 @@ export function streamLongSide(config: HostConfig | null, platform: Device['plat
  * Reads `config.json` beside the page: `/config.json` when the page is served at the root, and
  * `/h/<id>/config.json` when a fleet hub serves it under `/h/<id>/`.
  */
-export async function loadConfig(page: string = pageAddress()): Promise<HostConfig> {
-  const response = await fetch(new URL('config.json', page), { cache: 'no-store' });
+export async function loadConfig(page: string = pageAddress(), signal?: AbortSignal): Promise<HostConfig> {
+  const response = await fetch(new URL('config.json', page), { cache: 'no-store', signal });
   if (!response.ok) {
     // A fleet hub says why in a sentence, such as that the Mac is not connected to it now.
     const said = await response.json().then((body: { error?: unknown }) => body?.error, () => undefined);

@@ -16,6 +16,9 @@ async function fixture(context: TestContext, platform: Device['platform'] = 'ios
     transit: 0,
     hostTimeToPageMs() { return performance.now() - this.transit; },
     roundTripMs() { return 40; },
+    onVideoFrame(streamId: number, callback: (event: object) => void) {
+      return this.on(`videoFrame-${streamId}`, callback);
+    },
     on(name: string, callback: (event: object) => void) {
       events.set(name, callback);
       return () => events.delete(name);
@@ -74,7 +77,7 @@ async function fixture(context: TestContext, platform: Device['platform'] = 'ios
   let timestamp = 0;
   const draw = async (streamId: number, height: number, width = height / 2) => {
     bitmap = { width, height };
-    events.get('videoFrame')!({ streamId, keyframe: true, captureTimeUs: ++timestamp * 33_333, data: new Uint8Array(4) });
+    events.get(`videoFrame-${streamId}`)?.({ streamId, keyframe: true, captureTimeUs: ++timestamp * 33_333, data: new Uint8Array(4) });
     await new Promise(resolve => setImmediate(resolve));
     const next = refresh;
     refresh = null;

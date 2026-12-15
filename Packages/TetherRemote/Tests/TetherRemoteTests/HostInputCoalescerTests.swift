@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import TetherRemoteHost
 
@@ -78,5 +79,70 @@ struct HostInputCoalescerTests {
         queue.finish()
         queue.send(move(0.5))
         await consumer.value
+    }
+
+    @Test func differentDevicesCanProgressWhileEachKeepsItsOwnInputOrder() async throws {
+        let queue = HostInputQueue(parallelism: 2)
+        let gate = AsyncStream<Void>.makeStream()
+        let start = ClientMessage.touches(deviceId: "A", touches: [touch(0, .began, 0)])
+        let end = ClientMessage.touches(deviceId: "A", touches: [touch(0, .ended, 0.5)])
+        let other = move(0.3, device: "B")
+        let stop = ClientMessage.stopStream(streamId: 1)
+        let applied = Mutex<[ClientMessage]>([])
+        let consumer = Task {
+            await queue.run { message in
+                applied.withLock { $0.append(message) }
+                if message == start { for await _ in gate.stream {} }
+            }
+        }
+        defer {
+            gate.continuation.finish()
+            queue.finish()
+            consumer.cancel()
+        }
+        queue.send(start, to: "A")
+        try await eventually("first device busy") { applied.withLock { $0 == [start] } }
+        queue.send(move(0.1), to: "A")
+        queue.send(other, to: "B")
+        queue.send(move(0.2), to: "A")
+        queue.send(end, to: "A")
+        queue.send(stop, to: "A")
+        try await eventually("only B bypassed the blocked touch") { applied.withLock { $0 == [start, other] } }
+        gate.continuation.finish()
+        let expected = [start, other, move(0.2), end, stop]
+        try await eventually("latest position, lift, then stop") { applied.withLock { $0 == expected } }
+    }
+
+    @Test func aFullQueueLimitsParallelWorkAndGivesWaitingDevicesATurn() async throws {
+        let queue = HostInputQueue(parallelism: 2)
+        let first = AsyncStream<Void>.makeStream()
+        let second = AsyncStream<Void>.makeStream()
+        let applied = Mutex<[ClientMessage]>([])
+        let a = move(0.1)
+        let b = move(0.2, device: "B")
+        let c = move(0.3, device: "C")
+        let next = move(0.4)
+        let consumer = Task {
+            await queue.run { message in
+                applied.withLock { $0.append(message) }
+                if message == a { for await _ in first.stream {} }
+                if message == b { for await _ in second.stream {} }
+            }
+        }
+        defer {
+            first.continuation.finish()
+            second.continuation.finish()
+            queue.finish()
+            consumer.cancel()
+        }
+        queue.send(a, to: "A")
+        queue.send(b, to: "B")
+        try await eventually("both slots busy") { applied.withLock { $0.count == 2 } }
+        queue.send(next, to: "A")
+        queue.send(c, to: "C")
+        // B remains blocked. A's worker must give C its turn before resuming A.
+        first.continuation.finish()
+        try await eventually("all queued work completed") { applied.withLock { $0.count == 4 } }
+        #expect(applied.withLock { Array($0.suffix(2)) } == [c, next])
     }
 }

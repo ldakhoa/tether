@@ -69,8 +69,10 @@ final class VideoEncoder: @unchecked Sendable {
             throw DeviceError.operationFailed("The video encoder could not start (\(status)).")
         }
         session = created
+        // MaximumRealTimeFrameRate is valid only after RealTime is enabled. A dictionary
+        // has no iteration order, so set this prerequisite separately for every encoder.
+        _ = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         let properties: [CFString: Any] = [
-            kVTCompressionPropertyKey_RealTime: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
             kVTCompressionPropertyKey_ExpectedFrameRate: fps,

@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { Connection } from '../../Web/src/lib/connection.ts';
+import { HANDSHAKE_TIMEOUT_MS } from '../../Web/src/lib/transport.ts';
+
+const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function harness(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sockets: Socket[] = [];
+  const page = { visibilityState: 'visible' };
+  const sent: any[] = [];
+  const incoming: object[] = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage?: (event: { data: ArrayBuffer }) => void;
+    onclose?: () => void;
+    constructor() { sockets.push(this); }
+    close() { this.readyState = 3; }
+    deliver(...events: object[]) {
+      incoming.push(...events);
+      this.onmessage?.({ data: new ArrayBuffer(0) });
+    }
+  }
+  const client = {
+    send: (message: object) => sent.push(message), ping() {}, sendFeedback() {},
+    roundTripMs: () => 2,
+    takeOutgoing: () => new Uint8Array(), receive: () => incoming.splice(0), free() {},
+  };
+  const protocol = { Client: { connect: () => client }, protocolVersion: () => 5 };
+  const connection = new Connection(protocol as never, { host: () => ({}), renameHost() {} } as never);
+  const globals = { document: page, WebSocket: Socket, location: { protocol: 'https:', host: 'example.com' } };
+  for (const [key, value] of Object.entries(globals)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, key, saved);
+      else Reflect.deleteProperty(globalThis, key);
+    });
+  }
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, json: async () => ({ hostId: 'host' }) }));
+  t.after(() => connection.leave());
+  const start = async () => {
+    connection.start();
+    await nextTurn();
+    const socket = sockets.at(-1)!;
+    socket.deliver({ type: 'established', version: 5 });
+    return socket;
+  };
+  return { connection, start, page, sockets, sent, client };
+}
+
+test('a quiet video session needs four unanswered probes in a row before a fast reconnect', async (t) => {
+  const { connection, start, sockets, page, client } = harness(t);
+  const socket = await start();
+  connection.onVideoFrame(7, () => {});
+  const advance = (seconds: number) => {
+    for (let i = 0; i < seconds; ++i) t.mock.timers.tick(1000);
+  };
+  for (let i = 0; i < 5; ++i) {
+    t.mock.timers.tick(100);
+    socket.deliver({ type: 'pong' });
+  }
+  client.roundTripMs = () => 180;
+  advance(6);
+  assert.ok(connection.isConnected);
+  client.roundTripMs = () => 2;
+  socket.deliver({ type: 'pong' });
+  const pending = connection.request((requestId) => ({ type: 'listTools', requestId }));
+  advance(6);
+  assert.ok(connection.isConnected);
+  socket.deliver({ type: 'reply', requestId: 1, result: { type: 'tools', tools: [] } }, { type: 'pong' });
+  await pending;
+  advance(4);
+  socket.deliver({ type: 'videoFrame', streamId: 7 });
+  advance(2);
+  assert.ok(connection.isConnected);
+  page.visibilityState = 'hidden';
+  advance(15);
+  page.visibilityState = 'visible';
+  advance(4);
+  assert.ok(connection.isConnected);
+  advance(1);
+  await nextTurn();
+  assert.equal(socket.readyState, 3);
+  assert.equal(sockets.length, 2);
+});
+
+test('silent open sockets reconnect, but background throttling and a responsive idle screen do not', async (t) => {
+  const { connection, start, sockets, page } = harness(t);
+  const socket = await start();
+  const seconds = (count: number) => {
+    for (let i = 0; i < count; ++i) t.mock.timers.tick(1000);
+  };
+  page.visibilityState = 'hidden';
+  seconds(45);
+  page.visibilityState = 'visible';
+  for (let i = 0; i < 30; i++) {
+    seconds(1);
+    socket.deliver({ type: 'pong' });
+  }
+  assert.ok(connection.isConnected);
+  const pending = connection.request((requestId) => ({ type: 'listTools', requestId }));
+  const rejected = assert.rejects(pending, /connection.*lost/i);
+  seconds(7);
+  assert.ok(connection.isConnected);
+  seconds(3);
+  await rejected;
+  await nextTurn();
+  assert.equal(socket.readyState, 3);
+  assert.equal(sockets.length, 2);
+  assert.equal(connection.isConnected, false);
+});
+
+test('a dropped connection retries immediately once, backs off on a flapping socket and respects leave', async (t) => {
+  const { start, sockets, connection } = harness(t);
+  const first = await start();
+  first.onclose!();
+  t.mock.timers.tick(0);
+  await nextTurn();
+  assert.equal(sockets.length, 2);
+  const second = sockets[1];
+  second.deliver({ type: 'established', version: 5 });
+  second.onclose!();
+  t.mock.timers.tick(500);
+  await nextTurn();
+  assert.equal(sockets.length, 2);
+  connection.retryNow();
+  await nextTurn();
+  assert.equal(sockets.length, 3);
+  connection.leave();
+  t.mock.timers.tick(60_000);
+  await nextTurn();
+  assert.equal(sockets.length, 3);
+});
+
+test('a stuck config fetch times out and a cancelled attempt cannot reconnect after leave', async (t) => {
+  const { connection, sockets } = harness(t);
+  const requests: AbortSignal[] = [];
+  t.mock.method(globalThis, 'fetch', (_url: string, { signal }: RequestInit) => new Promise((_, reject) => {
+    requests.push(signal!);
+    signal!.addEventListener('abort', () => reject(new Error('aborted')));
+  }));
+  connection.start();
+  t.mock.timers.tick(HANDSHAKE_TIMEOUT_MS);
+  await nextTurn();
+  assert.ok(requests[0].aborted);
+  assert.equal(connection.state.name, 'waiting');
+  connection.retryNow();
+  connection.leave();
+  await nextTurn();
+  assert.ok(requests[1].aborted);
+  t.mock.timers.tick(60_000);
+  assert.equal(requests.length, 2);
+  assert.equal(sockets.length, 0);
+});
+
+test('a foreground switch can pass a slow start, closes its late reply and never draws its frames', async (t) => {
+  const { connection, start, sent } = harness(t);
+  const socket = await start();
+  const shown: number[] = [];
+  const open = (deviceId: string, owner: AbortController) => connection.startStream(
+    { deviceId, maxLongSide: 720, maxFps: 60, codecs: ['h264'] }, owner.signal,
+    ({ streamId }) => {
+      connection.onVideoFrame(streamId, (frame) => shown.push(frame.streamId));
+      return true;
+    }, true,
+  );
+  const old = new AbortController();
+  const first = open('slow', old);
+  old.abort();
+  const second = open('current', new AbortController());
+  const starts = sent.filter((m) => m.type === 'startStream');
+  assert.equal(starts.length, 2);
+  function reply(index: number) {
+    const { requestId, deviceId } = starts[index];
+    return { type: 'reply', requestId, result: { type: 'streamStarted', info: { deviceId, streamId: index + 1 } } };
+  }
+  socket.deliver(reply(1), { type: 'videoFrame', streamId: 2 }, reply(0), { type: 'videoFrame', streamId: 1 });
+  await Promise.all([first, second]);
+  assert.deepEqual(shown, [2]);
+  assert.deepEqual(sent.at(-1), { type: 'stopStream', streamId: 1 });
+});
+
+test('rapid foreground changes bound pending starts and serialize a return to the same device', async (t) => {
+  const { connection, start, sent } = harness(t);
+  const socket = await start();
+  const starts = () => sent.filter((message) => message.type === 'startStream');
+  function show(deviceId: string) {
+    const owner = new AbortController();
+    const ready = connection.startStream(
+      { deviceId, maxLongSide: 720, maxFps: 60, codecs: ['h264'] }, owner.signal, () => true, true,
+    );
+    return { owner, ready };
+  }
+  function reply(index: number) {
+    const { requestId, deviceId } = starts()[index];
+    socket.deliver({
+      type: 'reply', requestId,
+      result: { type: 'streamStarted', info: { deviceId, streamId: index + 1 } },
+    });
+  }
+  const first = show('A');
+  first.owner.abort();
+  const second = show('B');
+  second.owner.abort();
+  const skipped = show('C');
+  skipped.owner.abort();
+  const last = show('A');
+  assert.deepEqual(starts().map((message) => message.deviceId), ['A', 'B']);
+  reply(1);
+  await nextTurn();
+  assert.equal(starts().length, 2);
+  reply(0);
+  await nextTurn();
+  assert.deepEqual(starts().map((message) => message.deviceId), ['A', 'B', 'A']);
+  assert.deepEqual(sent.filter((m) => m.type === 'stopStream').map((m) => m.streamId), [2, 1]);
+  reply(2);
+  await Promise.all([first.ready, second.ready, skipped.ready, last.ready]);
+});

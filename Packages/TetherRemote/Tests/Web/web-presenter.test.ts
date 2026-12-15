@@ -49,6 +49,8 @@ interface Simulation {
   clockOffsetMs?: number;
   /** The person's finger is on the device in this period: the page says so at every refresh. */
   touching?: { from: number; to: number; lateLimit?: number };
+  /** Submit an eligible frame between two animation callbacks. */
+  earlyPaint?: boolean;
   seed?: number;
 }
 
@@ -75,7 +77,7 @@ interface Outcome {
 
 function simulate({
   fps, hz = 60, phaseMs = 0, latencyMs = 8, noiseMs = 0.5, jitterMs = 0, seconds = 10, stalls = [],
-  hidden, clockOffsetMs = 123_456.789, seed = 1, late = {}, offCadence = {}, touching,
+  hidden, clockOffsetMs = 123_456.789, seed = 1, late = {}, offCadence = {}, touching, earlyPaint = false,
 }: Simulation): Outcome {
   const next = random(seed);
   const presenter = new Presenter<number>();
@@ -118,11 +120,20 @@ function simulate({
   const presentedAt: Array<number | undefined> = [];
   const skipped = new Set<number>();
   let shown = -1;
+  let submitted: number | undefined;
   let maxQueue = 0;
   for (const event of events) {
     if (event.kind === 'frame') {
       const pushed = presenter.add((event.stamp + clockOffsetMs) * 1000, event.index, event.t, { hidden: isHidden(event.t) });
       for (const frame of pushed) skipped.add(frame.value);
+      if (earlyPaint && !isHidden(event.t)) {
+        const early = presenter.takeEarly(event.t);
+        if (early) {
+          assert.equal(submitted, undefined);
+          for (const frame of early.skipped) skipped.add(frame.value);
+          submitted = early.show.value;
+        }
+      }
       maxQueue = Math.max(maxQueue, presenter.length);
       continue;
     }
@@ -130,9 +141,12 @@ function simulate({
     if (touching && event.t >= touching.from && event.t < touching.to) presenter.interacted(event.t, touching.lateLimit);
     const decision = presenter.refresh(event.stamp, event.t);
     for (const frame of decision.skipped) skipped.add(frame.value);
-    const isNew = decision.show !== null;
-    if (decision.show) {
-      shown = decision.show.value;
+    if (submitted !== undefined) assert.equal(decision.show, null, 'early picture overwritten');
+    const nextPicture = submitted ?? decision.show?.value;
+    submitted = undefined;
+    const isNew = nextPicture !== undefined;
+    if (isNew) {
+      shown = nextPicture;
       presentedAt[shown] = event.stamp;
     }
     refreshes.push({
@@ -192,6 +206,256 @@ check('a stream at the refresh rate shows exactly one new frame per refresh in e
       assert.ok(outcome.maxQueue <= 2, `${label}: ${outcome.maxQueue} frames queued`);
     }
   }
+});
+
+check('early painting preserves 60 distinct pictures per second at every refresh phase', () => {
+  for (let phaseMs = 0; phaseMs < 16.6; phaseMs += 0.5) {
+    const stream = { fps: 60, phaseMs, seed: Math.round(phaseMs * 10 + 1) };
+    const outcome = simulate({ ...stream, earlyPaint: true });
+    assert.equal(repeats(outcome), 0, `phase ${phaseMs}: repeats`);
+    assert.equal(skips(outcome), 0, `phase ${phaseMs}: skips`);
+    assert.deepEqual(outcome.presentedAt.slice(60), simulate(stream).presentedAt.slice(60));
+  }
+});
+
+function steadyPresenter(refreshMs = 1000 / 60) {
+  const presenter = new Presenter<number>();
+  for (let i = 0; i < 30; i++) {
+    presenter.add(i * 1_000_000 / 60, i, i * 1000 / 60 + 2);
+    presenter.refresh(i * 1000 / 60 + 10);
+    if (refreshMs < 10) presenter.refresh(i * 1000 / 60 + 10 + refreshMs);
+  }
+  return presenter;
+}
+
+check('a steady stream can paint before refresh, with just one picture assigned to that refresh', () => {
+  const presenter = steadyPresenter();
+  for (let i = 30; i < 630; ++i) {
+    const now = i * 1000 / 60 + 2;
+    presenter.add(i * 1_000_000 / 60, i, now);
+    const wait = presenter.earlyDelayMs(now);
+    assert.ok(wait !== null && wait < 8);
+    const early = presenter.takeEarly(now + wait + 0.01);
+    assert.equal(early?.show.value, i);
+    assert.equal(presenter.takeEarly(now + wait + 0.1), null);
+    assert.deepEqual(presenter.refresh(now + 8), { show: null, skipped: [] });
+  }
+});
+
+check('a second arrival cannot overwrite a submitted picture, and clearing a stream frees its slot', () => {
+  const presenter = steadyPresenter();
+  presenter.add(500_000, 30, 502);
+  assert.equal(presenter.takeEarly(502), null, 'too close to the last paint');
+  assert.equal(presenter.takeEarly(506)?.show.value, 30);
+  presenter.add(516_667, 31, 508);
+  assert.equal(presenter.takeEarly(509), null);
+  assert.equal(presenter.refresh(510).show, null);
+  assert.equal(presenter.refresh(527).show?.value, 31);
+  presenter.add(533_333, 32, 536);
+  assert.equal(presenter.takeEarly(540)?.show.value, 32);
+  assert.deepEqual(presenter.clear(), []);
+  presenter.add(100, 0, 541);
+  assert.equal(presenter.refresh(543).show?.value, 0);
+});
+
+check('a later frame in the queue does not delay the single picture due next', () => {
+  const presenter = new Presenter<number>();
+  const step = 1000 / 60;
+  // The decoder normally finishes just after refresh. Then one picture finishes
+  // much faster, before the previous one has been submitted.
+  for (let i = 0; i <= 40; i++) {
+    presenter.refresh(i * step + 10);
+    presenter.add(i * step * 1000, i, i * step + 12);
+  }
+  presenter.add(41 * step * 1000, 41, 41 * step + 2);
+  assert.equal(presenter.takeEarly(40 * step + 24)?.show.value, 40);
+  assert.equal(presenter.length, 1);
+  assert.equal(presenter.refresh(41 * step + 10).show, null);
+  assert.equal(presenter.refresh(42 * step + 10).show?.value, 41);
+});
+
+check('after input delayed delivery, the next picture can paint without waiting behind the missed one', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(501, 5);
+  assert.equal(presenter.refresh(510).show, null);
+  presenter.add(500_000, 30, 512);
+  assert.equal(presenter.takeEarly(512), null);
+  presenter.add(516_667, 31, 519);
+  assert.equal(presenter.earlyDelayMs(519), 0);
+  const early = presenter.takeEarly(519);
+  assert.equal(early?.show.value, 31);
+  assert.deepEqual(early?.skipped.map(f => f.value), [30]);
+  assert.equal(presenter.length, 0);
+  assert.deepEqual(presenter.refresh(527), { show: null, skipped: [] });
+  presenter.add(533_333, 32, 536);
+  assert.equal(presenter.takeEarly(536)?.show.value, 32);
+});
+
+check('a late pair close to refresh leaves the final choice to the callback', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(501, 5);
+  presenter.refresh(510);
+  presenter.add(500_000, 30, 511);
+  presenter.add(516_667, 31, 524);
+  assert.equal(presenter.earlyDelayMs(524), null);
+  assert.equal(presenter.takeEarly(524), null);
+  const next = presenter.refresh(527);
+  assert.equal(next.show?.value, 31);
+  assert.deepEqual(next.skipped.map(f => f.value), [30]);
+});
+
+check('after an early paint, an older update cannot reserve the next refresh during a gesture', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(501, 5);
+  presenter.add(500_000, 30, 502);
+  assert.equal(presenter.takeEarly(506)?.show.value, 30);
+  presenter.add(501_000, 31, 508);
+  assert.equal(presenter.refresh(510).show, null);
+  presenter.add(516_667, 32, 520);
+  assert.equal(presenter.takeEarly(520), null);
+  presenter.add(518_000, 33, 523);
+  const next = presenter.refresh(527);
+  assert.equal(next.show?.value, 33);
+  assert.deepEqual(next.skipped.map(f => f.value), [31, 32]);
+});
+
+check('closely spaced captures across an occupied refresh leave room for a newer update', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(501, 5);
+  presenter.add(500_000, 30, 502);
+  assert.equal(presenter.takeEarly(506)?.show.value, 30);
+  presenter.add(505_000, 31, 508);
+  assert.equal(presenter.refresh(510).show, null);
+  presenter.add(513_000, 32, 519);
+  assert.equal(presenter.takeEarly(519), null);
+  presenter.add(516_667, 33, 522);
+  const next = presenter.refresh(527);
+  assert.equal(next.show?.value, 33);
+  assert.deepEqual(next.skipped.map(f => f.value), [31, 32]);
+});
+
+check('a late pair outside the interaction window still waits for the refresh', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(-600);
+  presenter.refresh(510);
+  presenter.add(500_000, 30, 512);
+  presenter.add(516_667, 31, 519);
+  assert.equal(presenter.takeEarly(519), null);
+  const decision = presenter.refresh(527);
+  assert.equal(decision.show?.value, 31);
+  assert.deepEqual(decision.skipped.map(f => f.value), [30]);
+});
+
+check('a picture already due on an occupied refresh cannot keep the stream one refresh behind', () => {
+  const presenter = steadyPresenter();
+  presenter.add(500_000, 30, 502);
+  assert.equal(presenter.takeEarly(506)?.show.value, 30);
+  presenter.add(501_000, 31, 508); // A second update to the step just submitted.
+  assert.equal(presenter.refresh(510).show, null);
+  assert.equal(presenter.takeEarly(519), null);
+  presenter.add(516_667, 32, 520);
+  const next = presenter.refresh(527);
+  assert.equal(next.show?.value, 32);
+  assert.deepEqual(next.skipped.map(({ value }) => value), [31]);
+});
+
+check('when a late sample is about to expire, the next arrival can still win the refresh', () => {
+  const presenter = new Presenter<number>({ requirementWindowMs: 60 });
+  const step = 1000 / 60;
+  for (let i = 0; i <= 33; i++) {
+    const t = i * step;
+    const late = i === 30 || i === 31;
+    if (!late) presenter.add(t * 1000, i, t + 2);
+    presenter.refresh(t + 5);
+    if (late) presenter.add(t * 1000, i, t + 8);
+  }
+  // The first late sample expires at 568 ms, between the early paint and the refresh.
+  assert.equal(presenter.length, 1);
+  assert.ok(presenter.addedDelayMs(567.6) > 10);
+  assert.equal(presenter.takeEarly(567.6), null);
+  assert.ok(presenter.addedDelayMs(567.6) > 10, 'looking ahead must not expire the sample now');
+  presenter.add(34 * step * 1000, 34, 34 * step + 2);
+  const next = presenter.refresh(34 * step + 5);
+  assert.equal(next.show?.value, 34);
+  assert.deepEqual(next.skipped.map(({ value }) => value), [33]);
+});
+
+check('an apparent missing step waits for the following picture to settle its place', () => {
+  const presenter = steadyPresenter();
+  presenter.refresh(510);
+  presenter.add(511_000, 30, 513);
+  assert.equal(presenter.takeEarly(514), null);
+  presenter.add(516_667, 31, 519);
+  const next = presenter.refresh(527);
+  assert.equal(next.show?.value, 31);
+  assert.deepEqual(next.skipped.map(({ value }) => value), [30]);
+});
+
+check('a late capture that is ready for its own refresh need not wait for the next picture', () => {
+  const presenter = steadyPresenter();
+  // The 26 ms gap from picture 29 rounds up to two ticks, but picture 30
+  // is already decoded when its refresh runs. Picture 31 confirms it was late.
+  presenter.add(509_400, 30, 509.9);
+  assert.equal(presenter.takeEarly(509.9), null);
+  assert.equal(presenter.refresh(510).show?.value, 30);
+  for (let i = 31; i <= 90; ++i) {
+    const t = i * 1000 / 60;
+    presenter.add(t * 1000, i, t + 2);
+    const next = presenter.refresh(t + 10);
+    assert.equal(next.show?.value, i);
+    assert.equal(next.skipped.length, 0);
+  }
+});
+
+check('after a source stall, an update before the next refresh can replace the first capture', () => {
+  const presenter = steadyPresenter();
+  presenter.interacted(500, 5);
+  for (const t of [510, 527]) assert.equal(presenter.refresh(t).show, null);
+  presenter.add(533_333, 32, 535.4);
+  assert.equal(presenter.refresh(534, 536).show, null);
+  presenter.add(534_333, 33, 537);
+  const next = presenter.refresh(551);
+  assert.equal(next.show?.value, 33);
+  assert.deepEqual(next.skipped.map(f => f.value), [32]);
+  assert.equal(presenter.length, 0);
+});
+
+check('a genuine two-tick source gap keeps its place even if the next decode is fast', () => {
+  const presenter = new Presenter<number>();
+  for (let i = 0; i < 30; i++) {
+    const t = i * 1000 / 60;
+    presenter.add(t * 1000, i, t + 18);
+    presenter.refresh(t + 20);
+  }
+  presenter.add(516_667, 31, 518);
+  assert.equal(presenter.refresh(520).show, null);
+  assert.equal(presenter.refresh(537).show?.value, 31);
+});
+
+check('early paint leaves the queue intact across a stall, an unproven cadence or a faster display', () => {
+  for (const presenter of [new Presenter<number>(), steadyPresenter(1000 / 120)]) {
+    presenter.add(500_000, 30, 502);
+    assert.equal(presenter.takeEarly(506), null);
+    assert.equal(presenter.refresh(510).show?.value, 30);
+  }
+  const stalled = steadyPresenter();
+  stalled.add(500_000, 30, 502);
+  assert.equal(stalled.takeEarly(506)?.show.value, 30);
+  stalled.add(600_000, 36, 602);
+  assert.equal(stalled.takeEarly(606), null);
+  assert.equal(stalled.refresh(610).show?.value, 36);
+});
+
+check('the first picture ready between the refresh stamp and its callback is shown on that refresh', () => {
+  const presenter = new Presenter<number>();
+  presenter.add(0, 1, 10.25);
+  assert.equal(presenter.refresh(10, 10.5).show?.value, 1);
+  assert.equal(presenter.wantsRefresh(300), false);
+  presenter.add(400_000, 2, 410.25);
+  assert.equal(presenter.refresh(410, 410.5).show?.value, 2);
+  presenter.clear();
+  presenter.add(0, 3, 435.25);
+  assert.equal(presenter.refresh(435, 435.5).show?.value, 3);
 });
 
 check('the delay starts at nothing and stays bounded', () => {
@@ -621,6 +885,26 @@ function play(frames: Array<{ capture: number; ready: number }>, { phaseMs = 0, 
 const playedRepeats = (played: Played, fromMs: number, toMs = Infinity) =>
   played.refreshes.filter((r) => r.t >= fromMs && r.t < toMs && !r.isNew).length;
 
+check('returning to 60 fps after a slow stretch does not mistake every few frames for duplicates', () => {
+  for (const rate of [48, 50, 52.5, 54, 55, 56, 57]) {
+    const frames: Array<{ capture: number; ready: number }> = [];
+    const lastSlow = 95 * 1000 / rate;
+    for (let i = 0; ; i++) {
+      const capture = i < 96 ? i * 1000 / rate : lastSlow + (i - 95) * 1000 / 60;
+      if (capture >= 6000) break;
+      frames.push({ capture, ready: capture + 6 });
+    }
+    for (const phaseMs of [1, 4, 9, 13]) {
+      const played = play(frames, { phaseMs, seconds: 6 });
+      // Allow the two-second delay window to expire and the presenter to settle.
+      const from = lastSlow + 2500;
+      const label = `${rate} fps, phase ${phaseMs}`;
+      assert.equal(playedRepeats(played, from), 0, label);
+      assert.equal([...played.skipped].filter(i => frames[i].capture >= from).length, 0, label);
+    }
+  }
+});
+
 check('late frames that recur are shown on the source\'s cadence, one refresh before the next', () => {
   // Phases away from the refreshes these frames arrive on: within the half millisecond of noise
   // either side of one, a frame is late at some refreshes and not at others, so fewer are late.
@@ -752,6 +1036,18 @@ check('a source whose every frame jitters keeps its smoothing', () => {
     const later = outcome.refreshes.filter((r) => r.t >= 2000);
     assert.ok(later.every((r) => r.addedDelay > 0), `phase ${phase}: the delay fell to nothing`);
     assert.ok(repeats(outcome, 2000) <= later.length * 0.01, `phase ${phase}: ${repeats(outcome, 2000)} repeats`);
+  }
+});
+
+check('filling an isolated gap preserves smoothing when later pictures straddle the callback', () => {
+  const offCadence: Record<number, number> = {};
+  for (let i = 30; i < 480; i += 15) offCadence[i] = 12;
+  // Late frames are ready 20 to 20.5 ms after their intended capture. The
+  // following callbacks fall within that range, so some frames just miss.
+  for (const phaseMs of [3.2, 3.3, 3.4, 3.43, 3.5]) {
+    const played = simulate({ fps: 60, seconds: 8, phaseMs, offCadence, earlyPaint: true, seed: 20 });
+    assert.equal(repeats(played, 2000), 0, `phase ${phaseMs}: repeats after warmup`);
+    assert.equal(skips(played, 2000), 0, `phase ${phaseMs}: skips after warmup`);
   }
 });
 

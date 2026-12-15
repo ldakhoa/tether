@@ -32,11 +32,14 @@ interface HomeWheel {
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
-interface WheelDrag {
+interface GestureDisplay {
   target: TouchTarget;
   streamId: number | null;
   orientation: Orientation;
   model3D: boolean;
+}
+
+interface WheelDrag extends GestureDisplay {
   anchor: Point;
   view: Point;
   next: Point;
@@ -44,11 +47,7 @@ interface WheelDrag {
 }
 
 /** A trackpad pinch under way, as two fingers about where the pointer was when it began. */
-interface Pinch {
-  target: TouchTarget;
-  streamId: number | null;
-  orientation: Orientation;
-  model3D: boolean;
+interface Pinch extends GestureDisplay {
   /** Reported as wheel events with Control (Chrome, Edge, Firefox) or gesture events (Safari). */
   source: 'wheel' | 'gesture';
   /** The screen on the page and in upright display points; `anchor` is in the points. */
@@ -74,13 +73,13 @@ interface GestureLikeEvent extends MouseEvent {
   scale: number;
 }
 
-interface TrackedPointer {
-  target: TouchTarget;
+interface TrackedPointer extends GestureDisplay {
   fingers: number[];
   x: number;
   y: number;
   viewX: number;
   viewY: number;
+  firstMotion?: 'waiting' | Point;
 }
 
 export interface InputControllerOptions {
@@ -126,8 +125,10 @@ export class InputController {
   #crownFor?: (deviceId: string) => ((turn: CrownTurn) => void) | null;
   #capturesKeyboard = false;
   #keyboardSession = 0;
+  #keyboardActive = true;
   #held = false;
   #pointers = new Map<number, TrackedPointer>();
+  #tap: (GestureDisplay & { point: Point; timer: ReturnType<typeof setTimeout> }) | null = null;
   #wheel: WheelDrag | null = null;
   #wheelFrame: number | undefined;
   #wheelTimer: ReturnType<typeof setTimeout> | undefined;
@@ -217,9 +218,11 @@ export class InputController {
     });
   }
 
-  setCapturesKeyboard(enabled: boolean): void {
-    if (this.#capturesKeyboard && !enabled) this.#keyboardSession++;
+  /** An unselected Canvas stage can still have DOM focus after a sidebar selection. */
+  setCapturesKeyboard(enabled: boolean, active = true): void {
+    if ((this.#capturesKeyboard && !enabled) || (this.#keyboardActive && !active)) this.#keyboardSession++;
     this.#capturesKeyboard = Boolean(enabled);
+    this.#keyboardActive = active;
   }
 
   /**
@@ -244,11 +247,13 @@ export class InputController {
   /** Lets go of every finger, e.g. when the stream stops. */
   cancelAll(): void {
     this.#keyboardSession++;
+    this.#finishTap('cancelled');
     this.#finishWheel('cancelled');
     this.#resetHomeWheel();
     this.#finishPinch('cancelled');
     for (const [pointerId, pointer] of this.#pointers) {
       this.#pointers.delete(pointerId);
+      this.#stopFirstMotion(pointer);
       this.#sendLast(pointer, 'cancelled');
     }
     this.#emitTouchVisuals();
@@ -257,13 +262,15 @@ export class InputController {
   /** Releases old pointers when the stream or the displayed screen changes. */
   syncDisplay(): void {
     const target = this.#mirror.touchTarget;
+    if (this.#tap && this.#isStale(this.#tap)) this.#finishTap('cancelled');
     if (this.#wheel && this.#isStale(this.#wheel)) this.#finishWheel('cancelled');
     if (this.#pinch && this.#isStale(this.#pinch)) this.#finishPinch('cancelled');
     if (this.#homeWheel && !target) this.#resetHomeWheel();
     let changed = false;
     for (const [pointerId, pointer] of this.#pointers) {
-      if (sameTarget(pointer.target, target)) continue;
+      if (!this.#isStale(pointer)) continue;
       this.#pointers.delete(pointerId);
+      this.#stopFirstMotion(pointer);
       this.#sendLast(pointer, 'cancelled');
       changed = true;
     }
@@ -278,7 +285,7 @@ export class InputController {
   }
 
   /** Whether a gesture's screen has gone since it began: another stream, turn or display. */
-  #isStale(gesture: { target: TouchTarget; streamId: number | null; orientation: Orientation; model3D: boolean }): boolean {
+  #isStale(gesture: GestureDisplay): boolean {
     return !sameTarget(gesture.target, this.#mirror.touchTarget) || gesture.streamId !== this.#mirror.streamId
       || gesture.orientation !== this.#mirror.orientation || gesture.model3D !== this.#mirror.isModel3D;
   }
@@ -291,7 +298,7 @@ export class InputController {
   tapAt(point: Point, treeScreen: Size): boolean {
     const target = this.#mirror.touchTarget;
     const info = this.#mirror.info;
-    if (this.#held || !target || !info || !this.#mirror.capabilities?.touch) return false;
+    if (this.#held || this.#pointers.size || !target || !info || !this.#mirror.capabilities?.touch) return false;
     const turns = this.#protocol.quarterTurns(this.#mirror.orientation);
     const picture = {
       x: 0, y: 0,
@@ -302,10 +309,25 @@ export class InputController {
     const native = this.#protocol.viewToNative(at.x, at.y, picture.width, picture.height, info.pointWidth,
       info.pointHeight, this.#mirror.orientation, true);
     if (!native) return false;
-    const touch = (phase: TouchPhase) => this.#send({ ...target, touches: [{ finger: 0, phase, x: native.x, y: native.y }] });
-    touch('began');
-    setTimeout(() => touch('ended'), TAP_MS);
+    // A tap from the inspector shares finger zero with drags. Release it before
+    // another gesture takes over so its timer cannot lift the new finger.
+    this.#finishWheel('cancelled');
+    this.#finishPinch('ended');
+    this.#finishTap('ended');
+    this.#tap = {
+      target, point: native, streamId: this.#mirror.streamId, orientation: this.#mirror.orientation,
+      model3D: this.#mirror.isModel3D, timer: setTimeout(() => this.#finishTap('ended'), TAP_MS),
+    };
+    this.#send({ ...target, touches: [{ finger: 0, phase: 'began', x: native.x, y: native.y }] });
     return true;
+  }
+
+  #finishTap(phase: 'ended' | 'cancelled'): void {
+    const tap = this.#tap;
+    if (!tap) return;
+    this.#tap = null;
+    clearTimeout(tap.timer);
+    this.#send({ ...tap.target, touches: [{ finger: 0, phase, x: tap.point.x, y: tap.point.y }] });
   }
 
   // MARK: Pointer
@@ -355,6 +377,9 @@ export class InputController {
     const onScreen = this.#normalised(view, false);
     const homeEdge = onScreen ? undefined : this.#homeEdgePoint(view);
     if (!onScreen && !homeEdge?.onChin) return;
+    const point = onScreen ?? this.#normalised(view, true);
+    if (!point) return;
+    this.#finishTap('ended');
     this.#finishWheel('cancelled');
     this.#resetHomeWheel();
     this.#finishPinch('ended');
@@ -374,15 +399,40 @@ export class InputController {
     this.#stage.setPointerCapture(event.pointerId);
     const pointer: TrackedPointer = {
       target,
+      streamId: this.#mirror.streamId,
+      orientation: this.#mirror.orientation,
+      model3D: this.#mirror.isModel3D,
       fingers,
-      x: 0,
-      y: 0,
+      x: point.x,
+      y: point.y,
       viewX: view.x,
       viewY: view.y,
     };
     this.#pointers.set(event.pointerId, pointer);
-    this.#sendPointer(event, pointer, 'began');
+    this.#sendLast(pointer, 'began');
+    // A browser can hold pointermove until the next animation frame. Listen
+    // for just the first raw mouse sample so the device starts dragging now,
+    // then rely on coalesced moves even with a high polling rate mouse.
+    if (event.pointerType === 'mouse' && 'onpointerrawupdate' in window) {
+      pointer.firstMotion = 'waiting';
+      this.#stage.addEventListener('pointerrawupdate', this.#firstMotion, { passive: true });
+    }
     this.#emitTouchVisuals();
+  }
+
+  #firstMotion = (event: Event): void => {
+    const raw = event as PointerEvent;
+    const pointer = this.#pointers.get(raw.pointerId);
+    if (pointer?.firstMotion !== 'waiting' || !(raw.buttons & 1)) return;
+    this.#stopFirstMotion(pointer);
+    pointer.firstMotion = { x: raw.clientX, y: raw.clientY };
+    this.#sendPointer(raw, pointer, 'moved');
+    this.#emitTouchVisuals();
+  };
+
+  #stopFirstMotion(pointer: TrackedPointer): void {
+    if (pointer.firstMotion === 'waiting') this.#stage.removeEventListener('pointerrawupdate', this.#firstMotion);
+    pointer.firstMotion = undefined;
   }
 
   #move(event: PointerEvent): void {
@@ -419,6 +469,11 @@ export class InputController {
       return;
     }
     event.preventDefault();
+    const first = pointer.firstMotion;
+    if (first) {
+      this.#stopFirstMotion(pointer);
+      if (first !== 'waiting' && first.x === event.clientX && first.y === event.clientY) return;
+    }
     this.#sendPointer(event, pointer, 'moved');
     this.#emitTouchVisuals();
   }
@@ -427,6 +482,7 @@ export class InputController {
     const pointer = this.#pointers.get(event.pointerId);
     if (!pointer) return;
     this.#pointers.delete(event.pointerId);
+    this.#stopFirstMotion(pointer);
     if (event.type !== 'lostpointercapture') {
       this.#sendPointer(event, pointer, phase);
     } else {
@@ -584,6 +640,7 @@ export class InputController {
     const dy = event.deltaY * (mode === 1 ? WHEEL_LINE_PX : mode === 2 ? this.#stage.clientHeight : 1) / zoom;
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) return;
     this.syncDisplay();
+    this.#finishTap('ended');
     if (this.#homeWheel?.triggered) {
       event.preventDefault();
       clearTimeout(this.#homeWheel.timer);
@@ -631,10 +688,17 @@ export class InputController {
     }
     event.preventDefault();
     wheel.next = point;
-    this.#wheelFrame ??= requestAnimationFrame(() => {
-      this.#wheelFrame = undefined;
-      this.#flushWheel(wheel);
-    });
+    if (this.#wheelFrame === undefined) {
+      // Send the first motion as soon as the event finishes. Coalesce the
+      // rest of a trackpad burst to one update per display refresh.
+      if (!wheel.sent) queueMicrotask(() => {
+        if (this.#wheel === wheel && !wheel.sent) this.#flushWheel(wheel);
+      });
+      this.#wheelFrame = requestAnimationFrame(() => {
+        this.#wheelFrame = undefined;
+        this.#flushWheel(wheel);
+      });
+    }
     clearTimeout(this.#wheelTimer);
     this.#wheelTimer = setTimeout(() => this.#finishWheel('ended'), WHEEL_IDLE_MS);
   }
@@ -660,6 +724,10 @@ export class InputController {
   }
 
   #flushWheel(wheel: WheelDrag): void {
+    if (this.#isStale(wheel)) {
+      this.#finishWheel('cancelled');
+      return;
+    }
     const from = wheel.sent ?? wheel.anchor;
     if (from.x === wheel.next.x && from.y === wheel.next.y) return;
     if (!wheel.sent) this.#sendWheel(wheel, wheel.anchor, 'began');
@@ -670,6 +738,7 @@ export class InputController {
   #finishWheel(phase: 'ended' | 'cancelled'): void {
     const wheel = this.#wheel;
     if (!wheel) return;
+    if (phase === 'ended' && this.#isStale(wheel)) phase = 'cancelled';
     this.#wheel = null;
     clearTimeout(this.#wheelTimer);
     if (this.#wheelFrame !== undefined) cancelAnimationFrame(this.#wheelFrame);
@@ -697,6 +766,7 @@ export class InputController {
     const info = this.#mirror.info;
     // Fingers already down (a drag, or two on a touch screen) keep the screen to themselves.
     if (!target || !screen || !info || this.#pointers.size || screen.width <= 0 || screen.height <= 0) return;
+    this.#finishTap('ended');
     const orientation = this.#mirror.orientation;
     const turned = orientation === 'landscapeLeft' || orientation === 'landscapeRight';
     const area = {
@@ -837,7 +907,7 @@ export class InputController {
 
   #key(event: KeyboardEvent, captured: boolean): void {
     const deviceId = this.#mirror.deviceId;
-    if (this.#held || !deviceId) return;
+    if (this.#held || !this.#keyboardActive || !deviceId) return;
     // ⌘↑ turns a watch's crown up (toward the end of a list), as a held key repeats.
     if (event.metaKey && !event.altKey && !event.ctrlKey && (event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
       const turn = this.#crownFor?.(deviceId);
@@ -872,7 +942,7 @@ export class InputController {
 
   #paste(event: ClipboardEvent): void {
     const deviceId = this.#mirror.deviceId;
-    if (this.#held || !deviceId || !this.#mirror.capabilities?.keyboard) return;
+    if (this.#held || !this.#keyboardActive || !deviceId || !this.#mirror.capabilities?.keyboard) return;
     if (document.activeElement !== this.#stage && (!this.#capturesKeyboard || isEditableTarget(event.target))) {
       return;
     }

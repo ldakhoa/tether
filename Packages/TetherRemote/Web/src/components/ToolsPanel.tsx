@@ -255,6 +255,7 @@ export function ToolsPanel({
 
   // Build ordered inspector tabs: Settings, Info (always when a device is selected),
   // Apps, Reports, App Actions, Accessibility, Web Views, Network.
+  const hasSelection = Boolean(selectedDevice);
   const visibleTabs = useMemo<VisibleInspectorTab[]>(() => {
     const list: VisibleInspectorTab[] = [];
     const byId = new Map(TABS.map((t) => [t.id, t]));
@@ -267,7 +268,7 @@ export function ToolsPanel({
     };
     if (reviewBuildId !== null) list.push({ id: 'review', title: 'Build Review', icon: 'review' });
     pushTool('settings');
-    if (selectedDevice) {
+    if (hasSelection) {
       list.push({ id: 'info', title: 'Info', icon: 'info' });
     }
     pushTool('apps');
@@ -280,7 +281,7 @@ export function ToolsPanel({
     if (agentsAvailable) list.push({ id: 'agent', title: 'Agent', icon: 'sparkle' });
     pushTool('review');
     return list;
-  }, [toolTabIds, hasReports, selectedDevice, agentsAvailable, reviewBuildId]);
+  }, [toolTabIds, hasReports, hasSelection, agentsAvailable, reviewBuildId]);
 
   const tabIds = useMemo(() => visibleTabs.map((t) => t.id), [visibleTabs]);
   const [preferredTab, setPreferredTab] = useState(() => readStorage(TAB_KEY) ?? 'settings');
@@ -387,7 +388,7 @@ export function ToolsPanel({
     const nextId = deviceId ?? null;
     if (nextId === prevResetDeviceIdRef.current) return;
     prevResetDeviceIdRef.current = nextId;
-    setApps([]);
+    setApps((prev) => (prev.length ? [] : prev));
     setAppData(null);
     setClearAsked(null);
     setAppsStatus('');

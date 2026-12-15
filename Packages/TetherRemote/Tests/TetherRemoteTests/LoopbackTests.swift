@@ -173,6 +173,9 @@ struct LoopbackTests {
         #expect(phone.platform == .ios)
         #expect(devices.first { $0.id == "FAKE-PHONE" }?.canBoot == false)
 
+        // didDisplay needs the clock offset at display time, before the rolling sample expires.
+        try await eventually("a round trip") { session.roundTrip != nil }
+
         // Video that decodes, at the device's size.
         let stream = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
         #expect(stream.info.width == 1206)
@@ -192,6 +195,7 @@ struct LoopbackTests {
                 decodedFrames += 1
             }
         }
+        #expect(stream.statistics().latencyMedianMs != nil)
         #expect(first?.keyframe == true)
         #expect(first?.parameterSets.count == 2)
 
@@ -265,10 +269,6 @@ struct LoopbackTests {
         let shot = try await session.screenshot(of: "FAKE-IPHONE")
         #expect(shot.png.starts(with: [0x89, 0x50, 0x4E, 0x47]))
         #expect(shot.orientation == .landscapeLeft)
-
-        // Clock sync and frame statistics are measured.
-        try await eventually("a round trip") { session.roundTrip != nil }
-        #expect(stream.statistics().latencyMedianMs != nil)
     }
 
     /// A device restarted by a tool, not by the protocol's own Shut Down: the stream ends when it
@@ -625,10 +625,11 @@ struct LoopbackTests {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(15)) }
         }
         try await eventually("the first fold to reach the device") { fake.events.contains(.fold(.hingeAngle(15))) }
-        let second = Task {
+        // Submit the two slider values in order before awaiting either reply.
+        let second = Task.immediate {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(20)) }
         }
-        let third = Task {
+        let third = Task.immediate {
             try await client.request { .setPosture(requestId: $0, deviceId: deviceID, target: .hingeAngle(25)) }
         }
         defer { [first, second, third].forEach { $0.cancel() } }

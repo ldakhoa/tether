@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ARRANGE_GAP, ARRANGE_SCALE, FirstShapes, CANVAS_LIMIT, CANVAS_SEED_LIMIT, CANVAS_STORAGE_KEY, MAX_LONG_SIDE, MAX_ZOOM, MIN_LONG_SIDE, MIN_ZOOM,
-  addCandidates, addRefusal, arrange, bodyPoints, canvasFrameRate, canvasSubtitle, fitViewport, hitTest,
+  addCandidates, addRefusal, arrange, bodyPoints, canvasSubtitle, fitViewport, hitTest,
   initialMembers, keepListed, memberBox, parseCanvasState, placeNew, readCanvasState, removeMember,
   resizeFromCorner, revealBox, saveCanvasState, selectionAfterRemoval, selectionOnEntering, sidebarChoice,
   stepSelection, toCanvas, toView, zoomAbout,
@@ -224,9 +224,7 @@ test('Each Mac keeps its own canvas in storage, and anything malformed is left o
   );
 });
 
-test('The title bar says how many devices and which is selected; only the selected streams at full rate', () => {
+test('The title bar says how many devices and which is selected', () => {
   assert.equal(canvasSubtitle(1, null), '1 device');
   assert.equal(canvasSubtitle(4, device('Test Watch')), '4 devices · Test Watch');
-  assert.equal(canvasFrameRate(true), 60);
-  assert.equal(canvasFrameRate(false), 30);
 });

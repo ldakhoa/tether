@@ -381,8 +381,12 @@ canvas shows, which devices are on it and where, separately for each Mac it pair
   toolbar and the keyboard follow the selected device: screenshots, recording, the web element picker and the View Inspector act on
   it. The Design Tools need the device shown alone. Choosing a device on the canvas in the
   sidebar brings it into view; choosing another one shows it alone.
-- The selected device streams at up to 60 frames a second and the others at 30, each sized for
-  how large it is drawn; leaving the canvas or removing a device stops its stream.
+- Each canvas device streams at up to 60 frames a second, sized for how large it is drawn.
+  Selecting another device keeps the streams running. Leaving the canvas or removing a device
+  stops its stream. Several moving screens can use more bandwidth and encoding capacity.
+- The host handles browser input in order on each device. A slow fold or screenshot on
+  one device no longer holds up touches or keystrokes on the other devices. The host can
+  process input for up to nine devices at once per browser connection.
 
 ### One person per device
 
@@ -698,6 +702,12 @@ The Mac enforces global and platform limits; the browser applies the network sug
 If an Android emulator gives the Mac no picture, you can also [choose the emulator streaming
 backend](devices.md#android-emulator-streaming). This changes the connection between the emulator
 and the Mac, separately from the browser's codec.
+
+If an established connection drops, the page tries to reconnect immediately. Repeated failures
+space out the retries, and coming back online prompts another attempt. A visible page also
+reconnects after eight unanswered one-second pings. During video streaming this drops to four
+if the page has received at least five pongs, the round trip is under 100 ms, no request
+is pending and no data arrives during those probes. Suspended timers do not count.
 
 ## Reaching the page from another machine
 
