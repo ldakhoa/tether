@@ -24,6 +24,10 @@ mod tests;
 const LOST: Failure = (StatusCode::BAD_GATEWAY, "The device connection ended.");
 const INVALID: Failure = (StatusCode::BAD_GATEWAY, "Invalid device response.");
 const DENIED: Failure = (StatusCode::FORBIDDEN, "Device access ended.");
+const OVERLOADED: Failure = (
+    StatusCode::CONFLICT,
+    "The Mac is over its CPU or memory limit.",
+);
 const BUSY: Failure = (
     StatusCode::SERVICE_UNAVAILABLE,
     "No inspection slot is available.",
@@ -193,6 +197,7 @@ async fn inspect(
 ) -> Result<Payload, Failure> {
     let circuit = lease.open().await.map_err(|reason| match reason {
         CircuitError::Busy => BUSY,
+        CircuitError::Overloaded => OVERLOADED,
         CircuitError::TimedOut => TIMEOUT,
         _ => LOST,
     })?;
@@ -286,6 +291,7 @@ pub(super) async fn read(
     };
     let lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
         Ok(lease) => lease,
+        Err(CircuitError::Overloaded) => return refuse(OVERLOADED),
         Err(CircuitError::Busy) => return refuse(UNAVAILABLE),
         Err(_) => return refuse(LOST),
     };

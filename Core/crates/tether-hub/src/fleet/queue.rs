@@ -154,7 +154,7 @@ impl Shared {
         };
         let acquire = async {
             loop {
-                {
+                let blocked_until = {
                     let mut hosts = lock(&self.hosts);
                     let host = hosts
                         .get_mut(id)
@@ -167,7 +167,8 @@ impl Shared {
                     if Instant::now() >= deadline {
                         return Err(CircuitError::TimedOut);
                     }
-                    if host.free_for(device, &ticket.ready) {
+                    let pressure = host.overloaded_until(self.load_limit);
+                    if pressure.is_none() && host.free_for(device, &ticket.ready) {
                         host.agent_leases.insert(device.to_owned());
                         // Under the grant lock, give already waiting accounts
                         // their turn before this account wins again. Stable
@@ -186,8 +187,10 @@ impl Shared {
                             disconnected: disconnected.clone(),
                         });
                     }
-                }
+                    pressure.map(Instant::from_std)
+                };
                 tokio::select! {
+                    _ = tokio::time::sleep_until(blocked_until.unwrap_or(deadline)), if blocked_until.is_some() => {}
                     _ = disconnected.cancelled() => return Err(CircuitError::NotConnected),
                     _ = ticket.ready.notified() => {}
                 }

@@ -144,6 +144,65 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         ]
         .into_iter()
     };
+    // Discovery was idle. A fresh report before allocation must change the
+    // choice without opening a circuit or moving an explicitly pinned request.
+    let left_connection = lock(&shared.hosts)["one"].connection;
+    let report = |cpu, memory, starting| LoadReport {
+        cpu_percent: cpu,
+        memory_percent: memory,
+        memory_total_bytes: 1024,
+        starting_device: starting,
+    };
+    let before = shared.reserve_agent("one", "b", &one["b"]).unwrap();
+    shared.set_load("one", left_connection, report(95.0, 20.0, false));
+    let (winner, lease) = shared
+        .wait_any(choices(), "qa", Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert_eq!(winner, 1);
+    drop(lease);
+    assert!(matches!(before.open().await, Err(CircuitError::Overloaded)));
+    drop(before);
+    assert!(receiver.try_recv().is_err());
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &one["a"]),
+        Err(CircuitError::Overloaded)
+    ));
+    shared.set_load("one", left_connection, report(95.0, 95.0, true));
+    let mut pinned =
+        Box::pin(shared.wait_agent("one", "a", &one["a"], "qa", Duration::from_secs(2)));
+    tokio::select! {
+        biased;
+        _ = &mut pinned => panic!("boot must not hide memory pressure"),
+        _ = std::future::ready(()) => {}
+    }
+    let recovery = async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        shared.set_load("one", left_connection, report(95.0, 80.0, true));
+    };
+    let (result, ()) = tokio::join!(pinned, recovery);
+    let granted = result.unwrap();
+    assert_eq!(granted.host, "one");
+    drop(granted);
+    shared.set_load("one", left_connection, report(95.0, 20.0, false));
+    {
+        let mut hosts = lock(&shared.hosts);
+        let load = hosts.get_mut("one").unwrap().load.as_mut().unwrap();
+        load.received =
+            Instant::now() - tether_hub_link::load::LOAD_FRESH_FOR + Duration::from_millis(20);
+    }
+    let granted = shared
+        .wait_agent("one", "a", &one["a"], "qa", Duration::from_secs(2))
+        .await
+        .unwrap();
+    assert!(
+        lock(&shared.hosts)["one"]
+            .load
+            .unwrap()
+            .admission_report(Instant::now())
+            .is_none()
+    );
+    drop(granted);
     for cancel in [true, false] {
         let left = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         let right = shared.reserve_agent("two", "a", &two["a"]).unwrap();

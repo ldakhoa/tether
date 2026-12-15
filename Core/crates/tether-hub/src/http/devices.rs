@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::protocol::Role;
 use super::{
     Body, ConnectionPermit, Shared, bearer, error, json_response, switching, websocket_accept,
 };
-use crate::{library, secrets};
+use crate::{fleet::CircuitError, library, secrets};
 
 mod inspect;
 mod live;
@@ -269,26 +269,10 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         }
         let (index, lease) = match admission {
             Ok(lease) => lease,
-            Err(
-                reason @ (crate::fleet::CircuitError::Busy | crate::fleet::CircuitError::TimedOut),
-            ) => {
-                let reply = Reply::Failed {
-                    message: if reason == crate::fleet::CircuitError::TimedOut {
-                        "Device queue wait expired.".into()
-                    } else if wait.is_zero() {
-                        agent::RESERVED.into()
-                    } else {
-                        "Device queue is full.".into()
-                    },
-                };
-                let _ = timeout(
-                    Duration::from_secs(5),
-                    send(&mut client, &reply, MAX_REQUEST),
-                )
-                .await;
+            Err(reason) => {
+                refuse_admission(&mut client, reason, !wait.is_zero()).await;
                 return;
             }
-            Err(_) => return,
         };
         let target = &targets[index];
         let cold = if flexible {
@@ -307,21 +291,15 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         let circuit = match opened {
             Ok(circuit) => circuit,
-            // Busy is returned only before the Mac request has been sent.
-            // Never signal a retry after a timeout or ambiguous disconnect.
-            Err(crate::fleet::CircuitError::Busy) => {
+            Err(reason) => {
                 drop(lease);
-                let reply = Reply::Failed {
-                    message: agent::RESERVED.into(),
-                };
-                let _ = timeout(
-                    Duration::from_secs(5),
-                    send(&mut client, &reply, MAX_REQUEST),
-                )
-                .await;
+                // A circuit timeout has an ambiguous outcome. Only explicit
+                // pre-dispatch failures may prompt another attempt.
+                if matches!(reason, CircuitError::Busy | CircuitError::Overloaded) {
+                    refuse_admission(&mut client, reason, false).await;
+                }
                 return;
             }
-            Err(_) => return,
         };
         let _host_permit = circuit.permit;
         let platform = if target.summary["kind"] == "simulator" {
@@ -337,6 +315,27 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         }
     });
     switching(accept)
+}
+
+async fn refuse_admission(client: &mut Circuit, reason: CircuitError, queued: bool) {
+    let reply = match reason {
+        CircuitError::Overloaded => Reply::Waiting {
+            reason: agent::Admission::Load,
+        },
+        CircuitError::TimedOut => Reply::Failed {
+            message: "Device queue wait expired.".into(),
+        },
+        CircuitError::Busy => Reply::Failed {
+            message: if queued {
+                "Device queue is full."
+            } else {
+                agent::RESERVED
+            }
+            .into(),
+        },
+        _ => return,
+    };
+    let _ = timeout(Duration::from_secs(5), send(client, &reply, MAX_REQUEST)).await;
 }
 
 async fn revoked(shared: &Shared, hash: &str) {

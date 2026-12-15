@@ -621,8 +621,21 @@ impl Fleet {
         actions: Arc<dyn HostActions>,
         sessions: bool,
     ) -> Connector {
+        self.connect_actions_with_load(token, page, actions, sessions, None)
+            .await
+    }
+
+    pub async fn connect_actions_with_load(
+        &self,
+        token: &str,
+        page: &PageServer,
+        actions: Arc<dyn HostActions>,
+        sessions: bool,
+        source: Option<Arc<dyn LoadSource>>,
+    ) -> Connector {
         let mut config = ConnectorConfig::new(self.origin(), token, page.address);
-        config.load_source = None;
+        config.load_source = source;
+        config.load_interval = Duration::from_millis(50);
         config.device_poll_interval = Some(Duration::from_millis(50));
         config.sessions = sessions;
         let connector = Connector::start(config, actions).unwrap();

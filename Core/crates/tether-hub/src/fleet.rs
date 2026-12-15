@@ -220,6 +220,20 @@ impl Drop for AgentLease<'_> {
 }
 
 impl LiveHost {
+    /// An agent cannot take even a booted device under memory pressure.
+    /// Match Mac admission, including its CPU exception during boot. A stale
+    /// sample must not strand a ticket if the next report never arrives.
+    fn overloaded_until(&self, limit: Option<u32>) -> Option<Instant> {
+        if !self.admission {
+            return None;
+        }
+        let load = self.load?;
+        let report = load.admission_report(Instant::now())?;
+        admission::overload(&report, limit?).any().then_some(
+            load.received + tether_hub_link::load::LOAD_FRESH_FOR + Duration::from_nanos(1),
+        )
+    }
+
     // A session or boot update does not change the identity revision. Check
     // both under the same host lock before reserving or requesting a circuit.
     // Once dispatched, the Mac may report this very agent as the new holder.
@@ -337,6 +351,7 @@ struct Registry {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CircuitError {
     AutomationOnly,
+    Overloaded,
     NotConnected,
     Busy,
     TimedOut,
@@ -795,11 +810,15 @@ impl Shared {
             else {
                 return;
             };
+            let blocked = host.overloaded_until(self.load_limit).is_some();
             host.load = Some(LiveLoad {
                 report,
                 received: Instant::now(),
                 at: now(),
             });
+            if blocked && host.overloaded_until(self.load_limit).is_none() {
+                host.queue.refresh();
+            }
             Reading {
                 load: report,
                 devices: u32::try_from(host.devices.len()).unwrap_or(u32::MAX),
@@ -1172,6 +1191,9 @@ impl Shared {
         if !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
+        if host.overloaded_until(self.load_limit).is_some() {
+            return Err(CircuitError::Overloaded);
+        }
         if !host.available_for_agent(device)
             || host.queue.pending(device)
             || !host.agent_leases.insert(device.to_owned())
@@ -1201,6 +1223,9 @@ impl Shared {
             if let Some((device, revision)) = agent {
                 if !host.matches_agent(device, revision) {
                     return Err(CircuitError::NotConnected);
+                }
+                if host.overloaded_until(self.load_limit).is_some() {
+                    return Err(CircuitError::Overloaded);
                 }
                 if !host.available_for_agent(device) {
                     return Err(CircuitError::Busy);

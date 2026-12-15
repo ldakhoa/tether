@@ -1390,3 +1390,65 @@ async fn automation_only_host_refuses_browser_routes_even_for_admin() {
     mac.stop().await;
     fleet.stop().await;
 }
+
+#[tokio::test]
+async fn fresh_pressure_prevents_inspection_and_returns_retryable_load_before_mac_claim() {
+    let mut fleet = Fleet::start("hub-pressure").await;
+    let cookie = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Device","host":false,"write":false,"devices":true}),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let bearer = format!("Bearer {key}");
+    let get = async |path: &str| {
+        fleet
+            .send("GET", path, &[("authorization", bearer.as_str())], "")
+            .await
+    };
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    let mac = fleet
+        .connect_actions_with_load(
+            &fleet.add_mac("Busy"),
+            &page,
+            Arc::new(TestMac {
+                inspection: Some(probe.clone()),
+                ..Default::default()
+            }),
+            true,
+            Some(super::support::SteadyLoad::new(20, 99)),
+        )
+        .await;
+    let path = "/api/v1/devices?platform=ios";
+    eventually("fresh load reported", async || {
+        ok(get(path).await)["items"][0]["hostOverLimit"] == true
+    })
+    .await;
+    let list = ok(get(path).await);
+    let row = &list["items"][0];
+    let id = row["sessionId"].as_str().unwrap();
+    let revision = row["revision"].as_str().unwrap();
+    let screen = get(&format!("/api/v1/sessions/{id}/screenshot")).await;
+    assert_eq!(screen.status, StatusCode::CONFLICT);
+    assert!(screen.text().contains("CPU or memory"));
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut channel = WsByteStream::new(
+        dial.open(&format!("/api/v1/devices/{id}?revision={revision}"), key)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        agent::receive(&mut channel, MAX_REPLY).await.unwrap(),
+        Reply::Waiting {
+            reason: agent::Admission::Load
+        }
+    ));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
+    mac.stop().await;
+    fleet.stop().await;
+}
