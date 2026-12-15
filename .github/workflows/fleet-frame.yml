@@ -43,8 +43,10 @@ jobs:
           /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
           node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs
       - name: Disable Simulator clipboard sync on this disposable GitHub VM
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
         run: |
-          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$FLEET_RUNNER" = github-hosted
           defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
           test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
       - name: Select the newest installed runtime for iPhone 17
