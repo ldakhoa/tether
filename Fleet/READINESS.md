@@ -1266,6 +1266,16 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   jobs passed. No skips. actionlint passed for fleet-devices.yml.
   No hosted Android result, active emulator death or auto-cleanup proof.
 
+- E113 · Local L6 and P1-02, 1cd4b8cc. Emulator 37.3.10 on Android
+  15 API 35 exited in 31.48 s with a 30 s idle limit and no client.
+  DedicatedEmulatorLiveTests passed in 92.22 s on a second isolated
+  AVD. The child survived 40 s with only worker heartbeats after closing
+  its session, then exited after heartbeat cancellation. The shortened
+  timeout tests the SDK independently of hub disconnect. Full Android
+  Swift suite reported 231 including 10 skipped (221 passed). Both debug
+  CLI builds passed. Other gRPC clients may keep a guest alive.
+  The private directory remains fenced after an unconfirmed retirement.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

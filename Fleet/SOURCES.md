@@ -65,6 +65,7 @@ E109 adds paired warm Watch measurements under memory pressure.
 E110 records hosted checks for 7dbb903a only.
 E111 covers local MCP taps through Watch PNG arrival on both virtual platforms.
 E112 records Android cold worker loss, restart refusal and manual quarantine.
+E113 tests SDK idle expiry and the dedicated worker heartbeat.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
