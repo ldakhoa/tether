@@ -1691,6 +1691,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E229 · P0-03 · 9f4165cb requires an empty general pasteboard on first launch in each private iOS lease, then presence of a local-only synthetic type on resume and reinstall. Checks metadata only. Only the private path requests this receipt, after verifying sync off before each launch. Local strict simulator build and codesign verification passed. 44 fixture tests passed including stale markers, missing receipts, deadline and sync changes. Shared iOS 26.3 regression passed 1/1 in 34.503 s with simulator removal. Local private suite refused as expected before provisioning with Simulator sync on. Preference stayed on. No positive private pasteboard or network isolation evidence yet. Require both private leases on a dedicated Mac with sync off.
 
+- E230 · [Hosted iOS](https://github.com/ldakhoa/tether/actions/runs/49671807177/job/152997648055) at f2c32664 failed the delayed echo assertion. No device step ran. Locally the original 1 MiB echo returned 0 bytes 8/8 on Node 26.15.0 while 60/60 passed on 26.8.1. 9edc7f1b keeps the opposite socket direction writable through EOF. Four transport tests including upstream FIN with 2 MiB reply and refused connection passed 50 iterations on each version. All 46 fixture tests passed on both. Node 26.15.0 local iOS 26.3 ios-frame with Caddy WSS, 50 ms per direction and ten taps passed, including admin denial during QA control and access after release. One sample 569.35 ms to grant and 2646.72 ms to first PNG. Simulator removal verified. Hosted rerun required.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

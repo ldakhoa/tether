@@ -181,6 +181,7 @@ E226 df5da4ff cold boot budgets, agent transport tests and local four-crate regr
 E227 3cfbfdfa local external CLI fault injection, loss of a boot reply and stalled proof against loopback WebSocket.
 E228 Local shared iOS 26.3 cold suite at fa7bb791, hosted Linux and dashboard checks at 23d288c3.
 E229 9f4165cb P0-03 private iOS pasteboard probe and safety checks in Scripts/fixtures/ios-session, docs/fleet-cli.md.
+E230 9edc7f1b resolves Node 26.15.0 half-close failure in the local delay fixture. Hosted run 49671807177 failed before simulator setup.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
