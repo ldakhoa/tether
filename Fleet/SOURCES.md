@@ -51,6 +51,7 @@ E90 and E91 cover a separate admin browser and the initial hold deadline.
 E92 exercises explicit agent takeover and browser ownership after MCP exit.
 E93 covers marker identity and permissions for L6 simulator cleanup.
 E94 records hosted checks through E86 only.
+E95 checks queue deadlines and boot state at dispatch.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

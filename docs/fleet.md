@@ -797,7 +797,9 @@ To wait for a pinned device, pass its revision and `waitSeconds` (1–300) to MC
 for that device on the current Mac connection. After a queued grant, the
 same account's remaining requests move behind other accounts already waiting
 for that device. Each account keeps its own request order across tokens.
-Timeouts and cancellations cost no turn. A different device can proceed.
+The hub checks the queue deadline again before sending the request to the
+Mac. The budget covers queueing through dispatch. A dispatched request may
+still be waiting for the Mac to answer when that budget ends. A different device can proceed.
 Each Mac accepts up to 32 queued requests, including up to four per account across all its tokens.
 A disconnect cancels the wait. A replacement Mac or changed device requires
 new discovery. The Mac still decides ownership and may refuse a grant.
