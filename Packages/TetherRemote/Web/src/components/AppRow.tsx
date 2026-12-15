@@ -24,6 +24,8 @@ export interface AppRowProps {
   /** Left out when the app cannot be uninstalled from here. */
   onUninstall?: () => void;
   uninstalling?: boolean;
+  onNotifications?: () => void;
+  onClearData?: () => void;
 }
 
 export function AppRow({
@@ -41,6 +43,8 @@ export function AppRow({
   onDataContainer,
   onUninstall,
   uninstalling,
+  onNotifications,
+  onClearData,
 }: AppRowProps) {
   const label = app.name || app.bundleId;
   const initial = label.trim().charAt(0).toUpperCase() || '?';
@@ -50,6 +54,13 @@ export function AppRow({
       <MacMenuItem label={isAndroid ? 'Copy Package Name' : 'Copy Bundle Identifier'} onClick={onCopyID} />
       {onUserDefaults && <MacMenuItem label="User Defaults…" onClick={onUserDefaults} />}
       {onDataContainer && <MacMenuItem label="App Data Container…" onClick={onDataContainer} />}
+      {onNotifications && <MacMenuItem label="Delivered Notifications…" onClick={onNotifications} />}
+      {onClearData && (
+        <>
+          <MacMenuSeparator />
+          <MacMenuItem label="Clear App Data…" destructive disabled={launching || quitting} onClick={onClearData} />
+        </>
+      )}
       {onUninstall && (
         <>
           <MacMenuSeparator />

@@ -47,7 +47,7 @@ private struct AccessibilityContent: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("Section", selection: $model.section) {
-                ForEach(AccessibilityModel.Section.allCases) {
+                ForEach(AccessibilityModel.Section.allCases.filter { $0 != .elements || model.service.elementAction != nil }) {
                     Text($0.title(for: model.session.device.platform)).tag($0)
                 }
             }
@@ -62,6 +62,10 @@ private struct AccessibilityContent: View {
             switch model.section {
             case .audit: AuditSection(model: model)
             case .voiceOver: NavigatorSection(model: model)
+            case .elements:
+                if let execute = model.service.elementAction {
+                    ElementControls(session: model.session, execute: execute)
+                }
             }
         }
     }

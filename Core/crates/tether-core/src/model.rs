@@ -1010,6 +1010,26 @@ impl fmt::Display for DeviceDescriptor {
     }
 }
 
+/// Validated device services dispatched to an optional platform implementation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeviceUtility {
+    Setting {
+        action: String,
+        value: Option<String>,
+        bundle_id: Option<String>,
+    },
+    SplitView {
+        action: String,
+    },
+    Media {
+        back: Option<String>,
+        front: Option<String>,
+        audio: Option<String>,
+        bundle_id: Option<String>,
+        stop: bool,
+    },
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

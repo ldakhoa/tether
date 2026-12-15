@@ -167,7 +167,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
         buildSettings: UserDefaultsBuildSettingsStore(),
         buildHistory: LiveBuildHistoryService(storeURL: buildHistoryStore, buildsFolder: builds),
         appActions: UserDefaultsAppActionsStore(),
-        accessibility: LiveAccessibilityService(),
+        accessibility: LiveAccessibilityService(server: server),
         reportSummarizer: CrashReportSummarizer(),
         networkCapture: network,
         lookin: lookin,

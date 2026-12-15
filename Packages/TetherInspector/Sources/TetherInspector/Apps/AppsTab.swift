@@ -39,6 +39,9 @@ private struct AppsContent: View {
     @Bindable var model: AppsModel
     let userDefaultsApp: String?
     @State private var appToRemove: AppInfo?
+    @State private var appToClear: AppInfo?
+    @State private var appForNotifications: AppInfo?
+    @State private var clearResult: String?
     @State private var appForDataDownload: AppInfo?
     @State private var downloadedData: URL?
     @State private var appForDataReplace: AppInfo?
@@ -73,6 +76,15 @@ private struct AppsContent: View {
             if let message = model.errorMessage {
                 ErrorBanner(message: message) { model.errorMessage = nil }
             }
+            if let clearResult {
+                HStack {
+                    CardNote(clearResult)
+                    Button("Dismiss", systemImage: "xmark") { self.clearResult = nil }
+                        .inspectorIconButtons()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+            }
             installStatus
             list
             Divider()
@@ -87,6 +99,21 @@ private struct AppsContent: View {
             }
         }
         .sheet(item: $defaultsModel) { UserDefaultsSheet(model: $0) }
+        .sheet(item: $appForNotifications) { app in
+            SimulatorLibrarySheet(session: model.session, library: .notifications(app))
+        }
+        .confirmationDialog(
+            "Clear the data of \(appToClear?.name ?? "App")?",
+            isPresented: Binding(get: { appToClear != nil }, set: { if !$0 { appToClear = nil } }),
+            presenting: appToClear
+        ) { app in
+            Button("Clear App Data", role: .destructive) {
+                clearResult = nil
+                Task { clearResult = await model.clearData(app) }
+            }
+        } message: { app in
+            Text("\(app.name) (\(app.bundleID)) will stop and lose its local data on \(model.session.device.name). The app stays installed. This can’t be undone.")
+        }
         .fileImporter(
             isPresented: $isChoosingInstallFile,
             allowedContentTypes: installTypes,
@@ -287,6 +314,9 @@ private struct AppsContent: View {
         if model.canEditUserDefaults(app) {
             Button("User Defaults…") { defaultsModel = model.userDefaultsModel(for: app) }
         }
+        if model.session.simulatorUtilities != nil {
+            Button("Delivered Notifications…") { appForNotifications = app }
+        }
         if model.hasAppDataContainer(app) {
             Menu("App Data Container") {
                 Button("Download…") { appForDataDownload = app }
@@ -300,6 +330,10 @@ private struct AppsContent: View {
         }
         if !app.isSystemApp {
             Divider()
+            if model.canClearData(app) {
+                Button("Clear App Data…", role: .destructive) { appToClear = app }
+                    .disabled(model.busyBundleIDs.contains(app.bundleID))
+            }
             Button("Uninstall…", role: .destructive) { appToRemove = app }
         }
     }

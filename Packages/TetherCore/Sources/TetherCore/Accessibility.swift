@@ -10,11 +10,16 @@ import Foundation
 /// Frames and points are upright display points: the screen as the person sees it, the space
 /// the canvas highlights use.
 public protocol AccessibilityService: Sendable {
+    var elementAction: ElementActionHandler? { get }
     func audit(_ session: any DeviceSession, options: AccessibilityAuditOptions) async throws -> AccessibilityAuditReport
     /// The elements VoiceOver would stop on, in its order.
     func voiceOverStops(_ session: any DeviceSession) async throws -> [VoiceOverStop]
     /// Taps `point`, as VoiceOver's double tap activates the element there.
     func activate(_ session: any DeviceSession, at point: CGPoint) async throws
+}
+
+extension AccessibilityService {
+    public var elementAction: ElementActionHandler? { nil }
 }
 
 public struct AccessibilityAuditOptions: Hashable, Sendable {

@@ -96,8 +96,8 @@ struct DeviceCommands: Commands {
             Button("Rotate Right") { mirror?.rotateRight() }
                 .menuShortcut(.rotateRight)
                 .disabled(mirror?.canRotate != true)
-            if let mirror, let posture = mirror.posture {
-                PostureMenu(mirror: mirror, state: posture)
+            if let mirror, let posture = mirror.posture, let window = target?.window {
+                PostureMenu(mirror: mirror, state: posture, window: window)
             }
             DesignToolsMenu(window: target?.window)
             if let settings = target?.window.deviceSettings, settings.deviceID == device?.id {

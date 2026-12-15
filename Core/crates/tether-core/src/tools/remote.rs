@@ -11,7 +11,7 @@
 //! listed tool cannot be stretched (`launch_app` takes no environment, which on a simulator could
 //! load code into the app). `batch` is not listed, so no call reaches another tool through it.
 //!
-//! `uninstall_app` removes an app and its data, and is the one listed call put to the person at
+//! `uninstall_app` and `clear_app_data` remove local app data. Both ask the person at
 //! the host (or in the daemon's terminal): every time, as for an agent, with the browser named as
 //! the caller. Pairing is not consent to lose an app's data. Such a call may wait for the answer
 //! longer than the others, and is withdrawn when the browser goes away: see
@@ -108,6 +108,11 @@
 //! device the call names, and each call is in the activity list under the browser's name with a
 //! note that nobody was asked on the Mac. A deleted simulator or emulator that the browser made
 //! stops counting against [`MAX_REMOTE_SIMULATORS`] at once.
+//!
+//! A simulator clone counts against the same quota as a new device. Like deleting a
+//! simulator, erasing one, clearing an app's data and clearing its delivered notifications
+//! use the browser's confirmation. The new data, radio and time zone controls only operate
+//! on virtual devices. Host file paths and contacts are never accepted here.
 //!
 //! To limit a browser to the simulators and emulators it made itself, [`RemoteTools::call`]
 //! would refuse these tools for a device that is not among the ids [`RemoteSimulators`] recorded
@@ -238,7 +243,7 @@ pub const REMOTE_SYSTEM_ACTIONS: [&str; 5] = [
 
 /// Every tool a remote client may call. Adding one is a security decision: see the module
 /// documentation for what may never be here.
-pub const REMOTE_TOOLS: [RemoteTool; 72] = [
+pub const REMOTE_TOOLS: [RemoteTool; 88] = [
     RemoteTool {
         tool: Tool::DescribeUi,
         arguments: &[
@@ -252,6 +257,30 @@ pub const REMOTE_TOOLS: [RemoteTool; 72] = [
     RemoteTool {
         tool: Tool::AccessibilityAudit,
         arguments: &["contrast", "largest_text", "format"],
+    },
+    RemoteTool {
+        tool: Tool::AssertUi,
+        arguments: &["label", "identifier", "role", "state", "value", "predicate"],
+    },
+    RemoteTool {
+        tool: Tool::SetSlider,
+        arguments: &["label", "identifier", "role", "state", "value"],
+    },
+    RemoteTool {
+        tool: Tool::Scroll,
+        arguments: &["until", "inside", "direction", "distance", "max_passes"],
+    },
+    RemoteTool {
+        tool: Tool::Drag,
+        arguments: &["from", "to", "duration_ms", "hold_ms"],
+    },
+    RemoteTool {
+        tool: Tool::PressKey,
+        arguments: &["sequence"],
+    },
+    RemoteTool {
+        tool: Tool::TypeText,
+        arguments: &["text", "layout"],
     },
     RemoteTool {
         tool: Tool::ShutdownDevice,
@@ -275,6 +304,65 @@ pub const REMOTE_TOOLS: [RemoteTool; 72] = [
     RemoteTool {
         tool: Tool::EditEmulator,
         arguments: &["name", "memory_mb", "cores", "boot", "format"],
+    },
+    RemoteTool {
+        tool: Tool::CloneSimulator,
+        arguments: &["name"],
+    },
+    RemoteTool {
+        tool: Tool::EraseSimulator,
+        arguments: &[],
+    },
+    RemoteTool {
+        tool: Tool::SimulateBiometric,
+        arguments: &["sensor", "action"],
+    },
+    RemoteTool {
+        tool: Tool::SetRadio,
+        arguments: &["radio", "enabled"],
+    },
+    RemoteTool {
+        tool: Tool::SetTimeZone,
+        arguments: &["zone"],
+    },
+    RemoteTool {
+        tool: Tool::SplitView,
+        arguments: &["action"],
+    },
+    RemoteTool {
+        tool: Tool::ClearAppData,
+        arguments: &["bundle_id"],
+    },
+    RemoteTool {
+        tool: Tool::ListNotifications,
+        arguments: &["bundle_id"],
+    },
+    RemoteTool {
+        tool: Tool::ClearNotifications,
+        arguments: &["bundle_id"],
+    },
+    RemoteTool {
+        tool: Tool::Gesture,
+        arguments: &[
+            "kind",
+            "x",
+            "y",
+            "radius",
+            "degrees",
+            "dx",
+            "dy",
+            "scale",
+            "duration_ms",
+            "samples",
+            "from_x",
+            "from_y",
+            "to_x",
+            "to_y",
+        ],
+    },
+    RemoteTool {
+        tool: Tool::FoldTimeline,
+        arguments: &["keyframes"],
     },
     RemoteTool {
         tool: Tool::DuplicateEmulator,
@@ -310,11 +398,6 @@ pub const REMOTE_TOOLS: [RemoteTool; 72] = [
     RemoteTool {
         tool: Tool::CopySelection,
         arguments: &["cut", "format"],
-    },
-    // The page's Type Text box: what the protocol's own `Text` message types, with an answer.
-    RemoteTool {
-        tool: Tool::TypeText,
-        arguments: &["text"],
     },
     // A button held down: a plain press travels as the protocol's own message, which cannot hold.
     RemoteTool {
@@ -625,7 +708,7 @@ pub const REMOTE_TOOLS: [RemoteTool; 72] = [
 // they reach ToolSession, which still applies Mac-camera approval to other callers.
 // `network_start` is answered by the host's network-capture setting, `open_url` and
 // `set_tether_setting` by pairing, and `delete_simulator`, `wipe_emulator_data` and
-// `erase_device` by the page's own confirmation (see `RemoteTools::call`). `uninstall_app` is offered and still asks.
+// `erase_device` by the page's own confirmation (see `RemoteTools::call`). App removal and data resets still ask.
 fn may_offer(tool: Tool) -> bool {
     !tool.needs_approval()
         || asks_the_person(tool.name())
@@ -635,6 +718,11 @@ fn may_offer(tool: Tool) -> bool {
                 | Tool::OpenUrl
                 | Tool::NetworkStart
                 | Tool::SetTetherSetting
+                | Tool::SetRadio
+                | Tool::SimulateBiometric
+                | Tool::ListNotifications
+                | Tool::ClearNotifications
+                | Tool::EraseSimulator
                 | Tool::DeleteSimulator
                 | Tool::WipeEmulatorData
                 | Tool::EraseDevice
@@ -646,7 +734,7 @@ fn may_offer(tool: Tool) -> bool {
 /// Whether a remote client's call to the tool named `name` is put to the person at the host. A
 /// host gives such a call time for the answer, and withdraws it when the client goes away.
 pub fn asks_the_person(name: &str) -> bool {
-    name == Tool::UninstallApp.name()
+    name == Tool::UninstallApp.name() || name == Tool::ClearAppData.name()
 }
 
 /// Every listed tool: [`REMOTE_TOOLS`], then [`REMOTE_HOST_TOOLS`].
@@ -773,6 +861,33 @@ pub fn remote_arguments(
             key.chars().take(64).collect::<String>()
         )));
     }
+    // The Type Text box uses plain input. Only explicit hardware layouts have this limit.
+    if spec.tool == Tool::TypeText
+        && arguments.contains_key("layout")
+        && (arguments.get("layout").and_then(Value::as_str).is_none()
+            || !arguments
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty() && s.chars().count() <= 500))
+    {
+        return Err(ToolFailure::Invalid(
+            "type_text: choose a hardware layout and give 1 to 500 characters.".into(),
+        ));
+    }
+    // Browser clients do not publish AX refs. Never borrow another caller's snapshot.
+    if matches!(spec.tool, Tool::Drag | Tool::Scroll)
+        && ["from", "to", "until", "inside"]
+            .iter()
+            .filter_map(|k| arguments.get(*k))
+            .any(|target| {
+                target.get("ref").is_some()
+                    || target.as_str().is_some_and(crate::ax_refs::is_element_ref)
+            })
+    {
+        return Err(ToolFailure::Invalid(format!(
+            "{name}: select the element by label or identifier in the browser."
+        )));
+    }
     if spec.tool == Tool::SetCameraFeed {
         if let Some(source) = arguments.get("source")
             && !matches!(source.as_str(), Some("placeholder" | "off"))
@@ -816,6 +931,7 @@ pub fn remote_arguments(
         Tool::CreateSimulator
             | Tool::RenameSimulator
             | Tool::EditEmulator
+            | Tool::CloneSimulator
             | Tool::DuplicateEmulator
     ) && let Some(Value::String(simulator)) = arguments.get("name")
     {
@@ -891,7 +1007,10 @@ impl RemoteTools {
             )));
         }
         // Held until the call ends, so calls running at once count against the limit too.
-        let creating = if matches!(spec.tool, Tool::CreateSimulator | Tool::DuplicateEmulator) {
+        let creating = if matches!(
+            spec.tool,
+            Tool::CreateSimulator | Tool::CloneSimulator | Tool::DuplicateEmulator
+        ) {
             let existing: Vec<String> = self
                 .host
                 .registry
@@ -909,7 +1028,21 @@ impl RemoteTools {
         } else {
             None
         };
-        let session = ToolSession::new(Arc::clone(&self.host), client);
+        let mut session = ToolSession::new(Arc::clone(&self.host), client);
+        // Use the descriptor the session actually resolves. Checking a name here and
+        // resolving it again later could select a different device after a rename.
+        if matches!(
+            spec.tool,
+            Tool::SetRadio | Tool::SetTimeZone | Tool::ClearAppData
+        ) {
+            session.restrict_to_virtual_devices();
+        }
+        if matches!(
+            spec.tool,
+            Tool::SetRadio | Tool::SimulateBiometric | Tool::ListNotifications
+        ) {
+            session.confirmed_by_caller(spec.tool);
+        }
         // A browser cannot open a file on this Mac, so a file it reads comes with the answer.
         session.return_app_files();
         if spec.tool == Tool::NetworkStart {
@@ -952,7 +1085,11 @@ impl RemoteTools {
         // tool still refuses a real device and a running emulator before anything is erased.
         let erasing = matches!(
             spec.tool,
-            Tool::DeleteSimulator | Tool::WipeEmulatorData | Tool::EraseDevice
+            Tool::DeleteSimulator
+                | Tool::WipeEmulatorData
+                | Tool::EraseDevice
+                | Tool::EraseSimulator
+                | Tool::ClearNotifications
         );
         if erasing {
             session.confirmed_by_caller(spec.tool);
@@ -997,6 +1134,11 @@ impl RemoteTools {
             reservation.record(id);
         }
         match (spec.tool, result) {
+            (Tool::TypeText, Ok(output))
+                if !output.is_error && arguments.contains_key("layout") =>
+            {
+                Ok(ToolOutput::text("Sent hardware keystrokes."))
+            }
             (Tool::StartRecording | Tool::StopRecording, Ok(output)) if !output.is_error => {
                 let device = self
                     .host
@@ -1410,7 +1552,10 @@ mod tests {
                         Tool::DeleteSimulator
                             | Tool::WipeEmulatorData
                             | Tool::EraseDevice
+                            | Tool::EraseSimulator
                             | Tool::UninstallApp
+                            | Tool::ClearAppData
+                            | Tool::ClearNotifications
                     ),
                 "{} erases data",
                 spec.name()
@@ -1437,11 +1582,28 @@ mod tests {
             [
                 "describe_ui",
                 "accessibility_audit",
+                "assert_ui",
+                "set_slider",
+                "scroll",
+                "drag",
+                "press_key",
+                "type_text",
                 "shutdown_device",
                 "boot_device",
                 "restart_device",
                 "erase_device",
                 "edit_emulator",
+                "clone_simulator",
+                "erase_simulator",
+                "simulate_biometric",
+                "set_radio",
+                "set_time_zone",
+                "split_view",
+                "clear_app_data",
+                "list_notifications",
+                "clear_notifications",
+                "gesture",
+                "fold_timeline",
                 "duplicate_emulator",
                 "rename_simulator",
                 "delete_simulator",
@@ -1450,7 +1612,6 @@ mod tests {
                 "hide_keyboard",
                 "toggle_keyboard",
                 "copy_selection",
-                "type_text",
                 "press_button",
                 "system_action",
                 "rotate_crown",

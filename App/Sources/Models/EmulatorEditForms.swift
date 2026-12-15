@@ -82,23 +82,23 @@ struct EditEmulatorForm: Equatable {
     }
 }
 
-/// The name in an Android emulator's Duplicate… sheet, and whether its AVD ID is free.
-struct DuplicateEmulatorForm: Equatable {
-    let sourceName: String
-    /// AVD IDs already in use, lowercased: the file system ignores case.
-    let takenIDs: Set<String>
+/// A simulator has its own identifier. Only an Android emulator needs an unused AVD ID.
+struct DuplicateDeviceForm: Equatable {
+    let isAndroid: Bool
+    private let taken: Set<String>
     var name: String
 
     init(source: DeviceDescriptor, existing: [DeviceDescriptor]) {
-        sourceName = source.name
-        takenIDs = Set(existing.filter { $0.platform == .android }.map { $0.id.rawValue.lowercased() })
-        name = Self.suggestedName(for: source.name, taken: takenIDs)
+        isAndroid = source.platform == .android
+        let peers = existing.filter { $0.kind == source.kind }
+        taken = Set(peers.map { (source.platform == .android ? $0.id.rawValue : $0.name).lowercased() })
+        name = Self.suggestedName(for: source.name, taken: taken, isAndroid: isAndroid)
     }
 
-    /// "Pixel Copy", or "Pixel Copy 2" and on when that AVD ID is taken.
-    static func suggestedName(for name: String, taken: Set<String>) -> String {
+    static func suggestedName(for name: String, taken: Set<String>, isAndroid: Bool) -> String {
         func free(_ candidate: String) -> Bool {
-            CreateSimulatorForm.androidAVDID(from: candidate).map { !taken.contains($0.lowercased()) } ?? false
+            let key = isAndroid ? CreateSimulatorForm.androidAVDID(from: candidate) : candidate
+            return key.map { !taken.contains($0.lowercased()) } ?? false
         }
         let base = "\(name) Copy"
         if free(base) { return base }
@@ -109,13 +109,15 @@ struct DuplicateEmulatorForm: Equatable {
     var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The copy's AVD ID, made from the name as for a new emulator.
-    var avdID: String? { CreateSimulatorForm.androidAVDID(from: trimmedName) }
+    var avdID: String? { isAndroid ? CreateSimulatorForm.androidAVDID(from: trimmedName) : nil }
 
     /// Why the name can't be used, or nil (also while it is empty: the button is just disabled).
     var nameProblem: String? {
         guard !trimmedName.isEmpty else { return nil }
+        if trimmedName.rangeOfCharacter(from: .controlCharacters) != nil { return "The name must be on one line." }
+        guard isAndroid else { return nil }
         guard let avdID else { return "Use at least one letter or digit in the emulator name." }
-        if takenIDs.contains(avdID.lowercased()) { return "An emulator with the AVD ID \(avdID) already exists." }
+        if taken.contains(avdID.lowercased()) { return "An emulator with the AVD ID \(avdID) already exists." }
         return nil
     }
 

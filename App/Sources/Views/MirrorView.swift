@@ -181,6 +181,9 @@ struct MirrorView: View {
         .sheet(isPresented: $window.isTypingText) {
             TypeTextSheet(mirror: mirror)
         }
+        .sheet(isPresented: $window.isEditingHingeTimeline) {
+            HingeTimelineSheet(mirror: mirror)
+        }
     }
 }
 

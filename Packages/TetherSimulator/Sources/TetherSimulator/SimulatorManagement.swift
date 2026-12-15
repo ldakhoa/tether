@@ -1,7 +1,7 @@
 import Foundation
 import TetherCore
 
-// Creating, renaming and deleting simulators, through `simctl`.
+// Managing simulators through `simctl`.
 
 enum SimulatorCatalog {
     /// The catalog from `simctl list -j devicetypes runtimes`: every device type, and the
@@ -52,6 +52,39 @@ enum SimulatorCatalog {
     }
 }
 
+/// Recheck the device in a fresh snapshot after any approval. Only pass an actual UDID
+/// to simctl, which also accepts selectors such as "all" for an erase.
+struct StoppedSimulator {
+    private let device: DeviceDescriptor
+
+    init(_ id: DeviceID, in devices: [DeviceDescriptor]) throws {
+        guard UUID(uuidString: id.rawValue) != nil,
+            let device = devices.first(where: { $0.id == id && $0.kind == .simulator && $0.platform != .android })
+        else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard device.state == .shutdown else {
+            throw DeviceError.operationFailed("\(device.name) must be shut down first.")
+        }
+        self.device = device
+    }
+
+    func clone(name: String, using simctl: Simctl) async throws -> String {
+        let name = try SimulatorCatalog.validatedName(name)
+        // --set selects the source. The last positional argument selects the destination.
+        var arguments = ["clone", device.id.rawValue, name]
+        if let path = simctl.deviceSetPath { arguments.append(path.path) }
+        let output = try await simctl.check(arguments, timeout: .seconds(120), operation: "to clone \(device.name)")
+        let udid = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let copy = UUID(uuidString: udid), copy != UUID(uuidString: device.id.rawValue) else {
+            throw DeviceError.operationFailed("simctl did not return a new simulator id for \(name).")
+        }
+        return copy.uuidString
+    }
+
+    func erase(using simctl: Simctl) async throws {
+        try await simctl.check(["erase", device.id.rawValue], timeout: .seconds(120), operation: "to erase \(device.name)")
+    }
+}
+
 extension SimulatorBackend {
     public var supportsDeviceManagement: Bool { true }
 
@@ -78,6 +111,24 @@ extension SimulatorBackend {
         let simctl = try await simctlOrThrow()
         let output = try await simctl.check(["create", name, templateID, runtimeID], timeout: .seconds(120), operation: "to create \(name)")
         let udid = output.standardOutput.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try await createdDevice(udid: udid, name: name)
+    }
+
+    public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
+        let simctl = try await simctlOrThrow()
+        let source = try await StoppedSimulator(id, in: devices())
+        let udid = try await source.clone(name: name, using: simctl)
+        return try await createdDevice(udid: udid, name: name)
+    }
+
+    public func eraseSimulator(_ id: DeviceID) async throws {
+        let simctl = try await simctlOrThrow()
+        let device = try await StoppedSimulator(id, in: devices())
+        try await device.erase(using: simctl)
+        SimulatorBootState.shared.forget(id.rawValue)
+    }
+
+    private func createdDevice(udid: String, name: String) async throws -> DeviceDescriptor {
         // CoreSimulator notices the new device a moment after simctl returns.
         let deadline = ContinuousClock.now + .seconds(10)
         while true {

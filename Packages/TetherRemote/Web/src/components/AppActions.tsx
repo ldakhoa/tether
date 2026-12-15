@@ -1,20 +1,22 @@
 // App actions tab: send push notifications (with saved payload presets), grant/revoke/reset
 // app permissions, and relaunch an app in a custom language, locale and time zone.
 
-import { BookmarkPlus, Clock, Globe, RotateCw, Send, ShieldCheck, Trash2 } from 'lucide-react';
+import { Bell, BookmarkPlus, Clock, Globe, RotateCw, Send, ShieldCheck, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
+import { COMMON_TIME_ZONES } from '../lib/deviceSimulation.ts';
 import { parsePermissions } from '../lib/simulatorTools.ts';
 import type { PermissionEntry } from '../lib/simulatorTools.ts';
 import { buildPushPayload, replyText } from '../lib/tools.ts';
 import type { InstalledAppEntry } from '../lib/tools.ts';
-import { defaultTarget, parseForegroundApp, payloadTarget, readPayloadFile, targetAppGroups } from '../lib/apps.ts';
+import { canInspectNotifications, defaultTarget, parseForegroundApp, payloadTarget, readPayloadFile, targetAppGroups } from '../lib/apps.ts';
 import { errorMessage } from '../types.ts';
 import type { CallTool, Device } from '../types.ts';
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import { forPeople } from '../lib/wording.ts';
+import { NotificationsView } from './NotificationsView.tsx';
 
 interface AppActionsProps {
   device: Device;
@@ -99,18 +101,7 @@ const RELAUNCH_LOCALES = [
   { value: 'other', label: 'Other…', language: '', locale: '' },
 ] as const;
 
-const COMMON_TIME_ZONES = [
-  { value: '', label: 'Device Default' },
-  { value: 'UTC', label: 'UTC' },
-  { value: 'America/Los_Angeles', label: 'America / Los Angeles' },
-  { value: 'America/New_York', label: 'America / New York' },
-  { value: 'Europe/London', label: 'Europe / London' },
-  { value: 'Europe/Paris', label: 'Europe / Paris' },
-  { value: 'Asia/Ho_Chi_Minh', label: 'Asia / Ho Chi Minh' },
-  { value: 'Asia/Singapore', label: 'Asia / Singapore' },
-  { value: 'Asia/Tokyo', label: 'Asia / Tokyo' },
-  { value: 'Australia/Sydney', label: 'Australia / Sydney' },
-] as const;
+const RELAUNCH_TIME_ZONES = [{ value: '', label: 'Device Default' }, ...COMMON_TIME_ZONES];
 
 const CUSTOM_BUNDLE = '__custom__';
 const ALL_APPS = '__all__';
@@ -128,18 +119,27 @@ export function AppActions({ device, apps, callTool, toolNames }: AppActionsProp
   const canListPermissions = device.kind === 'simulator' && toolNames.has('list_app_permissions');
   const canRelaunch = toolNames.has('launch_app');
   const suggested = useSuggestedTarget(apps, callTool, toolNames.has('get_foreground_app'));
+  const [notificationsFor, setNotificationsFor] = useState<InstalledAppEntry | null>(null);
+  const canInspect = canInspectNotifications(device, toolNames);
 
   return (
-    <div className="flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto thin-scroll pb-3">
-      {canPush && <PushNotificationCard apps={apps} suggested={suggested} callTool={callTool} />}
-      {(canPermission || canListPermissions) && (
-        <PermissionsCard isAndroid={isAndroid} isSimulator={device.kind === 'simulator'} apps={apps}
-          suggested={suggested} callTool={callTool} canChange={canPermission} canList={canListPermissions} />
+    <>
+      {canInspect && notificationsFor && (
+        <NotificationsView device={device} app={notificationsFor} callTool={callTool} toolNames={toolNames}
+          onDone={() => setNotificationsFor(null)} />
       )}
-      {canRelaunch && (
-        <RelaunchCard isAndroid={isAndroid} apps={apps} suggested={suggested} callTool={callTool} />
-      )}
-    </div>
+      <div className="flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto thin-scroll pb-3" hidden={canInspect && Boolean(notificationsFor)}>
+        {canPush && <PushNotificationCard apps={apps} suggested={suggested} callTool={callTool}
+          onNotifications={canInspect ? setNotificationsFor : undefined} />}
+        {(canPermission || canListPermissions) && (
+          <PermissionsCard isAndroid={isAndroid} isSimulator={device.kind === 'simulator'} apps={apps}
+            suggested={suggested} callTool={callTool} canChange={canPermission} canList={canListPermissions} />
+        )}
+        {canRelaunch && (
+          <RelaunchCard isAndroid={isAndroid} apps={apps} suggested={suggested} callTool={callTool} />
+        )}
+      </div>
+    </>
   );
 }
 
@@ -178,7 +178,9 @@ interface CardApps {
   callTool: CallTool;
 }
 
-function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
+function PushNotificationCard({ apps, suggested, callTool, onNotifications }: CardApps & {
+  onNotifications?: (app: InstalledAppEntry) => void;
+}) {
   const [chosenBundle, setSelectedBundle] = useState<string | null>(null);
   const selectedBundle = chosenBundle ?? suggested;
   const [customBundle, setCustomBundle] = useState('');
@@ -248,6 +250,7 @@ function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
 
   const rawMode = mode === 'json';
   const bundleId = selectedBundle === CUSTOM_BUNDLE ? customBundle.trim() : selectedBundle;
+  const target = onNotifications && apps.find((app) => app.bundleId === bundleId);
 
   const appGroups = useMemo(
     () => targetAppGroups(apps, [{ value: CUSTOM_BUNDLE, label: 'Custom Bundle ID…' }]),
@@ -547,6 +550,14 @@ function PushNotificationCard({ apps, suggested, callTool }: CardApps) {
             </button>
           </div>
         </form>
+
+        {onNotifications && (
+          <button type="button" className="push-button small" disabled={busy || !target}
+            onClick={() => target && onNotifications(target)}>
+            <Bell className="w-3 h-3" aria-hidden />
+            Delivered Notifications…
+          </button>
+        )}
 
         {status && (
           <p className="text-[11px] text-secondary break-words" role="status">
@@ -943,7 +954,7 @@ function RelaunchCard({ isAndroid, apps, suggested, callTool }: CardApps & { isA
               variant="inline"
               ariaLabel="Relaunch time zone"
               value={timeZone}
-              options={COMMON_TIME_ZONES}
+              options={RELAUNCH_TIME_ZONES}
               disabled={busy}
               className="max-w-[58%]"
               onValueChange={setTimeZone}

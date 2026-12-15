@@ -59,6 +59,7 @@ pub struct ToolSession {
     owner: crate::temporary::Owner,
     /// Set by [`ToolSession::return_app_files`].
     returns_app_files: AtomicBool,
+    virtual_only: bool,
     /// The person at the caller's own terminal, asked when the host has nobody to ask. Set only
     /// for an agent connection whose client declared one ([`crate::terminal`]); never for a
     /// paired browser.
@@ -170,6 +171,7 @@ impl ToolSession {
             confirmed: Mutex::new(HashSet::new()),
             owner,
             returns_app_files: AtomicBool::new(false),
+            virtual_only: false,
             terminal: Mutex::new(None),
             watching,
             sent_file: OnceLock::new(),
@@ -422,6 +424,10 @@ impl ToolSession {
     /// list notes that nobody was asked here.
     pub fn confirmed_by_caller(&self, tool: Tool) {
         locked(&self.confirmed).insert(tool);
+    }
+
+    pub(super) fn restrict_to_virtual_devices(&mut self) {
+        self.virtual_only = true;
     }
 
     /// The connection is over: deletes the temporary simulators it made, by id. Returns their ids.
@@ -714,6 +720,12 @@ impl ToolSession {
                 }
             }
         }
+        if self.virtual_only && !device.is_some_and(|d| d.kind != DeviceKind::Physical) {
+            return Err(ToolFailure::Invalid(format!(
+                "{} is only available on a simulator or emulator from a browser.",
+                tool.name()
+            )));
+        }
         self.require_approval(tool, call, device, note).await?;
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
@@ -856,6 +868,18 @@ impl ToolSession {
         let device_descriptor = device;
         let device = &device.name;
         Ok(Some(match call {
+            ToolCall::Utility(call) => {
+                call.check(device_descriptor)?;
+                let what = call.summary();
+                Approval {
+                    title: format!("{what} on {device}?"),
+                    detail: format!(
+                        "{client} requests this operation. {}",
+                        call.tool.description()
+                    ),
+                    what,
+                }
+            }
             ToolCall::InstallApp { path } => {
                 if !Path::new(path).exists() {
                     return Err(ToolFailure::Failed(format!(

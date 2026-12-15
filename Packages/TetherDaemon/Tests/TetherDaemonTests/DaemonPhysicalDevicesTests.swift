@@ -77,6 +77,14 @@ struct DaemonPhysicalDevicesTests {
         let withoutTeam = DaemonPhysicalDevices.setUpMessage(route: .live(installsRunner: false), deviceName: "Test iPhone")
         #expect(withoutTeam.contains("Nothing was installed"))
         #expect(withoutTeam.contains("not available"))
+        #expect(withoutTeam.contains("describe_ui needs the test runner"))
+        for installsRunner in [false, true] {
+            let live = DaemonPhysicalDevices.setUpMessage(
+                route: .live(installsRunner: installsRunner), deviceName: "Test iPhone", liveAccessibility: true)
+            #expect(live.contains("describe_ui can read the screen through live accessibility without a test runner"))
+            #expect(live.contains("Nothing was installed") == !installsRunner)
+            #expect(!live.contains("describe_ui needs the test runner"))
+        }
         #expect(withoutTeam.contains("tether control on \"Test iPhone\" --team <team ID>"))
         let driver = DaemonPhysicalDevices.setUpMessage(route: .driver, deviceName: "Test iPhone")
         #expect(driver.contains("describe_ui work"))

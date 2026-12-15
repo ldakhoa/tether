@@ -1,7 +1,7 @@
 // The file that carries camera frames from Tether to an app in a simulator.
 //
-// A simulator's apps are processes on this Mac and see its file system, so one file per device
-// is enough: Tether writes the newest frame into it, and the camera library injected into the
+// A simulator's apps are processes on this Mac and see its file system. For each camera stream,
+// Tether writes the newest frame into a file, and the camera library injected into the
 // app (SimCamera/TetherSimCamera.m) reads it about thirty times a second. Both sides compile
 // this code, so they always agree on the layout.
 //
@@ -24,6 +24,11 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/// Files next to the shared feed named by TETHER_CAMERA_FEED.
+#define TCF_BACK_FILE "back.tcf"
+#define TCF_FRONT_FILE "front.tcf"
+#define TCF_MICROPHONE_FILE "microphone.pcm"
 
 /// "TCF1" read as a little-endian number.
 #define TCF_MAGIC 0x31464354u
@@ -128,6 +133,13 @@ tcf_reader *tcf_reader_create(const char *path);
 /// Reads the newest frame when it is newer than `*last_sequence` (pass a pointer to 0 at first).
 /// A file that was replaced, for example after the simulator was erased, is opened again.
 tcf_read_result tcf_reader_read(tcf_reader *reader, uint64_t *last_sequence, tcf_frame *frame);
+
+/// The microphone file is raw signed 16-bit mono PCM, replaced atomically on a source change.
+#define TCF_AUDIO_SAMPLE_RATE 48000
+
+/// Use a separate reader for audio. Fills the block, looping at EOF, restarting on replacement
+/// and returning silence while the file is absent or unreadable.
+void tcf_reader_read_audio(tcf_reader *reader, int16_t *samples, size_t count);
 
 void tcf_reader_free(tcf_reader *reader);
 

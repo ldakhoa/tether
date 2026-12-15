@@ -36,6 +36,7 @@ typedef NS_ERROR_ENUM(TPBErrorDomain, TPBErrorCode) {
 
 /// The name of the device's HID service in its RemoteServiceDiscovery listing.
 FOUNDATION_EXPORT NSString *const TPBIndigoHIDServiceName;
+FOUNDATION_EXPORT NSString *const TPBAccessibilityServiceName;
 
 /// One service in a device's RemoteServiceDiscovery listing.
 NS_SWIFT_SENDABLE
@@ -45,6 +46,10 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) uint16_t port;
 /// CoreDevice feature identifiers the service offers.
 @property (nonatomic, readonly, copy) NSArray<NSString *> *features;
+/// The hardware identifier from the handshake, for checking a tunnel before reading a screen.
+@property (nonatomic, readonly, copy, nullable) NSString *deviceUDID;
+/// Whether this port can be used directly through the tunnel, without a socket encryption layer.
+@property (nonatomic, readonly) BOOL acceptsDirectConnection;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -58,6 +63,28 @@ FOUNDATION_EXPORT NSDictionary<NSString *, TPBRemoteService *> *_Nullable TPBSer
 FOUNDATION_EXPORT void TPBReadServiceListing(NSString *address, uint16_t port, NSTimeInterval timeout,
                                              void (NS_SWIFT_SENDABLE ^completion)(NSDictionary<NSString *, TPBRemoteService *> *_Nullable services, NSError *_Nullable error))
     NS_SWIFT_NAME(TPBReadServiceListing(address:port:timeout:completion:));
+
+// MARK: Accessibility
+
+/// Read-only substitutes for the two private classes in a device's accessibility archive.
+/// No bridge delegate is installed on the process-wide simulator accessibility translator.
+@interface TPBAXReference : NSObject <NSSecureCoding>
+@property (nonatomic, readonly) int32_t pid;
+@property (nonatomic, readonly) uint64_t objectID;
+@property (nonatomic, readonly) BOOL application;
+@end
+
+@interface TPBAXResponse : NSObject <NSSecureCoding>
+@property (nonatomic, readonly) int64_t requestType;
+@property (nonatomic, readonly) int64_t attribute;
+@property (nonatomic, readonly) int64_t errorCode;
+@property (nonatomic, readonly, nullable) TPBAXReference *target;
+@property (nonatomic, readonly, nullable) id result;
+@end
+
+/// Decode only the expected class. A malformed archive, including one that raises an
+/// Objective-C exception, returns nil.
+FOUNDATION_EXPORT id _Nullable TPBAXUnarchive(NSData *data, Class expected);
 
 typedef NS_ENUM(uint64_t, TPBDigitizerEvent) {
     /// The first finger lands.

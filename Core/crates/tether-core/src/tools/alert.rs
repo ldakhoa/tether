@@ -43,10 +43,10 @@ impl Tool {
     }
 }
 
-/// Whether the alert tools can work on `device`: it has an accessibility tree to read, which every
-/// device but an Android one has.
+/// Apple sessions expose alerts and permission prompts. Android sessions expose system
+/// permission prompts. The host checks whether the connected session can read its UI tree.
 pub fn supports(device: &DeviceDescriptor) -> bool {
-    device.platform != DevicePlatform::Android && device.kind != DeviceKind::Emulator
+    device.platform == DevicePlatform::Android || device.kind != DeviceKind::Emulator
 }
 
 pub fn name(tool: Tool) -> &'static str {
@@ -68,10 +68,10 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::GetAlert => {
-            "Read the system prompt or app alert on the device's screen, if there is one: its kind (permission, appAlert, appActionSheet, openInApp, allowPaste, vpn, profile, systemAlert, or one that needs the person: biometric, passcode, appleAccount, purchase), the permission it asks for (location, camera, photos, notifications, contacts and so on), the app, the title and message, each button with its label, role (allow, allowOnce, allowWhileUsing, allowFullAccess, limitAccess, dontAllow, ok, cancel, open, continue, signIn, delete, other) and whether it is enabled, and needs_person. Use it after an action that may raise a permission prompt (launching an app, opening a camera, location or photo screen, enabling notifications) and whenever the screen is covered by something you did not open, before tapping alert buttons by coordinates. Says so plainly when nothing is on screen. Prompts with needs_person true (a Face ID or Touch ID scan, the passcode, an Apple Account sign-in, a purchase) are for the person holding the device: handle_alert refuses them, so ask them with request_user. Works on iOS-family simulators and devices, not Android yet."
+            "Read the system prompt or app alert on the device's screen, if there is one: its kind (permission, appAlert, appActionSheet, openInApp, allowPaste, vpn, profile, systemAlert, or one that needs the person: biometric, passcode, appleAccount, purchase), the permission it asks for (location, camera, photos, notifications, contacts and so on), the app, the title and message, each button with its label, role (allow, allowOnce, allowWhileUsing, allowFullAccess, limitAccess, dontAllow, ok, cancel, open, continue, signIn, delete, other) and whether it is enabled, and needs_person. Use it after an action that may raise a permission prompt (launching an app, opening a camera, location or photo screen, enabling notifications) and whenever the screen is covered by something you did not open, before tapping alert buttons by coordinates. Says so plainly when nothing is on screen. Prompts with needs_person true (a Face ID or Touch ID scan, the passcode, an Apple Account sign-in, a purchase) are for the person holding the device: handle_alert refuses them, so ask them with request_user. Android emulators and devices support system permission prompts only. iOS-family simulators and devices also support other alerts."
         }
         Tool::HandleAlert => {
-            "Answer the permission prompt, system prompt or app alert on the device's screen by tapping one of its buttons, and confirm from the screen that it went away; the result names the button tapped and the prompt that showed next, if any (Contacts asks twice). action is accept, dismiss, a button role's name (allowOnce, allowWhileUsing, dontAllow, cancel and so on) or a button's label, as get_alert shows them. accept picks the button that grants or goes ahead (for location, Allow While Using App rather than Allow Once, so the prompt does not return when the app goes to the background; pass allowOnce or its label for the other) and dismiss the one that refuses or backs out. When a prompt has several buttons that fit and none is clearly meant, or none fits, the error lists the buttons; pass a label or role. Use it instead of tapping alert buttons by coordinates. It never answers a prompt with needs_person true (a Face ID or Touch ID scan, the passcode, an Apple Account sign-in, a purchase): the person holding the device must; ask them with request_user. Takes the device's turn like tap and needs no approval. Works on iOS-family simulators and devices, not Android yet."
+            "Answer the permission prompt, system prompt or app alert on the device's screen by tapping one of its buttons, and confirm from the screen that it went away; the result names the button tapped and the prompt that showed next, if any (Contacts asks twice). action is accept, dismiss, a button role's name (allowOnce, allowWhileUsing, dontAllow, cancel and so on) or a button's label, as get_alert shows them. accept picks the button that grants or goes ahead (for location, Allow While Using App rather than Allow Once, so the prompt does not return when the app goes to the background; pass allowOnce or its label for the other) and dismiss the one that refuses or backs out. When a prompt has several buttons that fit and none is clearly meant, or none fits, the error lists the buttons; pass a label or role. Use it instead of tapping alert buttons by coordinates. It never answers a prompt with needs_person true (a Face ID or Touch ID scan, the passcode, an Apple Account sign-in, a purchase): the person holding the device must; ask them with request_user. Takes the device's turn like tap and needs no approval. Android emulators and devices support system permission prompts only. iOS-family simulators and devices also support other alerts."
         }
         other => unreachable!("{other:?} is not an alert tool"),
     }
@@ -155,6 +155,11 @@ fn permission_name(raw: &str) -> String {
         "siri" => "Siri",
         "nearbyInteraction" => "Nearby interaction",
         "focus" => "Focus",
+        "phone" => "Phone",
+        "callLog" => "Call log",
+        "sms" => "SMS",
+        "storage" => "Storage",
+        "bodySensors" => "Body sensors",
         other => return other.to_owned(),
     }
     .to_owned()
@@ -362,29 +367,29 @@ pub async fn run(
             "Reading and answering alerts is not available in this build of Tether.".into(),
         ));
     };
-    if !supports(device) {
-        return Err(ToolFailure::Failed(format!(
-            "{} is not supported on Android yet: {} is an Android device, and Tether reads alerts from an iOS accessibility tree. Use describe_ui and tap on it.",
-            name(call.tool()),
-            device.name
-        )));
-    }
     let shown = &device.name;
+    let Some(prompt) = guarded(prompts.current(&device.id), shown).await? else {
+        let message = if device.platform == DevicePlatform::Android {
+            format!(
+                "No system permission prompt was found on {shown}. Use describe_ui to check for other dialogs."
+            )
+        } else {
+            format!("No prompt or alert is on screen on {shown}.")
+        };
+        return match call {
+            AlertCall::Get => Ok(ToolOutput::text(message).with_summary("No alert on screen")),
+            AlertCall::Handle { .. } if device.platform == DevicePlatform::Android => {
+                Err(ToolFailure::Failed(message))
+            }
+            AlertCall::Handle { .. } => Err(no_prompt(shown)),
+        };
+    };
     match call {
-        AlertCall::Get => match guarded(prompts.current(&device.id), shown).await? {
-            Some(prompt) => Ok(ToolOutput::text(format_prompt(&prompt, shown))
-                .with_summary(format!("Read the alert: {}", subject(&prompt)))),
-            None => Ok(
-                ToolOutput::text(format!("No prompt or alert is on screen on {shown}."))
-                    .with_summary("No alert on screen"),
-            ),
-        },
+        AlertCall::Get => Ok(ToolOutput::text(format_prompt(&prompt, shown))
+            .with_summary(format!("Read the alert: {}", subject(&prompt)))),
         AlertCall::Handle { action } => {
             // Decided here as well as by the host: a prompt for the person is never answered, even
             // by a host that would have tapped it.
-            let Some(prompt) = guarded(prompts.current(&device.id), shown).await? else {
-                return Err(no_prompt(shown));
-            };
             if prompt.needs_person {
                 return Err(refusal(&prompt, shown));
             }

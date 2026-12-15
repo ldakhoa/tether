@@ -114,6 +114,20 @@ public final class AppsModel {
         canDownloadAppData && app.isDeveloperApp
     }
 
+    func canClearData(_ app: AppInfo) -> Bool {
+        !app.isSystemApp && (session.androidUtilities != nil || (session.simulatorUtilities != nil && app.isDeveloperApp))
+    }
+
+    /// The installed app stays in place. A simulator replaces only its private container.
+    func clearData(_ app: AppInfo) async -> String? {
+        guard canClearData(app), !busyBundleIDs.contains(app.bundleID) else { return nil }
+        var result: String?
+        await perform(on: app) { session in
+            result = try await session.utility("clear_app", bundleID: app.bundleID)
+        }
+        return result
+    }
+
     // MARK: User defaults
 
     /// The session as one that can read and change an app's preferences, or nil when it cannot.

@@ -45,6 +45,13 @@ extension Prompt {
             for role in Self.dismissRoles {
                 if let match = tappable.first(where: { $0.role == role }) { return match }
             }
+            // A disabled or missing refusal must never turn dismiss into a grant.
+            if kind == .permission, buttons.contains(where: { $0.role == .dontAllow }) {
+                throw PromptError.noMatchingButton(choice, self)
+            }
+            if kind == .permission, tappable.count == 1, [.allow, .allowFullAccess, .allowWhileUsing, .allowOnce].contains(tappable[0].role) {
+                throw PromptError.noMatchingButton(choice, self)
+            }
             if !matchedText, let byPosition = positional(accept: false, among: tappable) { return byPosition }
             if tappable.count == 1 { return tappable[0] }
             // Contacts' second step has no refusal; the least it can share is a selection.

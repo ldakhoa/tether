@@ -36,6 +36,11 @@ export function duplicate(device: ToolDevice): ToolOutput {
   return refused(`The demo keeps its three devices, so ${device.name} cannot be duplicated.`);
 }
 
+export function needsStoppedSimulator(device: ToolDevice): ToolOutput {
+  if (device.spec.kind !== 'simulator') return refused('This action needs an Apple simulator.');
+  return refused(`Shut down the simulator first. The demo’s ${device.name} stays on.`);
+}
+
 export function editEmulator(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
   if (device.spec.kind !== 'emulator') return refused('edit_emulator: only an Android emulator has these settings.');
   if (['name', 'memory_mb', 'cores', 'boot'].some((key) => args[key] !== undefined)) {

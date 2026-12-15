@@ -441,6 +441,11 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported("accessibility hit testing".into()))
     }
 
+    /// Frontmost accessibility node at a native display point when supported.
+    async fn hit_test(&self, _point: Point) -> DeviceResult<Option<UiElement>> {
+        Ok(None)
+    }
+
     // MARK: Apps
 
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {
@@ -624,6 +629,10 @@ pub trait DeviceSession: Send + Sync {
         Err(DeviceError::Unsupported(
             "simulating a memory warning".into(),
         ))
+    }
+
+    async fn device_utility(&self, _request: &DeviceUtility) -> DeviceResult<String> {
+        Err(DeviceError::Unsupported("device controls".into()))
     }
 
     /// Makes something reach the device from outside, such as a call or a text message.
@@ -1030,6 +1039,16 @@ pub trait DeviceBackend: Send + Sync {
         Err(DeviceError::Unsupported("renaming devices".into()))
     }
 
+    /// Copies a shut-down Apple simulator into the same device set with a fresh id.
+    async fn clone_simulator(&self, _id: &str, _name: &str) -> DeviceResult<DeviceDescriptor> {
+        Err(DeviceError::Unsupported("cloning simulators".into()))
+    }
+
+    /// Resets a shut-down Apple simulator's contents and settings, keeping its id.
+    async fn erase_simulator(&self, _id: &str) -> DeviceResult<()> {
+        Err(DeviceError::Unsupported("erasing simulators".into()))
+    }
+
     /// Deletes the device and everything on it. The caller shuts it down first.
     async fn delete_device(&self, _id: &str) -> DeviceResult<()> {
         Err(DeviceError::Unsupported("deleting devices".into()))
@@ -1184,6 +1203,17 @@ impl DeviceRegistry {
 
     pub async fn rename_device(&self, id: &str, name: &str) -> DeviceResult<()> {
         self.backend_owning(id).await?.rename_device(id, name).await
+    }
+
+    pub async fn clone_simulator(&self, id: &str, name: &str) -> DeviceResult<DeviceDescriptor> {
+        self.backend_owning(id)
+            .await?
+            .clone_simulator(id, name)
+            .await
+    }
+
+    pub async fn erase_simulator(&self, id: &str) -> DeviceResult<()> {
+        self.backend_owning(id).await?.erase_simulator(id).await
     }
 
     pub async fn delete_device(&self, id: &str) -> DeviceResult<()> {

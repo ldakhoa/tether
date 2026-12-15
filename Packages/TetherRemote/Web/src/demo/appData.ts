@@ -45,6 +45,14 @@ export function terminateApp(device: ToolDevice, args: Record<string, unknown>):
   return refused(`Lakeside stays open: it is all the demo’s ${device.name} shows.`);
 }
 
+export function clearAppData(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  const other = notLakeside(device, 'clear_app_data', args.bundle_id);
+  if (other) return other;
+  device.memory.bookings = [];
+  device.app.clearData();
+  return said('Cleared Lakeside’s data. The app is still installed.');
+}
+
 /** Whether Lakeside has a session: it is anywhere but its sign-in form. */
 function signedIn(device: ToolDevice): boolean {
   const screen = device.app.state.screen;
@@ -210,7 +218,7 @@ export function setPermission(device: ToolDevice, args: Record<string, unknown>)
       : `Reset ${what} of ${who}; the app asks again when it next needs it.`);
 }
 
-export function sendPush(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+export function sendPush(device: ToolDevice, args: Record<string, unknown>, now: number): ToolOutput {
   if (device.spec.platform !== 'ios') return refused('send_push_notification: only a simulator takes a push notification.');
   const payload = args.payload as { aps?: unknown } | null | undefined;
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -221,7 +229,34 @@ export function sendPush(device: ToolDevice, args: Record<string, unknown>): Too
   }
   const bundleId = typeof args.bundle_id === 'string' && args.bundle_id ? args.bundle_id : device.spec.bundleId;
   if (bundleId !== device.spec.bundleId) return refused(`${bundleId} is not installed on ${device.name}.`);
+  const { alert } = payload.aps as { alert?: unknown };
+  if (typeof alert === 'string' || (alert && typeof alert === 'object')) {
+    const content = (typeof alert === 'string' ? { body: alert } : alert) as Record<string, unknown>;
+    const text = (value: unknown) => typeof value === 'string' ? value : '';
+    const entries = device.memory.notifications;
+    entries.unshift({
+      id: `demo-${now}-${entries.length}`, date: new Date(now).toISOString(),
+      title: text(content.title), subtitle: text(content.subtitle), body: text(content.body),
+    });
+  }
   device.log('info', 'push received');
   return said(`Sent a push notification (${bytes(json(payload)).length} bytes) to ${bundleId} on ${device.name}. `
     + 'The demo draws no notification banner.');
+}
+
+export function listNotifications(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  if (device.spec.platform !== 'ios') return refused('Only a simulator lists delivered notifications.');
+  const other = notLakeside(device, 'list_notifications', args.bundle_id);
+  if (other) return other;
+  const { notifications } = device.memory;
+  return said(json({ bundle_id: device.spec.bundleId, notifications, count: notifications.length }));
+}
+
+export function clearNotifications(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  if (device.spec.platform !== 'ios') return refused('Only a simulator clears delivered notifications.');
+  const other = notLakeside(device, 'clear_notifications', args.bundle_id);
+  if (other) return other;
+  const cleared = device.memory.notifications.length;
+  device.memory.notifications = [];
+  return said(json({ bundle_id: device.spec.bundleId, cleared }));
 }

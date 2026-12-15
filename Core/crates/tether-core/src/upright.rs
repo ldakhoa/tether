@@ -211,6 +211,14 @@ impl DeviceSession for UprightSession {
         self.inner.perform(action).await
     }
 
+    async fn hit_test(&self, point: Point) -> DeviceResult<Option<UiElement>> {
+        Ok(self
+            .inner
+            .hit_test(self.native_point(point))
+            .await?
+            .map(|node| self.upright_tree(node)))
+    }
+
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         Ok(self.upright_tree(self.inner.ui_tree().await?))
     }
@@ -365,6 +373,10 @@ impl DeviceSession for UprightSession {
 
     async fn simulate_memory_warning(&self) -> DeviceResult<()> {
         self.inner.simulate_memory_warning().await
+    }
+
+    async fn device_utility(&self, request: &DeviceUtility) -> DeviceResult<String> {
+        self.inner.device_utility(request).await
     }
 
     async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {

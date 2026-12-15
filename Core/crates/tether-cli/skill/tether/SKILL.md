@@ -44,16 +44,14 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   divide by the scale the result reports. Use `format="jpeg"` when size matters.
 - `save_screenshot` writes a full-resolution file to disk for the person to keep, not for you to look at.
 - `get_foreground_app` says which app is in front, which settles "did that open Safari?".
-- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`, `remove_device_from_list` and `unpair_device` (this Mac stops trusting a real iPhone or iPad; every time it asks, and nothing covers it) only when they ask. Likewise `get_tether_settings` and `set_tether_setting` (a few harmless settings; asks first; the standalone host has only slim simulators and the recording format), and `export_diagnostics` (a scrubbed zip for a bug report; never opens a window; Tether.app only). `start_browser_pairing` lets a person elsewhere see and drive this Mac's devices in a web browser (asks every time; remote control stays on until Tether quits): call it only when the person asks for that, and give whoever will pair the link and the code it returns. A real iPhone or iPad that refuses touches, typing or `describe_ui` because control is not set up needs the person's consent: in the standalone host `set_up_device_control` gives it for the one device named (asks every time; touches, keys and buttons then go to the device live, and with a `team` Tether's test runner builds and installs in the background, which takes minutes) and `remove_device_control` takes it away; in Tether.app the person does it with Set Up Control…. A device controlled without a team refuses `describe_ui`, `get_foreground_app` and typing outside the US keyboard layout at once: the runner is an optional step (standalone: `set_up_device_control` again with `team`; Tether.app: Control Settings…). Only when the person asks.
+- Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`, `remove_device_from_list` and `unpair_device` (this Mac stops trusting a real iPhone or iPad; every time it asks, and nothing covers it) only when they ask. Likewise `get_tether_settings` and `set_tether_setting` (a few harmless settings; asks first; the standalone host has only slim simulators and the recording format), and `export_diagnostics` (a scrubbed zip for a bug report; never opens a window; Tether.app only). `start_browser_pairing` lets a person elsewhere see and drive this Mac's devices in a web browser (asks every time; remote control stays on until Tether quits): call it only when the person asks for that, and give whoever will pair the link and the code it returns. A real iPhone or iPad that refuses touches, typing or `describe_ui` because control is not set up needs the person's consent: in the standalone host `set_up_device_control` gives it for the one device named (asks every time; touches, keys and buttons then go to the device live, and with a `team` Tether's test runner builds and installs in the background, which takes minutes) and `remove_device_control` takes it away; in Tether.app the person does it with Set Up Control…. On supported devices `describe_ui` can use live accessibility without a team. For other devices, foreground app detection and arbitrary text, the runner is an optional step (standalone: `set_up_device_control` again with `team`; Tether.app: Control Settings…). Only when the person asks.
 
 ## 3. Act on an element
 
-- `tap`, `double_tap` and `long_press` take one of `ref`, `label`, `identifier`, or
-  coordinates (`x` with `y`). Refresh a stale ref with a new snapshot and scroll an offscreen
-  element into view. Labels match ignoring case, then as part of the name. A text field with
-  no label of its own goes by its placeholder, before and after you type into it.
-- If a label matches several elements, the tool lists them. Use the identifier or a more
-  specific label. Do not fall back to coordinates just because a label was ambiguous.
+- `tap`, `double_tap` and `long_press` take a `ref`, a selector or coordinates (`x` with `y`).
+  Refresh stale refs with a new snapshot. Labels match ignoring case, then by substring.
+  A field without a label goes by its placeholder. If a target is covered, inspect the overlay first.
+- For ambiguous targets combine `label`, `identifier`, `role` and `state`. Use `assert_ui` for an immediate check and `wait_for` to allow a transition.
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
 - Use coordinates only for things the tree does not show: a canvas, a map, a drawn control.
@@ -62,11 +60,9 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   and `text` for each; `submit=true` presses Return after the last). `type_text` types into
   the focused field (`clear=true` replaces it, Android 13+ on emulators). Only when safe to submit, use `press_key` with `key=ime_action` for the field's action. Otherwise `press_key` sends one key
   (return, tab, escape, a letter) with `modifiers` held. On a simulator, text the US keyboard layout cannot type goes in through the pasteboard, only while Simulator's Automatically Sync Pasteboard is off on the Mac; the refusal says so. An Android emulator with a window of its own takes only what its keys type, for the same reason. `copy_selection` (`cut`) returns what is selected on the device and `set_clipboard` puts text on its clipboard, on simulators and Android emulators.
-- Movement: `scroll` (`direction` is where the content moves into view, so `down` reveals
-  what is further down; `distance` is a fraction of the screen; `stop_before_lift` reduces
-  glide on continuous touch devices), `swipe` for a precise
-  stroke (give `from_x`, `from_y`, `to_x`, `to_y`, or `path` for a curve), `drag` for
-  drag-and-drop and reordering, `pinch` (`scale` above 1 zooms in).
+- `scroll` reveals more content in the chosen `direction`. Use `until` for a target and `inside` for a container.
+  `drag` between refs using `from` and `to`. Use `set_slider` with a target percentage or `gesture` for timed or multi-finger paths.
+- `swipe` takes `from_x`, `from_y`, `to_x`, `to_y` or a curved `path`. For `pinch`, a `scale` above 1 zooms in.
 - `go_back` goes back one screen: Android's Back key, Apple TV's Menu button, and on iPhone and
   iPad the navigation bar's back button when the tree shows one, otherwise a swipe in from the
   left edge. The result says which it did; read the screen to see whether it worked.
@@ -75,7 +71,7 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
   hide it first. `toggle_keyboard` shows or hides it on an iPhone or iPad simulator.
 - `rotate` turns a simulator or an Android emulator (`orientation` is `portrait`,
   `landscape_left`, `landscape_right`, `portrait_upside_down`, or `left` or `right` for a quarter
-  turn from where it is) and returns the orientation it ended in. Real devices give an error.
+  turn from where it is) and returns the orientation it ended in. On real devices this requires backend rotation support.
 - `press_button` is the hardware (`home`, `lock`, `volume_up`, `volume_down`, `siri`,
   `app_switcher`, and on Apple Watch `side` and `action`; `hold_ms` holds it). On a watch, `home`
   presses the Digital Crown and `rotate_crown` turns it to scroll; `system_action` opens Control Center, Notification Center or Spotlight,

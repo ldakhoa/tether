@@ -35,6 +35,34 @@ export function parsePermissions(result: RemoteResult): PermissionEntry[] {
     typeof entry?.bundle_id === 'string' && typeof entry.service === 'string' && typeof entry.authorization === 'string');
 }
 
+export interface DeliveredNotification {
+  id: string;
+  date: string;
+  title: string;
+  subtitle: string;
+  body: string;
+}
+
+export function parseNotifications(result: RemoteResult, bundleId: string): DeliveredNotification[] {
+  const data = parseJSON<{ bundle_id?: string; count?: number; notifications?: DeliveredNotification[] } | null>(
+    result, 'delivered notifications',
+  );
+  if (data?.bundle_id !== bundleId || !Array.isArray(data.notifications) || data.count !== data.notifications.length
+    || data.notifications.some((row) => !row || typeof row.id !== 'string' || typeof row.date !== 'string' || !Number.isFinite(Date.parse(row.date))
+      || typeof row.title !== 'string' || typeof row.subtitle !== 'string' || typeof row.body !== 'string')) {
+    throw new Error('Tether sent an invalid list of delivered notifications.');
+  }
+  return data.notifications.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+}
+
+export function clearedNotifications(result: RemoteResult, bundleId: string): number {
+  const data = parseJSON<{ bundle_id?: string; cleared?: number } | null>(result, 'notification reply');
+  if (data?.bundle_id !== bundleId || typeof data.cleared !== 'number' || !Number.isSafeInteger(data.cleared) || data.cleared < 0) {
+    throw new Error('Tether could not confirm how many notifications were cleared.');
+  }
+  return data.cleared;
+}
+
 export function parseWebViews(text: string): Array<{ id: string; label: string }> {
   return Array.from(text.matchAll(/^- (PID:\d+\/[^:\s]+): (.+)$/gm), ([, id, label]) => ({ id, label }));
 }

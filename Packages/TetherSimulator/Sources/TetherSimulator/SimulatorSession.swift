@@ -17,6 +17,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public static let uiTreeTimeout: Duration = .seconds(5)
 
     let bridgeDevice: TSBDevice
+    public let biometricSensors: [SimulatorBiometric]
     /// The display in use. A foldable swaps it when the guest lights its other screen.
     private let currentDisplay: Mutex<SimulatorDisplay?>
     /// The last picture each screen of a foldable showed before it was switched away from, by
@@ -61,7 +62,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         self.simctl = simctl
         self.crashReportsDirectory = crashReportsDirectory
         self.networkRouteDirectory = networkRouteDirectory
-        self.bootTime = SimulatorBootState.bootTime(dataPath: bridgeDevice.info().dataPath)
+        let info = bridgeDevice.info()
+        self.bootTime = SimulatorBootState.bootTime(dataPath: info.dataPath)
+        self.biometricSensors = SimulatorBiometric.allCases.filter {
+            $0 == .faceID ? info.supportsFaceID : info.supportsTouchID
+        }
 
         var capabilities: DeviceCapabilities = [.uiTree, .apps, .openURL, .systemActions, .settings, .appData, .diagnosticReports, .logs]
         if device.platform != .tvOS { capabilities.insert(.location) }
@@ -981,6 +986,14 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
                 resume(.success(scan.field))
             }
         }
+    }
+
+    public func accessibilityHitTest(at point: CGPoint) async throws -> UIElement? {
+        // Overlay checks and replay must agree on native coordinates and
+        // reject a display change while the hit test is in flight.
+        try checkOpen()
+        guard simulatorDisplay != nil, treeSpace.withLock({ $0 != nil }) else { return nil }
+        return try await accessibilityHit(at: point)
     }
 
     private func readTree() async throws -> AccessibilitySnapshot {

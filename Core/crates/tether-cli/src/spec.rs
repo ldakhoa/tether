@@ -16,6 +16,15 @@ pub const COMMON: &[Opt] = &[
         "json",
         "Print the tool's result as JSON, exactly as Tether sent it.",
     ),
+    Opt::value(
+        "save-script",
+        "path",
+        "Append a successful tool call and its arguments in plain text for `tether replay`. Keep secrets out.",
+    ),
+    Opt::flag(
+        "save-script-input",
+        "With --save-script, also allow typed text and other potentially sensitive input in the file.",
+    ),
     Opt::flag(
         "no-launch",
         "Never start Tether (same as TETHER_MCP_NO_LAUNCH=1).",
@@ -113,6 +122,8 @@ pub enum Action {
     Watch(crate::watch::Request),
     /// `tether tools`: the list, or one tool in full.
     Tools(Option<String>),
+    /// `tether replay`: run the tool calls in a local script.
+    Replay(String),
     /// Any tool, by name: `key=value` pairs are typed by the tool's own schema.
     Call {
         tool: String,

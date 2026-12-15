@@ -47,6 +47,10 @@ static NSString *_Nullable TSBStringOrNil(id value) {
             if ([type respondsToSelector:@selector(productFamily)]) _productFamily = [TSBStringOrNil(type.productFamily) copy];
             if ([type respondsToSelector:@selector(modelIdentifier)]) _modelIdentifier = [TSBStringOrNil(type.modelIdentifier) copy];
             if ([type respondsToSelector:@selector(mainScreenScale)]) _mainScreenScale = type.mainScreenScale;
+            if ([type respondsToSelector:@selector(supportsFeature:)]) {
+                _supportsFaceID = [type supportsFeature:@"com.apple.pearl-id"];
+                _supportsTouchID = [type supportsFeature:@"com.apple.touch-id"];
+            }
         }
     } @catch (NSException *exception) {
         if (TSBDebugLogging()) NSLog(@"[tether-sim] reading device info raised %@", exception);

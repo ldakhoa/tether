@@ -59,7 +59,7 @@ struct EmulatorEditFormTests {
     @Test func theDuplicateFormSuggestsAFreeNameAndRefusesATakenAVDID() {
         let source = Self.device("Test_Pixel")
         let existing = [source, Self.device("Test_Pixel_Copy"), Self.device("FAKE-IPAD", platform: .iPadOS)]
-        var form = DuplicateEmulatorForm(source: source, existing: existing)
+        var form = DuplicateDeviceForm(source: source, existing: existing)
         #expect(form.name == "Test Test_Pixel Copy")
         #expect(form.avdID == "Test_Test_Pixel_Copy")
         #expect(form.canDuplicate)
@@ -73,7 +73,20 @@ struct EmulatorEditFormTests {
         #expect(form.nameProblem == nil)
         #expect(!form.canDuplicate)
 
-        #expect(DuplicateEmulatorForm.suggestedName(for: "Test Pixel", taken: ["test_pixel_copy"]) == "Test Pixel Copy 2")
+        #expect(DuplicateDeviceForm.suggestedName(for: "Test Pixel", taken: ["test_pixel_copy"], isAndroid: true) == "Test Pixel Copy 2")
+    }
+
+    @Test func simulatorCopiesHaveIndependentNamesAndResetSettingsOnErase() {
+        let source = Self.device("iPad", platform: .iPadOS)
+        var form = DuplicateDeviceForm(source: source, existing: [source, Self.device("iPad Copy", platform: .iPadOS)])
+        #expect(form.name == "Test iPad Copy 2")
+        #expect(form.avdID == nil)
+        form.name = "試験機"
+        #expect(form.canDuplicate)
+        form.name = "Two\nlines"
+        #expect(!form.canDuplicate)
+        #expect(WipeDataPrompt.title(for: source.name, simulator: true).contains(source.name))
+        #expect(WipeDataPrompt.message(for: source.name, simulator: true).contains("settings reset"))
     }
 
     @Test func theModelSavesSettingsAndDuplicatesAStoppedEmulator() async throws {
@@ -92,10 +105,10 @@ struct EmulatorEditFormTests {
         #expect(devices.device("EMU")?.name == "Renamed")
         #expect(await devices.configureEmulator("RUNNING", try await devices.emulatorConfiguration("RUNNING")) != nil)
 
-        #expect(await devices.duplicateEmulator("EMU", name: "Copy of EMU") { _ in } == nil)
+        #expect(await devices.duplicateDevice("EMU", name: "Copy of EMU") { _ in } == nil)
         #expect(devices.selection == "Copy_of_EMU")
         #expect(devices.device("Copy_of_EMU")?.state == .shutdown)
-        #expect(await devices.duplicateEmulator("EMU", name: "Copy of EMU") { _ in } != nil)
-        #expect(await devices.duplicateEmulator("RUNNING", name: "Another") { _ in } != nil)
+        #expect(await devices.duplicateDevice("EMU", name: "Copy of EMU") { _ in } != nil)
+        #expect(await devices.duplicateDevice("RUNNING", name: "Another") { _ in } != nil)
     }
 }

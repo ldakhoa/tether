@@ -316,6 +316,31 @@ struct SmallToolTests {
         #expect(await fixture.registry.devices().contains { $0.name == "Made By Tool" } == false)
     }
 
+    @Test func cloningAndErasingReachTheSimulatorBackendAndEveryEraseAsks() async throws {
+        let fixture = Fixture(approvals: [.decide(.allowForSession), .decide(.deny)])
+        let client = try await fixture.started()
+        defer { client.close() }
+
+        let cloned = try await client.call("clone_simulator", ["device": "Fake iPad", "name": "Test Copy"])
+        #expect(!cloned.isError, "\(cloned.text)")
+        let copy = try #require(await fixture.registry.devices().first { $0.name == "Test Copy" })
+        #expect(copy.id != "FAKE-IPAD" && copy.state == .shutdown && copy.platform == .iPadOS)
+        #expect(cloned.text.contains(copy.id.rawValue))
+        let running = try await client.call("erase_simulator", ["device": "FAKE-IPHONE"])
+        #expect(running.isError && running.text.contains("shutdown_device"))
+        #expect(fixture.approvals.requests.isEmpty)
+
+        let erased = try await client.call("erase_simulator", ["device": "Test Copy"])
+        #expect(!erased.isError, "\(erased.text)")
+        let refused = try await client.call("erase_simulator", ["device": "Test Copy"])
+        #expect(refused.isError && refused.text.contains("declined"))
+        #expect(fixture.backend.wiped == [copy.id])
+        #expect(await fixture.registry.devices().contains(copy))
+        let requests = fixture.approvals.requests
+        #expect(requests.count == 2)
+        #expect(requests.allSatisfy { $0.deviceID == copy.id && $0.erasesData && $0.askedEveryTime })
+    }
+
     @Test func aTemporarySimulatorIsRecordedAndItsMakerDeletesItWithoutAsking() async throws {
         let record = TemporarySimulatorRecord(
             fileURL: FileManager.default.temporaryDirectory

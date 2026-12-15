@@ -280,6 +280,11 @@ final class LongContentBackend: DeviceBackend {
     func deleteDevice(_ id: DeviceID) async throws { try await base.deleteDevice(id) }
     func deviceFolder(_ id: DeviceID) async -> URL? { await base.deviceFolder(id) }
     func wipeDeviceData(_ id: DeviceID) async throws { try await base.wipeDeviceData(id) }
+    func eraseSimulator(_ id: DeviceID) async throws { try await base.eraseSimulator(id) }
+
+    func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
+        try await base.cloneSimulator(id, name: name)
+    }
 
     func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
         try await base.emulatorConfiguration(id)

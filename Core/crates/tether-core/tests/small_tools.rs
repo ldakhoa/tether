@@ -237,7 +237,7 @@ async fn a_device_that_cannot_turn_says_so() {
     let message = failure(h.call("rotate", json!({"orientation": "left"})).await);
     assert_eq!(
         message,
-        "Fake iPhone cannot be turned from here: only simulators and Android emulators can. On a real device, turn it by hand, or ask the person with request_user."
+        "Fake iPhone does not support rotation through the current connection. On a real device, turn it by hand, or ask the person with request_user."
     );
 }
 
@@ -1248,9 +1248,14 @@ async fn delete_simulator_never_picks_the_only_booted_device() {
 }
 
 #[tokio::test]
-async fn the_two_simulator_tools_cannot_run_inside_a_batch() {
+async fn simulator_management_tools_cannot_run_inside_a_batch() {
     let h = Harness::new(vec![]);
-    for tool in ["create_simulator", "delete_simulator"] {
+    for tool in [
+        "create_simulator",
+        "clone_simulator",
+        "erase_simulator",
+        "delete_simulator",
+    ] {
         let message = invalid(
             h.call(
                 "batch",
@@ -1265,19 +1270,132 @@ async fn the_two_simulator_tools_cannot_run_inside_a_batch() {
     }
 }
 
+// MARK: Cloning and erasing Apple simulators
+
+#[tokio::test]
+async fn cloning_a_simulator_returns_a_new_shut_down_device_and_keeps_the_source() {
+    let h = Harness::new(vec![]);
+    let source = h.host.registry.resolve(Some("FAKE-IPAD")).await.unwrap();
+    let text = h
+        .text(
+            "clone_simulator",
+            json!({"device": "Fake iPad", "name": "  Checkout flow  "}),
+        )
+        .await;
+    let id = tether_core::tools::simulators::created_simulator_id(&text).unwrap();
+    assert_ne!(id, source.id);
+    let copy = h.host.registry.resolve(Some(id)).await.unwrap();
+    assert_eq!(copy.name, "Checkout flow");
+    assert_eq!(copy.state, DeviceState::Shutdown);
+    assert_eq!(copy.model_name, source.model_name);
+    assert_eq!(copy.os_version, source.os_version);
+    assert_eq!(
+        summaries(&h),
+        ["Clone simulator Fake iPad as Checkout flow"]
+    );
+    assert!(h.approvals.asked_titles().is_empty());
+    h.session.close().await;
+    assert_eq!(h.host.registry.resolve(Some(id)).await.unwrap(), copy);
+    assert_eq!(
+        h.host.registry.resolve(Some("FAKE-IPAD")).await.unwrap(),
+        source
+    );
+}
+
+#[tokio::test]
+async fn erasing_even_a_temporary_simulator_asks_each_time_and_keeps_its_id() {
+    let h = Harness::new(vec![
+        Some(ApprovalDecision::AllowForSession),
+        Some(ApprovalDecision::AllowAlways),
+        Some(ApprovalDecision::Deny),
+    ]);
+    h.text(
+        "create_simulator",
+        json!({"name": "Scratch", "model": "iPhone 17", "temporary": true}),
+    )
+    .await;
+    let args = json!({"device": "Scratch"});
+    for _ in 0..2 {
+        let text = h.text("erase_simulator", args.clone()).await;
+        assert!(text.contains("Scratch") && text.contains("FAKE-CREATED-1"));
+    }
+    let refused = denied(h.call("erase_simulator", args).await);
+    assert!(refused.contains("declined to erase the simulator Scratch"));
+    assert_eq!(h.backend.wiped(), ["FAKE-CREATED-1", "FAKE-CREATED-1"]);
+    let requests = h.approvals.asked.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    for request in requests {
+        assert_eq!(request.tool, "erase_simulator");
+        assert!(request.erases_data && request.asked_every_time && !request.can_stop_asking);
+        assert_eq!(request.device_id.as_deref(), Some("FAKE-CREATED-1"));
+        let detail = request.detail.unwrap();
+        assert!(detail.contains("Scratch (FAKE-CREATED-1)") && detail.contains("cannot be undone"));
+    }
+    assert!(h.backend.deleted().is_empty());
+    assert_eq!(h.session.close().await, ["FAKE-CREATED-1"]);
+}
+
+#[tokio::test]
+async fn cloning_and_erasing_require_an_explicit_shut_down_apple_simulator_before_asking() {
+    let h = Harness::new(vec![]);
+    with_android_and_tv(&h);
+    h.host.registry.shutdown("FAKE-ANDROID").await.unwrap();
+    let original = h.host.registry.devices(false).await;
+    for tool in ["clone_simulator", "erase_simulator"] {
+        for device in [Value::Null, json!(""), json!("   ")] {
+            let message = invalid(
+                h.call(tool, json!({"device": device, "name": "Copy"}))
+                    .await,
+            );
+            assert!(message.contains("\"device\" is required"), "{message}");
+        }
+        for (id, reason) in [
+            ("FAKE-ANDROID", "Android emulator"),
+            ("FAKE-PHONE", "real device"),
+            ("FAKE-IPHONE", "shutdown_device"),
+        ] {
+            let message = failure(h.call(tool, json!({"device": id, "name": "Copy"})).await);
+            assert!(message.contains(reason), "{message}");
+        }
+    }
+    for name in [
+        Value::Null,
+        json!("   "),
+        json!("a\nb"),
+        json!("x".repeat(129)),
+    ] {
+        let message = invalid(
+            h.call(
+                "clone_simulator",
+                json!({"device": "FAKE-IPAD", "name": name}),
+            )
+            .await,
+        );
+        assert!(message.contains("\"name\""), "{message}");
+    }
+    assert!(h.approvals.asked_titles().is_empty());
+    assert!(h.backend.wiped().is_empty());
+    assert_eq!(h.host.registry.devices(false).await, original);
+}
+
 // MARK: The catalog
 
 #[test]
-fn only_delete_simulator_asks_first() {
+fn erasing_and_deleting_simulators_ask_first() {
     for tool in [
         Tool::Rotate,
         Tool::GoBack,
         Tool::HideKeyboard,
         Tool::CreateSimulator,
+        Tool::CloneSimulator,
     ] {
         assert!(!tool.needs_approval(), "{tool:?}");
     }
     assert!(Tool::DeleteSimulator.needs_approval());
+    assert!(Tool::EraseSimulator.needs_approval());
+    let named = tether_core::tools::catalog::parse_allow("erase_simulator").unwrap();
+    assert!(named.tools.is_empty());
+    assert_eq!(named.still_ask, [Tool::EraseSimulator]);
 }
 
 #[test]
@@ -1297,6 +1415,8 @@ fn the_new_tools_are_annotated_for_what_they_do() {
         flags(Tool::CreateSimulator),
         (false, Some(false), Some(false))
     );
+    assert_eq!(flags(Tool::CloneSimulator), flags(Tool::CreateSimulator));
+    assert_eq!(flags(Tool::EraseSimulator), flags(Tool::DeleteSimulator));
     assert_eq!(
         flags(Tool::DeleteSimulator),
         (false, Some(true), Some(false))
@@ -1307,6 +1427,8 @@ fn the_new_tools_are_annotated_for_what_they_do() {
         Tool::GoBack,
         Tool::HideKeyboard,
         Tool::ToggleKeyboard,
+        Tool::CloneSimulator,
+        Tool::EraseSimulator,
         Tool::DeleteSimulator,
     ] {
         assert!(tool.is_serialized(), "{tool:?}");
@@ -1323,6 +1445,14 @@ fn the_schemas_say_what_is_required() {
     }
     let delete = Tool::DeleteSimulator.input_schema();
     assert_eq!(delete["required"], json!(["device"]));
+    assert_eq!(
+        Tool::CloneSimulator.input_schema()["required"],
+        json!(["device", "name"])
+    );
+    assert_eq!(
+        Tool::EraseSimulator.input_schema()["required"],
+        json!(["device"])
+    );
     let launch = Tool::LaunchApp.input_schema();
     assert!(launch.get("required").is_none());
     assert_eq!(launch["properties"]["name"]["type"], "string");
@@ -1346,6 +1476,8 @@ fn the_instructions_mention_the_new_tools() {
         "toggle_keyboard",
         "running_only",
         "create_simulator",
+        "clone_simulator",
+        "erase_simulator",
         "delete_simulator",
         "deleting a simulator",
     ] {

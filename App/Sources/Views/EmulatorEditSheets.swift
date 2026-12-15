@@ -133,20 +133,19 @@ struct EditEmulatorSheet: View {
     }
 }
 
-/// Duplicate… for a stopped Android emulator: copies it, with its apps and data, under a new name
-/// and AVD ID. Saved snapshots are left out, so the copy's first start is a cold boot.
-struct DuplicateEmulatorSheet: View {
+/// Duplicate… copies a stopped simulator or emulator, including its apps and data.
+struct DuplicateDeviceSheet: View {
     let device: DeviceDescriptor
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var form: DuplicateEmulatorForm
+    @State private var form: DuplicateDeviceForm
     @State private var error: String?
     @State private var progress = DuplicationProgress()
     @State private var copying: Task<Void, Never>?
 
     init(device: DeviceDescriptor, existing: [DeviceDescriptor]) {
         self.device = device
-        _form = State(initialValue: DuplicateEmulatorForm(source: device, existing: existing))
+        _form = State(initialValue: DuplicateDeviceForm(source: device, existing: existing))
     }
 
     var body: some View {
@@ -172,13 +171,15 @@ struct DuplicateEmulatorSheet: View {
                             .foregroundStyle(.theme.error)
                     }
                 } footer: {
-                    Text("The copy has the same apps, data and settings. Saved states aren’t copied, so it starts with a cold boot.")
+                    Text(form.isAndroid
+                        ? "The copy has the same apps, data and settings. Saved states aren’t copied, so it starts with a cold boot."
+                        : "The copy includes this simulator’s apps, data and settings. It has its own device identifier.")
                         .font(.callout)
                         .foregroundStyle(.theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if copying != nil {
-                    ProgressView("Copying…", value: progress.fraction)
+                    ProgressView("Copying…", value: form.isAndroid ? progress.fraction : nil)
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -196,6 +197,7 @@ struct DuplicateEmulatorSheet: View {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                .disabled(!form.isAndroid && copying != nil)
                 Button("Duplicate") { duplicate() }
                     .keyboardShortcut(.defaultAction)
                     .tint(ThemeStyle(.accent))
@@ -205,6 +207,7 @@ struct DuplicateEmulatorSheet: View {
         }
         .frame(width: 480)
         .fixedSize(horizontal: false, vertical: true)
+        .interactiveDismissDisabled(copying != nil)
     }
 
     private func duplicate() {
@@ -212,7 +215,7 @@ struct DuplicateEmulatorSheet: View {
         progress.fraction = 0
         let progress = progress
         copying = Task {
-            let failure = await model.devices.duplicateEmulator(device.id, name: form.trimmedName) { fraction in
+            let failure = await model.devices.duplicateDevice(device.id, name: form.trimmedName) { fraction in
                 Task { @MainActor in progress.fraction = fraction }
             }
             guard !Task.isCancelled else { return }

@@ -20,10 +20,12 @@ import type {
 import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { ElementControls } from './ElementControls.tsx';
 import { ReadingOrder } from './ReadingOrder.tsx';
 
 interface AccessibilityTabProps {
   callTool: CallTool;
+  toolNames: ReadonlySet<string>;
   fallbackScreen: Size | null;
   /** Names the navigator TalkBack. */
   android: boolean;
@@ -80,8 +82,8 @@ function summarizeReport(report: AccessibilityAuditReport): string {
   return parts.join(', ');
 }
 
-export function AccessibilityTab({ callTool, fallbackScreen, android, onTap, onHighlightChange }: AccessibilityTabProps) {
-  const [section, setSection] = useState<'audit' | 'reader'>('audit');
+export function AccessibilityTab({ callTool, toolNames, fallbackScreen, android, onTap, onHighlightChange }: AccessibilityTabProps) {
+  const [section, setSection] = useState<'audit' | 'reader' | 'elements'>('audit');
   // The navigator is made when first asked for, and kept so it holds its place.
   const [readerOpened, setReaderOpened] = useState(false);
   const reader = android ? 'TalkBack' : 'VoiceOver';
@@ -193,15 +195,19 @@ export function AccessibilityTab({ callTool, fallbackScreen, android, onTap, onH
       <MacSegmentedControl
         ariaLabel="Section"
         value={section}
-        options={[{ value: 'audit', label: 'Audit' }, { value: 'reader', label: reader }]}
+        options={[{ value: 'audit', label: 'Audit' }, { value: 'reader', label: reader },
+          ...(toolNames.has('assert_ui') ? [{ value: 'elements' as const, label: 'Elements' }] : [])]}
         onChange={(next) => {
           if (next === 'reader') {
             setReaderOpened(true);
             onHighlightChange(null);
           }
+          if (next === 'elements') onHighlightChange(null);
           setSection(next);
         }}
       />
+
+      {section === 'elements' && <ElementControls callTool={callTool} toolNames={toolNames} />}
 
       {readerOpened && (
         <ReadingOrder

@@ -167,6 +167,7 @@ struct AccessibilityMappingTests {
     @Test func traitsComeFromSubroleAndSelection() {
         #expect(SimulatorMapping.traits(subrole: "AXSearchField", selected: true) == ["searchField", "selected"])
         #expect(SimulatorMapping.traits(subrole: nil, selected: false).isEmpty)
+        #expect(SimulatorMapping.traits(subrole: nil, selected: false, focused: true) == ["focused"])
     }
 
     @Test func focusedFieldTraitsRequireCompleteTextAndNeverTrustTheSubroleAlone() {

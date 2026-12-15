@@ -11,7 +11,7 @@ import type { DuoShellAnimator, ShellAnimatorOptions, ShellLibrary } from './duo
 import { HOST_ID, HOST_NAME, HOST_PUBLIC_KEY } from './identity.ts';
 import { LakesideApp } from './lakeside.ts';
 import { initialMemory, type DeviceMemory } from './memory.ts';
-import { NetworkCapture } from './network.ts';
+import { NetworkCapture, type ToolOutput } from './network.ts';
 import { renderFrame, renderPicture, renderScreenshot, type View } from './renderer.ts';
 import { DEVICES, IPHONE_ID, PICTURE_SCALE, type Appearance, type DeviceSpec, type Layout, type ScreenName } from './screens.ts';
 import { initialSettings } from './settings.ts';
@@ -816,11 +816,17 @@ class Session implements HostSession {
       args = {};
     }
     // A host tool names no device.
+    if (tool === 'fold_timeline' || tool === 'clear_app_data') this.#host.visitorInput();
     const output = callHostTool(this.#host.tether, tool, args) ?? (device && callTool(device, tool, args));
     if (!output) return this.#fail(requestId, 'deviceNotFound', 'There is no such device.');
-    this.#reply(requestId, {
-      type: 'tool', text: output.text, images: output.images ?? [], isError: output.isError ?? false, truncated: false,
+    const reply = (result: ToolOutput) => this.#reply(requestId, {
+      type: 'tool', text: result.text, images: result.images ?? [], isError: result.isError ?? false, truncated: false,
     });
+    if (output instanceof Promise) {
+      void output.then(reply, () => reply({ text: 'The demo could not finish the action.', isError: true }));
+    } else {
+      reply(output);
+    }
   }
 
   close(): void {

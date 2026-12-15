@@ -369,11 +369,80 @@ pub enum ElementQuery {
     Value(String),
     /// The kind of element, such as `Button`; `AXButton` and `button` mean the same.
     Role(String),
+    All(Box<Selector>),
+}
+
+/// Combined predicates apply to the same node. Unlike a single search term they
+/// are exact, so a state check cannot silently fall back to a similar control.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Selector {
+    pub label: Option<String>,
+    pub identifier: Option<String>,
+    pub value: Option<String>,
+    pub role: Option<String>,
+    pub state: Option<String>,
+}
+
+pub fn has_state(element: &UiElement, state: &str) -> bool {
+    let trait_named = |name: &str| element.traits.iter().any(|t| t.eq_ignore_ascii_case(name));
+    let toggle = matches!(
+        role_key(&element.role).as_str(),
+        "switch" | "checkbox" | "togglebutton" | "radiobutton" | "toggle"
+    ) || trait_named("switch");
+    let value = element.value.as_deref().map(fold);
+    match state {
+        "enabled" => element.is_enabled,
+        "disabled" => !element.is_enabled,
+        "checked" => {
+            trait_named("checked")
+                || (toggle && matches!(value.as_deref(), Some("1" | "on" | "true" | "checked")))
+        }
+        "unchecked" => {
+            !trait_named("checked")
+                && (trait_named("unchecked")
+                    || (toggle
+                        && matches!(value.as_deref(), Some("0" | "off" | "false" | "unchecked"))))
+        }
+        "selected" | "focused" => trait_named(state),
+        _ => false,
+    }
+}
+
+impl Selector {
+    fn description(&self) -> String {
+        [
+            ("label", &self.label),
+            ("identifier", &self.identifier),
+            ("value", &self.value),
+            ("role", &self.role),
+            ("state", &self.state),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| v.as_deref().map(|s| format!("{k} {}", format::q(s))))
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+
+    fn matches(&self, e: &UiElement) -> bool {
+        let matches = |want: &Option<String>, actual: &Option<String>| {
+            want.as_ref()
+                .is_none_or(|w| actual.as_ref().is_some_and(|a| fold(a) == fold(w)))
+        };
+        matches(&self.identifier, &e.identifier)
+            && matches(&self.label, &e.label)
+            && matches(&self.value, &e.value)
+            && self
+                .role
+                .as_ref()
+                .is_none_or(|role| role_key(&e.role) == role_key(role))
+            && self.state.as_ref().is_none_or(|state| has_state(e, state))
+    }
 }
 
 impl ElementQuery {
     pub fn description(&self) -> String {
         match self {
+            Self::All(selector) => selector.description(),
             Self::Label(label) => format!("label {}", format::q(label)),
             Self::Identifier(identifier) => format!("identifier {}", format::q(identifier)),
             Self::Value(value) => format!("value {}", format::q(value)),
@@ -384,6 +453,7 @@ impl ElementQuery {
     /// How the activity feed shows it: the label, or `#identifier`.
     pub fn short(&self) -> String {
         match self {
+            Self::All(selector) => selector.description(),
             Self::Label(label) => format::quoted(label, 40),
             Self::Identifier(identifier) => format!("#{identifier}"),
             Self::Value(value) => format!("value {}", format::quoted(value, 40)),
@@ -397,6 +467,7 @@ impl ElementQuery {
 /// dropped, because a button and the text inside it usually share a label and are one target.
 pub fn matches<'a>(query: &ElementQuery, root: &'a UiElement) -> Vec<&'a UiElement> {
     match query {
+        ElementQuery::All(selector) => collect(root, &|e| selector.matches(e)),
         ElementQuery::Identifier(wanted) => {
             let wanted = fold(wanted);
             collect(root, &|e| {

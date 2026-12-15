@@ -311,12 +311,12 @@ struct ControlCard: View {
     var body: some View {
         InspectorCard {
             InspectorRow(label: "Input") {
-                Text(state == .setUp ? "Tether’s test runner" : "View only")
+                Text(state == .setUp ? "Control enabled" : "View only")
             }
             VStack(alignment: .leading, spacing: 8) {
                 Text(state == .setUp
-                     ? "Agents can tap, type and read the screen’s elements. The runner starts when it’s needed."
-                     : "Tether shows the screen but can’t tap or type. Setting up control installs Tether’s test runner on this device.")
+                     ? "Agents can tap and type. Reading the screen’s elements uses live accessibility when available or a configured test runner."
+                     : "Set up control to tap and type. Devices with live input can be controlled without installing a test runner.")
                     .font(.callout)
                     .foregroundStyle(.theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

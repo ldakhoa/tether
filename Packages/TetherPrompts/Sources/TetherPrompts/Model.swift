@@ -74,6 +74,11 @@ public enum PromptPermission: String, Hashable, Sendable, Codable, CaseIterable 
     case siri
     case nearbyInteraction
     case focus
+    case phone
+    case callLog
+    case sms
+    case storage
+    case bodySensors
     /// A permission prompt whose subject is not in the vocabulary.
     case other
 }
@@ -143,8 +148,8 @@ public struct Prompt: Hashable, Sendable, Codable {
     public var layout: PromptLayout
     /// The area the prompt's elements cover.
     public var frame: CGRect
-    /// True when the vocabulary recognised the title or a button. False on a device in a
-    /// language the vocabulary lacks: the kind then comes from structure alone (`.systemAlert`,
+    /// True when the vocabulary recognised the title or a button, or Android resource IDs
+    /// identified the buttons. Otherwise the kind comes from structure alone (`.systemAlert`,
     /// `.appAlert`, `.passcode`…), button roles are `.other`, and accept and dismiss fall back to
     /// button positions.
     public var matchedText: Bool

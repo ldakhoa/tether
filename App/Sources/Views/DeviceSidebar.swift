@@ -138,7 +138,7 @@ struct DeviceSidebar: View {
             if let device = devices.device(request.device) {
                 switch request.sheet {
                 case .edit: EditEmulatorSheet(device: device)
-                case .duplicate: DuplicateEmulatorSheet(device: device, existing: devices.devices)
+                case .duplicate: DuplicateDeviceSheet(device: device, existing: devices.devices)
                 case .menu: DemoContextMenuPicture(device: device)
                 }
             }
@@ -161,11 +161,14 @@ struct DeviceSidebar: View {
                 : "The simulator and all of its apps and data will be deleted. This can’t be undone.")
         }
         .confirmationDialog(
-            WipeDataPrompt.title(for: wiping?.name ?? ""), isPresented: isPresented($wiping), presenting: wiping
+            WipeDataPrompt.title(for: wiping?.name ?? "", simulator: wiping?.kind == .simulator),
+            isPresented: isPresented($wiping), presenting: wiping
         ) { device in
-            Button(WipeDataPrompt.buttonTitle, role: .destructive) { devices.wipeData(device.id) }
+            Button(device.kind == .simulator ? "Erase" : WipeDataPrompt.buttonTitle, role: .destructive) {
+                devices.wipeData(device.id)
+            }
         } message: { device in
-            Text(WipeDataPrompt.message(for: device.name))
+            Text(WipeDataPrompt.message(for: device.name, simulator: device.kind == .simulator))
         }
         .confirmationDialog(
             UnpairPrompt.title(for: unpairing?.name ?? ""), isPresented: isPresented($unpairing), presenting: unpairing
@@ -250,16 +253,19 @@ struct DeviceContextMenu: View {
             }
             .disabled(busy)
             if devices.isManagedEmulator(device) {
-                // Both change files the running emulator holds open, so only while it is stopped.
                 Button("Edit…") { devices.emulatorSheetRequest = EmulatorSheetRequest(sheet: .edit, device: device.id) }
                     .disabled(device.state != .shutdown || busy)
+            }
+            if devices.isManagedEmulator(device) || device.kind == .simulator {
                 Button("Duplicate…") {
                     devices.emulatorSheetRequest = EmulatorSheetRequest(sheet: .duplicate, device: device.id)
                 }
                 .disabled(device.state != .shutdown || busy)
                 // Erases its apps and data; only while it is stopped, and the dialog asks first.
-                Button("Wipe Data…", role: .destructive) { wiping = device }
-                    .disabled(device.state != .shutdown || busy)
+                Button(device.kind == .simulator ? "Erase All Content and Settings…" : "Wipe Data…", role: .destructive) {
+                    wiping = device
+                }
+                .disabled(device.state != .shutdown || busy)
             }
             Button("Delete…", role: .destructive) { deleting = device }
                 .disabled(busy)
@@ -287,16 +293,19 @@ struct DeviceContextMenu: View {
     }
 }
 
-/// The confirmation for Wipe Data…, which names the emulator and says what is lost and what stays.
+/// The confirmation names the device and says what is lost and what stays.
 enum WipeDataPrompt {
     static let buttonTitle = "Wipe Data"
 
-    static func title(for name: String) -> String {
-        "Wipe the data of “\(name)”?"
+    static func title(for name: String, simulator: Bool = false) -> String {
+        simulator ? "Erase all content and settings on “\(name)”?" : "Wipe the data of “\(name)”?"
     }
 
-    static func message(for name: String) -> String {
-        "Every app and all the data on “\(name)” will be erased, and it will start as new on its next boot. "
+    static func message(for name: String, simulator: Bool = false) -> String {
+        if simulator {
+            return "All installed apps and data on “\(name)” will be erased and its settings reset. The simulator stays in the list. This can’t be undone."
+        }
+        return "Every app and all the data on “\(name)” will be erased, and it will start as new on its next boot. "
             + "The emulator and its settings stay. This can’t be undone."
     }
 }

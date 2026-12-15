@@ -8,7 +8,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | --- | --- | --- | --- | --- |
 | Mirror, screenshots | Yes | Yes (the Mac app also plays audio when the USB stream carries it) | Yes (gRPC or 60 fps H.264) | Yes (60 fps H.264 agent over ADB) |
 | [Share from the Mac app with a fleet](fleet.md#real-devices) | When joined | Opt in per USB device; Set Up Control… for input | When joined | Opt in per USB device; authorize USB debugging |
-| Touch, keys, buttons, the screen as text | Yes; the on-screen keyboard can also be shown and hidden | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text also needs your developer team | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
+| Touch, keys, buttons, the screen as text | Yes | After Set Up Control…, or `tether control on` without the Mac app (below); the screen as text uses live accessibility when available or a signed runner | Yes (multi-touch, fingerprint sensor) | Yes (multi-touch) |
 | [Accessibility touch checks](flows.md#touch-checks) for element gestures | Yes, through the simulator display | No | Primary display on Android 8 or later with the Android helper | No |
 | [Capture Flow in the browser](flows.md#capture-a-flow-in-the-browser) | Capture and replay | Capture only | Capture and replay | Capture only |
 | [Flow keyboard action](flows.md#field-actions) | Visible action key on iPhone and iPad | No | Android 11+ with the helper; field replacement requires Android 13+ | No |
@@ -29,22 +29,51 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Browser microphone](remote.md#browser-microphone) (opt-in) | Experimental on iOS and iPadOS with a dedicated virtual loopback | No | Yes, with gRPC `injectAudio` | No |
 | Liquid Glass | Clear/Tinted or opacity, as reported by Xcode | Opacity, on supported versions of iOS and iPadOS | No | No |
 | Network capture | [App Metrics](../Packages/TetherNetworkMetrics/README.md) or [automatic proxy](standalone.md#capture-network-traffic-without-the-app), including Safari and web views when the simulator allows its proxy to be set | You set the proxy and trust the certificate on the device; Tether lists the steps (a browser cannot start it) | Routed automatically | Routed automatically via `adb reverse` (a browser cannot start it) |
-| Rotate | Yes | No | Yes | Yes (via `user_rotation`) |
+| Rotate | Yes | With CoreDevice orientation support or a signed runner | Yes | Yes (via `user_rotation`) |
 | Rename, delete | Yes (Mac app, browser page and agents) | No | Yes, and wipe its data while shut down (Mac app, browser page and agents; agents must ask you before deleting or wiping) | No |
 | Restart (browser page, CLI and agents) | Yes | No | Yes, from cold | No |
 | Erase All Content and Settings (browser page, CLI and agents; agents must ask you) | Yes | No | Yes | No |
 | Take offline with airplane mode (Mac app, browser page, CLI and agents) | No: a simulator uses the Mac's connection | No | Yes | Yes, when connected with USB |
 | [Block new external connections](simulator-network.md) in a fleet browser session | iPhone and iPad simulators with the optional Mac filter | No | Use airplane mode | Use airplane mode over USB |
-| Edit hardware settings, duplicate | No | No | While shut down (Mac app, browser page and agents) | No |
+| Edit hardware settings, duplicate | Clone or erase while shut down | No | While shut down (Mac app, browser page and agents) | No |
 | Snapshots | No | No | While running: list, save, load and delete (the browser page lists and saves only; agents must ask you before loading or deleting) | No |
 | Foldables | iPhone Duo, with Xcode 27 or later | iPhone Duo: read-only Cover/Inner tracking | Book & flip foldables (dual-display & sub-region), hinge angles & 3D bend; WebGL2 in the browser for book foldables | Live posture & Cover/Inner tracking, 3D bend; WebGL2 in the browser for book foldables |
 | Build & Run | Xcode projects | Xcode projects | Android Gradle projects | Android Gradle projects |
 | App actions | Push, rich permissions (TCC, notifications, location) & listing, status bar, keychain, CA debug overlays, memory warning, media import, Unicode paste | No | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste | Permissions, status bar (Demo Mode), memory warning, media import, Unicode paste |
-| Camera feed | Yes (image, video, Mac camera, animated placeholder, preview mirroring, movie recording) | No | No | No |
+| Simulated camera and microphone | Separate front and rear files, Mac camera, placeholder, preview mirroring, movie recording and PCM WAV input for supported capture APIs | No | No | No |
+| Enroll and simulate biometrics | Face ID or Touch ID on supported models | No | Fingerprint touch | No |
+| Change time zone | New processes until reboot | No | Yes | Yes |
+| Toggle radios | No | No | Wi-Fi, mobile data, Bluetooth and airplane mode where supported | Same, subject to shell permissions |
+| Clear one app’s data | Developer-installed apps | No | Yes | Mac app, CLI and MCP |
+| Manage contacts, clear photos, inspect delivered notifications | Yes, subject to runtime support | No | No | No |
+| Split View | Supported iPads and iPhone Duo | With the necessary control and accessibility services | No | No |
 | Web view tools and Web Inspector | Yes | No | No | No |
 | View Inspector | Views and constraints of apps Tether relaunches for inspection, or that include LookinServer; accessibility elements of others; in the browser page, apps that include LookinServer and accessibility elements | Accessibility elements, once control is set up | Accessibility elements | Accessibility elements |
 | An app's files | Yes | No | Debuggable apps | Debuggable apps |
 | Send and Get Clipboard (below) | Yes (Xcode may also sync the pasteboard with the Mac's) | Yes, with nothing installed | Yes | Yes, through Tether's ADB agent |
+
+## Device controls in the Mac app
+
+- In **Accessibility → Elements**, check a state, scroll to an element, drag between two
+  elements or set a horizontal slider. Use a label or `#identifier`. The Action menu also
+  offers two-finger gestures, key sequences and Apple hardware keyboard layouts.
+- In **Device Settings**, choose **Connectivity** for Android radios or **Time Zone** to
+  change the device clock’s time zone. Connect a wireless Android device over USB before
+  turning Wi-Fi off or airplane mode on.
+- On an iOS simulator, **Device Settings → Biometrics** lets you enroll a supported sensor
+  and send a matching or nonmatching scan when an app asks. **Simulator Data** in the same
+  tab lets you manage contacts, import a vCard or clear the photo library.
+- In **Apps**, open an app’s menu for **Clear App Data…** or **Delivered Notifications…**.
+  Clearing a simulator app’s data leaves its Keychain items and shared app groups intact.
+- In **App Actions → Camera and Microphone**, choose **Set Up…** beside **Input Files**.
+  Choose separate camera files or a PCM WAV recording. See [supported capture APIs](../Packages/TetherSimulator/SimCamera/README.md).
+- For **Split View**, open **Device Settings** on an iPad or on an unfolded iPhone Duo
+  in landscape. Use **Status** to inspect the layout and **Arrange** to move an app.
+  Some actions use English system menu labels. On physical devices, window identification
+  may require an updated test runner.
+
+The [browser page](remote.md) offers a subset of these controls. The
+[CLI guide](cli.md#targeting-elements) includes examples and explains how to save and replay steps.
 
 ## The clipboard
 
@@ -78,17 +107,21 @@ installed for them: each touch reaches the device while the finger is still down
 two fingers. When the device offers that service, setting up asks only for your consent and
 checks that the service opens: no developer team, no Xcode and no Enable UI Automation.
 
-Reading the screen as text and the app in front use a small UI-test runner that Tether builds with
-Xcode, signs with your own developer team and installs on the device. On a device that takes live
-input it is an optional step of the same sheet (Test Runner): with a team, chosen then or before,
-Tether builds and installs it in the background once control is set up, and the Input row and the
-sheet show how far it got or why it failed; without one nothing is installed, and those requests
-fail at once, naming Control Settings…, where the runner can be added later. On a device without
-the input service the runner is required, and set-up builds and starts it before it finishes. The
-runner takes over touches, keys and buttons on a device whose input service cannot be reached.
+On a device with live input, Tether checks for a separate accessibility service after you grant
+control. When available, it reads the screen as text without installing a runner. If a read fails,
+Tether can fall back to a configured UI-test runner. Floating iPad windows may need that fallback
+when the device cannot report the window’s screen coordinates reliably.
+
+The test runner is also needed to identify the foreground app and to type arbitrary text beyond
+the selected hardware layout. To add it, choose a developer team in Control Settings. Tether builds
+the runner with Xcode, signs it and installs it in the background. On a device without the live
+input service, setup requires a team and starts the runner before it finishes.
+
 Keys go to the input service first, with or without a runner, so modifiers are held as on the Mac
-and shortcuts such as ⌘A reach whatever has focus; text is typed there key by key on the US
-layout, and the runner types the rest (any text the focused field accepts). The runner types only
+and shortcuts such as ⌘A reach whatever has focus. Normal typing uses the US layout and
+the runner handles the remaining text. For explicit hardware input, match the device’s layout
+with `tether type --layout` or **Accessibility → Elements → Type with Layout**.
+The runner types only
 into the app it takes for the one in front, so with the input service unreachable, a text field
 may need a tap in the mirror first. The
 runner plays a touch once the last finger lifts, as the whole gesture with its path and timing, so
@@ -143,6 +176,12 @@ A running or stopped simulator or emulator can be erased in one step, from the b
 `tether erase` or by an agent: Tether shuts it down if it runs, erases it and starts it again, and
 a stopped one stays stopped. `tether restart` turns a running one off and on again; an emulator
 starts from cold, so nothing that was open comes back.
+
+
+For a shut-down Apple simulator, choose **Duplicate…** on the Mac or **Clone…** in the
+browser to copy the device, including its apps and data, under a new ID in the same device
+set. Erasing content and settings keeps the original ID. Both interfaces ask you to confirm
+an erase, and an agent must ask each time.
 
 An emulator can also start with a cold boot, without the state it saved when it last stopped, have
 its apps and data wiped once it is shut down (agents must ask you first; the browser page asks in
@@ -249,6 +288,9 @@ compact window have no canvas.
   JPEGs or per-display screenshots. Explicit screenshots still use the original PNG.
 - An iPhone Duo simulator folds and unfolds from the bar under the mirror: Closed, Partially Open
   or Open, or any hinge angle with the slider that takes the buttons' place while Option is held.
+- On a foldable with an adjustable hinge, **Device → Posture → Hinge Timeline…** plays
+  2–32 angles over up to one minute. Start at 0 ms. A display switch can delay the next
+  angle. In the browser, **Device Settings → Fold Sequence** offers presets.
 - With its frame shown, a Duo is drawn with Xcode's own model of the device, read from the Xcode
   the simulators run from, and folds, unfolds and turns between its screens as in Device Hub, at
   one scale open or closed. Without that model, an open Duo is drawn bent at its hinge. The

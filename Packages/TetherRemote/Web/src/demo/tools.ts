@@ -16,17 +16,33 @@ import * as simulators from './simulators.ts';
 const DEVICE_TOOLS: ReadonlyArray<readonly [name: string, title: string]> = [
   ['describe_ui', 'Describe UI'],
   ['accessibility_audit', 'Accessibility audit'],
+  ['assert_ui', 'Assert UI state'],
+  ['set_slider', 'Set slider'],
+  ['scroll', 'Scroll'],
+  ['drag', 'Drag'],
+  ['press_key', 'Press key'],
+  ['type_text', 'Type text'],
   ['shutdown_device', 'Shut down device'],
   ['boot_device', 'Boot device'],
   ['restart_device', 'Restart device'],
   ['erase_device', 'Erase device'],
   ['press_button', 'Press button'],
-  ['type_text', 'Type text'],
   ['toggle_keyboard', 'Toggle software keyboard'],
   ['copy_selection', 'Copy selection'],
   ['open_url', 'Open URL'],
   ['uninstall_app', 'Uninstall app'],
   ['edit_emulator', 'Edit emulator'],
+  ['clone_simulator', 'Clone simulator'],
+  ['erase_simulator', 'Erase simulator'],
+  ['simulate_biometric', 'Simulate biometrics'],
+  ['set_radio', 'Change connectivity'],
+  ['set_time_zone', 'Set time zone'],
+  ['split_view', 'Control Split View'],
+  ['clear_app_data', 'Clear app data'],
+  ['list_notifications', 'List delivered notifications'],
+  ['clear_notifications', 'Clear delivered notifications'],
+  ['gesture', 'Perform a gesture'],
+  ['fold_timeline', 'Play a fold timeline'],
   ['duplicate_emulator', 'Duplicate emulator'],
   ['rename_simulator', 'Rename simulator'],
   ['delete_simulator', 'Delete simulator'],
@@ -119,6 +135,9 @@ export interface ToolDevice {
   /** What the tools set that the screen does not show. */
   readonly memory: DeviceMemory;
   readonly app: LakesideApp;
+  readonly foldable: boolean;
+  readonly posture: string;
+  fold(degrees: number): Promise<void>;
   readonly network: NetworkCapture;
   readonly logs: LogLine[];
   readonly settings: Record<string, unknown>;
@@ -406,7 +425,7 @@ function saveDemoReview(device: ToolDevice, args: Record<string, unknown>, now: 
   return said(json(record));
 }
 
-type Handler = (device: ToolDevice, args: Record<string, unknown>, now: number) => ToolOutput;
+type Handler = (device: ToolDevice, args: Record<string, unknown>, now: number) => ToolOutput | Promise<ToolOutput>;
 
 const HANDLERS: Record<string, Handler> = {
   describe_ui: (device, args) => said(json(
@@ -420,19 +439,46 @@ const HANDLERS: Record<string, Handler> = {
     notes: ['The demo’s devices are drawn in this page, so this audit is pretend: Tether on a Mac checks labels, touch targets and contrast on the real screen.'],
     text: '',
   })),
+  assert_ui: (device, args) => {
+    const matches = uiTree(device).root.children.filter((node) =>
+      (['role', 'identifier', 'label', 'value'] as const).every((key) =>
+        args[key] === undefined || node[key]?.toLowerCase() === String(args[key]).toLowerCase()));
+    const predicate = String(args.predicate ?? 'visible');
+    const passes = ['absent', 'hidden'].includes(predicate) ? matches.length === 0 : matches.some((node) =>
+      predicate === 'visible' || predicate === 'exists'
+      || (predicate === 'enabled' && node.enabled) || (predicate === 'disabled' && !node.enabled)
+      || node.traits.includes(predicate));
+    return passes ? said('Verified on the demo screen.') : refused('No match for that condition on the demo screen.');
+  },
+  set_slider: () => refused('The demo app has no sliders.'),
+  scroll: () => refused('The demo screens do not scroll.'),
+  drag: () => refused('The demo app does not support drag and drop.'),
+  press_key: () => refused('The demo app does not accept hardware key sequences.'),
   read_logs: (device, args, now) => said(readLogs(device, args, now)),
   shutdown_device: simulators.shutdown,
   boot_device: simulators.boot,
   restart_device: simulators.shutdown,
   erase_device: simulators.wipe,
   press_button: () => refused('The demo has no hardware buttons.'),
-  type_text: (device, args) => typeof args.text === 'string' && device.app.type(args.text)
+  type_text: (device, args) => 'layout' in args ? refused('The demo app does not have a hardware keyboard layout.')
+    : typeof args.text === 'string' && device.app.type(args.text)
     ? said('Typed the text.') : refused('Select a text field and give the text to type.'),
   toggle_keyboard: () => refused('The demo has no software keyboard.'),
   copy_selection: () => said(json({ copied: false, pressed: false, reason: 'The demo has no text selection.' })),
   open_url: () => refused('The demo only shows Lakeside and cannot open links.'),
   uninstall_app: () => refused('The demo keeps Lakeside installed.'),
   edit_emulator: simulators.editEmulator,
+  clone_simulator: simulators.needsStoppedSimulator,
+  erase_simulator: simulators.needsStoppedSimulator,
+  simulate_biometric: controls.biometric,
+  set_radio: controls.radio,
+  set_time_zone: controls.timeZone,
+  split_view: controls.splitView,
+  clear_app_data: apps.clearAppData,
+  list_notifications: apps.listNotifications,
+  clear_notifications: apps.clearNotifications,
+  gesture: controls.gesture,
+  fold_timeline: controls.foldTimeline,
   duplicate_emulator: simulators.duplicate,
   rename_simulator: simulators.rename,
   delete_simulator: simulators.remove,
@@ -487,7 +533,7 @@ const HANDLERS: Record<string, Handler> = {
 };
 
 /** Answers one tool call on a device. */
-export function callTool(device: ToolDevice, tool: string, args: Record<string, unknown>, now = Date.now()): ToolOutput {
+export function callTool(device: ToolDevice, tool: string, args: Record<string, unknown>, now = Date.now()): ToolOutput | Promise<ToolOutput> {
   if (tool.startsWith('network_')) return device.network.call(tool, args);
   return Object.hasOwn(HANDLERS, tool)
     ? HANDLERS[tool](device, args, now)

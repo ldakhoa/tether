@@ -50,7 +50,7 @@ public struct PromptResponder: Sendable {
 
     /// The prompt on screen now, or nil.
     public func current() async throws -> Prompt? {
-        recognizer.recognize(try await session.uiTree())
+        recognizer.recognize(try await session.uiTree(), platform: session.device.platform)
     }
 
     /// Answers the prompt on screen (read fresh unless `prompt` is given).
@@ -72,7 +72,7 @@ public struct PromptResponder: Sendable {
             waited += checkInterval
             // A read can fail while the screen changes; try again until the time is up.
             if let tree = try? await session.uiTree() {
-                let now = recognizer.recognize(tree)
+                let now = recognizer.recognize(tree, platform: session.device.platform)
                 if now?.identity != prompt.identity {
                     return PromptAnswer(prompt: prompt, button: button, next: now)
                 }

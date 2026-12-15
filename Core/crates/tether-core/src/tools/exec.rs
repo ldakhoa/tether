@@ -19,6 +19,7 @@ use crate::ax_refs::{self, RefError, SnapshotFilter};
 use crate::build::{BuildEvent, BuildRequest, install_and_launch};
 use crate::crash;
 use crate::device::{DeviceSession, current_cancellation, pause};
+use crate::keyboard::{HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{self, ElementQuery, format};
 use crate::upright::UprightSession;
@@ -147,7 +148,11 @@ impl Executor<'_> {
                 return Err(ToolFailure::Failed("This tool runs in the session.".into()));
             }
             ToolCall::Simulators(call) => {
-                return super::simulators::run(self.host, self.owner, device, call).await;
+                let output = super::simulators::run(self.host, self.owner, device, call).await?;
+                if let super::simulators::SimulatorsCall::Erase = call {
+                    self.retire_refs(&require(device)?.id);
+                }
+                return Ok(output);
             }
             ToolCall::Snapshots(call) => {
                 let device = require(device)?;
@@ -241,6 +246,7 @@ impl Executor<'_> {
             ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
             ToolCall::SimulatorControls(call) => call.run(session).await,
             ToolCall::Clipboard(call) => call.run(session).await,
+            ToolCall::Utility(call) => call.run(session, device).await,
             ToolCall::EmulatorEvents(call) => call.run(session).await,
             ToolCall::Camera(call) => super::camera::run(session, device, call).await,
             ToolCall::UserDefaults(call) => super::user_defaults::run(session, device, call).await,
@@ -387,6 +393,21 @@ impl Executor<'_> {
                     }
                 }
             }
+            ToolCall::DragElements {
+                from,
+                to,
+                hold_ms,
+                duration_ms,
+            } => {
+                self.drag_elements(session, &device.id, [from, to], *hold_ms, *duration_ms)
+                    .await
+            }
+            ToolCall::AssertUi { query, predicate } => {
+                super::targeting::assert_ui(session, query, predicate).await
+            }
+            ToolCall::SetSlider { target, value } => {
+                self.set_slider(session, &device.id, target, *value).await
+            }
             ToolCall::Drag {
                 motion,
                 hold_ms,
@@ -460,14 +481,31 @@ impl Executor<'_> {
                     format::point(center)
                 )))
             }
+            ToolCall::Gesture(call) => call.run(session).await,
+            ToolCall::FoldTimeline(call) => call.run(session).await,
             ToolCall::Scroll {
                 direction,
                 distance,
                 stop_before_lift,
-            } => scroll(session, *direction, *distance, *stop_before_lift).await,
+                search,
+            } => match search {
+                Some(search) => {
+                    self.scroll_to(
+                        session,
+                        &device.id,
+                        *direction,
+                        *distance,
+                        search,
+                        *stop_before_lift,
+                    )
+                    .await
+                }
+                None => scroll(session, *direction, *distance, *stop_before_lift).await,
+            },
             ToolCall::TypeText {
                 text,
                 submit,
+                hardware: None,
                 clear: true,
             } if device.kind == DeviceKind::Emulator
                 && device.platform == DevicePlatform::Android =>
@@ -484,29 +522,32 @@ impl Executor<'_> {
             }
             ToolCall::TypeText {
                 text,
+                hardware,
                 submit,
                 clear,
-            } => type_text(session, text, *submit, *clear).await,
+            } => type_text(session, text, hardware.as_ref(), *submit, *clear).await,
             ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
             ToolCall::ImeAction => super::navigation::ime_action(session, device).await,
             ToolCall::PressKey {
-                key,
+                stroke,
                 name,
                 modifiers,
             } => {
-                let mut flags = KeyModifiers::NONE;
-                for modifier in modifiers {
-                    if let Some((_, flag)) = super::call::MODIFIER_NAMES
-                        .iter()
-                        .find(|(n, _)| n == modifier)
-                    {
-                        flags.insert(*flag);
-                    }
-                }
-                session.press(Keystroke::new(*key, flags)).await?;
+                session.press(*stroke).await?;
                 let mut keys = modifiers.clone();
                 keys.push(name.clone());
                 Ok(ToolOutput::text(format!("Pressed {}.", keys.join("+"))))
+            }
+            ToolCall::KeySequence { strokes } => {
+                for &stroke in strokes {
+                    if current_cancellation().is_some_and(|token| token.is_cancelled()) {
+                        return Err(ToolFailure::Cancelled);
+                    }
+                    session.press(stroke).await?;
+                }
+                let count = strokes.len();
+                let noun = if count == 1 { "key" } else { "keys" };
+                Ok(ToolOutput::text(format!("Pressed {count} {noun}.")))
             }
             ToolCall::PressButton {
                 button,
@@ -913,9 +954,9 @@ impl Executor<'_> {
                 let target = ax_refs::lock(&self.host.ax_refs)
                     .get_mut(device_id)
                     .ok_or_else(|| failure(RefError::NoSnapshot))?
-                    .resolve(id, tree)
+                    .resolve(id, &tree)
                     .map_err(failure)?;
-                let element = &target.element;
+                let element = target.element;
                 if keyboard.is_some_and(|top| element.frame.y < top && element.center().y >= top) {
                     return Err(ToolFailure::Failed(format!(
                         "offscreen: {reference} is covered by the keyboard. Call hide_keyboard or scroll it into view."
@@ -929,6 +970,7 @@ impl Executor<'_> {
                     .is_some_and(|frame| same_place(element.frame, frame));
                 let (point, verified) =
                     reach::touch(session, element, target.clip, element.center(), at_rest).await?;
+                super::targeting::check_point(session, &tree, element, point).await?;
                 let at = format!(
                     "{reference} {} at {}",
                     ui::display_name(element),
@@ -954,6 +996,7 @@ impl Executor<'_> {
                     .unwrap_or(tree.frame);
                 let (point, verified) =
                     reach::touch(session, element, clip, element.tap_point(), at_rest).await?;
+                super::targeting::check_point(session, &tree, element, point).await?;
                 let at = format!(
                     "{} at {}",
                     element_name(element, query),
@@ -1100,7 +1143,7 @@ pub fn unused_name(folder: &Path, name: &str) -> PathBuf {
         .expect("some number is free")
 }
 
-async fn screen_size(session: &dyn DeviceSession) -> Result<Size, ToolFailure> {
+pub(super) async fn screen_size(session: &dyn DeviceSession) -> Result<Size, ToolFailure> {
     match session.display_info() {
         Some(info) => Ok(info.point_size()),
         None => Ok(session.ui_tree().await?.frame.size()),
@@ -1341,6 +1384,35 @@ pub(super) fn same_place(a: Rect, b: Rect) -> bool {
     near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height)
 }
 
+pub(super) fn scroll_points(
+    screen: Rect,
+    direction: ScrollDirection,
+    distance: f64,
+) -> (Point, Point) {
+    let center = screen.center();
+    let dx = screen.width * distance / 2.0;
+    let dy = screen.height * distance / 2.0;
+    // The finger moves opposite to the way the content is revealed.
+    match direction {
+        ScrollDirection::Down => (
+            Point::new(center.x, center.y + dy),
+            Point::new(center.x, center.y - dy),
+        ),
+        ScrollDirection::Up => (
+            Point::new(center.x, center.y - dy),
+            Point::new(center.x, center.y + dy),
+        ),
+        ScrollDirection::Right => (
+            Point::new(center.x + dx, center.y),
+            Point::new(center.x - dx, center.y),
+        ),
+        ScrollDirection::Left => (
+            Point::new(center.x - dx, center.y),
+            Point::new(center.x + dx, center.y),
+        ),
+    }
+}
+
 async fn scroll(
     session: &dyn DeviceSession,
     direction: ScrollDirection,
@@ -1383,6 +1455,7 @@ async fn fill(
                         || element.traits.iter().any(|name| name == "secure")
                 }
             };
+            super::targeting::check_point(session, &tree, element, element.center()).await?;
             session.tap(element.center()).await?;
             // Give the field a moment to take keyboard focus.
             pause(Duration::from_millis(250)).await?;
@@ -1421,9 +1494,14 @@ async fn fill(
 
 /// Empties the focused field: select all (Command-A), then delete.
 async fn clear_focused_field(session: &dyn DeviceSession) -> DeviceResult<()> {
-    session
-        .press(Keystroke::new(HidKey(0x04), KeyModifiers::COMMAND))
-        .await?;
+    clear_with_layout(session, KeyboardLayout::Us).await
+}
+
+async fn clear_with_layout(
+    session: &dyn DeviceSession,
+    layout: KeyboardLayout,
+) -> DeviceResult<()> {
+    session.press(layout.select_all()).await?;
     session
         .press(Keystroke::plain(HidKey::DELETE_BACKWARD))
         .await
@@ -1433,14 +1511,22 @@ async fn clear_focused_field(session: &dyn DeviceSession) -> DeviceResult<()> {
 async fn type_text(
     session: &dyn DeviceSession,
     text: &str,
+    hardware: Option<&HardwareText>,
     submit: bool,
     clear: bool,
 ) -> Result<ToolOutput, ToolFailure> {
     let before = session.ui_tree().await.ok();
-    if clear {
-        clear_focused_field(session).await?;
+    if let Some(hardware) = hardware {
+        if clear {
+            clear_with_layout(session, hardware.layout).await?;
+        }
+        hardware.send(session, submit).await?;
+    } else {
+        if clear {
+            clear_focused_field(session).await?;
+        }
+        session.type_text(text).await?;
     }
-    session.type_text(text).await?;
     let shown = format::quoted(text, 60);
     let after = match (&before, text.is_empty()) {
         (Some(_), false) => session.ui_tree().await.ok(),

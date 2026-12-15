@@ -4,9 +4,7 @@
 // device kinds. A row's item that does not apply to the device's state right now is shown
 // greyed out, as on the Mac; one whose tool this host does not offer at all, or that has no
 // meaning in a browser (Show in Finder, Unpair…, Set Up Control…, Remove from List), is left out.
-// Delete… and Wipe Data… erase a device for good, so each asks first in the page with the Mac's
-// words (`deletePrompt`, `wipeDataPrompt`); pairing and that answer are the consent, and the Mac
-// does not ask again.
+// Each destructive action asks for confirmation in the page.
 
 import type { Device, HardwareButton, Orientation, RemoteResult } from '../types.ts';
 import { DUPLICATE_TOOL, EDIT_TOOL } from './emulatorEdit.ts';
@@ -19,6 +17,8 @@ export const SYSTEM_ACTION_TOOL = 'system_action';
 export const SET_SETTING_TOOL = 'set_device_setting';
 /** Renames a simulator or an Android emulator, running or not. */
 export const RENAME_TOOL = 'rename_simulator';
+export const CLONE_TOOL = 'clone_simulator';
+export const ERASE_TOOL = 'erase_simulator';
 /** Deletes a simulator or an Android emulator, shutting it down first when it runs. */
 export const DELETE_TOOL = 'delete_simulator';
 /** Erases a shut-down Android emulator's apps and data. */
@@ -27,7 +27,10 @@ export const WIPE_TOOL = 'wipe_emulator_data';
 const isAppleHandheld = (device: Pick<Device, 'platform'>): boolean =>
   device.platform === 'ios' || device.platform === 'ipadOs';
 
-const isAndroidEmulator = (device: Pick<Device, 'kind' | 'platform'>): boolean =>
+export const isIOSSimulator = (device: Pick<Device, 'kind' | 'platform'>): boolean =>
+  device.kind === 'simulator' && isAppleHandheld(device);
+
+export const isAndroidEmulator = (device: Pick<Device, 'kind' | 'platform'>): boolean =>
   device.kind === 'emulator' && device.platform === 'android';
 
 /** What the Mac's `canManage` covers: the devices Tether can create, rename and delete. */
@@ -42,6 +45,7 @@ export type RowAction =
   | 'stopMirroring'
   | 'copyIdentifier'
   | 'rename'
+  | 'clone'
   | 'edit'
   | 'duplicate'
   | 'wipeData'
@@ -151,6 +155,10 @@ export function deviceRowMenu(device: Device, context: RowMenuContext): RowMenuE
   if (isManaged(device)) {
     const stopped = device.state === 'shutdown' && !busy;
     if (context.tools.has(RENAME_TOOL)) changes.push(item('rename', 'Rename…', !busy));
+    if (isIOSSimulator(device)) {
+      if (context.tools.has(CLONE_TOOL)) changes.push(item('clone', 'Clone…', stopped));
+      if (context.tools.has(ERASE_TOOL) && !canErase(device, context.tools)) changes.push(item('erase', 'Erase Content and Settings…', stopped, true));
+    }
     if (isAndroidEmulator(device)) {
       // All three change files the running emulator holds open, so only while it is stopped.
       if (context.tools.has(EDIT_TOOL)) changes.push(item('edit', 'Edit…', stopped));
@@ -212,7 +220,17 @@ export interface ErasePrompt {
   /** The button while the call runs. */
   busyLabel: string;
   /** The tool it calls, with no arguments: the device comes with the call. */
-  tool: typeof DELETE_TOOL | typeof WIPE_TOOL;
+  tool: typeof DELETE_TOOL | typeof WIPE_TOOL | typeof ERASE_TOOL;
+}
+
+export function eraseSimulatorPrompt(device: Pick<Device, 'name'>): ErasePrompt {
+  return {
+    title: `Erase all content and settings on “${device.name}”?`,
+    message: 'All installed apps, data and settings will be erased. The simulator keeps its name and identifier. This can’t be undone.',
+    button: 'Erase',
+    busyLabel: 'Erasing…',
+    tool: ERASE_TOOL,
+  };
 }
 
 /** The Mac's Delete confirmation. */
@@ -240,7 +258,12 @@ export function wipeDataPrompt(device: Pick<Device, 'name'>): ErasePrompt {
   };
 }
 
-export type EraseKind = 'delete' | 'wipeData';
+export type EraseKind = 'delete' | 'wipeData' | 'erase';
+
+/** A simulator that starts or disappears while a sheet is open is no longer a valid target. */
+export function stoppedSimulator(devices: readonly Device[], id: string): Device | null {
+  return devices.find((device) => device.id === id && isIOSSimulator(device) && device.state === 'shutdown') ?? null;
+}
 
 /** The device a Delete or Wipe Data confirmation is about, while it still applies: gone when the
  *  device leaves the list, or for Wipe Data when it is no longer shut down. */
@@ -249,6 +272,7 @@ export function eraseCandidate(
   asked: { id: string; kind: EraseKind } | null,
 ): Device | null {
   if (!asked) return null;
+  if (asked.kind === 'erase') return stoppedSimulator(devices, asked.id);
   const device = devices.find((entry) => entry.id === asked.id);
   if (!device || !isManaged(device)) return null;
   if (asked.kind === 'wipeData' && !(isAndroidEmulator(device) && device.state === 'shutdown')) return null;

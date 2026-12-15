@@ -531,6 +531,7 @@ mod tests {
             "uninstall_app",
             "clear_app_data",
             "reset_keychain",
+            "erase_simulator",
             "delete_simulator",
             "wipe_emulator_data",
             "load_emulator_snapshot",

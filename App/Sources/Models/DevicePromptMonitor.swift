@@ -35,8 +35,7 @@ final class DevicePromptMonitor {
     /// passcode before it reaches the person.
     @ObservationIgnored var automation: DeviceAutomation?
     @ObservationIgnored private var watches: [DeviceID: Watch] = [:]
-    /// Devices whose tree cannot be read (Android, an iPhone without the UI test runner), until
-    /// they go away; not tried again on every call.
+    /// Devices unavailable to the prompt watcher. Retry after they disconnect and return.
     @ObservationIgnored private var unreadable: Set<DeviceID> = []
 
     private final class Watch {

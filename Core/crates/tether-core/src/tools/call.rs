@@ -26,6 +26,7 @@ use super::user_defaults::UserDefaultsCall;
 use super::window::WindowCall;
 use crate::app_actions::LaunchOverrides;
 use crate::host::HandoffReason;
+use crate::keyboard::{self, HardwareText, KeyboardLayout};
 use crate::model::*;
 use crate::ui::{ElementQuery, format};
 
@@ -71,7 +72,7 @@ pub enum TapTarget {
 }
 
 impl TapTarget {
-    fn describe(&self) -> String {
+    pub(super) fn describe(&self) -> String {
         match self {
             Self::Point(point) => format::point(*point),
             Self::Element(query) => query.short(),
@@ -176,6 +177,20 @@ pub enum ToolCall {
         motion: Motion,
         duration_ms: u64,
     },
+    DragElements {
+        from: TapTarget,
+        to: TapTarget,
+        hold_ms: u64,
+        duration_ms: u64,
+    },
+    AssertUi {
+        query: ElementQuery,
+        predicate: String,
+    },
+    SetSlider {
+        target: TapTarget,
+        value: f64,
+    },
     Drag {
         motion: Motion,
         hold_ms: u64,
@@ -186,13 +201,17 @@ pub enum ToolCall {
         scale: f64,
         duration_ms: u64,
     },
+    Gesture(super::gesture::Gesture),
+    FoldTimeline(super::timeline::FoldTimeline),
     Scroll {
         direction: ScrollDirection,
         distance: f64,
         stop_before_lift: bool,
+        search: Option<Box<super::targeting::ScrollSearch>>,
     },
     TypeText {
         text: String,
+        hardware: Option<HardwareText>,
         submit: bool,
         /// Empty the focused field first, the way `fill` empties a field.
         clear: bool,
@@ -203,9 +222,12 @@ pub enum ToolCall {
     },
     ImeAction,
     PressKey {
-        key: HidKey,
+        stroke: Keystroke,
         name: String,
         modifiers: Vec<String>,
+    },
+    KeySequence {
+        strokes: Vec<Keystroke>,
     },
     PressButton {
         button: HardwareButton,
@@ -320,6 +342,7 @@ pub enum ToolCall {
     /// `copy_selection`, `get_clipboard` and `set_clipboard`.
     Clipboard(super::clipboard::Call),
     EmulatorEvents(super::emulator_events::Call),
+    Utility(super::utilities::Call),
     /// `get_user_defaults`, `set_user_default` and `delete_user_default`.
     UserDefaults(UserDefaultsCall),
     /// `set_device_language`.
@@ -334,8 +357,7 @@ pub enum ToolCall {
     Alert(AlertCall),
     /// `rotate`, `go_back`, `hide_keyboard` and `toggle_keyboard`.
     Navigation(NavigationCall),
-    /// `create_simulator`, `rename_simulator`, `delete_simulator`, `list_simulator_models`,
-    /// `wipe_emulator_data`, `edit_emulator` and `duplicate_emulator`.
+    /// Managing Apple simulators and Android emulators.
     Simulators(SimulatorsCall),
     /// The emulator snapshot tools.
     Snapshots(super::snapshots::SnapshotsCall),
@@ -422,13 +444,6 @@ pub const MAX_CROWN_AMOUNT: f64 = 1_000.0;
 
 /// How long a `rotate_crown` turn takes when the agent does not say: a brisk flick of the crown.
 pub const DEFAULT_CROWN_DURATION_MS: u64 = 300;
-
-pub const MODIFIER_NAMES: [(&str, KeyModifiers); 4] = [
-    ("shift", KeyModifiers::SHIFT),
-    ("control", KeyModifiers::CONTROL),
-    ("option", KeyModifiers::OPTION),
-    ("command", KeyModifiers::COMMAND),
-];
 
 /// A call and the device it names, as the agent sent them.
 #[derive(Debug, Clone, PartialEq)]
@@ -635,28 +650,19 @@ impl ToolCall {
         let target = || -> Result<TapTarget, ToolFailure> {
             let x = args.number("x")?;
             let y = args.number("y")?;
-            let label = args.non_empty("label")?;
-            let identifier = args.non_empty("identifier")?;
+            let query = super::targeting::query(args, false, false)?;
             let reference = args.non_empty("ref")?;
-            let given = [
-                x.is_some() || y.is_some(),
-                label.is_some(),
-                identifier.is_some(),
-                reference.is_some(),
-            ]
-            .iter()
-            .filter(|g| **g)
-            .count();
-            if given != 1 {
+            if usize::from(x.is_some() || y.is_some())
+                + usize::from(query.is_some())
+                + usize::from(reference.is_some())
+                != 1
+            {
                 return Err(invalid(format!(
-                    "{name}: give exactly one of x and y together, label, identifier, or ref."
+                    "{name}: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
                 )));
             }
-            if let Some(label) = label {
-                return Ok(TapTarget::Element(ElementQuery::Label(label)));
-            }
-            if let Some(identifier) = identifier {
-                return Ok(TapTarget::Element(ElementQuery::Identifier(identifier)));
+            if let Some(query) = query {
+                return Ok(TapTarget::Element(query));
             }
             if let Some(reference) = reference {
                 return Ok(TapTarget::Ref(reference));
@@ -831,6 +837,23 @@ impl ToolCall {
                 motion: motion()?,
                 duration_ms: ms("duration_ms", 300)?,
             },
+            Tool::Drag if args.has("from") || args.has("to") => {
+                if ["from_x", "from_y", "to_x", "to_y", "path"]
+                    .iter()
+                    .any(|key| args.has(key))
+                {
+                    return Err(invalid(
+                        "drag: element endpoints cannot be mixed with a path or coordinates."
+                            .into(),
+                    ));
+                }
+                Self::DragElements {
+                    from: super::targeting::endpoint(args, "from")?,
+                    to: super::targeting::endpoint(args, "to")?,
+                    hold_ms: args.int("hold_ms", 0, 10_000)?.unwrap_or(600) as u64,
+                    duration_ms: ms("duration_ms", 500)?,
+                }
+            }
             Tool::Drag => Self::Drag {
                 motion: motion()?,
                 hold_ms: args
@@ -858,6 +881,8 @@ impl ToolCall {
                     duration_ms: ms("duration_ms", 500)?,
                 }
             }
+            Tool::Gesture => Self::Gesture(super::gesture::Gesture::parse(args)?),
+            Tool::FoldTimeline => Self::FoldTimeline(super::timeline::FoldTimeline::parse(args)?),
             Tool::Scroll => {
                 let direction = match args.choice("direction", &["up", "down", "left", "right"])? {
                     Some("up") => ScrollDirection::Up,
@@ -876,6 +901,7 @@ impl ToolCall {
                     direction,
                     distance,
                     stop_before_lift: args.bool("stop_before_lift")?.unwrap_or(false),
+                    search: super::targeting::ScrollSearch::parse(args)?,
                 }
             }
             Tool::TypeText => {
@@ -883,8 +909,14 @@ impl ToolCall {
                 let Some(text) = args.string("text")? else {
                     return Err(invalid("type_text: \"text\" is required.".into()));
                 };
+                let hardware = args
+                    .string("layout")?
+                    .map(|name| KeyboardLayout::parse(&name)?.prepare(&text))
+                    .transpose()
+                    .map_err(|error| invalid(format!("type_text: {error}")))?;
                 Self::TypeText {
                     text,
+                    hardware,
                     submit: args.bool("submit")?.unwrap_or(false),
                     clear: args.bool("clear")?.unwrap_or(false),
                 }
@@ -926,34 +958,31 @@ impl ToolCall {
                     submit: args.bool("submit")?.unwrap_or(false),
                 }
             }
+            Tool::PressKey if args.has("sequence") => {
+                if args.has("key") || args.has("modifiers") {
+                    return Err(invalid(
+                        "press_key: give sequence alone, or key with optional modifiers.".into(),
+                    ));
+                }
+                let sequence = args.string_array("sequence")?.expect("present");
+                Self::KeySequence {
+                    strokes: keyboard::key_sequence(&sequence)
+                        .map_err(|error| invalid(format!("press_key: {error}")))?,
+                }
+            }
             Tool::PressKey => {
-                let key_name = args.required_string("key")?;
-                if key_name == "ime_action" {
+                let name = args.required_string("key")?;
+                if name == "ime_action" {
                     if args.string_array("modifiers")?.is_some() {
                         return Err(invalid("press_key: ime_action takes no modifiers.".into()));
                     }
                     return Ok(Self::ImeAction);
                 }
-                let Some(key) = HidKey::from_name(&key_name) else {
-                    return Err(invalid(format!(
-                        "press_key: unknown key \"{key_name}\". Use one of {} or a single character.",
-                        HidKey::key_names().join(", ")
-                    )));
-                };
                 let modifiers = args.string_array("modifiers")?.unwrap_or_default();
-                for modifier in &modifiers {
-                    if !MODIFIER_NAMES
-                        .iter()
-                        .any(|(n, _)| *n == modifier.to_lowercase())
-                    {
-                        return Err(invalid(format!(
-                            "press_key: unknown modifier \"{modifier}\". Use shift, control, option or command."
-                        )));
-                    }
-                }
                 Self::PressKey {
-                    key,
-                    name: key_name,
+                    stroke: keyboard::named_stroke(&name, &modifiers)
+                        .map_err(|error| invalid(format!("press_key: {error}")))?,
+                    name,
                     modifiers: modifiers.iter().map(|m| m.to_lowercase()).collect(),
                 }
             }
@@ -1007,25 +1036,29 @@ impl ToolCall {
                     None => Self::EmulatorEvents(super::emulator_events::Call::fingerprint(args)?),
                 }
             }
+            Tool::SetSlider => {
+                let value = args.required_number("value")?;
+                if !(0.0..=100.0).contains(&value) {
+                    return Err(args.invalid("value", "a percentage from 0 to 100"));
+                }
+                let target = target()?;
+                if matches!(target, TapTarget::Point(_)) {
+                    return Err(invalid("set_slider: give a slider selector or ref.".into()));
+                }
+                Self::SetSlider { target, value }
+            }
+            Tool::AssertUi => Self::AssertUi {
+                query: super::targeting::query(args, true, true)?
+                    .ok_or_else(|| invalid("assert_ui: give an element selector.".into()))?,
+                predicate: args
+                    .choice("predicate", super::targeting::PREDICATES)?
+                    .unwrap_or("visible")
+                    .into(),
+            },
             Tool::WaitFor => {
-                let given = (
-                    args.non_empty("label")?,
-                    args.non_empty("identifier")?,
-                    args.non_empty("value")?,
-                    args.non_empty("role")?,
-                );
-                let query = match given {
-                    (Some(label), None, None, None) => ElementQuery::Label(label),
-                    (None, Some(identifier), None, None) => ElementQuery::Identifier(identifier),
-                    (None, None, Some(value), None) => ElementQuery::Value(value),
-                    (None, None, None, Some(role)) => ElementQuery::Role(role),
-                    _ => {
-                        return Err(invalid(
-                            "wait_for: give exactly one of label, identifier, value or role."
-                                .into(),
-                        ));
-                    }
-                };
+                let query = super::targeting::query(args, true, false)?.ok_or_else(|| {
+                    invalid("wait_for: give a label, identifier, value, role or state.".into())
+                })?;
                 Self::WaitFor {
                     query,
                     timeout_ms: args
@@ -1141,6 +1174,17 @@ impl ToolCall {
                 Self::Clipboard(super::clipboard::Call::parse(tool, args)?)
             }
             Tool::SetCameraFeed => Self::Camera(CameraCall::parse(args, home)?),
+            Tool::SimulateBiometric
+            | Tool::SetRadio
+            | Tool::SetTimeZone
+            | Tool::ListContacts
+            | Tool::ImportContacts
+            | Tool::ClearContacts
+            | Tool::ClearPhotos
+            | Tool::ListNotifications
+            | Tool::ClearNotifications
+            | Tool::SimulateMedia
+            | Tool::SplitView => Self::Utility(super::utilities::Call::parse(tool, args, home)?),
             Tool::IncomingCall | Tool::IncomingSms => {
                 Self::EmulatorEvents(super::emulator_events::Call::parse(tool, args)?)
             }
@@ -1161,6 +1205,8 @@ impl ToolCall {
             }
             Tool::CreateSimulator
             | Tool::RenameSimulator
+            | Tool::CloneSimulator
+            | Tool::EraseSimulator
             | Tool::DeleteSimulator
             | Tool::ListSimulatorModels
             | Tool::WipeEmulatorData
@@ -1299,6 +1345,8 @@ impl ToolCall {
                             | Tool::WatchFrame
                             | Tool::CreateSimulator
                             | Tool::RenameSimulator
+                            | Tool::CloneSimulator
+                            | Tool::EraseSimulator
                             | Tool::DeleteSimulator
                             | Tool::ListSimulatorModels
                             | Tool::WipeEmulatorData
@@ -1354,7 +1402,7 @@ impl ToolCall {
     /// the activity list shows no failure details for it. See `ToolSession::finish_failure`.
     pub fn carries_typed_text(&self) -> bool {
         match self {
-            Self::TypeText { .. } | Self::Fill { .. } => true,
+            Self::TypeText { .. } | Self::Fill { .. } | Self::KeySequence { .. } => true,
             Self::UserDefaults(call) => call.carries_secret(),
             Self::Clipboard(super::clipboard::Call::Set { .. }) => true,
             _ => false,
@@ -1387,14 +1435,22 @@ impl ToolCall {
             Self::DoubleTap { target, .. } => format!("Double tap {}", target.describe()),
             Self::LongPress { target, .. } => format!("Long press {}", target.describe()),
             Self::Swipe { motion, .. } => format!("Swipe {}", motion.describe()),
+            Self::AssertUi { query, predicate } => format!("Assert {} {predicate}", query.short()),
+            Self::SetSlider { target, value } => format!("Set {} to {value}%", target.describe()),
+            Self::DragElements { from, to, .. } => {
+                format!("Drag {} to {}", from.describe(), to.describe())
+            }
             Self::Drag { motion, .. } => format!("Drag {}", motion.describe()),
             Self::Pinch { scale, .. } => format!("Pinch ×{}", format::number(*scale)),
+            Self::Gesture(call) => call.summary(),
+            Self::FoldTimeline(call) => call.summary(),
             Self::Scroll { direction, .. } => format!("Scroll {}", direction.as_str()),
             // Only how much, never what: the text may be a password, and the list is on screen.
             Self::TypeText {
                 text,
                 submit,
                 clear,
+                ..
             } => {
                 let count = text.chars().count();
                 format!(
@@ -1412,6 +1468,10 @@ impl ToolCall {
                 }
             }
             Self::ImeAction => "Press keyboard action".into(),
+            Self::KeySequence { strokes } => match strokes.len() {
+                1 => "Press 1 key".into(),
+                count => format!("Press a sequence of {count} keys"),
+            },
             // A single character with at most Shift is typing, one key at a time.
             Self::PressKey {
                 name, modifiers, ..
@@ -1480,6 +1540,7 @@ impl ToolCall {
             Self::Camera(call) => call.summary(),
             Self::SimulatorControls(call) => call.summary().into(),
             Self::Clipboard(call) => call.summary().into(),
+            Self::Utility(call) => call.summary(),
             Self::EmulatorEvents(call) => call.summary(),
             Self::UserDefaults(call) => call.summary(),
             Self::Language(call) => call.summary(),
@@ -1669,7 +1730,7 @@ mod tests {
         );
         assert_eq!(
             parse("tap", json!({"x": 1, "label": "a"})).unwrap_err(),
-            "tap: give exactly one of x and y together, label, identifier, or ref."
+            "tap: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
         );
         assert_eq!(
             parse("tap", json!({"x": 1})).unwrap_err(),
@@ -1760,7 +1821,7 @@ mod tests {
         );
         assert_eq!(
             parse("wait_for", json!({})).unwrap_err(),
-            "wait_for: give exactly one of label, identifier, value or role."
+            "wait_for: give a label, identifier, value, role or state."
         );
         assert_eq!(
             parse("install_app", json!({"path": "relative/x.app"})).unwrap_err(),

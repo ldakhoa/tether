@@ -12,6 +12,7 @@ final class WindowState {
     var showsInspector: Bool
     var inspectorTab: InspectorTab = DemoLaunchState.initialInspectorTab() ?? .info
     var isTypingText = false
+    var isEditingHingeTimeline = false
     /// Keystrokes, shortcuts included, go to the device instead of the Mac.
     var capturesKeyboard = false
     /// The scale that fits the current canvas, even while a fixed zoom is selected.
@@ -108,6 +109,7 @@ final class WindowState {
     func show(_ id: DeviceID?) {
         guard id != deviceID else { return }
         deviceID = id
+        isEditingHingeTimeline = false
         isZoomedBeyondFit = false
         zoom = !isCompact ? id.map { zoomMemory.zoom(for: $0) } ?? .fit : .fit
     }

@@ -14,6 +14,7 @@
 
 NSErrorDomain const TPBErrorDomain = @"dev.tether.physical.bridge";
 NSString *const TPBIndigoHIDServiceName = @"com.apple.coredevice.hid.indigo";
+NSString *const TPBAccessibilityServiceName = @"com.apple.accessibility.axAuditDaemon.remoteAXService";
 
 static NSError *TPBMakeError(TPBErrorCode code, NSString *description, NSError *_Nullable underlying) {
     NSMutableDictionary *info = [NSMutableDictionary dictionaryWithObject:description forKey:NSLocalizedDescriptionKey];
@@ -162,11 +163,14 @@ static NSError *TPBClosedError(xpc_object_t event) {
 
 @implementation TPBRemoteService
 
-- (instancetype)initWithName:(NSString *)name port:(uint16_t)port features:(NSArray<NSString *> *)features {
+- (instancetype)initWithName:(NSString *)name port:(uint16_t)port features:(NSArray<NSString *> *)features
+                  deviceUDID:(NSString *)udid acceptsDirectConnection:(BOOL)direct {
     if ((self = [super init])) {
         _name = [name copy];
         _port = port;
         _features = [features copy];
+        _deviceUDID = [udid copy];
+        _acceptsDirectConnection = direct;
     }
     return self;
 }
@@ -182,23 +186,31 @@ NSDictionary<NSString *, TPBRemoteService *> *TPBServicesFromHandshake(xpc_objec
     const char *type = xpc_dictionary_get_string(message, "MessageType");
     xpc_object_t services = xpc_dictionary_get_value(message, "Services");
     if (!type || strcmp(type, "Handshake") != 0 || !services || xpc_get_type(services) != XPC_TYPE_DICTIONARY) return nil;
+    xpc_object_t device = xpc_dictionary_get_dictionary(message, "Properties");
+    const char *identifier = device ? xpc_dictionary_get_string(device, "UniqueDeviceID") : NULL;
+    NSString *udid = identifier ? [NSString stringWithUTF8String:identifier] : nil;
     NSMutableDictionary<NSString *, TPBRemoteService *> *result = [NSMutableDictionary dictionary];
     xpc_dictionary_apply(services, ^bool(const char *key, xpc_object_t value) {
         if (xpc_get_type(value) != XPC_TYPE_DICTIONARY) return true;
         NSString *name = [NSString stringWithUTF8String:key];
         // The port is a decimal string.
         const char *portText = xpc_dictionary_get_string(value, "Port");
-        long port = portText ? strtol(portText, NULL, 10) : 0;
+        char *end = NULL;
+        long port = portText ? strtol(portText, &end, 10) : 0;
+        if (!end || *end || port < 1 || port > UINT16_MAX) port = 0;
         NSMutableArray<NSString *> *features = [NSMutableArray array];
-        xpc_object_t properties = xpc_dictionary_get_value(value, "Properties");
-        xpc_object_t list = properties && xpc_get_type(properties) == XPC_TYPE_DICTIONARY ? xpc_dictionary_get_value(properties, "Features") : nil;
+        xpc_object_t properties = xpc_dictionary_get_dictionary(value, "Properties");
+        xpc_object_t list = properties ? xpc_dictionary_get_value(properties, "Features") : nil;
         if (list && xpc_get_type(list) == XPC_TYPE_ARRAY) {
             xpc_array_apply(list, ^bool(size_t index, xpc_object_t item) {
                 if (xpc_get_type(item) == XPC_TYPE_STRING) [features addObject:[NSString stringWithUTF8String:xpc_string_get_string_ptr(item)]];
                 return true;
             });
         }
-        result[name] = [[TPBRemoteService alloc] initWithName:name port:(port > 0 && port <= UINT16_MAX) ? (uint16_t)port : 0 features:features];
+        BOOL direct = properties && xpc_dictionary_get_bool(properties, "UsesRemoteXPC")
+            && !xpc_dictionary_get_bool(properties, "EncryptSocketData");
+        result[name] = [[TPBRemoteService alloc] initWithName:name port:(uint16_t)port features:features
+                                                  deviceUDID:udid acceptsDirectConnection:direct];
         return true;
     });
     return result;

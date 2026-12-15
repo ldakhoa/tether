@@ -98,6 +98,30 @@ final class SessionAdapter: FfiSessionHost {
         return try await bridging { try await session.copySelection(cut: cut) }
     }
 
+
+    func deviceUtility(request: FfiDeviceUtility) async throws -> String {
+        if case .splitView(let action) = request, action != "status" { try await prepareScreen() }
+        return try await bridging {
+            switch request {
+            case let .setting(action, value, bundleID):
+                if let android = self.session as? any AndroidUtilities {
+                    return try await android.androidUtility(action: action, value: value, bundleID: bundleID)
+                }
+                if let simulator = self.session as? any SimulatorUtilities {
+                    return try await simulator.simulatorUtility(action: action, value: value, bundleID: bundleID)
+                }
+                throw DeviceError.unsupported(action)
+            case let .media(back, front, audio, bundleID, stop):
+                guard let media = self.session as? any MediaSimulation else {
+                    throw DeviceError.unsupported("camera and microphone simulation")
+                }
+                return try await media.simulateMedia(back: back, front: front, audio: audio, bundleID: bundleID, stop: stop)
+            case .splitView(let action):
+                return try await self.session.controlSplitView(action: action)
+            }
+        }
+    }
+
     func pasteboardText() async throws -> String? {
         try await bridging { try await session.pasteboardText() }
     }
@@ -283,6 +307,13 @@ final class SessionAdapter: FfiSessionHost {
     }
 
     // MARK: Inspection
+
+    func hitTest(at: FfiPoint) async throws -> [FfiUiNode] {
+        try await bridging {
+            guard let hit = try await session.accessibilityHitTest(at: CGPoint(at)) else { return [] }
+            return FfiUiNode.flatten(hit)
+        }
+    }
 
     func uiTree() async throws -> [FfiUiNode] {
         try await bridging { FfiUiNode.flatten(try await session.uiTree()) }

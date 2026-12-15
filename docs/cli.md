@@ -97,6 +97,86 @@ The separate [replay server](flows.md#replaying-one-flow-from-an-agent) can perf
 configure it only for an agent trusted to control the selected test device. Its optional
 [`--watch-hub` setting](flows.md#watching-one-agent-replay) allows live screen sharing.
 
+
+## Targeting elements
+
+Use the accessibility label, an identifier or a ref from the last snapshot. A standalone label
+tries an exact match first, then a substring. Combine a label with a role, identifier or state to
+match all those fields on the same element. An assertion always uses exact fields, ignoring case
+and accents. It checks immediately and exits unsuccessfully if the condition is false.
+
+```sh
+tether scroll down --inside '#inbox' --until '{"label":"Receipt","role":"Button"}' --max-passes 6
+tether wait-for Receipt --role Button --state enabled
+tether assert enabled Receipt --role Button
+tether tap Receipt --role Button --state enabled
+tether slider Volume --value 75
+tether drag @e1 @e2 --hold 600
+```
+
+`visible` checks the element's position in the visible area, including scroll containers and
+known overlays. `exists` also accepts offscreen nodes. `hidden` accepts a missing or obscured
+node and `absent` requires no match in the tree. State predicates include `enabled`, `disabled`,
+`selected`, `focused`, `checked` and `unchecked`. For a value check, use
+`tether assert exists --id total --value '42'`.
+
+Scroll checks the target before the first swipe. It stops when the target appears, the list stops
+moving or it reaches the swipe limit (default 10, maximum 50). Both ends of a drag are resolved
+on one live tree. The slider command needs a horizontal slider with a readable percentage or
+normalized value. It checks the result within one percentage point. The Mac and browser inspectors
+offer these actions in **Accessibility → Elements**.
+
+## Gestures, keyboard layouts and replay
+
+```sh
+tether gesture rotate --degrees 90
+tether gesture pan --dy -100
+tether gesture transform --degrees -45 --scale 1.5 --dx 20
+tether gesture path --samples '0:100,200:200,200 150:90,220:210,180 400:80,230:220,170'
+tether fold --keyframes '0:0 1000:90 2000:180'
+tether type --layout fr "Café à Paris"
+tether key-sequence cmd+a delete tab
+tether tap "Sign In" --save-script smoke.jsonl
+tether assert visible Welcome --save-script smoke.jsonl
+tether replay smoke.jsonl --device "Test iPhone"
+```
+
+A path sample gives the time in milliseconds and one or two points on the upright screen.
+Keep the same finger count throughout. Paths accept up to 1,024 samples. A fold sequence takes
+2–32 pairs of milliseconds and degrees on a device with a controllable hinge. Both start at zero
+and run for up to 60 seconds. A slow display change can delay the next fold.
+
+Hardware typing uses the active Apple keyboard layout. Match it with `us`, `fr`, `de` or `gb`.
+The command checks the entire string before typing. A key sequence accepts up to 200 presses.
+In the browser, use **Settings → Hardware Keyboard**. On the Mac, choose **Accessibility →
+Elements** for hardware typing, key sequences and two-finger gestures. The Mac also has a
+hinge timeline editor in **Device → Posture**.
+
+`--save-script` appends the successful call and its arguments as plain text. Potentially sensitive
+input also needs `--save-script-input`. Leave recording off for secrets. Choose the device when
+replaying and use labels or identifiers that will still be valid. Replay asks for the usual
+approvals and stops at the first failure. Only replay files you trust.
+
+## Device and simulator controls
+
+| Command | Where and what it changes |
+| --- | --- |
+| `tether biometric face-id enroll`, then `tether biometric face-id match` | iOS simulator with the matching sensor. Also accepts `touch-id`, `nonmatch` and `unenroll`. |
+| `tether alert`, then `tether alert accept` | Apple alerts or recognized Android system permission dialogs. Check the available choices first. |
+| `tether timezone Asia/Singapore` | Android or iOS simulator. Use `reset` to restore the default. Relaunch simulator apps to pick up the zone. |
+| `tether radio wifi off` | Android. Also accepts `bluetooth`, `airplane` and `mobile-data`. Use USB before disabling a wireless connection. |
+| `tether clear-app-data com.example.app --device <id>` | Android package or developer-installed iOS simulator app. Keeps the app installed. On iOS it preserves Keychain and shared groups. |
+| `tether split-view left`, then `tether split-view status` | Supported iPad or open iPhone Duo in landscape. Choose the second app separately. Use `swap` or `full-right` to change the layout. |
+| `tether sim-clone "Test iPhone" "Test Copy"`, `tether sim-erase "Test Copy"` | Shut-down Apple simulators. Cloning copies data. Erasing resets content and settings while retaining the device. |
+| `tether contacts import people.vcf`, `tether contacts list`, `tether contacts clear` | iOS simulator contacts. Clearing removes the whole address book. |
+| `tether photos clear` | iOS simulator photo library. Items may remain in Recently Deleted. |
+| `tether notifications list com.example.app`, `tether notifications clear com.example.app` | Delivered notifications for one iOS simulator app. |
+| `tether media-feed --front face.mov --back road.mov --bundle-id com.example.app` | Independent front and rear images or looping videos in a simulator app. |
+| `tether media-feed --audio voice.wav --bundle-id com.example.app` | Loop a PCM WAV through `AVCaptureAudioDataOutput`. Use `tether media-feed --stop` to stop all inputs. |
+
+See [simulated media](../Packages/TetherSimulator/SimCamera/README.md) for capture API support.
+Local files must be readable by the host running Tether.
+
 ## Every tool, and what an exit status means
 
 Every tool has a command of its own, and `tether <command> --help` shows an example. `tether tools`
@@ -135,13 +215,13 @@ time. [Devices](devices.md#the-clipboard) says how each kind of device is reache
 
 `tether control on <device>` lets the [standalone host](standalone.md#real-iphones-and-ipads) touch,
 type on and read the screen of one real iPhone or iPad. Touches, keys and buttons go to the device's
-own input service, live, with nothing installed and no team. Reading the screen as text, the
-foreground app and typing outside the US keyboard layout need Tether's test runner, an optional
-step: with a team from `--team` (or `TETHER_DEVELOPMENT_TEAM` where `tether serve` runs), the host
+own input service, live, with nothing installed and no team. Live accessibility can read the screen as text
+on supported devices. Tether's optional test runner adds a fallback for that read, foreground app
+detection and arbitrary text entry. With a team from `--team` (or `TETHER_DEVELOPMENT_TEAM` where `tether serve` runs), the host
 builds it with Xcode, signs it and installs it on that device only, in the background once control
 is set up, or before it answers on a device whose input service cannot be reached. Without a team
-nothing is installed, those requests fail at once, and `tether control on <device> --team <id>`
-adds the runner later. `--bundle-prefix
+nothing is installed. To add those features, `tether control on <device> --team <id>`
+installs the runner later. `--bundle-prefix
 <prefix>` changes the runner's bundle identifier prefix. The host asks in its terminal every time,
 even with `--allow all`, and the runner's first build takes a few minutes, so a slow one may need a
 longer `--timeout`. `tether control off <device>` stops controlling the device and removes the

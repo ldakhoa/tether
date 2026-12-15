@@ -239,6 +239,13 @@ import TetherInspectorTesting
         #expect(widths.fits, "Settings: \(widths)")
     }
 
+    @Test(arguments: [DevicePlatform.iPadOS, .android])
+    func utilityCardsFitTheSettingsTab(_ platform: DevicePlatform) async {
+        let session = UtilitySession(platform, kind: platform == .android ? .emulator : .simulator, capabilities: [.touch, .uiTree])
+        let widths = await widths(of: DeviceSettingsTab(session: session, audioDevices: FixedAudioDeviceProvider(outputs: [], inputs: [])))
+        #expect(widths.fits, "Device utilities, \(platform): \(widths)")
+    }
+
     @Test(arguments: AccessibilityModel.Section.allCases)
     func accessibilityTab(section: AccessibilityModel.Section) async {
         let label = "Configure the bridge’s automatic firmware updates for every connected accessory in this home"

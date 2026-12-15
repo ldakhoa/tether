@@ -10,7 +10,8 @@ import TetherCore
 ///   screenshots.
 /// - The device's own HID service (`RemoteHIDInput`), on a real device the person allowed to be
 ///   controlled: touches as they happen, hardware buttons, and keys when there is no driver.
-/// - The XCUITest driver: the UI tree and the foreground app, typing any text, and touches,
+/// - The device's accessibility service: the UI tree on a device set up for live input.
+/// - The XCUITest driver: the UI tree as a fallback, the foreground app, typing any text, and touches,
 ///   keys and buttons when the HID service cannot be reached (it plays a gesture once it ends).
 /// - AVFoundation (USB) or repeated screenshots: the mirror.
 ///
@@ -29,6 +30,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// Live input over the device's HID service; nil on simulators, on devices the person has
     /// not allowed to be controlled, and on devices that do not offer the service.
     let remoteHID: RemoteHIDInput?
+    private let remoteAX: RemoteAXReader?
+    private let controlAllowed: @Sendable () -> Bool
     /// Whether keys go over the HID service first: it is there and the device lists its keyboard
     /// feature. Kept apart from `capabilities`, which also lists the keyboard for the driver.
     private let hidKeyboard: Bool
@@ -134,6 +137,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         deviceCtl: DeviceCtl,
         driver: DriverManager?,
         remoteHID: RemoteHIDInput?,
+        remoteAX: RemoteAXReader?,
+        controlAllowed: @escaping @Sendable () -> Bool,
         hidKeyboard: Bool,
         driverSetupHint: String,
         displayInfo: DisplayInfo,
@@ -149,6 +154,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         self.deviceCtl = deviceCtl
         self.driver = driver
         self.remoteHID = remoteHID
+        self.remoteAX = remoteAX
+        self.controlAllowed = controlAllowed
         self.hidKeyboard = hidKeyboard
         self.driverSetupHint = driverSetupHint
         self.initialInfo = displayInfo
@@ -201,9 +208,11 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             !record.isSimulator && backend.allowsControl(on: record) && PhysicalMapping.offersLiveInput(features: record.features)
             ? RemoteHIDInput(deviceName: name) { try await backend.openRemoteHID(for: deviceID, deviceName: name) }
             : nil
+        let remoteAX = remoteHID != nil ? await backend.accessibilityReader(for: record) : nil
 
         var capabilities = PhysicalMapping.capabilities(features: record.features)
         if panel != nil { capabilities.insert(.foldable) }
+        if remoteAX != nil { capabilities.insert(.uiTree) }
         if remoteHID != nil {
             capabilities.formUnion(PhysicalMapping.liveInputCapabilities(features: record.features))
         }
@@ -221,6 +230,8 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             deviceCtl: deviceCtl,
             driver: driver,
             remoteHID: remoteHID,
+            remoteAX: remoteAX,
+            controlAllowed: { [record] in backend.allowsControl(on: record) },
             hidKeyboard: remoteHID != nil && PhysicalMapping.liveInputCapabilities(features: record.features).contains(.keyboard),
             // A device set up for live input without a team lacks only the runner: name the
             // optional step that adds it, not set-up as a whole.
@@ -564,10 +575,10 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
         return nil
     }
 
-    private func readDisplays() async throws -> DisplaysResult {
+    private func readDisplays(timeout: Duration = .seconds(15)) async throws -> DisplaysResult {
         try await deviceCtl.run(
             ["device", "info", "displays"] + deviceArguments, as: DisplaysResult.self,
-            operation: "read the display", deviceName: device.name, timeout: .seconds(15)
+            operation: "read the display", deviceName: device.name, timeout: timeout
         )
     }
 
@@ -838,6 +849,9 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     /// Whether input may go over the device's HID service: the person allowed control and the
     /// device offers the service.
     public var hasLiveInput: Bool { remoteHID != nil }
+
+    /// A verified accessibility service on the device, independent of the signed test runner.
+    public var hasLiveAccessibility: Bool { remoteAX != nil }
 
     /// Builds the runner and starts it on the device without waiting, so the UI tree, the
     /// foreground app and typing any text are ready when first asked for, while live input
@@ -1263,11 +1277,56 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     // MARK: UI tree
 
     public func uiTree() async throws -> UIElement {
+        try checkTreeAccess()
+        if let remoteAX {
+            do {
+                let panel = mirror.withLock { $0.panel }
+                async let displays = try? readDisplays(timeout: .seconds(4))
+                let root = try await remoteAX.read()
+                let current = await displays
+                try checkTreeAccess()
+                guard panel == mirror.withLock({ $0.panel }),
+                      panel == nil || current?.activePanel?.displayId == panel?.id else {
+                    throw AccessibilityTree.Failure.changed
+                }
+                let rotation = PhysicalMapping.orientation(current?.orientation?.currentDeviceNonFlatOrientation)
+                    ?? PhysicalMapping.orientation(current?.orientation?.currentDeviceOrientation) ?? orientation
+                if rotation != orientation { orientations.send(rotation) }
+                return try AccessibilityTree.native(
+                    root, size: displayInfo.pointSize, orientation: rotation, platform: device.platform,
+                    display: current?.activePanel ?? current?.primary
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try checkTreeAccess()
+                guard driver != nil else { throw error }
+            }
+        }
+        return try await driverTree()
+    }
+
+    private func checkTreeAccess() throws {
+        try Task.checkCancellation()
+        guard !state.withLock({ $0.invalidated }) else { throw CancellationError() }
+        guard controlAllowed() else {
+            if remoteAX != nil || driver != nil {
+                throw DeviceError.unsupported("reading the UI tree after control was removed")
+            }
+            throw DeviceError.unsupported("reading the UI tree (\(driverSetupHint))")
+        }
+    }
+
+    /// The runner's set-up check must exercise the runner even when live accessibility works.
+    func driverTree() async throws -> UIElement {
+        try checkTreeAccess()
         let driver = try requireDriver("reading the UI tree")
         let candidates = await foregroundCandidates()
+        try checkTreeAccess()
         let result: DriverWire.TreeResult = try await driver.withClient {
             try await $0.call(.tree, DriverWire.Tree(bundleID: nil, candidates: candidates))
         }
+        try checkTreeAccess()
         return DriverInput.element(from: result.root)
     }
 
@@ -1495,6 +1554,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
     public func diagnostics() async -> SessionDiagnostics {
         var parts: [String] = []
         if let remoteHID { parts.append(remoteHID.status) }
+        if hasLiveAccessibility { parts.append("UI tree · CoreDevice accessibility") }
         if let driver {
             let failure = state.withLock { $0.driverPreparationFailure }
             switch await driver.status {
@@ -1506,7 +1566,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             case .failed(let reason): parts.append("Input driver failed: \(failure ?? reason)")
             }
         } else if remoteHID != nil {
-            parts.append("No test runner: add a team for the UI tree")
+            parts.append(hasLiveAccessibility ? "No test runner" : "No test runner: add a team for the UI tree")
         }
         let input = parts.isEmpty ? "Not available" : parts.joined(separator: "; ")
         let quality: String
@@ -1596,6 +1656,7 @@ public final class PhysicalDeviceSession: DeviceSession, DeviceAudioPreview {
             return state.displayPoll
         }
         poll?.cancel()
+        await remoteAX?.invalidate()
         state.withLock { state in
             state.driverPreparation?.cancel()
             state.driverPreparation = nil
@@ -1722,5 +1783,34 @@ extension KeyModifiers {
         case 0xE3, 0xE7: self = .command
         default: return nil
         }
+    }
+}
+
+extension PhysicalDeviceSession: SplitViewInspecting {
+    public func splitViewTree() async throws -> (tree: UIElement, left: String?, right: String?) {
+        try checkTreeAccess()
+        guard let driver else { return (try await uiTree(), nil, nil) }
+        let candidates = await foregroundCandidates()
+        try checkTreeAccess()
+        let request = DriverWire.Tree(bundleID: "com.apple.springboard", candidates: candidates, includeWindows: true)
+        let result: DriverWire.TreeResult = try await driver.withClient { try await $0.call(.tree, request) }
+        try checkTreeAccess()
+        guard result.root.role == "Screen" else {
+            throw DeviceError.unsupported("Split View with this version of the input driver")
+        }
+        let tree = DriverInput.element(from: result.root)
+        let rotation = orientation
+        let upright = rotation.uprightSize(for: displayInfo.pointSize)
+        guard abs(tree.frame.width - upright.width) < 1, abs(tree.frame.height - upright.height) < 1 else {
+            throw DeviceError.operationFailed("The input driver and display disagree about the screen size. Check the device orientation.")
+        }
+        let inverse = DeviceOrientation.portrait.turnedBack(by: rotation)
+        func native(_ element: UIElement) -> UIElement {
+            var node = element
+            node.frame = inverse.uprightRect(for: element.frame, in: upright)
+            node.children = element.children.map(native)
+            return node
+        }
+        return (native(tree), nil, nil)
     }
 }

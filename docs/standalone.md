@@ -316,8 +316,9 @@ tether control off "Test iPhone"                    # stop controlling it, and r
 - Touches, keys and buttons go to the device's own input service, live, as on the Mac app: nothing
   is installed and no team is needed. `tether control on` opens that service once to check it, and
   its answer says what works without a team.
-- Reading the screen as text (`describe_ui`), the foreground app and typing outside the US keyboard
-  layout need Tether's test runner on the device, built with Xcode and signed with your Apple
+- With live accessibility, `describe_ui` works without a signed runner after you grant control.
+  Reading the UI on other devices, identifying the foreground app and typing arbitrary text
+  need Tether's test runner on the device, built with Xcode and signed with your Apple
   developer team, as the Mac app's optional Test Runner step does. With a team, `tether control on`
   answers as soon as live input works and the host builds and installs the runner in the
   background; those requests wait for it, or say why it failed. Without a team nothing is

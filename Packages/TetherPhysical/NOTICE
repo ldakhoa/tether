@@ -1,3 +1,12 @@
+The DTX message layout, subscription sequence and accessibility archive fields used by
+Sources/TetherPhysical/RemoteAX and Sources/TetherPhysicalBridge/TPBAccessibility.m are based
+on the protocol implemented in version 2.3.0 of the following GPL-3.0-only source:
+
+https://api.github.com/repositories/987946887/commits/ecbc4f831eae81ae22d6566c9589ad48bd5f8ce8
+
+Tether's implementation (2026-12-15) uses Network.framework, its own keyed archive decoder
+and direct conversion to TetherCore elements. It is licensed under GPL-3.0-only (see LICENSE).
+
 TetherPhysical includes material adapted from idb (https://github.com/facebook/idb):
 
 - Sources/TetherPhysicalBridge/TPBRemoteHID.m: the dtuhidd (DTUHID) message format for

@@ -3,12 +3,13 @@
 // The simulator has no camera: AVFoundation finds no capture device, so an app's camera screen
 // stays black or says there is no camera. Tether launches the app with this library inserted
 // (DYLD_INSERT_LIBRARIES) and TETHER_CAMERA_FEED naming a frame file it keeps writing (see
-// TetherCameraFeed.h). The library then gives the app a back and a front camera whose picture is
-// that file, through the public AVFoundation calls an app makes:
+// TetherCameraFeed.h). The library supplies the shared or per-position pictures and an optional
+// microphone to the public AVFoundation calls an app makes:
 //
 //   - finding a camera: AVCaptureDevice.default(...), DiscoverySession, deviceWithUniqueID:
 //   - permission: authorizationStatusForMediaType: says authorized, requestAccess says yes
-//   - AVCaptureDeviceInput for a camera, added to an AVCaptureSession
+//   - AVCaptureDeviceInput for a camera or microphone, added to an AVCaptureSession
+//   - AVCaptureAudioDataOutput: signed 16-bit mono PCM at 48 kHz from a looping sound file
 //   - AVCaptureVideoDataOutput: sample buffers at 30 frames a second, in BGRA or 420v/420f
 //   - AVCapturePhotoOutput: a photo of the current frame (JPEG data, CGImage, pixel buffer)
 //   - AVCaptureMovieFileOutput: a video-only H.264 recording
@@ -111,6 +112,8 @@ static void TSCUseRootDealloc(Class cls) {
 /// Reads the feed file and keeps the newest frame.
 @interface TSCFeed : NSObject
 + (instancetype)shared;
++ (instancetype)back;
++ (instancetype)front;
 @property (nonatomic, readonly, copy) NSString *path;
 /// Reads the file again; returns YES when the frame changed.
 - (BOOL)refresh;
@@ -228,6 +231,25 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
     dispatch_once(&once, ^{
         NSString *path = NSProcessInfo.processInfo.environment[@"TETHER_CAMERA_FEED"];
         feed = [[TSCFeed alloc] initWithPath:path ?: @""];
+        feed->_frame = [feed blankFrameWithWidth:TSCDefaultWidth height:TSCDefaultHeight mirrorMode:TCF_MIRROR_AUTO];
+    });
+    return feed;
+}
+
++ (instancetype)back {
+    static TSCFeed *feed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        feed = [[TSCFeed alloc] initWithPath:[TSCFeed.shared.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@TCF_BACK_FILE]];
+    });
+    return feed;
+}
+
++ (instancetype)front {
+    static TSCFeed *feed;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        feed = [[TSCFeed alloc] initWithPath:[TSCFeed.shared.path.stringByDeletingLastPathComponent stringByAppendingPathComponent:@TCF_FRONT_FILE]];
     });
     return feed;
 }
@@ -236,14 +258,17 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
     if ((self = [super init])) {
         _path = [path copy];
         _reader = tcf_reader_create(path.fileSystemRepresentation);
-        _frame = [self blankFrameWithWidth:TSCDefaultWidth height:TSCDefaultHeight mirrorMode:TCF_MIRROR_AUTO];
         _showingBlank = YES;
     }
     return self;
 }
 
 - (TSCFrame *)frame {
-    @synchronized (self) { return _frame; }
+    @synchronized (self) {
+        // An inactive per-position feed follows the original shared camera.
+        if (_frame || self == TSCFeed.shared) return _frame;
+        return TSCFeed.shared.frame;
+    }
 }
 
 - (TSCFrame *)blankFrameWithWidth:(uint32_t)width height:(uint32_t)height mirrorMode:(tcf_mirror_mode)mode {
@@ -286,6 +311,15 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
         return YES;
     }
     if (result == TCF_READ_NONE || result == TCF_READ_STOPPED || result == TCF_READ_INVALID) {
+        if (self != TSCFeed.shared) {
+            if (_showingBlank) return NO;
+            @synchronized (self) {
+                _frame = nil;
+                _showingBlank = YES;
+            }
+            _sequence = 0;
+            return YES;
+        }
         tcf_mirror_mode mode = result == TCF_READ_STOPPED ? read.mirror_mode : TCF_MIRROR_AUTO;
         TSCFrame *current = self.frame;
         if (_showingBlank && current.mirrorMode == mode) return NO;
@@ -370,7 +404,7 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
 - (NSString *)description { return [NSString stringWithFormat:@"<Tether camera format %u×%u, %d fps>", TSCDefaultHeight, TSCDefaultWidth, TSCFramesPerSecond]; }
 @end
 
-/// A built-in wide-angle camera, back or front. Both show the same picture.
+/// A built-in wide-angle camera, back or front.
 @interface TSCCamera : AVCaptureDevice
 @end
 
@@ -519,15 +553,96 @@ static CVPixelBufferRef TSCCreatePixelBuffer(uint32_t width, uint32_t height, OS
 - (NSString *)description { return [NSString stringWithFormat:@"<Tether simulator camera: %@>", self.localizedName]; }
 @end
 
-/// An AVCaptureDeviceInput for a TSCCamera. An instance is the app's own allocation with its
-/// class changed, so it has no ivars; the camera hangs off it as an associated object.
+/// A file-backed microphone becomes available when a file is first supplied. Keep existing
+/// inputs alive after a stop, providing silence until the next file arrives.
+static NSString *TSCMicrophonePath(void) {
+    static NSString *path;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *camera = NSProcessInfo.processInfo.environment[@"TETHER_CAMERA_FEED"];
+        path = [camera.stringByDeletingLastPathComponent stringByAppendingPathComponent:@TCF_MICROPHONE_FILE];
+    });
+    return path;
+}
+
+static BOOL TSCMicrophoneEnabled(void) {
+    static atomic_bool enabled;
+    if (!atomic_load(&enabled) && [NSFileManager.defaultManager fileExistsAtPath:TSCMicrophonePath()]) {
+        atomic_store(&enabled, true);
+    }
+    return atomic_load(&enabled);
+}
+
+static CMAudioFormatDescriptionRef TSCMicrophoneFormat(void) {
+    static CMAudioFormatDescriptionRef format;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        AudioStreamBasicDescription pcm = {
+            .mSampleRate = TCF_AUDIO_SAMPLE_RATE,
+            .mFormatID = kAudioFormatLinearPCM,
+            .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            .mBytesPerPacket = 2, .mFramesPerPacket = 1, .mBytesPerFrame = 2,
+            .mChannelsPerFrame = 1, .mBitsPerChannel = 16,
+        };
+        CMAudioFormatDescriptionCreate(kCFAllocatorDefault, &pcm, 0, NULL, 0, NULL, NULL, &format);
+    });
+    return format;
+}
+
+@interface TSCMicrophoneFormatDescription : AVCaptureDeviceFormat
+@end
+
+@implementation TSCMicrophoneFormatDescription
+- (NSString *)mediaType { return AVMediaTypeAudio; }
+- (CMFormatDescriptionRef)formatDescription { return TSCMicrophoneFormat(); }
+- (NSArray *)videoSupportedFrameRateRanges { return @[]; }
+- (NSString *)description { return @"<Tether microphone format, 48 kHz mono PCM>"; }
+@end
+
+@interface TSCMicrophone : AVCaptureDevice
+@end
+
+@implementation TSCMicrophone
++ (instancetype)shared {
+    static TSCMicrophone *device;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ device = TSCMake(self); });
+    return device;
+}
+- (NSString *)uniqueID { return @"dev.tether.simcamera.microphone"; }
+- (NSString *)modelID { return @"Tether Simulator Microphone"; }
+- (NSString *)localizedName { return @"Microphone"; }
+- (NSString *)manufacturer { return @"Tether"; }
+- (AVCaptureDeviceType)deviceType { return AVCaptureDeviceTypeMicrophone; }
+- (AVCaptureDevicePosition)position { return AVCaptureDevicePositionUnspecified; }
+- (BOOL)isConnected { return YES; }
+- (BOOL)isSuspended { return NO; }
+- (BOOL)isVirtualDevice { return NO; }
+- (NSArray *)constituentDevices { return @[]; }
+- (BOOL)hasMediaType:(AVMediaType)mediaType { return [mediaType isEqualToString:AVMediaTypeAudio]; }
+- (BOOL)supportsAVCaptureSessionPreset:(AVCaptureSessionPreset)preset { return YES; }
+- (AVCaptureDeviceFormat *)activeFormat {
+    static TSCMicrophoneFormatDescription *format;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ format = TSCMake([TSCMicrophoneFormatDescription class]); });
+    return format;
+}
+- (NSArray *)formats { return @[self.activeFormat]; }
+- (void)setActiveFormat:(AVCaptureDeviceFormat *)format {}
+- (BOOL)lockForConfiguration:(NSError **)outError { return YES; }
+- (void)unlockForConfiguration {}
+- (NSString *)description { return @"<Tether simulator microphone>"; }
+@end
+
+/// An AVCaptureDeviceInput for a simulated device. An instance is the app's own allocation
+/// with its class changed, so it has no ivars; the device hangs off it as an associated object.
 @interface TSCInput : AVCaptureDeviceInput
 @end
 
-static const void *TSCInputCameraKey = &TSCInputCameraKey;
+static const void *TSCInputDeviceKey = &TSCInputDeviceKey;
 
 @implementation TSCInput
-- (AVCaptureDevice *)device { return objc_getAssociatedObject(self, TSCInputCameraKey); }
+- (AVCaptureDevice *)device { return objc_getAssociatedObject(self, TSCInputDeviceKey); }
 - (NSArray<AVCaptureInputPort *> *)ports { return @[]; }
 - (BOOL)unifiedAutoExposureDefaultsEnabled { return NO; }
 - (void)setUnifiedAutoExposureDefaultsEnabled:(BOOL)enabled {}
@@ -537,6 +652,7 @@ static const void *TSCInputCameraKey = &TSCInputCameraKey;
 @end
 
 /// The connection between the camera and an output or preview layer.
+static TSCFrame *TSCFrameForSession(AVCaptureSession *session);
 static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode);
 
 @interface TSCConnection : AVCaptureConnection
@@ -577,7 +693,7 @@ static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode
 - (BOOL)isVideoMirroringSupported { return YES; }
 - (BOOL)isVideoMirrored {
     AVCaptureVideoPreviewLayer *layer = self.tscLayer;
-    return layer ? TSCPreviewIsMirrored(layer.session, TSCFeed.shared.frame.mirrorMode) : _mirrored;
+    return layer ? TSCPreviewIsMirrored(layer.session, TSCFrameForSession(layer.session).mirrorMode) : _mirrored;
 }
 - (void)setVideoMirrored:(BOOL)mirrored { _mirrored = mirrored; }
 - (BOOL)automaticallyAdjustsVideoMirroring { return _adjustsMirroring; }
@@ -705,7 +821,7 @@ static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode
 @class TSCMovieRecording;
 static void TSCFinishMovies(NSArray<AVCaptureOutput *> *outputs, AVCaptureSession *session);
 
-/// What a session holds of the camera: its camera inputs and the outputs the library serves.
+/// The simulated camera and microphone inputs and the outputs the library serves.
 @interface TSCSessionState : NSObject
 @property (nonatomic, strong) NSMutableArray<TSCInput *> *inputs;
 @property (nonatomic, strong) NSMutableArray<AVCaptureOutput *> *outputs;
@@ -794,18 +910,36 @@ static BOOL TSCServes(AVCaptureOutput *output) {
     return [output isKindOfClass:[AVCaptureVideoDataOutput class]]
         || [output isKindOfClass:[AVCapturePhotoOutput class]]
         || [output isKindOfClass:[AVCaptureMovieFileOutput class]]
-        || [output isKindOfClass:[AVCaptureMetadataOutput class]];
+        || [output isKindOfClass:[AVCaptureMetadataOutput class]]
+        || ([output isKindOfClass:[AVCaptureAudioDataOutput class]] && TSCMicrophoneEnabled());
+}
+
+static AVCaptureDevice *TSCDeviceForSession(AVCaptureSession *session, AVMediaType type) {
+    @synchronized (TSCLock()) {
+        for (TSCInput *input in TSCStateOfSession(session, NO).inputs) {
+            if ([input.device hasMediaType:type]) return input.device;
+        }
+        return nil;
+    }
 }
 
 static BOOL TSCSessionHasCamera(AVCaptureSession *session) {
-    @synchronized (TSCLock()) { return TSCStateOfSession(session, NO).inputs.count > 0; }
+    return TSCDeviceForSession(session, AVMediaTypeVideo) != nil;
+}
+
+static BOOL TSCHasInputForOutput(AVCaptureSession *session, AVCaptureOutput *output) {
+    return [output isKindOfClass:[AVCaptureAudioDataOutput class]]
+        ? TSCDeviceForSession(session, AVMediaTypeAudio) != nil : TSCSessionHasCamera(session);
+}
+
+static TSCFrame *TSCFrameForSession(AVCaptureSession *session) {
+    AVCaptureDevice *camera = TSCDeviceForSession(session, AVMediaTypeVideo);
+    return camera.position == AVCaptureDevicePositionFront ? TSCFeed.front.frame : TSCFeed.back.frame;
 }
 
 static BOOL TSCPreviewIsMirrored(AVCaptureSession *session, tcf_mirror_mode mode) {
     if (mode != TCF_MIRROR_AUTO) return mode == TCF_MIRROR_ON;
-    @synchronized (TSCLock()) {
-        return TSCStateOfSession(session, NO).inputs.firstObject.device.position == AVCaptureDevicePositionFront;
-    }
+    return TSCDeviceForSession(session, AVMediaTypeVideo).position == AVCaptureDevicePositionFront;
 }
 
 static void TSCStartPump(void);
@@ -1046,52 +1180,101 @@ static OSType TSCPixelFormatOf(TSCOutputState *state) {
     return format ? (OSType)format.unsignedIntValue : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 }
 
-/// Hands the frame to every video data and movie output of each running session with a camera.
-static void TSCDeliver(TSCFrame *frame) {
-    if (!frame) return;
-    NSArray<AVCaptureSession *> *sessions;
-    @synchronized (TSCLock()) { sessions = TSCRunningSessions().allObjects; }
+/// One audio block per frame tick, shared by all the app's microphone outputs. Use a sample
+/// clock so the small timing differences between timer firings do not introduce gaps.
+static CMSampleBufferRef TSCCreateAudioSample(CMTime now) {
+    static tcf_reader *reader;
+    static CMTime next;
+    if (!reader) reader = tcf_reader_create(TSCMicrophonePath().fileSystemRepresentation);
+    const int count = TCF_AUDIO_SAMPLE_RATE / TSCFramesPerSecond;
+    const size_t bytes = count * sizeof(int16_t);
+    CMTime duration = CMTimeMake(count, TCF_AUDIO_SAMPLE_RATE);
+    if (!CMTIME_IS_VALID(next) || fabs(CMTimeGetSeconds(CMTimeSubtract(now, next))) > 0.1) next = now;
+    CMTime time = next;
+    next = CMTimeAdd(next, duration);
+    int16_t *pcm = malloc(bytes);
+    if (!pcm) return NULL;
+    tcf_reader_read_audio(reader, pcm, count);
+    CMBlockBufferRef buffer = NULL;
+    if (CMBlockBufferCreateWithMemoryBlock(kCFAllocatorDefault, pcm, bytes, kCFAllocatorMalloc,
+            NULL, 0, bytes, 0, &buffer) != noErr) {
+        free(pcm);
+        return NULL;
+    }
+    CMSampleBufferRef sample = NULL;
+    CMAudioSampleBufferCreateReadyWithPacketDescriptions(kCFAllocatorDefault, buffer, TSCMicrophoneFormat(),
+        count, time, NULL, &sample);
+    CFRelease(buffer);
+    return sample;
+}
+
+/// Resolve the camera per session so simultaneous sessions can use different lenses.
+static void TSCDeliver(NSArray<AVCaptureSession *> *sessions) {
     CMTime now = CMClockGetTime(CMClockGetHostTimeClock());
+    CMSampleBufferRef audio = NULL;
     for (AVCaptureSession *session in sessions) {
         NSArray<AVCaptureOutput *> *outputs;
-        @synchronized (TSCLock()) { outputs = [TSCStateOfSession(session, NO).outputs copy]; }
+        TSCFrame *frame;
+        BOOL hasMicrophone;
+        @synchronized (TSCLock()) {
+            outputs = [TSCStateOfSession(session, NO).outputs copy];
+            frame = TSCSessionHasCamera(session) ? TSCFrameForSession(session) : nil;
+            hasMicrophone = TSCDeviceForSession(session, AVMediaTypeAudio) != nil;
+        }
         for (AVCaptureOutput *output in outputs) {
             TSCOutputState *state = TSCStateOfOutput(output);
-            if ([output isKindOfClass:[AVCaptureMovieFileOutput class]]) {
+            if (frame && [output isKindOfClass:[AVCaptureMovieFileOutput class]]) {
                 @synchronized (TSCLock()) {
                     if (state.session == session && state.connection.isEnabled) [state.recording deliver:frame time:now];
                 }
                 continue;
             }
-            if (![output isKindOfClass:[AVCaptureVideoDataOutput class]]) continue;
-            AVCaptureVideoDataOutput *videoOutput = (AVCaptureVideoDataOutput *)output;
-            id<AVCaptureVideoDataOutputSampleBufferDelegate> delegate = videoOutput.sampleBufferDelegate;
-            dispatch_queue_t queue = videoOutput.sampleBufferCallbackQueue;
-            if (!state || !delegate || !queue || !state.connection.isEnabled) continue;
-            // A delegate that has not finished the last frame misses this one, as with a real
-            // camera that discards late frames.
+            id delegate;
+            dispatch_queue_t queue;
+            BOOL microphone = [output isKindOfClass:[AVCaptureAudioDataOutput class]];
+            if (microphone && hasMicrophone) {
+                AVCaptureAudioDataOutput *sound = (AVCaptureAudioDataOutput *)output;
+                delegate = sound.sampleBufferDelegate;
+                queue = sound.sampleBufferCallbackQueue;
+            } else if (frame && [output isKindOfClass:[AVCaptureVideoDataOutput class]]) {
+                AVCaptureVideoDataOutput *video = (AVCaptureVideoDataOutput *)output;
+                delegate = video.sampleBufferDelegate;
+                queue = video.sampleBufferCallbackQueue;
+            } else {
+                continue;
+            }
+            if (state.session != session || !delegate || !queue || !state.connection.isEnabled) continue;
+            if (microphone && !audio) audio = TSCCreateAudioSample(now);
+            // A slow delegate misses this block instead of building an unbounded callback queue.
             if (state.busy) continue;
-            CMSampleBufferRef sample = TSCCreateSampleBuffer([frame pixelBufferInFormat:TSCPixelFormatOf(state)], now);
+            CMSampleBufferRef sample;
+            if (microphone) {
+                if (!audio) continue;
+                sample = (CMSampleBufferRef)CFRetain(audio);
+            } else {
+                sample = TSCCreateSampleBuffer([frame pixelBufferInFormat:TSCPixelFormatOf(state)], now);
+            }
             if (!sample) continue;
             state.busy = YES;
             TSCConnection *connection = state.connection;
             dispatch_async(queue, ^{
                 if ([delegate respondsToSelector:@selector(captureOutput:didOutputSampleBuffer:fromConnection:)]) {
-                    [delegate captureOutput:videoOutput didOutputSampleBuffer:sample fromConnection:connection];
+                    [delegate captureOutput:output didOutputSampleBuffer:sample fromConnection:connection];
                 }
                 CFRelease(sample);
                 state.busy = NO;
             });
         }
     }
+    if (audio) CFRelease(audio);
 }
 
 static dispatch_source_t TSCTimer;
 
 static void TSCTick(void) {
-    BOOL anyRunning;
-    @synchronized (TSCLock()) { anyRunning = TSCRunningSessions().allObjects.count > 0; }
-    if (!anyRunning) {
+    NSArray<AVCaptureSession *> *sessions;
+    @synchronized (TSCLock()) { sessions = TSCRunningSessions().allObjects; }
+    if (!sessions.count) {
         if (TSCTimer) {
             dispatch_source_cancel(TSCTimer);
             TSCTimer = nil;
@@ -1099,8 +1282,18 @@ static void TSCTick(void) {
         TSCUpdatePreviews();
         return;
     }
-    BOOL changed = [TSCFeed.shared refresh];
-    TSCDeliver(TSCFeed.shared.frame);
+    // Both producers keep playing on the Mac. Copy full-size frames into this app only
+    // for the lenses it is currently using, and skip them in a microphone-only app.
+    BOOL back = NO, front = NO;
+    for (AVCaptureSession *session in sessions) {
+        AVCaptureDevicePosition position = TSCDeviceForSession(session, AVMediaTypeVideo).position;
+        if (position == AVCaptureDevicePositionBack) back = YES;
+        if (position == AVCaptureDevicePositionFront) front = YES;
+    }
+    BOOL changed = (back || front) && [TSCFeed.shared refresh];
+    if (back) changed |= [TSCFeed.back refresh];
+    if (front) changed |= [TSCFeed.front refresh];
+    TSCDeliver(sessions);
     if (changed) TSCUpdatePreviews();
 }
 
@@ -1152,11 +1345,9 @@ static void TSCLayOut(AVCaptureVideoPreviewLayer *layer) {
 /// Shows the newest frame in every preview layer whose session is running with a camera, and
 /// nothing in the others.
 static void TSCUpdatePreviews(void) {
-    TSCFrame *frame = TSCFeed.shared.frame;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSArray<AVCaptureVideoPreviewLayer *> *layers;
         @synchronized (TSCLock()) { layers = TSCPreviewLayers().allObjects; }
-        CGImageRef image = frame.image;
         for (AVCaptureVideoPreviewLayer *layer in layers) {
             AVCaptureSession *session = layer.session;
             BOOL showing = session && TSCStateOfSession(session, NO).running && TSCSessionHasCamera(session);
@@ -1164,7 +1355,8 @@ static void TSCUpdatePreviews(void) {
             if (!frames) continue;
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            frames.contents = showing ? (__bridge id)image : nil;
+            TSCFrame *frame = showing ? TSCFrameForSession(session) : nil;
+            frames.contents = (__bridge id)frame.image;
             BOOL mirrored = showing && TSCPreviewIsMirrored(session, frame.mirrorMode);
             frames.affineTransform = mirrored ? CGAffineTransformMakeScale(-1, 1) : CGAffineTransformIdentity;
             [CATransaction commit];
@@ -1184,7 +1376,7 @@ static dispatch_queue_t TSCPhotoQueue(void) {
 
 /// Takes the current frame as a photo and tells the delegate in the order AVFoundation does.
 static void TSCCapturePhoto(AVCapturePhotoOutput *output, AVCapturePhotoSettings *settings, id<AVCapturePhotoCaptureDelegate> delegate) {
-    TSCFrame *frame = TSCFeed.shared.frame;
+    TSCFrame *frame = TSCFrameForSession(TSCStateOfOutput(output).session);
     CMVideoDimensions dimensions = {(int32_t)frame.width, (int32_t)frame.height};
     TSCResolvedPhotoSettings *resolved = [TSCResolvedPhotoSettings forSettings:settings dimensions:dimensions];
     dispatch_async(TSCPhotoQueue(), ^{
@@ -1293,7 +1485,11 @@ static void TSCHookSession(void) {
     Class cls = [AVCaptureSession class];
 
     original_sessionCanAddInput = TSCHook(cls, @selector(canAddInput:), ^BOOL(AVCaptureSession *session, AVCaptureInput *input) {
-        if ([input isKindOfClass:[TSCInput class]]) return ![TSCStateOfSession(session, NO).inputs containsObject:(TSCInput *)input];
+        if ([input isKindOfClass:[TSCInput class]]) {
+            // Ordinary sessions have a single video route. A second lens needs its own session.
+            AVMediaType type = [[(TSCInput *)input device] hasMediaType:AVMediaTypeAudio] ? AVMediaTypeAudio : AVMediaTypeVideo;
+            return !TSCDeviceForSession(session, type);
+        }
         return ((BOOL(*)(id, SEL, id))original_sessionCanAddInput)(session, @selector(canAddInput:), input);
     });
     original_sessionAddInput = TSCHook(cls, @selector(addInput:), ^(AVCaptureSession *session, AVCaptureInput *input) {
@@ -1318,7 +1514,7 @@ static void TSCHookSession(void) {
         @synchronized (TSCLock()) {
             TSCSessionState *state = TSCStateOfSession(session, NO);
             [state.inputs removeObject:(TSCInput *)input];
-            if (state.inputs.count == 0) TSCFinishMovies(state.outputs, session);
+            if (!TSCSessionHasCamera(session)) TSCFinishMovies(state.outputs, session);
         }
         [session didChangeValueForKey:@"inputs"];
         TSCUpdatePreviews();
@@ -1389,7 +1585,7 @@ static void TSCHookSession(void) {
         @synchronized (TSCLock()) {
             for (AVCaptureOutput *output in state.outputs) {
                 TSCConnection *connection = TSCStateOfOutput(output).connection;
-                if (connection) [all addObject:connection];
+                if (connection && TSCHasInputForOutput(session, output)) [all addObject:connection];
             }
         }
         return all;
@@ -1517,12 +1713,15 @@ static void TSCHookOutputs(void) {
     Class output = [AVCaptureOutput class];
     original_outputConnections = TSCHook(output, @selector(connections), ^NSArray *(AVCaptureOutput *self) {
         TSCOutputState *state = TSCStateOfOutput(self);
-        if (state.session && !TSCCalledByAVFoundation(__builtin_return_address(0)) && TSCSessionHasCamera(state.session)) return @[state.connection];
+        if (state.session && !TSCCalledByAVFoundation(__builtin_return_address(0)) && TSCHasInputForOutput(state.session, self)) return @[state.connection];
         return ((NSArray *(*)(id, SEL))original_outputConnections)(self, @selector(connections));
     });
     original_outputConnectionWithMediaType = TSCHook(output, @selector(connectionWithMediaType:), ^AVCaptureConnection *(AVCaptureOutput *self, AVMediaType mediaType) {
         TSCOutputState *state = TSCStateOfOutput(self);
-        if (state.session && !TSCCalledByAVFoundation(__builtin_return_address(0)) && TSCSessionHasCamera(state.session)) {
+        if (state.session && !TSCCalledByAVFoundation(__builtin_return_address(0)) && TSCHasInputForOutput(state.session, self)) {
+            if ([self isKindOfClass:[AVCaptureAudioDataOutput class]]) {
+                return [mediaType isEqualToString:AVMediaTypeAudio] ? state.connection : nil;
+            }
             return [mediaType isEqualToString:AVMediaTypeVideo] || [mediaType isEqualToString:AVMediaTypeMetadataObject] ? state.connection : nil;
         }
         return ((AVCaptureConnection *(*)(id, SEL, id))original_outputConnectionWithMediaType)(self, @selector(connectionWithMediaType:), mediaType);
@@ -1532,9 +1731,10 @@ static void TSCHookOutputs(void) {
     original_videoSettings = TSCHook(video, @selector(videoSettings), ^NSDictionary *(AVCaptureVideoDataOutput *self) {
         TSCOutputState *state = TSCStateOfOutput(self);
         if (state.videoSettings) return state.videoSettings;
+        TSCFrame *frame = TSCFrameForSession(state.session);
         return @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
-                 (id)kCVPixelBufferWidthKey: @(TSCFeed.shared.frame.width),
-                 (id)kCVPixelBufferHeightKey: @(TSCFeed.shared.frame.height)};
+                 (id)kCVPixelBufferWidthKey: @(frame.width),
+                 (id)kCVPixelBufferHeightKey: @(frame.height)};
     });
     original_setVideoSettings = TSCHook(video, @selector(setVideoSettings:), ^(AVCaptureVideoDataOutput *self, NSDictionary *settings) {
         TSCOutputState *state = TSCStateOfOutput(self);
@@ -1562,7 +1762,7 @@ static void TSCHookOutputs(void) {
             ((void(*)(id, SEL, id, id))original_capturePhoto)(self, @selector(capturePhotoWithSettings:delegate:), settings, delegate);
             return;
         }
-        if (!TSCStateOfSession(state.session, NO).running) {
+        if (!TSCStateOfSession(state.session, NO).running || !TSCSessionHasCamera(state.session)) {
             // AVFoundation's own message for a photo taken without a running session.
             [NSException raise:NSInvalidArgumentException format:@"*** -[AVCapturePhotoOutput capturePhotoWithSettings:delegate:] No active and enabled video connection"];
         }
@@ -1582,7 +1782,7 @@ static void TSCHookOutputs(void) {
         }
     });
     original_maxPhotoDimensions = TSCHook(photo, @selector(maxPhotoDimensions), ^CMVideoDimensions(AVCapturePhotoOutput *self) {
-        TSCFrame *frame = TSCFeed.shared.frame;
+        TSCFrame *frame = TSCFrameForSession(TSCStateOfOutput(self).session);
         return (CMVideoDimensions){(int32_t)frame.width, (int32_t)frame.height};
     });
     original_setHighResolution = TSCHook(photo, @selector(setHighResolutionCaptureEnabled:), ^(AVCapturePhotoOutput *self, BOOL enabled) {
@@ -1662,18 +1862,27 @@ static void TSCHookPreviewLayer(void) {
 @implementation TSCDiscoveryRequest
 @end
 
+static NSArray<AVCaptureDevice *> *TSCMatchingDevices(NSArray *types, AVMediaType mediaType, AVCaptureDevicePosition position) {
+    NSArray *found = [TSCCamera matchingTypes:types mediaType:mediaType position:position];
+    if (position == AVCaptureDevicePositionUnspecified && (!mediaType || [mediaType isEqualToString:AVMediaTypeAudio])
+            && (!types || [types containsObject:AVCaptureDeviceTypeMicrophone]) && TSCMicrophoneEnabled()) {
+        return [found arrayByAddingObject:TSCMicrophone.shared];
+    }
+    return found;
+}
+
 static void TSCHookDiscovery(void) {
     Class device = [AVCaptureDevice class];
     TSCHookClass(device, @selector(defaultDeviceWithMediaType:), ^AVCaptureDevice *(Class cls, AVMediaType mediaType) {
+        if ([mediaType isEqualToString:AVMediaTypeAudio] && TSCMicrophoneEnabled()) return TSCMicrophone.shared;
         return [mediaType isEqualToString:AVMediaTypeVideo] ? TSCCamera.back : nil;
     });
     TSCHookClass(device, @selector(defaultDeviceWithDeviceType:mediaType:position:), ^AVCaptureDevice *(Class cls, AVCaptureDeviceType type, AVMediaType mediaType, AVCaptureDevicePosition position) {
-        AVCaptureDevicePosition wanted = position == AVCaptureDevicePositionUnspecified ? AVCaptureDevicePositionBack : position;
-        return [TSCCamera matchingTypes:type ? @[type] : nil mediaType:mediaType position:wanted].firstObject;
+        return TSCMatchingDevices(type ? @[type] : nil, mediaType, position).firstObject;
     });
     TSCHookClass(device, @selector(deviceWithUniqueID:), ^AVCaptureDevice *(Class cls, NSString *uniqueID) {
-        for (TSCCamera *camera in TSCCamera.all) {
-            if ([camera.uniqueID isEqualToString:uniqueID]) return camera;
+        for (AVCaptureDevice *device in TSCMatchingDevices(nil, nil, AVCaptureDevicePositionUnspecified)) {
+            if ([device.uniqueID isEqualToString:uniqueID]) return device;
         }
         return nil;
     });
@@ -1686,12 +1895,14 @@ static void TSCHookDiscovery(void) {
     SEL devicesWithMediaType = NSSelectorFromString(@"devicesWithMediaType:");
     if (class_getClassMethod(device, devicesWithMediaType)) {
         TSCHookClass(device, devicesWithMediaType, ^NSArray *(Class cls, AVMediaType mediaType) {
-            return [TSCCamera matchingTypes:nil mediaType:mediaType position:AVCaptureDevicePositionUnspecified];
+            return TSCMatchingDevices(nil, mediaType, AVCaptureDevicePositionUnspecified);
         });
     }
     SEL devices = NSSelectorFromString(@"devices");
     if (class_getClassMethod(device, devices)) {
-        TSCHookClass(device, devices, ^NSArray *(Class cls) { return TSCCamera.all; });
+        TSCHookClass(device, devices, ^NSArray *(Class cls) {
+            return TSCMatchingDevices(nil, nil, AVCaptureDevicePositionUnspecified);
+        });
     }
     // The simulator never asks; the camera belongs to Tether, which the developer chose to use.
     TSCHookClass(device, @selector(authorizationStatusForMediaType:), ^AVAuthorizationStatus(Class cls, AVMediaType mediaType) {
@@ -1716,7 +1927,12 @@ static void TSCHookDiscovery(void) {
         NSArray *real = ((NSArray *(*)(id, SEL))original_discoveryDevices)(session, @selector(devices));
         TSCDiscoveryRequest *request = objc_getAssociatedObject(session, TSCDiscoveryKey);
         if (!request) return real;
-        return [real arrayByAddingObjectsFromArray:[TSCCamera matchingTypes:request.types mediaType:request.mediaType position:request.position]];
+        NSArray *matches = TSCMatchingDevices(request.types, request.mediaType, request.position);
+        if ([matches containsObject:TSCMicrophone.shared]) {
+            // Do not let a system microphone take priority over the selected file.
+            return matches;
+        }
+        return [real arrayByAddingObjectsFromArray:matches];
     });
     if ([discovery instancesRespondToSelector:@selector(supportedMultiCamDeviceSets)]) {
         TSCHook(discovery, @selector(supportedMultiCamDeviceSets), ^NSArray *(id session) { return @[]; });
@@ -1725,12 +1941,12 @@ static void TSCHookDiscovery(void) {
 
 @implementation AVCaptureDeviceInput (TetherSimCamera)
 
-/// Becomes `initWithDevice:error:`. For a TSCCamera, the instance being initialised becomes a
+/// Becomes `initWithDevice:error:`. For a simulated device, the instance being initialised becomes a
 /// TSCInput instead of failing; anything else goes to AVFoundation.
 - (instancetype)initForTetherWithDevice:(AVCaptureDevice *)device error:(NSError **)outError {
-    if ([device isKindOfClass:[TSCCamera class]]) {
+    if ([device isKindOfClass:[TSCCamera class]] || [device isKindOfClass:[TSCMicrophone class]]) {
         object_setClass(self, [TSCInput class]);
-        objc_setAssociatedObject(self, TSCInputCameraKey, device, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(self, TSCInputDeviceKey, device, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         return self;
     }
     return [self initForTetherWithDevice:device error:outError];
@@ -1756,6 +1972,7 @@ static void TSCLoad(void) {
     NSString *feed = NSProcessInfo.processInfo.environment[@"TETHER_CAMERA_FEED"];
     if (feed.length == 0) return;
     for (Class cls in @[[TSCCamera class], [TSCFormat class], [TSCFrameRateRange class], [TSCInput class],
+             [TSCMicrophone class], [TSCMicrophoneFormatDescription class],
              [TSCConnection class], [TSCResolvedPhotoSettings class], [TSCPhoto class]]) {
         TSCUseRootDealloc(cls);
     }

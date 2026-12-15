@@ -27,10 +27,11 @@ public final class ScriptedPromptSession: DeviceSession {
     private let state: Mutex<State>
     private let rule: TapRule
 
-    public init(screens: [UIElement], start: Int = 0, onTap rule: @escaping TapRule = { _, _ in nil }) {
+    public init(screens: [UIElement], start: Int = 0, platform: DevicePlatform = .iOS, onTap rule: @escaping TapRule = { _, _ in nil }) {
         self.device = DeviceDescriptor(
-            id: "SCRIPTED", name: "Scripted", kind: .simulator, platform: .iOS, osVersion: "26.3",
-            modelName: "iPhone 17", modelIdentifier: nil, state: .booted, backendID: "scripted")
+            id: "SCRIPTED", name: "Scripted", kind: platform == .android ? .emulator : .simulator, platform: platform,
+            osVersion: platform == .android ? "15" : "26.3", modelName: platform == .android ? "Test phone" : "iPhone 17",
+            state: .booted, backendID: "scripted")
         self.state = Mutex(State(screens: screens, current: start))
         self.rule = rule
     }

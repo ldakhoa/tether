@@ -1,0 +1,288 @@
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+
+use super::*;
+
+const HOME: &str = r#"{"tool":"press_button","arguments":{"button":"home"}}"#;
+const DEVICES: &str = r#"{"tool":"list_devices"}"#;
+
+#[test]
+fn records_only_successful_tool_calls_with_resolved_arguments() {
+    let world = allow();
+    let path = world.folder().join("steps.jsonl");
+    assert_eq!(world.tether(&["press", "home"]).code, 0);
+    let failed = world.tether(&["tap", "Nowhere", "--save-script", "steps.jsonl"]);
+    assert_eq!(failed.code, 1);
+    assert!(!path.exists());
+
+    let tap = world.tether(&[
+        "--save-script",
+        "steps.jsonl",
+        "tap",
+        "--id",
+        "sign-in",
+        "-d",
+        "FAKE-IPHONE",
+    ]);
+    assert_eq!(tap.code, 0, "{}", tap.stderr);
+    assert!(tap.stdout.contains("Tapped"));
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let url = format!("http://{}", world.bridge());
+    let raw = world.tether(&[
+        "--url",
+        &url,
+        "--auth-token",
+        TOKEN,
+        "call",
+        "tap",
+        "--args",
+        r#"{"x":1,"y":2}"#,
+        "x=25.5",
+        "device=FAKE-IPHONE",
+        "--save-script=steps.jsonl",
+        "--json",
+    ]);
+    assert_eq!(raw.code, 0, "{}", raw.stderr);
+    assert!(raw.json()["content"].is_array());
+    assert_eq!(
+        world
+            .tether(&["tap", "Nowhere", "--save-script", "steps.jsonl"])
+            .code,
+        1
+    );
+
+    let script = fs::read_to_string(&path).unwrap();
+    let steps: Vec<Value> = script
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            json!({"tool": "tap", "arguments": {"identifier": "sign-in"}}),
+            json!({"tool": "tap", "arguments": {"x": 25.5, "y": 2}}),
+        ]
+    );
+    assert!(!script.contains(TOKEN) && !script.contains(&url));
+
+    let phone = world.backend.fake_session("FAKE-IPHONE").unwrap();
+    phone.clear_events();
+    let wrong_device = run(
+        &world.socket,
+        &["replay", "steps.jsonl"],
+        &[("TETHER_DEVICE", "FAKE-IPAD")],
+    );
+    assert_eq!(wrong_device.code, 1, "{}", wrong_device.stderr);
+    assert!(phone.touches().is_empty());
+    let replay = run(
+        &world.socket,
+        &["replay", "steps.jsonl", "--device", "FAKE-IPHONE", "--json"],
+        &[("TETHER_DEVICE", "FAKE-IPAD")],
+    );
+    assert_eq!(replay.code, 0, "{}", replay.stderr);
+    assert_eq!(replay.json().as_array().unwrap().len(), 2);
+    assert!(
+        phone
+            .touches()
+            .iter()
+            .any(|(_, point)| point.x == 25.5 && point.y == 2.0)
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), script);
+}
+
+#[test]
+fn replay_keeps_approval_and_stops_at_the_first_tool_error() {
+    let world = World::start(ApprovalDecision::Deny);
+    let denied = world.tether(&["open-url", "https://example.com", "--save-script", "steps"]);
+    assert_eq!(denied.code, 4, "{}", denied.stderr);
+    assert!(!world.folder().join("steps").exists());
+
+    for (middle, code) in [
+        (
+            json!({"tool":"open_url","arguments":{"url":"https://example.com"}}),
+            4,
+        ),
+        (
+            json!({"tool":"tap","arguments":{"label":"Not on screen"}}),
+            1,
+        ),
+    ] {
+        fs::write(
+            world.folder().join("steps"),
+            format!("{DEVICES}\n\n{middle}\n{HOME}"),
+        )
+        .unwrap();
+        let replay = world.tether(&["replay", "steps", "--json"]);
+        assert_eq!(replay.code, code, "{}", replay.stderr);
+        assert!(replay.stderr.contains("Step 2 of 3"));
+        if code == 4 {
+            assert!(replay.stderr.contains("Asking for approval"));
+        }
+        let results = replay.json();
+        assert_eq!(results.as_array().unwrap().len(), 2);
+        assert_eq!(results[1]["isError"], true);
+        assert!(world.events().is_empty());
+    }
+}
+
+#[test]
+fn recording_input_requires_separate_consent_including_inside_batch() {
+    let world = allow();
+    let path = world.folder().join("steps");
+    let batch = r#"{"steps":[{"tool":"type_text","arguments":{"text":"sample-input"}}]}"#;
+    for args in [
+        &["type", "sample-input"][..],
+        &["fill", "Email=sample-input"],
+        &["key-sequence", "a", "b", "c"],
+        &["paste", "sample-input"],
+        &["call", "batch", "--args", batch],
+        &[
+            "defaults",
+            "com.example.Test",
+            "set",
+            "AuthToken",
+            "sample-input",
+        ],
+        &["open-url", "https://example.com/?token=sample-input"],
+        &[
+            "launch",
+            "com.example.Test",
+            "--env",
+            "SESSION=sample-input",
+        ],
+    ] {
+        let mut args = args.to_vec();
+        args.extend(["--save-script", "steps"]);
+        let refused = world.tether(&args);
+        assert_eq!(refused.code, 2, "{args:?}: {}", refused.stderr);
+        assert!(refused.stderr.contains("--save-script-input"));
+        assert!(!refused.stderr.contains("sample-input"));
+        assert!(!path.exists());
+    }
+    assert!(world.events().is_empty());
+
+    let ran = world.tether(&[
+        "call",
+        "batch",
+        "--args",
+        batch,
+        "--save-script",
+        "steps",
+        "--save-script-input",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let step: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(step["tool"], "batch");
+    assert_eq!(
+        step["arguments"],
+        serde_json::from_str::<Value>(batch).unwrap()
+    );
+    let replay = world.tether(&["replay", "steps"]);
+    assert_eq!(replay.code, 0, "{}", replay.stderr);
+    assert!(replay.stdout.contains("Ran 1 step"));
+}
+
+#[test]
+fn replay_checks_the_whole_script_before_acting() {
+    let world = allow();
+    for (last, code) in [
+        ("malformed", 2),
+        (r#"["list_devices",{}]"#, 2),
+        (r#"{"tool":"shutdown_device"}"#, 2),
+        (r#"{"tool":"tap","arguments":[]}"#, 2),
+        (r#"{"tool":"tap","arguments":{"x":10}}"#, 2),
+        (
+            r#"{"tool":"tap","arguments":{"label":"Sign In","device":"other"}}"#,
+            2,
+        ),
+        (r#"{"tool":"list_devices","unexpected":true}"#, 2),
+        (r#"{"tool":"tool_not_available"}"#, 5),
+    ] {
+        fs::write(world.folder().join("steps"), format!("{HOME}\n{last}")).unwrap();
+        let replay = run(
+            &world.socket,
+            &["replay", "steps"],
+            &[("TETHER_DEVICE", "")],
+        );
+        assert_eq!(replay.code, code, "{last}: {}", replay.stderr);
+        assert!(world.events().is_empty());
+    }
+    for args in [
+        &["tools", "--save-script", "unused"][..],
+        &["replay", "steps", "--save-script", "unused"],
+        &["tap", "Sign In", "--save-script-input"],
+        &["replay"],
+        &["replay", "steps", "-d", " "],
+        &["screenshot", "-o", "unused", "--save-script", "unused"],
+    ] {
+        assert_eq!(world.tether(args).code, 2, "{args:?}");
+    }
+    assert!(!world.folder().join("unused").exists());
+}
+
+#[test]
+fn append_protects_existing_files_and_handles_a_missing_final_newline() {
+    let world = allow();
+    let path = world.folder().join("steps");
+    let link = world.folder().join("link");
+    let record = |target| world.tether(&["press", "home", "--save-script", target]);
+    fs::write(&path, DEVICES).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_ne!(record("steps").code, 0);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&path, &link).unwrap();
+    assert_ne!(record("link").code, 0);
+    fs::remove_file(&link).unwrap();
+    fs::hard_link(&path, &link).unwrap();
+    assert_ne!(record("steps").code, 0);
+    fs::remove_file(&link).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), DEVICES);
+
+    fs::write(&path, "unrelated file").unwrap();
+    assert_ne!(record("steps").code, 0);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "unrelated file");
+    assert!(world.events().is_empty());
+    fs::write(&path, DEVICES).unwrap();
+    let ran = record("steps");
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let script = fs::read_to_string(&path).unwrap();
+    assert_eq!(script.lines().count(), 2);
+    assert_eq!(script.lines().next(), Some(DEVICES));
+    let replay = world.tether(&["replay", "steps"]);
+    assert_eq!(replay.code, 0, "{}", replay.stderr);
+    assert!(replay.stdout.contains("Fake iPhone"));
+}
+
+#[test]
+fn hand_written_steps_from_stdin_use_the_normal_video_tools() {
+    let world = allow();
+    let mut command = cli(&world.socket, &["replay", "-"]);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"tool":"start_recording","arguments":{"path":"/movies/clip.mov"}}
+{"tool":"stop_recording"}"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("/movies/clip.mov"));
+    assert!(stdout.contains("/recordings/take.mov"));
+}

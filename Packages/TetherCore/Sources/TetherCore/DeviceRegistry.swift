@@ -197,6 +197,19 @@ public actor DeviceRegistry {
         await refresh()
     }
 
+    public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
+        let copy = try await backend(owning: id).cloneSimulator(id, name: name)
+        await refresh()
+        return copy
+    }
+
+    public func eraseSimulator(_ id: DeviceID) async throws {
+        let backend = try await backend(owning: id)
+        await closeSession(for: id)
+        try await backend.eraseSimulator(id)
+        await refresh()
+    }
+
     public func deleteDevice(_ id: DeviceID) async throws {
         let backend = try await backend(owning: id)
         await closeSession(for: id)

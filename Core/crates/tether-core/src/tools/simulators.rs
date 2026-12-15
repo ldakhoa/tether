@@ -1,12 +1,14 @@
-//! `create_simulator`, `rename_simulator` and `delete_simulator`: make a simulator, change the
-//! name it is listed under, and remove one with everything on it; and `list_simulator_models`,
-//! which reads what `create_simulator` can make.
+//! Managing Apple simulators and Android emulators.
 //!
 //! Creating costs nothing and is undone by deleting, so it asks no one; the new simulator is
 //! left shut down, because booting it is `boot_device`'s job and takes minutes of a Mac's memory.
 //! Deleting erases every app and all data on the simulator or emulator for good, so the user is
 //! asked first, by name, and the answer is never remembered for the session: allowing one
 //! deletion must not allow the next.
+//!
+//! `clone_simulator` copies a shut-down Apple simulator into the same device set. The copy
+//! gets a new id and stays until deleted. `erase_simulator` resets the original's contents
+//! and settings while keeping its id. It always asks, even for a temporary simulator.
 //!
 //! `create_simulator` also makes Android emulators when the Mac has an Android SDK: the catalog
 //! lists Tether's Android device profiles and the installed system images, and a profile passed
@@ -52,7 +54,7 @@ use crate::model::{
 pub const EMULATOR_MEMORY_MB: std::ops::RangeInclusive<u32> = 512..=65_536;
 /// The processor cores `edit_emulator` accepts; the backend also holds them to this Mac's.
 pub const EMULATOR_CORES: std::ops::RangeInclusive<u32> = 1..=64;
-/// The longest emulator name `edit_emulator` and `duplicate_emulator` accept, in characters.
+/// The longest name for a renamed or copied simulator or emulator, in characters.
 pub const MAX_EMULATOR_NAME: usize = 128;
 
 /// What `edit_emulator` changes; `None` keeps the current value.
@@ -98,6 +100,12 @@ pub enum SimulatorsCall {
     Rename {
         name: String,
     },
+    /// Copy a shut-down Apple simulator, including its apps and data.
+    Clone {
+        name: String,
+    },
+    /// Reset a shut-down Apple simulator's contents and settings.
+    Erase,
     Delete,
     /// Erase an Android emulator's apps and data.
     WipeData,
@@ -124,6 +132,8 @@ impl Tool {
             self,
             Self::CreateSimulator
                 | Self::RenameSimulator
+                | Self::CloneSimulator
+                | Self::EraseSimulator
                 | Self::DeleteSimulator
                 | Self::ListSimulatorModels
                 | Self::WipeEmulatorData
@@ -137,6 +147,8 @@ pub fn name(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "create_simulator",
         Tool::RenameSimulator => "rename_simulator",
+        Tool::CloneSimulator => "clone_simulator",
+        Tool::EraseSimulator => "erase_simulator",
         Tool::DeleteSimulator => "delete_simulator",
         Tool::ListSimulatorModels => "list_simulator_models",
         Tool::WipeEmulatorData => "wipe_emulator_data",
@@ -150,6 +162,8 @@ pub fn title(tool: Tool) -> &'static str {
     match tool {
         Tool::CreateSimulator => "Create simulator",
         Tool::RenameSimulator => "Rename simulator",
+        Tool::CloneSimulator => "Clone simulator",
+        Tool::EraseSimulator => "Erase simulator",
         Tool::DeleteSimulator => "Delete simulator",
         Tool::ListSimulatorModels => "List simulator models",
         Tool::WipeEmulatorData => "Wipe emulator data",
@@ -166,6 +180,12 @@ pub fn description(tool: Tool) -> &'static str {
         }
         Tool::RenameSimulator => {
             "Change the name a simulator or an Android emulator is listed under, as Rename… in Tether does. Its id stays (a simulator's UDID, an emulator's AVD ID), so boot_device and every other tool still find it by id, and nothing on it changes. It may be running or shut down. name is trimmed, must not be empty and is at most 128 characters on one line; two devices may share a name. A real device is refused: its name is set on the device itself."
+        }
+        Tool::CloneSimulator => {
+            "Copy a shut-down Apple simulator with its apps, data and settings under a new name in the same device set. Returns the copy's name and new id. The copy stays shut down until boot_device starts it and stays on this Mac until deleted. Use shutdown_device first if the original is running. For Android emulators use duplicate_emulator."
+        }
+        Tool::EraseSimulator => {
+            "Erase all content and settings on a shut-down Apple simulator after the user approves. This removes installed apps and their data and cannot be undone. The simulator keeps its name and id and starts as new on its next boot. Use shutdown_device first if it is running. For Android emulators use wipe_emulator_data."
         }
         Tool::DeleteSimulator => {
             "Delete a simulator or an Android emulator and everything in it, apps and data, after the user approves; this cannot be undone. A running one is shut down first, and the result says so. A real device is refused. device is required, so a call can never delete whichever simulator happens to be booted."
@@ -219,6 +239,20 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 "name".into(),
                 json!({"type": "string", "description": "The new name, as list_devices will show it. Required."}),
             );
+        }
+        Tool::CloneSimulator | Tool::EraseSimulator => {
+            required.push("device");
+            properties.insert(
+                "device".into(),
+                json!({"type": "string", "description": "Id or name of a shut-down Apple simulator from list_devices. Required."}),
+            );
+            if tool == Tool::CloneSimulator {
+                required.push("name");
+                properties.insert(
+                    "name".into(),
+                    json!({"type": "string", "maxLength": MAX_EMULATOR_NAME, "description": "The copy's name, on one line. Required."}),
+                );
+            }
         }
         Tool::DeleteSimulator => {
             required.push("device");
@@ -321,6 +355,16 @@ impl SimulatorsCall {
                     name: emulator_name(args, "name", &text("name")?)?,
                 }
             }
+            Tool::CloneSimulator => {
+                text("device")?;
+                Self::Clone {
+                    name: emulator_name(args, "name", &text("name")?)?,
+                }
+            }
+            Tool::EraseSimulator => {
+                text("device")?;
+                Self::Erase
+            }
             Tool::DeleteSimulator => {
                 // `device` is read by the caller; here it only has to be there.
                 args.required_string("device")?;
@@ -379,6 +423,8 @@ impl SimulatorsCall {
         match self {
             Self::Create { name, .. } => format!("Create simulator {name}"),
             Self::Rename { name } => format!("Rename as {name}"),
+            Self::Clone { name } => format!("Clone simulator as {name}"),
+            Self::Erase => "Erase simulator".into(),
             Self::Delete => "Delete simulator".into(),
             Self::WipeData => "Wipe emulator data".into(),
             Self::ListModels { .. } => "List simulator models".into(),
@@ -396,6 +442,18 @@ impl SimulatorsCall {
         client: &str,
         device: &DeviceDescriptor,
     ) -> Result<Option<(String, String, String)>, ToolFailure> {
+        if let Self::Erase = self {
+            require_stopped_simulator(Tool::EraseSimulator, device)?;
+            let name = &device.name;
+            let id = &device.id;
+            return Ok(Some((
+                format!("Erase all content and settings on the simulator {name}?"),
+                format!(
+                    "{client} wants to erase the simulator {name} ({id}). This removes every installed app, all data and settings, and cannot be undone. The simulator keeps its name and id."
+                ),
+                format!("erase the simulator {name}"),
+            )));
+        }
         if let Self::WipeData = self {
             refuse_unless_stopped_emulator(device)?;
             let name = &device.name;
@@ -477,6 +535,28 @@ fn refuse_unless_deletable(device: &DeviceDescriptor) -> Result<(), ToolFailure>
         return Err(ToolFailure::Failed(format!(
             "delete_simulator deletes simulators and Android emulators only, and {} is a real device. Nothing was deleted.",
             device.name
+        )));
+    }
+    Ok(())
+}
+
+/// Check before asking to erase, and before either operation runs.
+fn require_stopped_simulator(tool: Tool, device: &DeviceDescriptor) -> Result<(), ToolFailure> {
+    let name = &device.name;
+    let tool = tool.name();
+    if device.kind != DeviceKind::Simulator || device.platform == DevicePlatform::Android {
+        let what = if device.kind == DeviceKind::Physical {
+            "a real device"
+        } else {
+            "an Android emulator"
+        };
+        return Err(ToolFailure::Failed(format!(
+            "{tool} requires an Apple simulator and {name} is {what}. Nothing was changed."
+        )));
+    }
+    if device.state != DeviceState::Shutdown {
+        return Err(ToolFailure::Failed(format!(
+            "{tool} requires a shut-down simulator. {name} is not shut down. Use shutdown_device first."
         )));
     }
     Ok(())
@@ -640,6 +720,30 @@ pub async fn run(
                 device.name, device.id
             ))
             .with_summary(format!("Rename {what} {} as {name}", device.name)))
+        }
+        SimulatorsCall::Clone { name } => {
+            let device = device.ok_or_else(|| {
+                ToolFailure::Invalid("clone_simulator: \"device\" is required.".into())
+            })?;
+            require_stopped_simulator(Tool::CloneSimulator, device)?;
+            let copy = host.registry.clone_simulator(&device.id, name).await?;
+            Ok(ToolOutput::text(format!(
+                "Cloned the simulator \"{}\" as \"{}\", id {}. It is shut down. Use boot_device to start it.",
+                device.name, copy.name, copy.id
+            ))
+            .with_summary(format!("Clone simulator {} as {}", device.name, copy.name)))
+        }
+        SimulatorsCall::Erase => {
+            let device = device.ok_or_else(|| {
+                ToolFailure::Invalid("erase_simulator: \"device\" is required.".into())
+            })?;
+            require_stopped_simulator(Tool::EraseSimulator, device)?;
+            host.registry.erase_simulator(&device.id).await?;
+            Ok(ToolOutput::text(format!(
+                "Erased all content and settings on the simulator \"{}\" ({}). It starts as new on its next boot.",
+                device.name, device.id
+            ))
+            .with_summary(format!("Erase simulator {}", device.name)))
         }
         SimulatorsCall::Delete => {
             let device = device.ok_or_else(|| {

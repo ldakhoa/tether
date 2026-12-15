@@ -89,6 +89,15 @@ final class RegistryDeviceHost: FfiDeviceHost {
         try await bridging { try await registry.renameDevice(DeviceID(deviceId), to: name) }
     }
 
+    func cloneSimulator(deviceId: String, name: String) async throws -> FfiDevice {
+        FfiDevice(try await bridging { try await registry.cloneSimulator(DeviceID(deviceId), name: name) })
+    }
+
+    func eraseSimulator(deviceId: String) async throws {
+        try await bridging { try await registry.eraseSimulator(DeviceID(deviceId)) }
+        sessions.withLock { _ = $0.removeValue(forKey: deviceId) }
+    }
+
     func deleteDevice(deviceId: String) async throws {
         try await bridging { try await registry.deleteDevice(DeviceID(deviceId)) }
         temporary.remove(deviceId)

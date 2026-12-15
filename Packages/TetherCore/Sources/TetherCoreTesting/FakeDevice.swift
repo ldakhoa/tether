@@ -25,6 +25,14 @@ public final class FakeBackend: DeviceBackend {
         var animationFramesPerSecond: Double?
         /// How late, at most, those frames are delivered (see `FakeDisplay.startAnimating`).
         var animationJitterMilliseconds: Double = 0
+
+        func stoppedSimulator(_ id: DeviceID) throws -> DeviceDescriptor {
+            guard let device = devices.first(where: { $0.id == id }) else { throw DeviceError.deviceNotFound(id.rawValue) }
+            guard device.kind == .simulator, device.platform != .android, device.state == .shutdown else {
+                throw DeviceError.unsupported("cloning or erasing this device")
+            }
+            return device
+        }
     }
 
     /// One call to `unpairDevice`, with whether the device's session had been closed by then.
@@ -197,6 +205,29 @@ public final class FakeBackend: DeviceBackend {
 
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         try update(id) { $0.name = name }
+    }
+
+    public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
+        let (copy, devices) = try state.withLock { state -> (DeviceDescriptor, [DeviceDescriptor]) in
+            let source = try state.stoppedSimulator(id)
+            state.createdCount += 1
+            let copy = DeviceDescriptor(
+                id: DeviceID("FAKE-NEW-\(state.createdCount)"), name: name, kind: .simulator, platform: source.platform,
+                osVersion: source.osVersion, modelName: source.modelName, modelIdentifier: source.modelIdentifier,
+                state: .shutdown, backendID: source.backendID)
+            state.devices.append(copy)
+            return (copy, state.devices)
+        }
+        changes.send(devices)
+        return copy
+    }
+
+    public func eraseSimulator(_ id: DeviceID) async throws {
+        try state.withLock { state in
+            _ = try state.stoppedSimulator(id)
+            state.sessions[id] = nil
+            state.wiped.append(id)
+        }
     }
 
     /// The devices whose data was wiped, in order.

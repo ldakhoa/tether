@@ -3,14 +3,14 @@ import Synchronization
 import TetherCore
 import TetherPhysicalBridge
 
-/// Where a device's HID service listens: the device's address on the CoreDevice tunnel and the
+/// Where a device service listens: the device's address on the CoreDevice tunnel and the
 /// service's port there.
 struct RemoteHIDEndpoint: Hashable, Sendable {
     var address: String
     var port: UInt16
 }
 
-/// Finds the HID service of a device through its CoreDevice tunnel.
+/// Finds the HID and accessibility services of a device through its CoreDevice tunnel.
 ///
 /// The device lists its services on its RemoteServiceDiscovery port, which changes every time the
 /// tunnel comes up and which no command prints. The Mac's `remoted` holds a connection to it for
@@ -26,7 +26,12 @@ final class RemoteHIDLocator: Sendable {
     /// How long one port may take to list the services.
     static let listingTimeout: TimeInterval = 3
 
-    private let found = Mutex<[String: UInt16]>([:])
+    private typealias Listing = [String: TPBRemoteService]
+    private struct Directory {
+        let port: UInt16
+        let services: Listing
+    }
+    private let found = Mutex<[String: Directory]>([:])
     private let readConnections: @Sendable () async throws -> String
     private let readListing: @Sendable (_ address: String, _ port: UInt16) async throws -> [String: TPBRemoteService]
 
@@ -40,8 +45,38 @@ final class RemoteHIDLocator: Sendable {
 
     /// The HID service of the device at `tunnelAddress`. Opens no HID connection.
     func endpoint(tunnelAddress: String, deviceName: String) async throws -> RemoteHIDEndpoint {
-        if let port = found.withLock({ $0[tunnelAddress] }) {
-            return RemoteHIDEndpoint(address: tunnelAddress, port: port)
+        guard let directory = try await serviceDirectory(tunnelAddress: tunnelAddress, deviceName: deviceName, fresh: false),
+              let port = directory.services[TPBIndigoHIDServiceName]?.port, port != 0 else {
+            throw DeviceError.operationFailed(
+                "\(deviceName) does not offer its input service (com.apple.coredevice.hid.indigo). Its Developer Disk Image may not be mounted yet: open the device in Xcode's Devices window once, or reconnect it."
+            )
+        }
+        found.withLock { $0[tunnelAddress] = directory }
+        return RemoteHIDEndpoint(address: tunnelAddress, port: port)
+    }
+
+    /// Verify the device as well as the port. A tunnel address can be reused after a disconnect.
+    func accessibilityEndpoint(tunnelAddress: String, deviceName: String, udid: String) async throws -> RemoteHIDEndpoint {
+        let unavailable = DeviceError.unsupported("reading the UI tree through the device's accessibility service")
+        guard let directory = try await serviceDirectory(tunnelAddress: tunnelAddress, deviceName: deviceName, fresh: true),
+              !udid.isEmpty, directory.services.values.first?.deviceUDID?.caseInsensitiveCompare(udid) == .orderedSame else {
+            forget(tunnelAddress)
+            throw unavailable
+        }
+        found.withLock { $0[tunnelAddress] = directory }
+        guard let service = directory.services[TPBAccessibilityServiceName], service.acceptsDirectConnection,
+              service.port != 0 else { throw unavailable }
+        return RemoteHIDEndpoint(address: tunnelAddress, port: service.port)
+    }
+
+    private func serviceDirectory(tunnelAddress: String, deviceName: String, fresh: Bool) async throws -> Directory? {
+        if let cached = found.withLock({ $0[tunnelAddress] }) {
+            if !fresh { return cached }
+            if let reply = try? await readListing(tunnelAddress, cached.port) {
+                return Directory(port: cached.port, services: reply)
+            }
+            forget(tunnelAddress)
+            try Task.checkCancellation()
         }
         let candidates = Self.discoveryPorts(nettop: try await readConnections(), tunnelAddress: tunnelAddress)
         guard !candidates.isEmpty else {
@@ -50,30 +85,23 @@ final class RemoteHIDLocator: Sendable {
             )
         }
         // Tried together: a port that is not the listing never answers and only times out.
-        let port = await withTaskGroup(of: UInt16?.self) { group -> UInt16? in
+        let listing = await withTaskGroup(of: Directory?.self) { group -> Directory? in
             for candidate in candidates {
                 group.addTask { [readListing] in
-                    guard let services = try? await readListing(tunnelAddress, candidate),
-                        let port = services[TPBIndigoHIDServiceName]?.port, port != 0
-                    else { return nil }
-                    return port
+                    guard let reply = try? await readListing(tunnelAddress, candidate), !reply.isEmpty else { return nil }
+                    return Directory(port: candidate, services: reply)
                 }
             }
-            for await port in group {
-                if let port {
+            for await reply in group {
+                if let reply {
                     group.cancelAll()
-                    return port
+                    return reply
                 }
             }
             return nil
         }
-        guard let port else {
-            throw DeviceError.operationFailed(
-                "\(deviceName) does not offer its input service (com.apple.coredevice.hid.indigo). Its Developer Disk Image may not be mounted yet: open the device in Xcode's Devices window once, or reconnect it."
-            )
-        }
-        found.withLock { $0[tunnelAddress] = port }
-        return RemoteHIDEndpoint(address: tunnelAddress, port: port)
+        try Task.checkCancellation()
+        return listing
     }
 
     /// Forgets what was found for `address`, after a connection to it failed: the tunnel may
@@ -135,14 +163,20 @@ final class RemoteHIDLocator: Sendable {
     }
 
     @Sendable static func listing(address: String, port: UInt16) async throws -> [String: TPBRemoteService] {
-        try await withCheckedThrowingContinuation { continuation in
-            TPBReadServiceListing(address: address, port: port, timeout: listingTimeout) { services, error in
-                if let services {
-                    continuation.resume(returning: services)
-                } else {
-                    continuation.resume(throwing: error ?? DeviceError.operationFailed("The device did not list its services."))
+        let result = Resumer<[String: TPBRemoteService]>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                result.set(continuation) {}
+                TPBReadServiceListing(address: address, port: port, timeout: listingTimeout) { services, error in
+                    if let services {
+                        result.resume(.success(services))
+                    } else {
+                        result.resume(.failure(error ?? DeviceError.operationFailed("The device did not list its services.")))
+                    }
                 }
             }
+        } onCancel: {
+            result.resume(.failure(CancellationError()))
         }
     }
 }

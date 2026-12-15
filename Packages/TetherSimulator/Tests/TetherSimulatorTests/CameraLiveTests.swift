@@ -158,7 +158,7 @@ struct CameraLiveTests {
         let built = try await CameraLiveFixtures.shared.build()
         let session = try await SimulatorBackend().openSimulatorSession(for: DeviceID(try #require(LiveSimulator.udid)))
         func cleanUp() async {
-            try? await session.setCameraFeedSource(nil)
+            _ = try? await session.simulateMedia(back: nil, front: nil, audio: nil, bundleID: nil, stop: true)
             try? await session.setCameraFeedMirrorMode(.auto)
             try? await session.terminateApp(bundleID: bundleID)
             try? await session.uninstallApp(bundleID: bundleID)
@@ -248,6 +248,28 @@ struct CameraLiveTests {
             try await verifyRecording("mov", stoppingWith: "stop-movie.request", session: session, token: front)
             try await verifyRecording("mp4", stoppingWith: "stop-session.request", session: session, token: front)
             _ = try await state(session, token: front) { !$0.running }
+
+            // With two sessions running in one app, adding a microphone first must not change
+            // the front camera's position, its preview mirroring or the other session's pixels.
+            let wav = built.folder.appending(path: "sound.wav")
+            try writeCameraTestWAV([12_345], to: wav)
+            _ = try await session.simulateMedia(back: blue.path, front: red.path, audio: nil, bundleID: nil, stop: false)
+            _ = try await session.simulateMedia(back: nil, front: nil, audio: wav.path, bundleID: nil, stop: false)
+            let mediaToken = "media-\(UUID().uuidString.prefix(6))"
+            try await session.launchAppWithCamera(bundleID: bundleID, options: AppLaunchOptions(arguments: ["--token", mediaToken, "--front", "--media"]))
+            let both = try await state(session, token: mediaToken) {
+                $0.red > 200 && ($0.otherBlue ?? 0) > 200 && ($0.otherCount ?? 0) > 8
+                    && $0.microphoneSample == 12_345 && ($0.microphoneCount ?? 0) > 8 && $0.previewMirrored == true
+            }
+            #expect(both.problem == nil)
+            #expect(both.microphoneRate == 48_000 && both.microphoneChannels == 1)
+            let frontPhoto = try await self.photo(session, number: 2)
+            #expect(frontPhoto.red > 200 && frontPhoto.blue < 40)
+            try writeCameraTestWAV([-4_321], to: wav)
+            _ = try await session.simulateMedia(back: nil, front: nil, audio: wav.path, bundleID: nil, stop: false)
+            _ = try await state(session, token: mediaToken) { $0.microphoneSample == -4_321 && $0.red > 200 && ($0.otherBlue ?? 0) > 200 }
+            _ = try await session.simulateMedia(back: nil, front: nil, audio: nil, bundleID: nil, stop: true)
+            _ = try await state(session, token: mediaToken) { $0.microphoneSample == 0 && $0.red < 10 && ($0.otherBlue ?? 255) < 10 }
         } catch {
             await cleanUp()
             await session.invalidate()

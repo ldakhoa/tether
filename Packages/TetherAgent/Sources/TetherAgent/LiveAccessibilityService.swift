@@ -7,7 +7,23 @@ internal import TetherCoreFFI
 /// checks as the `accessibility_audit` agent tool, so the tab and an agent report the same
 /// findings for the same screen.
 public final class LiveAccessibilityService: AccessibilityService {
-    public init() {}
+    public let elementAction: ElementActionHandler?
+
+    public init(server: TetherAgentServer? = nil) {
+        guard let server else {
+            elementAction = nil
+            return
+        }
+        elementAction = { deviceID, action in
+            let request = try action.request()
+            let output = try await server.callRemoteTool(
+                clientID: "tether.inspector", clientName: "Tether Inspector", deviceID: deviceID.rawValue,
+                tool: request.tool, argumentsJSON: request.arguments, timeout: .seconds(45)
+            )
+            guard !output.isError else { throw DeviceError.operationFailed(output.text) }
+            return output.text
+        }
+    }
 
     public func audit(_ session: any DeviceSession, options: AccessibilityAuditOptions) async throws -> AccessibilityAuditReport {
         let report = try await calling {

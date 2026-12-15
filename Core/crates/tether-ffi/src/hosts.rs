@@ -80,6 +80,14 @@ pub trait FfiDeviceHost: Send + Sync {
     ) -> Result<FfiDevice, FfiDeviceError>;
     /// Changes the name a simulator or an Android emulator is listed under; its id stays.
     async fn rename_device(&self, device_id: String, name: String) -> Result<(), FfiDeviceError>;
+    /// Copies a shut-down Apple simulator into the same device set.
+    async fn clone_simulator(
+        &self,
+        device_id: String,
+        name: String,
+    ) -> Result<FfiDevice, FfiDeviceError>;
+    /// Erases all content and settings on a shut-down Apple simulator.
+    async fn erase_simulator(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// Deletes the device and everything on it, shutting it down first if it is running.
     async fn delete_device(&self, device_id: String) -> Result<(), FfiDeviceError>;
     /// Erases a stopped Android emulator's apps and data, keeping the emulator and its settings.
@@ -295,6 +303,7 @@ pub trait FfiSessionHost: Send + Sync {
     async fn perform(&self, action: FfiSystemAction) -> Result<(), FfiDeviceError>;
 
     /// The accessibility tree, flattened depth-first with parents first.
+    async fn hit_test(&self, at: FfiPoint) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
     async fn ui_tree(&self) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
 
     async fn accessibility_hit(&self, at: FfiPoint) -> Result<Option<FfiUiNode>, FfiDeviceError>;
@@ -373,6 +382,7 @@ pub trait FfiSessionHost: Send + Sync {
     ) -> Result<String, FfiDeviceError>;
     async fn set_ca_debug(&self, option: String, enabled: bool) -> Result<(), FfiDeviceError>;
     async fn simulate_memory_warning(&self) -> Result<(), FfiDeviceError>;
+    async fn device_utility(&self, request: FfiDeviceUtility) -> Result<String, FfiDeviceError>;
     async fn send_emulator_event(&self, event: FfiEmulatorEvent) -> Result<(), FfiDeviceError>;
     async fn add_media(&self, paths: Vec<String>) -> Result<(), FfiDeviceError>;
     async fn paste_text(&self, text: String, insert: bool) -> Result<(), FfiDeviceError>;
@@ -541,6 +551,18 @@ impl DeviceBackend for DeviceHostBackend {
 
     async fn rename_device(&self, id: &str, name: &str) -> DeviceResult<()> {
         Ok(self.0.rename_device(id.to_owned(), name.to_owned()).await?)
+    }
+
+    async fn clone_simulator(&self, id: &str, name: &str) -> DeviceResult<DeviceDescriptor> {
+        Ok(self
+            .0
+            .clone_simulator(id.to_owned(), name.to_owned())
+            .await?
+            .into())
+    }
+
+    async fn erase_simulator(&self, id: &str) -> DeviceResult<()> {
+        Ok(self.0.erase_simulator(id.to_owned()).await?)
     }
 
     async fn delete_device(&self, id: &str) -> DeviceResult<()> {
@@ -719,6 +741,15 @@ impl DeviceSession for SessionAdapter {
 
     async fn perform(&self, action: SystemAction) -> DeviceResult<()> {
         Ok(self.0.perform(action.into()).await?)
+    }
+
+    async fn hit_test(&self, point: Point) -> DeviceResult<Option<UiElement>> {
+        let nodes = self.0.hit_test(point.into()).await?;
+        if nodes.is_empty() {
+            Ok(None)
+        } else {
+            ui_tree_from_nodes(nodes).map(Some)
+        }
     }
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
@@ -900,6 +931,10 @@ impl DeviceSession for SessionAdapter {
 
     async fn simulate_memory_warning(&self) -> DeviceResult<()> {
         Ok(self.0.simulate_memory_warning().await?)
+    }
+
+    async fn device_utility(&self, request: &DeviceUtility) -> DeviceResult<String> {
+        Ok(self.0.device_utility(request.into()).await?)
     }
 
     async fn send_emulator_event(&self, event: &EmulatorEvent) -> DeviceResult<()> {

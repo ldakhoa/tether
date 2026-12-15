@@ -14,9 +14,9 @@ import TetherPhysical
 /// - Control is allowed only on a device named to `tether control on` (`set_up_device_control`);
 ///   the choice is kept in `DeviceControl.json` in the state folder, with the team, and
 ///   `tether control off` takes it away again. Touches, keys and buttons then go to the device's
-///   own HID service, which installs nothing and needs no team. Where that cannot be reached, and
-///   for the UI tree, Tether's test runner is installed on the device, signed with the person's
-///   team. Simulators listed through this backend for tests need no consent.
+///   own HID service, which installs nothing and needs no team. The device can also provide
+///   live accessibility. A signed test runner provides a fallback for either service.
+///   Simulators listed through this backend for tests need no consent.
 final class DaemonPhysicalDevices: Sendable {
     let backend: PhysicalDeviceBackend
     let consent: DeviceControlConsent
@@ -26,8 +26,7 @@ final class DaemonPhysicalDevices: Sendable {
     /// What a device without consent tells an agent or the browser page.
     static let setupHint =
         "control is not set up: run `tether control on <device>` to allow Tether to control it"
-    /// What a device controlled live without a team tells an agent asking for the UI tree, the
-    /// foreground app or typing outside the US layout.
+    /// What a device controlled live without a team tells an agent asking for a runner-only operation.
     static let runnerHint =
         "it needs Tether's test runner, which is set up only with your Apple developer team: run `tether control on <device> --team <team ID>`"
 
@@ -92,19 +91,23 @@ final class DaemonPhysicalDevices: Sendable {
                 : ""
             throw AgentAppRefusal("Could not set up control of \(device.name): \(error.localizedDescription)\(teamAdvice)")
         }
-        return Self.setUpMessage(route: route, deviceName: device.name)
+        let session = await registry.openedSession(for: id) as? PhysicalDeviceSession
+        return Self.setUpMessage(route: route, deviceName: device.name, liveAccessibility: session?.hasLiveAccessibility == true)
     }
 
     /// What `tether control on` and `set_up_device_control` answer once control is set up: what
     /// works now, and, for a device controlled live, where its test runner is.
-    static func setUpMessage(route: DeviceControlRoute, deviceName name: String) -> String {
+    static func setUpMessage(route: DeviceControlRoute, deviceName name: String, liveAccessibility: Bool = false) -> String {
         let off = "The choice is kept in the standalone state folder; `tether control off \"\(name)\"` removes it."
-        let live = "Tether can now control \(name): touches, keys and buttons go to it live, for agents, the tether command and the browser page."
+        let live = "Tether can now control \(name). Touches, keys and buttons go to it live for agents, the tether command and the browser page."
+        let screen = liveAccessibility
+            ? "describe_ui can read the screen through live accessibility without a test runner."
+            : "Live accessibility is not available. describe_ui needs the test runner."
         switch route {
         case .live(installsRunner: true):
-            return "\(live) Tether is now building its test runner, signed with your team, and installing it on the device in the background, for describe_ui, the foreground app and typing text outside the US keyboard layout; the first build takes a few minutes, and those tools wait for it or say why it failed. \(off)"
+            return "\(live) \(screen) Tether is building and installing its test runner in the background with your team. It provides fallback screen reads, foreground app detection and arbitrary text entry. The first build takes a few minutes. \(off)"
         case .live(installsRunner: false):
-            return "\(live) Nothing was installed. Without your Apple developer team, describe_ui, reading the foreground app and typing text outside the US keyboard layout are not available: they need Tether's test runner, which `tether control on \"\(name)\" --team <team ID>` adds. \(off)"
+            return "\(live) Nothing was installed. \(screen) Foreground app detection and arbitrary text entry need the test runner. Add it with `tether control on \"\(name)\" --team <team ID>`. \(off)"
         case .driver:
             return "Tether can now control \(name): touches, typing, buttons and describe_ui work there for agents, the tether command and the browser page. \(off)"
         }

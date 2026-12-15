@@ -134,6 +134,14 @@ struct MirrorBottomBar: View {
             RotateButton(mirror: mirror)
             if let posture = mirror.posture {
                 PostureButtons(mirror: mirror, state: posture)
+                    .contextMenu {
+                        if posture.angleSettable {
+                            HingeTimelineCommand(mirror: mirror, window: window)
+                        }
+                    }
+                if mirror.isPlayingTimeline {
+                    iconButton("Stop Hinge Timeline", "stop.fill", enabled: true) { mirror.stopTimeline() }
+                }
             }
         }
     }

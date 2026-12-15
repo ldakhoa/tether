@@ -197,7 +197,7 @@ import TetherInspectorTesting
         let model = AccessibilityModel(session: session, service: FakeAccessibilityService.demo())
         #expect(model.isAndroid)
         #expect(model.screenReaderName == "TalkBack")
-        #expect(AccessibilityModel.Section.allCases.map { $0.title(for: .android) } == ["Audit", "TalkBack"])
-        #expect(AccessibilityModel.Section.allCases.map { $0.title(for: .iOS) } == ["Audit", "VoiceOver"])
+        #expect(AccessibilityModel.Section.allCases.map { $0.title(for: .android) } == ["Audit", "TalkBack", "Elements"])
+        #expect(AccessibilityModel.Section.allCases.map { $0.title(for: .iOS) } == ["Audit", "VoiceOver", "Elements"])
     }
 }

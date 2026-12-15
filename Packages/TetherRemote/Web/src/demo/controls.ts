@@ -8,6 +8,77 @@ import { FLOW } from './screens.ts';
 import { json, type ToolOutput } from './network.ts';
 import { refused, said } from './memory.ts';
 import type { ToolDevice } from './tools.ts';
+import { BIOMETRIC_ACTIONS, RADIOS, SPLIT_ACTIONS, timeZoneArguments } from '../lib/deviceSimulation.ts';
+
+export function biometric(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  if (device.spec.kind !== 'simulator') return refused('Only an iOS simulator can simulate Face ID or Touch ID.');
+  const { sensor, action } = args;
+  if (sensor !== 'face_id' && sensor !== 'touch_id') return refused('Choose Face ID or Touch ID.');
+  if (!BIOMETRIC_ACTIONS.some(([value]) => value === action)) return refused('Choose a biometric action.');
+  const name = sensor === 'face_id' ? 'Face ID' : 'Touch ID';
+  if (action === 'enroll' || action === 'unenroll') {
+    device.memory.enrolled = action === 'enroll';
+    return said(`${name} is now ${device.memory.enrolled ? 'enrolled' : 'unenrolled'}.`);
+  }
+  return said(`Sent a ${name} ${action} event. Lakeside does not ask for biometric authentication.`);
+}
+
+export function radio(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  if (device.spec.kind !== 'emulator') return refused('Connectivity changes need an Android emulator.');
+  const choice = RADIOS.find(([name]) => name === args.radio);
+  if (!choice || typeof args.enabled !== 'boolean') return refused('Choose a connection and turn it on or off.');
+  device.memory.radios.set(choice[0], args.enabled);
+  return said(`${choice[1]} is ${args.enabled ? 'on' : 'off'}. The demo keeps its simulated network connection.`);
+}
+
+export function timeZone(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  const checked = typeof args.zone === 'string' && timeZoneArguments(args.zone);
+  if (!checked) return refused('Enter an IANA time zone such as Asia/Singapore, or reset.');
+  device.memory.timeZone = checked.zone === 'reset' ? null : checked.zone;
+  return said(device.memory.timeZone ? `Set the time zone to ${checked.zone}. The demo’s clock stays as drawn.`
+    : 'Restored the default time zone.');
+}
+
+export function splitView(device: ToolDevice, args: Record<string, unknown>): ToolOutput {
+  if (!device.foldable) return refused('Split View needs an iPad or iPhone Duo.');
+  if (args.action !== 'status' && !SPLIT_ACTIONS.some(([value]) => value === args.action)) return refused('Choose a Split View action.');
+  if (device.posture === 'closed') {
+    const message = 'Open iPhone Duo in landscape to use Split View.';
+    return args.action === 'status' ? said(message) : refused(message);
+  }
+  if (args.action === 'status') return said(`Full screen — ${device.spec.bundleId}.`);
+  return refused('The demo’s iPhone Duo only runs Lakeside, so it cannot arrange two apps.');
+}
+
+export function gesture(): ToolOutput {
+  return refused('The demo accepts single taps only. Choose a device with multi-touch input to try two-finger gestures.');
+}
+
+/** Validate the entire sequence before moving the hinge, then use the same animation as the toolbar. */
+export function foldTimeline(device: ToolDevice, args: Record<string, unknown>): ToolOutput | Promise<ToolOutput> {
+  if (!device.foldable) return refused(`${device.name} cannot fold.`);
+  const frames = args.keyframes;
+  if (!Array.isArray(frames) || frames.length < 2 || frames.length > 32) return refused('Choose 2 to 32 hinge angles.');
+  let previous = -1;
+  for (const frame of frames) {
+    if (!Number.isInteger(frame?.at_ms) || frame.at_ms > 60_000 || (previous < 0 ? frame.at_ms !== 0 : frame.at_ms <= previous)
+      || !Number.isFinite(frame.angle) || frame.angle < 0 || frame.angle > 180) {
+      return refused('Start at zero and increase each time up to 60 seconds, with angles from 0° to 180°.');
+    }
+    previous = frame.at_ms;
+  }
+  return playFold(device, frames);
+}
+
+async function playFold(device: ToolDevice, frames: { angle: number; at_ms: number }[]): Promise<ToolOutput> {
+  const start = performance.now();
+  for (const frame of frames) {
+    const delay = start + frame.at_ms - performance.now();
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    await device.fold(frame.angle);
+  }
+  return said(`Set ${frames.length} hinge angles. The last target was ${frames.at(-1)!.angle}°.`);
+}
 
 export function goBack(device: ToolDevice): ToolOutput {
   const back = FLOW[device.app.state.screen].controls.find((control) => control.place === 'back');

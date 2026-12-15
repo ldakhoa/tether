@@ -150,8 +150,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     let captureOpener: PhysicalDeviceSession.CaptureOpener
     /// Opens a device's HID service for live input in tests; nil opens the real one.
     let remoteHIDOpener: RemoteHIDOpener?
-    /// Finds devices' HID services, remembering the ports found per tunnel.
-    private let hidLocator = RemoteHIDLocator()
+    /// HID and accessibility share the device's service directory.
+    private let hidLocator: RemoteHIDLocator
+    private let connectAX: @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel
 
     /// Opens the HID service of the device a session is for.
     typealias RemoteHIDOpener = @Sendable (_ id: DeviceID, _ deviceName: String) async throws -> any RemoteHIDChannel
@@ -178,6 +179,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         self.timing = WatchTiming()
         self.captureOpener = Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
         self.remoteHIDOpener = nil
+        self.hidLocator = RemoteHIDLocator()
+        self.connectAX = RemoteAXReader.connect
     }
 
     /// For tests: the same backend with devicectl, the timing and the live stream replaced.
@@ -186,13 +189,19 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         deviceCtl: DeviceCtl,
         timing: WatchTiming = WatchTiming(),
         captureOpener: PhysicalDeviceSession.CaptureOpener? = nil,
-        remoteHIDOpener: RemoteHIDOpener? = nil
+        remoteHIDOpener: RemoteHIDOpener? = nil,
+        hidLocator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }),
+        connectAX: @escaping @Sendable (RemoteHIDEndpoint) throws -> any AccessibilityChannel = { _ in
+            throw DeviceError.unsupported("accessibility in this test")
+        }
     ) {
         self.options = options
         self.deviceCtl = deviceCtl
         self.timing = timing
         self.captureOpener = captureOpener ?? Self.screenCaptureOpener(asksForAccess: options.asksForCameraAccess)
         self.remoteHIDOpener = remoteHIDOpener
+        self.hidLocator = hidLocator
+        self.connectAX = connectAX
     }
 
     static func screenCaptureOpener(asksForAccess: Bool) -> PhysicalDeviceSession.CaptureOpener {
@@ -320,7 +329,10 @@ public final class PhysicalDeviceBackend: DeviceBackend {
             else { return nil }
             let features = device.featureIdentifiers
             if PhysicalMapping.wasListedBeforeConnecting(features: features) { continue }
-            state.withLock { $0.records[id]?.features = features }
+            state.withLock {
+                $0.records[id]?.features = features
+                $0.records[id]?.tunnelAddress = PhysicalMapping.tunnelAddress(of: device)
+            }
             return features
         }
         return nil
@@ -562,7 +574,31 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         }
     }
 
-    // MARK: Live input
+    // MARK: Device services
+
+    /// Discovery reads only the directory. The screen is requested on the first uiTree call.
+    /// Recheck the directory each time, including after a move from USB to Wi-Fi.
+    func accessibilityReader(for record: PhysicalMapping.DeviceRecord) async -> RemoteAXReader? {
+        guard !record.isSimulator, [.iOS, .iPadOS].contains(record.descriptor.platform),
+              let udid = record.udid, allowsControl(on: record) else { return nil }
+        let id = record.descriptor.id
+        @Sendable func endpoint() async throws -> RemoteHIDEndpoint {
+            try Task.checkCancellation()
+            guard let current = self.state.withLock({ $0.records[id] }), current.udid == udid,
+                  current.descriptor.state == .booted, let address = current.tunnelAddress,
+                  self.allowsControl(on: current) else { throw DeviceError.unsupported("reading the UI tree") }
+            return try await self.hidLocator.accessibilityEndpoint(
+                tunnelAddress: address, deviceName: current.descriptor.name, udid: udid
+            )
+        }
+        guard (try? await endpoint()) != nil else { return nil }
+        return RemoteAXReader {
+            let service = try await endpoint()
+            try Task.checkCancellation()
+            guard self.allowsControl(on: record) else { throw CancellationError() }
+            return try self.connectAX(service)
+        }
+    }
 
     /// Opens the HID service of a real device over its CoreDevice tunnel (see `RemoteHIDLocator`).
     /// When the first attempt fails the device is listed again, since its tunnel may have come up

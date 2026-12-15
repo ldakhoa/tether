@@ -4,6 +4,7 @@ import Synchronization
 import Testing
 import TetherAgent
 import TetherAgentTesting
+import TetherAndroid
 import TetherCore
 import TetherCoreTesting
 import TetherPrompts
@@ -84,10 +85,10 @@ struct PromptsTests {
     /// to screen 1 (the app) unless `after` says another.
     private func fixture(
         _ first: (tree: UIElement, frames: [String: CGRect]), after: UIElement = AlertScreens.home,
-        staysOnTap: Bool = false, prompts: PromptRecognizer? = PromptRecognizer()
+        staysOnTap: Bool = false, prompts: PromptRecognizer? = PromptRecognizer(), platform: DevicePlatform = .iOS
     ) -> (Fixture, ScriptedPromptSession) {
         let frames = Array(first.frames.values)
-        let session = ScriptedPromptSession(screens: [first.tree, after]) { point, screen in
+        let session = ScriptedPromptSession(screens: [first.tree, after], platform: platform) { point, screen in
             guard !staysOnTap, screen == 0, frames.contains(where: { $0.contains(point) }) else { return nil }
             return 1
         }
@@ -132,6 +133,37 @@ struct PromptsTests {
         #expect(result.text.contains("allowWhileUsing"), "\(result.text)")
         #expect(result.text.contains("needs_person: false"), "\(result.text)")
         #expect(session.taps.isEmpty)
+    }
+
+    @Test func androidPermissionDialogFromUIAutomatorIsReadAndAnsweredInDisplayPoints() async throws {
+        let xml = """
+            <hierarchy rotation="0">
+              <node package="com.android.permissioncontroller" class="android.widget.FrameLayout" bounds="[0,0][800,1600]">
+                <node class="android.widget.TextView" resource-id="com.android.permissioncontroller:id/permission_message"
+                      text="Allow Fixture to take pictures and record video?" bounds="[100,400][700,600]"/>
+                <node class="android.widget.Button" resource-id="com.android.permissioncontroller:id/permission_allow_foreground_only_button"
+                      text="While using the app" bounds="[100,600][700,700]"/>
+                <node class="android.widget.Button" resource-id="com.android.permissioncontroller:id/permission_allow_one_time_button"
+                      text="Only this time" bounds="[100,700][700,800]"/>
+                <node class="android.widget.Button" resource-id="com.android.permissioncontroller:id/permission_deny_button"
+                      text="Don’t allow" bounds="[100,800][700,900]"/>
+              </node>
+            </hierarchy>
+            """
+        let tree = try AndroidAccessibility.tree(
+            fromDump: Data(xml.utf8), geometry: .init(nativePixelSize: CGSize(width: 800, height: 1600), scale: 2, orientation: .portrait))
+        for (choice, y) in [("accept", 325), ("allowOnce", 375), ("dismiss", 425)] {
+            let frame = CGRect(x: 50, y: y - 25, width: 300, height: 50)
+            let (fixture, session) = fixture((tree, [choice: frame]), after: AlertScreens.location.tree, platform: .android)
+            let client = try await fixture.started()
+            defer { client.close() }
+            let seen = try await client.call("get_alert")
+            #expect(!seen.isError && seen.text.contains("camera") && seen.text.contains("allowWhileUsing"), "\(seen.text)")
+            #expect(session.taps.isEmpty)
+            let result = try await client.call("handle_alert", ["action": .string(choice)])
+            #expect(!result.isError && result.text.contains("The prompt is gone."), "\(result.text)")
+            #expect(session.taps == [CGPoint(x: 200, y: y)])
+        }
     }
 
     @Test func getAlertSaysPlainlyWhenNothingIsOnScreen() async throws {

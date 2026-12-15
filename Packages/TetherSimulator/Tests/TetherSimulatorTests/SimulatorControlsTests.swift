@@ -50,6 +50,63 @@ struct SimulatorDeviceSetTests {
     }
 }
 
+struct StoppedSimulatorTests {
+    private let source = DeviceDescriptor(
+        id: "00000000-0000-0000-0000-00000000A001", name: "Test iPhone", kind: .simulator, platform: .iOS,
+        osVersion: "26.3", modelName: "iPhone 17", state: .shutdown, backendID: "simulator")
+
+    @Test(arguments: [false, true])
+    func cloneAndEraseStayInTheSelectedDeviceSet(customSet: Bool) async throws {
+        let set = customSet ? URL(filePath: "/Users/someone/Device Sets/Testing") : nil
+        let simulator = try StoppedSimulator(source.id, in: [source])
+        let copy = "00000000-0000-0000-0000-00000000A002"
+        let prefix = ["simctl"] + (set.map { ["--set", $0.path] } ?? [])
+        let clone = prefix + ["clone", source.id.rawValue, "Test Copy"] + (set.map { [$0.path] } ?? [])
+        let erase = prefix + ["erase", source.id.rawValue]
+        let calls = Mutex<[[String]]>([])
+        let simctl = Simctl(developerDirectory: FileManager.default.temporaryDirectory, deviceSetPath: set) { _, arguments, _, _ in
+            calls.withLock { $0.append(arguments) }
+            return ProcessOutput(status: 0, standardOutput: "\(copy)\n", standardError: "")
+        }
+        #expect(try await simulator.clone(name: "  Test Copy  ", using: simctl) == copy)
+        try await simulator.erase(using: simctl)
+        #expect(calls.withLock { $0 } == [clone, erase])
+    }
+
+    @Test func requiresAShutDownSimulatorFromTheCurrentSet() {
+        #expect(throws: DeviceError.self) { try StoppedSimulator(source.id, in: []) }
+        #expect(throws: DeviceError.self) { try StoppedSimulator("all", in: [source]) }
+        for state in DeviceState.allCases where state != .shutdown {
+            var changed = source
+            changed.state = state
+            #expect(throws: DeviceError.self) { try StoppedSimulator(changed.id, in: [changed]) }
+        }
+        for kind in [DeviceKind.emulator, .physical] {
+            var other = source
+            other.kind = kind
+            #expect(throws: DeviceError.self) { try StoppedSimulator(other.id, in: [other]) }
+        }
+    }
+
+    @Test func refusesBadNamesOrMissingCloneIDsAndReportsEraseFailures() async throws {
+        let simulator = try StoppedSimulator(source.id, in: [source])
+        let id = source.id.rawValue
+        let simctl = Simctl(developerDirectory: FileManager.default.temporaryDirectory) { _, arguments, _, _ in
+            if arguments.contains("erase") {
+                return ProcessOutput(status: 1, standardOutput: "", standardError: "Simulator is busy.")
+            }
+            #expect(arguments == ["simctl", "clone", id, "Copy"])
+            return ProcessOutput(status: 0, standardOutput: id, standardError: "")
+        }
+        for name in ["  ", "Two\nLines", "Copy"] {
+            await #expect(throws: DeviceError.self) { try await simulator.clone(name: name, using: simctl) }
+        }
+        await #expect(throws: DeviceError.operationFailed("Failed to erase Test iPhone: Simulator is busy.")) {
+            try await simulator.erase(using: simctl)
+        }
+    }
+}
+
 struct SimulatorDebugControlsTests {
     @Test func debugNamesAreStableAndCodable() throws {
         let options = SimulatorCADebugOption.allCases

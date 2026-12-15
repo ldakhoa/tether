@@ -10,7 +10,8 @@ import TetherCore
 /// A test asks for a photo by creating `Documents/capture-<n>.request`; the app deletes the
 /// request and writes `photo-<n>.jpg` and `photo-<n>.json`.
 ///
-/// Launch arguments: `--token <string>` names the report, and `--front` opens the front camera.
+/// `--token <string>` names the report, `--front` opens the front camera and `--media` adds
+/// the microphone to this session and the opposite camera in another session.
 enum CameraFixtureApp {
     static let bundleID = "dev.tether.camerafixture"
     static let name = "TetherCameraFixture"
@@ -35,6 +36,12 @@ enum CameraFixtureApp {
         var leftRed: Int?
         var rightRed: Int?
         var previewMirrored: Bool?
+        var otherBlue: Double?
+        var otherCount: Int?
+        var microphoneSample: Int?
+        var microphoneRate: Double?
+        var microphoneChannels: Int?
+        var microphoneCount: Int?
         var recording: Bool?
         var movieName: String?
         var recordedDuration: Double?
@@ -100,6 +107,7 @@ enum CameraFixtureApp {
             <key>MinimumOSVersion</key><string>26.0</string>
             <key>UIDeviceFamily</key><array><integer>1</integer></array>
             <key>UILaunchScreen</key><dict/>
+            <key>NSMicrophoneUsageDescription</key><string>Checks the simulated microphone.</string>
             <key>NSCameraUsageDescription</key><string>Shows the camera for Tether's tests.</string>
             <key>UIApplicationSceneManifest</key>
             <dict>
@@ -141,11 +149,14 @@ enum CameraFixtureApp {
         }
 
         final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCapturePhotoCaptureDelegate,
-            AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
+            AVCaptureAudioDataOutputSampleBufferDelegate, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
             let token: String
             let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             let session = AVCaptureSession()
             let videoOutput = AVCaptureVideoDataOutput()
+            let otherSession = AVCaptureSession()
+            let otherVideo = AVCaptureVideoDataOutput()
+            let audio = AVCaptureAudioDataOutput()
             let photoOutput = AVCapturePhotoOutput()
             let movieOutput = AVCaptureMovieFileOutput()
             let queue = DispatchQueue(label: "frames")
@@ -171,6 +182,9 @@ enum CameraFixtureApp {
                         let input = try AVCaptureDeviceInput(device: camera)
                         session.beginConfiguration()
                         session.sessionPreset = .high
+                        if ProcessInfo.processInfo.arguments.contains("--media") {
+                            try addMedia(front: front)
+                        }
                         if session.canAddInput(input) { session.addInput(input) } else { state["problem"] = "canAddInput said no" }
                         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
                         videoOutput.setSampleBufferDelegate(self, queue: queue)
@@ -186,9 +200,31 @@ enum CameraFixtureApp {
                 Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.tick() }
             }
 
+            func addMedia(front: Bool) throws {
+                guard let mic = AVCaptureDevice.default(for: .audio),
+                      let other = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: front ? .back : .front)
+                else { state["problem"] = "missing microphone or camera"; return }
+                let sound = try AVCaptureDeviceInput(device: mic)
+                let lens = try AVCaptureDeviceInput(device: other)
+                guard session.canAddInput(sound), session.canAddOutput(audio),
+                      otherSession.canAddInput(lens), otherSession.canAddOutput(otherVideo)
+                else { state["problem"] = "rejected microphone or camera"; return }
+                session.addInput(sound)
+                audio.setSampleBufferDelegate(self, queue: queue)
+                session.addOutput(audio)
+                if audio.connection(with: .audio) == nil || audio.connection(with: .video) != nil {
+                    state["problem"] = "missing audio connection"
+                }
+                otherSession.addInput(lens)
+                otherVideo.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+                otherVideo.setSampleBufferDelegate(self, queue: queue)
+                otherSession.addOutput(otherVideo)
+            }
+
             func start() {
                 DispatchQueue.global(qos: .userInitiated).async {
                     self.session.startRunning()
+                    if !self.otherSession.inputs.isEmpty { self.otherSession.startRunning() }
                     self.update { $0["running"] = self.session.isRunning }
                 }
             }
@@ -198,12 +234,33 @@ enum CameraFixtureApp {
             }
 
             func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+                if output === audio {
+                    var sample: Int16 = 0
+                    guard let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+                          let stream = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                          let data = CMSampleBufferGetDataBuffer(sampleBuffer),
+                          CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: 2, destination: &sample) == noErr else { return }
+                    update {
+                        $0["microphoneSample"] = Int(sample)
+                        $0["microphoneRate"] = stream.mSampleRate
+                        $0["microphoneChannels"] = Int(stream.mChannelsPerFrame)
+                        $0["microphoneCount"] = ($0["microphoneCount"] as? Int ?? 0) + 1
+                    }
+                    return
+                }
                 guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
                 CVPixelBufferLockBaseAddress(pixels, .readOnly)
                 defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
                 let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
                 guard let base = CVPixelBufferGetBaseAddress(pixels) else { return }
                 let color = averageColor(base: base, width: width, height: height, bytesPerRow: CVPixelBufferGetBytesPerRow(pixels))
+                if output === otherVideo {
+                    update {
+                        $0["otherBlue"] = color.2
+                        $0["otherCount"] = ($0["otherCount"] as? Int ?? 0) + 1
+                    }
+                    return
+                }
                 let middle = base.advanced(by: (height / 2) * CVPixelBufferGetBytesPerRow(pixels)).assumingMemoryBound(to: UInt8.self)
                 update {
                     $0["frameCount"] = ($0["frameCount"] as? Int ?? 0) + 1

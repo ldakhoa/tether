@@ -6,8 +6,8 @@ import TetherCore
 
 /// The tools a paired browser may call, through the server without its socket.
 @Suite struct RemoteToolTests {
-    @Test func clearAppDataIsReplayOnlyAndEachPassNeedsFreshApproval() async throws {
-        let fixture = Fixture(approvals: [.decide(.deny), .decide(.allowOnce)])
+    @Test func browserAndReplayClearsEachNeedFreshApproval() async throws {
+        let fixture = Fixture(approvals: [.decide(.deny), .decide(.deny), .decide(.allowOnce)])
         await fixture.registry.refresh()
         let phone = try await fixture.phone()
         await #expect(throws: AgentRemoteToolError.self) {
@@ -21,12 +21,12 @@ import TetherCore
                 argumentsJSON: #"{"mode":"\#(mode)","step":{"clear_state":"com.example.Notes"}}"#, permitted: { true })
         }
         #expect(try await replay("check").contains(#""status":"ready""#))
-        #expect(fixture.approvals.requests.isEmpty)
+        #expect(fixture.approvals.requests.count == 1)
         #expect(try await replay("match").contains(#""status":"failed""#))
         #expect(phone.events.isEmpty)
         #expect(try await replay("verify").contains(#""status":"passed""#))
         #expect(phone.events == [.clearAppData("com.example.Notes")])
-        #expect(fixture.approvals.requests.count == 2)
+        #expect(fixture.approvals.requests.count == 3)
         #expect(fixture.approvals.requests.allSatisfy { $0.erasesData && $0.tool == "clear_app_data" })
     }
 
@@ -86,8 +86,11 @@ import TetherCore
         let fixture = Fixture()
         let names = fixture.server.remoteTools().filter(\.takesDevice).map(\.name)
         #expect(names == [
-            "describe_ui", "accessibility_audit", "shutdown_device", "boot_device", "restart_device", "erase_device", "edit_emulator", "duplicate_emulator",
-            "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "type_text", "press_button", "system_action", "rotate_crown",
+            "describe_ui", "accessibility_audit", "assert_ui", "set_slider", "scroll", "drag", "press_key", "type_text",
+            "shutdown_device", "boot_device", "restart_device", "erase_device", "edit_emulator",
+            "clone_simulator", "erase_simulator", "simulate_biometric", "set_radio", "set_time_zone", "split_view",
+            "clear_app_data", "list_notifications", "clear_notifications", "gesture", "fold_timeline", "duplicate_emulator",
+            "rename_simulator", "delete_simulator", "wipe_emulator_data", "go_back", "hide_keyboard", "toggle_keyboard", "copy_selection", "press_button", "system_action", "rotate_crown",
             "list_apps", "launch_app", "terminate_app", "open_url", "uninstall_app", "read_logs", "list_crash_reports", "read_crash_report",
             "get_device_settings", "set_device_setting", "set_location", "clear_location", "play_route",
             "set_device_language", "send_push_notification", "set_app_permission", "set_status_bar", "clear_status_bar",
@@ -104,6 +107,28 @@ import TetherCore
         let all = Set(TetherAgentServer.allToolNames)
         #expect((names + hostTools).allSatisfy(all.contains))
         #expect(all.contains("batch"))
+    }
+
+    @Test func nativeInspectorUsesTheLiveToolPipelineForChecksAndInput() async throws {
+        let fixture = Fixture()
+        let session = try await fixture.phone()
+        let service = LiveAccessibilityService(server: fixture.server)
+        let execute = try #require(service.elementAction)
+        let id = session.device.id
+        let target = UIElement(role: "Button", label: "Save", frame: CGRect(x: 12, y: 80, width: 140, height: 42))
+        session.setUITree(UIElement(role: "Application", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [target]))
+        let checked = try await execute(id, .check(element: "Save", role: "Button", predicate: "enabled"))
+        #expect(checked.contains("Verified"))
+        let scrolled = try await execute(id, .scroll(element: "Save", role: "Button", direction: "down", inside: ""))
+        #expect(scrolled.contains("0 swipes"))
+        await #expect(throws: (any Error).self) {
+            try await execute(id, .check(element: "Save", role: "Button", predicate: "disabled"))
+        }
+        let typed = try await execute(id, .type("Café", layout: "fr"))
+        #expect(!typed.contains("Café"))
+        _ = try await execute(id, .keys("cmd+a tab"))
+        #expect(session.events.contains { if case .key = $0 { true } else { false } })
+        #expect(fixture.approvals.requests.isEmpty)
     }
 
     @Test func anAllowedToolRunsWithoutAskingOrTheSocket() async throws {
@@ -168,9 +193,9 @@ import TetherCore
         #expect(await fixture.registry.devices().contains { $0.name == "A" } == false)
     }
 
-    @Test func uninstallingIsTheOneListedCallThatAsksThePerson() async throws {
+    @Test func uninstallAndDataResetAskThePerson() async throws {
         let fixture = Fixture(approvals: [.decide(.deny), .decide(.allowOnce)])
-        #expect(fixture.server.remoteTools(networkCapture: true).filter(\.asksThePerson).map(\.name) == ["uninstall_app"])
+        #expect(fixture.server.remoteTools(networkCapture: true).filter(\.asksThePerson).map(\.name) == ["clear_app_data", "uninstall_app"])
 
         await #expect(throws: AgentRemoteToolError.failed("The uninstall was declined on the host Mac.")) {
             try await uninstall(fixture)

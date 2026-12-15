@@ -164,6 +164,13 @@ export class LakesideApp {
     clearTimeout(this.#timer);
   }
 
+  /** A fresh data container has no session or saved listing. Cancel any pending sign-in or booking. */
+  clearData(): void {
+    clearTimeout(this.#timer);
+    this.state = { ...launchState(), screen: 'signin' };
+    this.#hooks.changed('signin');
+  }
+
   #go(screen: ScreenName): void {
     if (this.state.screen === screen) return;
     // Each visit to House rules starts unagreed.

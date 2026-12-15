@@ -1126,7 +1126,7 @@ async fn wait_for_matches_a_role() {
 }
 
 #[tokio::test]
-async fn wait_for_still_matches_label_and_identifier_and_wants_exactly_one() {
+async fn wait_for_accepts_individual_and_combined_filters_but_requires_a_selector() {
     let h = Harness::new(vec![]);
     h.phone().set_ui_tree(form(false));
     h.text("wait_for", json!({"label": "sign in", "timeout_ms": 100}))
@@ -1136,24 +1136,30 @@ async fn wait_for_still_matches_label_and_identifier_and_wants_exactly_one() {
         json!({"identifier": "EMAIL-FIELD", "timeout_ms": 100}),
     )
     .await;
-    let expected = "wait_for: give exactly one of label, identifier, value or role.";
+    let expected = "wait_for: give a label, identifier, value, role or state.";
     assert_eq!(invalid(h.call("wait_for", json!({})).await), expected);
-    assert_eq!(
-        invalid(
-            h.call("wait_for", json!({"label": "Sign In", "role": "Button"}))
-                .await
-        ),
-        expected
-    );
-    assert_eq!(
-        invalid(
-            h.call("wait_for", json!({"value": "a", "identifier": "b"}))
-                .await
-        ),
-        expected
-    );
+    h.text(
+        "wait_for",
+        json!({"label":"Sign In","role":"Button","state":"enabled","timeout_ms":0}),
+    )
+    .await;
+    let missing = h
+        .call(
+            "wait_for",
+            json!({"value":"a","identifier":"b","timeout_ms":0}),
+        )
+        .await;
+    assert!(matches!(missing, Err(ToolFailure::Failed(_))));
     let schema = Tool::WaitFor.input_schema();
-    for key in ["label", "identifier", "value", "role", "timeout_ms", "gone"] {
+    for key in [
+        "label",
+        "identifier",
+        "value",
+        "role",
+        "state",
+        "timeout_ms",
+        "gone",
+    ] {
         assert!(schema["properties"][key].is_object(), "{key}");
     }
 }

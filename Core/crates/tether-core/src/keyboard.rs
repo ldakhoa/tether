@@ -1,4 +1,8 @@
-//! Keys by name and the US ANSI keyboard layout, matching the Swift `HIDKey` and `USKeyboardLayout`.
+//! Hardware keyboard layouts and key names. Single keys use the same US positions as Swift.
+
+mod layout;
+
+pub use layout::{HardwareText, KeyboardLayout};
 
 use crate::model::{HidKey, KeyModifiers, Keystroke};
 
@@ -117,6 +121,75 @@ pub fn keystroke_for(character: char) -> Option<Keystroke> {
 /// Returns `None` when any character has no key on this layout (accents, emoji, CJK…).
 pub fn keystrokes_for(text: &str) -> Option<Vec<Keystroke>> {
     text.chars().map(keystroke_for).collect()
+}
+
+pub const MAX_SEQUENCE: usize = 200;
+
+pub fn modifier_name(name: &str) -> String {
+    match name.to_ascii_lowercase().as_str() {
+        "cmd" | "meta" => "command".into(),
+        "ctrl" => "control".into(),
+        "alt" | "opt" => "option".into(),
+        other => other.to_owned(),
+    }
+}
+
+/// A chord uses the same key names as a single press, including a literal "+" key.
+pub fn split_chord(mut chord: &str) -> (&str, Vec<String>) {
+    let mut modifiers = Vec::new();
+    while chord != "+" {
+        let Some((modifier, rest)) = chord.split_once('+') else {
+            break;
+        };
+        modifiers.push(modifier_name(modifier));
+        chord = rest;
+    }
+    (chord, modifiers)
+}
+
+pub fn named_stroke(name: &str, modifiers: &[String]) -> Result<Keystroke, String> {
+    let key = HidKey::from_name(name).ok_or_else(|| {
+        format!(
+            "unknown key \"{name}\". Use one of {} or a single character.",
+            HidKey::key_names().join(", ")
+        )
+    })?;
+    let mut flags = KeyModifiers::NONE;
+    for modifier in modifiers {
+        flags.insert(match modifier.to_ascii_lowercase().as_str() {
+            "shift" => KeyModifiers::SHIFT,
+            "control" => KeyModifiers::CONTROL,
+            "option" => KeyModifiers::OPTION,
+            "command" => KeyModifiers::COMMAND,
+            _ => {
+                return Err(format!(
+                    "unknown modifier \"{modifier}\". Use shift, control, option or command."
+                ));
+            }
+        });
+    }
+    Ok(Keystroke::new(key, flags))
+}
+
+pub fn key_sequence(sequence: &[String]) -> Result<Vec<Keystroke>, String> {
+    if sequence.is_empty() || sequence.len() > MAX_SEQUENCE {
+        return Err(format!("a sequence needs 1 to {MAX_SEQUENCE} keys."));
+    }
+    sequence
+        .iter()
+        .enumerate()
+        .map(|(index, chord)| {
+            let (name, modifiers) = split_chord(chord);
+            // Invalid arguments are recorded verbatim in the activity feed. Never include
+            // characters from a sequence there, even when an entry is malformed.
+            named_stroke(name, &modifiers).map_err(|_| {
+                format!(
+                    "invalid key or modifier at position {}. Use a key name, a single character or a shortcut such as shift+tab.",
+                    index + 1
+                )
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

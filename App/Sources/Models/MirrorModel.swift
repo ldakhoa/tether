@@ -56,6 +56,8 @@ final class MirrorModel {
     private(set) var posture: PostureState?
     /// The fold asked for and not yet finished, so the bar shows it at once.
     private(set) var pendingFold: FoldRequest?
+    private(set) var hingeTimeline = HingeTimeline()
+    private(set) var isPlayingTimeline = false
     /// A foldable's hinge angle in degrees, 0 closed to 180 flat: the one asked for while a fold is
     /// under way, else the device's. Nil where it is not known, and for other devices.
     var hingeAngle: Double? { pendingFold?.angle ?? posture?.hingeAngle }
@@ -105,6 +107,7 @@ final class MirrorModel {
         orientationTask?.cancel()
         stopViewing()
         activeDisplayTask?.cancel()
+        foldTask?.cancel()
         noticeTask?.cancel()
         input?.stop()
     }
@@ -133,6 +136,7 @@ final class MirrorModel {
     func removeViewer() {
         viewerCount = max(0, viewerCount - 1)
         if viewerCount == 0 {
+            stopTimeline()
             stopViewing()
         }
     }
@@ -351,6 +355,7 @@ final class MirrorModel {
         foldTask?.cancel()
         foldTask = nil
         pendingFold = nil
+        isPlayingTimeline = false
         activeDisplay = nil
         activeDisplayName = nil
         posture = nil
@@ -561,26 +566,56 @@ final class MirrorModel {
     /// dropped, so dragging the hinge slider sends the angles the device can keep up with and
     /// always the one where the drag stops.
     func fold(_ request: FoldRequest) {
-        guard let session, canFold(request) else { return }
-        pendingFold = request
+        guard canFold(request) else { return }
+        startFolding([(0, request)])
+    }
+
+    func playTimeline(_ timeline: HingeTimeline) {
+        guard let frames = timeline.frames, canFold(.hingeAngle(0)) else { return }
+        hingeTimeline = timeline
+        startFolding(frames)
+    }
+
+    func stopTimeline() {
+        guard isPlayingTimeline else { return }
+        foldTask?.cancel()
+        isPlayingTimeline = false
+        pendingFold = nil
+    }
+
+    /// A manual fold and a timeline share one queue. Schedule from one origin so a display
+    /// change can delay the next angle without shifting every later one.
+    private func startFolding(_ frames: [(milliseconds: Int, request: FoldRequest)]) {
+        guard let session, let first = frames.first else { return }
+        pendingFold = first.request
+        isPlayingTimeline = frames.count > 1
         let previous = foldTask
         previous?.cancel()
         foldTask = Task { [weak self] in
             await previous?.value
             guard !Task.isCancelled else { return }
+            let start = ContinuousClock.now
             do {
-                try await session.fold(request)
-                let state = try? await session.postureState()
-                guard let self, !Task.isCancelled else { return }
-                if let state { self.posture = state }
+                for frame in frames {
+                    if frame.milliseconds > 0 {
+                        try await Task.sleep(until: start + .milliseconds(frame.milliseconds), clock: .continuous)
+                    }
+                    try Task.checkCancellation()
+                    self?.pendingFold = frame.request
+                    try await session.fold(frame.request)
+                    let state = try? await session.postureState()
+                    guard let self, !Task.isCancelled else { return }
+                    if let state { self.posture = state }
+                    self.pendingFold = nil
+                }
             } catch is CancellationError {
-                return
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.show(Notice(title: "Could not fold the device", message: error.localizedDescription, isError: true))
             }
             guard let self, !Task.isCancelled else { return }
             self.pendingFold = nil
+            self.isPlayingTimeline = false
         }
     }
 

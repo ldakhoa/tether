@@ -28,7 +28,8 @@ public struct PromptRecognizer: Sendable {
     }
 
     /// The prompt on screen, or nil when none shows.
-    public func recognize(_ root: UIElement) -> Prompt? {
+    public func recognize(_ root: UIElement, platform: DevicePlatform = .iOS) -> Prompt? {
+        if platform == .android { return androidPermissionPrompt(in: root) }
         let screen = root.frame.isEmpty ? Self.bounds(of: root) : root.frame
         let isSystem = Self.isSystemRoot(root)
         let appName = isSystem ? nil : root.label

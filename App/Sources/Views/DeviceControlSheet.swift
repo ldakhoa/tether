@@ -188,7 +188,7 @@ struct DeviceControlSheet: View {
     }
 
     private var runnerFooter: some View {
-        Text("Lets agents read the screen’s elements, see which app is in front and type any text, not only the US keyboard layout. With a team, Tether builds a small UI test runner signed with it and installs it on the \(deviceWord) in the background, after control is set up. Without one, nothing is installed.")
+        Text("On supported devices, live accessibility can read the screen without a runner. The runner adds a fallback, identifies the app in front and lets agents type any text. With a team, Tether builds a small UI test runner signed with it and installs it on the \(deviceWord) in the background, after control is set up. Without one, nothing is installed.")
             .font(.caption)
             .foregroundStyle(.theme.secondaryText)
             .fixedSize(horizontal: false, vertical: true)
@@ -246,7 +246,7 @@ struct DeviceControlSheet: View {
             case .running:
                 runnerRow(symbol: "checkmark.circle.fill", style: .theme.success, text: "Running. Agents can read the screen’s elements and type any text.")
             case .startsOnFirstUse:
-                runnerRow(symbol: "checkmark.circle", style: .theme.secondaryText, text: "Installed. It starts when an agent first reads the screen’s elements.")
+                runnerRow(symbol: "checkmark.circle", style: .theme.secondaryText, text: "Installed. It starts when an agent needs a feature that requires the runner.")
             case .failed(let message):
                 runnerRow(symbol: "xmark.octagon.fill", style: .theme.error, text: message)
             case .notSetUp, nil:

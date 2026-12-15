@@ -18,7 +18,7 @@ import { parseEmulatorSettings } from '../../Web/src/lib/emulatorEdit.ts';
 import { parseSnapshots } from '../../Web/src/lib/emulatorSnapshots.ts';
 import { parseSimulatorCatalog } from '../../Web/src/lib/newSimulator.ts';
 import { parseRecordingReply } from '../../Web/src/lib/saving.ts';
-import { parseCameraFeed, parsePermissions, parseWebViews } from '../../Web/src/lib/simulatorTools.ts';
+import { clearedNotifications, parseCameraFeed, parseNotifications, parsePermissions, parseWebViews } from '../../Web/src/lib/simulatorTools.ts';
 import { parseHostSettings } from '../../Web/src/lib/tetherSettings.ts';
 import { TABS, availableTabs, canReadReports, canRunAppActions, parseApps, parseAuditReport, parseJSON, parseReports } from '../../Web/src/lib/tools.ts';
 import { parsePreferences } from '../../Web/src/lib/userDefaults.ts';
@@ -304,4 +304,114 @@ test('the accessibility audit counts the screen’s elements and says it is pret
     assert.equal(audit.issues.length, 0);
     assert.match(audit.notes.join(' '), /pretend/);
   }
+});
+
+test('the demo keeps biometrics, connectivity and time zones on the right devices', () => {
+  const client = demo();
+  const pixel = client.host.device(PIXEL_ID)!;
+  for (const sensor of ['face_id', 'touch_id']) {
+    client.ok(IPHONE_ID, 'simulate_biometric', { sensor, action: 'enroll' });
+    assert.equal(client.host.iphone.memory.enrolled, true);
+    for (const action of ['match', 'nonmatch']) client.ok(IPHONE_ID, 'simulate_biometric', { sensor, action });
+    client.ok(IPHONE_ID, 'simulate_biometric', { sensor, action: 'unenroll' });
+    assert.equal(client.host.iphone.memory.enrolled, false);
+  }
+  client.refused(IPHONE_ID, 'simulate_biometric', { sensor: 'unknown', action: 'match' });
+  client.refused(PIXEL_ID, 'simulate_biometric', { sensor: 'face_id', action: 'match' });
+  for (const radio of ['wifi', 'bluetooth', 'mobile_data', 'airplane']) {
+    client.ok(PIXEL_ID, 'set_radio', { radio, enabled: false });
+    assert.equal(pixel.memory.radios.get(radio), false);
+    client.ok(PIXEL_ID, 'set_radio', { radio, enabled: true });
+    assert.equal(pixel.memory.radios.get(radio), true);
+  }
+  client.refused(IPHONE_ID, 'set_radio', { radio: 'wifi', enabled: true });
+  client.refused(PIXEL_ID, 'set_radio', { radio: 'wifi', enabled: 'false' });
+  client.refused(PIXEL_ID, 'set_radio', { radio: 'other', enabled: true });
+  for (const id of [IPHONE_ID, PIXEL_ID]) {
+    const device = client.host.device(id)!;
+    client.ok(id, 'set_time_zone', { zone: 'Asia/Singapore' });
+    client.refused(id, 'set_time_zone', { zone: '../UTC' });
+    assert.equal(device.memory.timeZone, 'Asia/Singapore');
+    assert.equal(client.host.device(DUO_ID)!.memory.timeZone, null);
+    client.ok(id, 'set_time_zone', { zone: 'reset' });
+    assert.equal(device.memory.timeZone, null);
+  }
+});
+
+test('delivered alerts are read and cleared for one app on one simulator', () => {
+  const client = demo();
+  const target = { bundle_id: bundleId(IPHONE_ID) };
+  const read = (id: string) => parseNotifications(client.ok(id, 'list_notifications', target), target.bundle_id);
+  const alert = { title: 'Your trip', subtitle: 'Lakeside', body: 'Check in at noon' };
+  for (const value of [alert, 'New message']) {
+    client.ok(IPHONE_ID, 'send_push_notification', { ...target, payload: { aps: { alert: value } } });
+  }
+  client.ok(IPHONE_ID, 'send_push_notification', { ...target, payload: { aps: { 'content-available': 1 } } });
+  client.ok(DUO_ID, 'send_push_notification', { ...target, payload: { aps: { alert: 'Another device' } } });
+  for (const name of ['list_notifications', 'clear_notifications']) {
+    client.refused(PIXEL_ID, name, { bundle_id: bundleId(PIXEL_ID) });
+    client.refused(IPHONE_ID, name, { bundle_id: 'another.app' });
+  }
+  const entries = read(IPHONE_ID);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].body, 'New message');
+  assert.deepEqual(entries[1], { ...alert, id: entries[1].id, date: entries[1].date });
+  assert.equal(clearedNotifications(client.ok(IPHONE_ID, 'clear_notifications', target), target.bundle_id), 2);
+  assert.deepEqual(read(IPHONE_ID), []);
+  assert.equal(read(DUO_ID)[0].body, 'Another device');
+});
+
+test('clearing Lakeside signs out only that device and removes its saved data without uninstalling', () => {
+  const client = demo();
+  for (const id of [IPHONE_ID, PIXEL_ID]) {
+    const device = client.host.device(id)!;
+    device.app.state = { ...device.app.state, favorite: true };
+    device.memory.bookings.push(new Date().toISOString());
+    client.refused(id, 'clear_app_data', { bundle_id: 'another.app' });
+    assert.equal(device.app.state.favorite, true);
+    client.ok(id, 'clear_app_data', { bundle_id: device.spec.bundleId });
+    assert.equal(device.app.state.favorite, false);
+    assert.equal(device.app.state.screen, 'signin');
+    assert.deepEqual(device.memory.bookings, []);
+    assert.equal(parseApps(client.ok(id, 'list_apps'))[0].bundleId, device.spec.bundleId);
+  }
+  assert.equal(client.host.device(DUO_ID)!.app.state.screen, 'listing');
+});
+
+test('demo limitations are explicit for unsupported actions and single-app Split View', () => {
+  const client = demo();
+  for (const name of ['clone_simulator', 'erase_simulator']) {
+    assert.match(client.refused(IPHONE_ID, name, name === 'clone_simulator' ? { name: 'Copy' } : {}), /Shut down/);
+    client.refused(PIXEL_ID, name);
+  }
+  client.refused(IPHONE_ID, 'split_view', { action: 'status' });
+  assert.match(client.ok(DUO_ID, 'split_view', { action: 'status' }).text, /Full screen/);
+  assert.match(client.refused(DUO_ID, 'split_view', { action: 'left' }), /only runs Lakeside/);
+  assert.match(client.refused(DUO_ID, 'gesture', { kind: 'rotate', degrees: 90 }), /single taps/);
+});
+
+test('the Duo validates every keyframe before folding and replies after reaching its last target', { timeout: 2000 }, async () => {
+  const client = demo();
+  const duo = client.host.device(DUO_ID)!;
+  const first = { at_ms: 0, angle: 0 };
+  for (const last of [null, { at_ms: 0, angle: 90 }, { at_ms: 1, angle: 181 }, { at_ms: 60_001, angle: 90 }]) {
+    client.refused(DUO_ID, 'fold_timeline', { keyframes: [first, last] });
+    assert.equal(duo.hingeAngle, 180);
+  }
+  const keyframes = [first, { at_ms: 10, angle: 90 }];
+  client.refused(IPHONE_ID, 'fold_timeline', { keyframes });
+  const { promise, resolve } = Promise.withResolvers<RemoteResult>();
+  const session = client.host.connect((message) => {
+    const event = message as { type: string; result: RemoteResult };
+    if (event.type === 'reply') resolve(event.result);
+  });
+  session.handle({ type: 'callTool', requestId: 1, deviceId: DUO_ID, tool: 'fold_timeline',
+    argumentsJson: JSON.stringify({ keyframes }) } as { type: string });
+  const result = await promise;
+  assert.equal(result.type, 'tool');
+  assert.equal(result.isError, false);
+  assert.match(result.text, /90°/);
+  assert.equal(duo.hingeAngle, 90);
+  assert.equal(duo.displayRevision, 2);
+  session.close();
 });

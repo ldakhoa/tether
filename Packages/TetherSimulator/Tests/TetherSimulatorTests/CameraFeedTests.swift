@@ -567,11 +567,11 @@ struct SimulatorCameraFeedTests {
         let feeds = SimulatorCameraFeeds()
         let phone = feeds.feed(udid: "A", dataPath: "/sims/A/data", platform: .iOS)
         #expect(feeds.feed(udid: "A", dataPath: "/sims/A/data", platform: .iOS) === phone)
-        #expect(phone.fileURL.path == "/sims/A/data/tmp/dev.tether.camera/frames.tcf")
-        #expect((phone.width, phone.height) == (1080, 1920))
+        #expect(phone.shared.fileURL.path == "/sims/A/data/tmp/dev.tether.camera/frames.tcf")
+        #expect((phone.shared.width, phone.shared.height) == (1080, 1920))
         let tablet = feeds.feed(udid: "B", dataPath: nil, platform: .iPadOS)
-        #expect((tablet.width, tablet.height) == (1440, 1920))
-        #expect(tablet.fileURL.path.hasSuffix("dev.tether.camera/B/frames.tcf"))
+        #expect((tablet.shared.width, tablet.shared.height) == (1440, 1920))
+        #expect(tablet.shared.fileURL.path.hasSuffix("dev.tether.camera/B/frames.tcf"))
         feeds.stop(udid: "A")
         #expect(feeds.feed(udid: "A", dataPath: "/sims/A/data", platform: .iOS) !== phone)
         feeds.stop(udid: "A")
@@ -615,3 +615,160 @@ struct SimulatorCameraLibraryTests {
 }
 
 private final class BundleMarker {}
+
+/// A small PCM WAV with the same samples in each channel.
+func writeCameraTestWAV(_ samples: [Int16], to url: URL, rate: UInt32 = 48_000, channels: UInt16 = 1) throws {
+    let frameBytes = channels * 2
+    let size = UInt32(samples.count) * UInt32(frameBytes)
+    var data = Data("RIFF".utf8)
+    func append<T: FixedWidthInteger>(_ value: T) {
+        withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+    }
+    append(size + 36)
+    data.append(contentsOf: "WAVEfmt ".utf8)
+    append(UInt32(16))
+    append(UInt16(1))
+    append(channels)
+    append(rate)
+    append(rate * UInt32(frameBytes))
+    append(frameBytes)
+    append(UInt16(16))
+    data.append(contentsOf: "data".utf8)
+    append(size)
+    for sample in samples {
+        for _ in 0..<channels { append(sample) }
+    }
+    try data.write(to: url)
+}
+
+extension SimulatorCameraFeedTests {
+    @Test func independentLensesKeepPlayingAcrossUpdatesAndReturnToTheSharedCamera() async throws {
+        try await withFolder { folder in
+            let media = SimulatorMediaFeed(fileURL: folder.appending(path: "frames.tcf"), width: 18, height: 32)
+            defer { media.stop() }
+            let back = folder.appending(path: "back.mov")
+            let front = folder.appending(path: "front.mov")
+            try await writeTestVideo(to: back, count: 5)
+            try await writeTestVideo(to: front, count: 8)
+            try await media.configure(back: back.path, front: front.path, audio: nil, stop: false)
+            #expect(await eventually { media.back.status.framesWritten > 8 && media.front.status.framesWritten > 8 })
+            #expect(media.primary === media.back)
+            #expect(media.back.status.source == .video(back))
+            #expect(media.front.status.source == .video(front))
+
+            let blue = folder.appending(path: "blue.png")
+            try writePNG(CIColor(red: 0, green: 0, blue: 1), width: 8, height: 8, to: blue)
+            let before = media.back.status.framesWritten
+            try await media.configure(back: nil, front: blue.path, audio: nil, stop: false)
+            #expect(await eventually { media.front.status.framesWritten == 1 && media.back.status.framesWritten > before })
+            try media.setMirrorMode(.off)
+            let rearReader = FeedReader(media.back.fileURL)
+            let frontReader = FeedReader(media.front.fileURL)
+            let rear = try #require(rearReader.read().1)
+            let selfie = try #require(frontReader.read().1)
+            #expect(rear.mirrorMode == TCF_MIRROR_OFF && selfie.mirrorMode == TCF_MIRROR_OFF)
+            #expect(selfie.pixel(5, 5) == [255, 0, 0, 255])
+            #expect(rear.pixels != selfie.pixels)
+
+            try await media.setShared(nil, placeholder: true)
+            #expect(await eventually { media.shared.status.framesWritten > 1 })
+            #expect(media.primary.status.isPlaceholder)
+            #expect(rearReader.read().0 == TCF_READ_STOPPED)
+            #expect(frontReader.read().0 == TCF_READ_STOPPED)
+            try await media.configure(back: nil, front: blue.path, audio: nil, stop: false)
+            #expect(FeedReader(media.shared.fileURL).read().0 == TCF_READ_STOPPED)
+            #expect(media.primary === media.front)
+        }
+    }
+
+    @Test func invalidRequestsLeaveBothFeedsIntact() async throws {
+        try await withFolder { folder in
+            let media = SimulatorMediaFeed(fileURL: folder.appending(path: "frames.tcf"), width: 18, height: 32)
+            defer { media.stop() }
+            let red = folder.appending(path: "red.png")
+            let blue = folder.appending(path: "blue.png")
+            let invalid = folder.appending(path: "broken.png")
+            try writePNG(CIColor(red: 1, green: 0, blue: 0), width: 8, height: 8, to: red)
+            try writePNG(CIColor(red: 0, green: 0, blue: 1), width: 8, height: 8, to: blue)
+            try Data("bad media".utf8).write(to: invalid)
+            try await media.configure(back: red.path, front: blue.path, audio: nil, stop: false)
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: blue.path, front: invalid.path, audio: nil, stop: false)
+            }
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: "relative.png", front: nil, audio: nil, stop: false)
+            }
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: nil, front: nil, audio: nil, stop: false)
+            }
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: red.path, front: nil, audio: nil, stop: true)
+            }
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: red.path, front: nil, audio: invalid.path, stop: false)
+            }
+            #expect(media.back.status.source == .image(red))
+            #expect(media.front.status.source == .image(blue))
+            #expect(await eventually { media.back.status.framesWritten == 1 && media.front.status.framesWritten == 1 })
+            #expect(FeedReader(media.back.fileURL).read().1?.pixel(2, 2) == [0, 0, 255, 255])
+            #expect(FeedReader(media.front.fileURL).read().1?.pixel(2, 2) == [255, 0, 0, 255])
+        }
+    }
+
+    @Test func microphoneLoopsAcrossBuffersReplacesLiveAndStopsWithTheCameras() async throws {
+        try await withFolder { folder in
+            let media = SimulatorMediaFeed(fileURL: folder.appending(path: "feed/frames.tcf"), width: 18, height: 32)
+            defer { media.stop() }
+            let wav = folder.appending(path: "sound.wav")
+            let blue = folder.appending(path: "blue.png")
+            try writePNG(CIColor(red: 0, green: 0, blue: 1), width: 8, height: 8, to: blue)
+            try await media.configure(back: blue.path, front: blue.path, audio: nil, stop: false)
+            let reader = try #require(tcf_reader_create(media.microphoneURL.path))
+            defer { tcf_reader_free(reader) }
+            func read(_ count: Int) -> [Int16] {
+                var samples = [Int16](repeating: -1, count: count)
+                tcf_reader_read_audio(reader, &samples, count)
+                return samples
+            }
+            #expect(read(2) == [0, 0])
+            try writeCameraTestWAV([1, -2, 3], to: wav)
+            try await media.configure(back: nil, front: nil, audio: wav.path, stop: false)
+            #expect(read(5) == [1, -2, 3, 1, -2])
+            #expect(read(7) == [3, 1, -2, 3, 1, -2, 3])
+            try writeCameraTestWAV([43, 44], to: wav)
+            try await media.configure(back: nil, front: nil, audio: wav.path, stop: false)
+            #expect(read(3) == [43, 44, 43])
+
+            try Data("not a WAV".utf8).write(to: wav)
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: nil, front: nil, audio: wav.path, stop: false)
+            }
+            #expect(read(3) == [44, 43, 44])
+            #expect(await eventually { media.back.status.framesWritten == 1 && media.front.status.framesWritten == 1 })
+            try await media.configure(back: nil, front: nil, audio: nil, stop: true)
+            #expect(read(3) == [0, 0, 0])
+            #expect(!FileManager.default.fileExists(atPath: media.microphoneURL.path))
+            #expect(FeedReader(media.back.fileURL).read().0 == TCF_READ_STOPPED)
+            #expect(FeedReader(media.front.fileURL).read().0 == TCF_READ_STOPPED)
+            #expect(media.primary.status.source == nil)
+        }
+    }
+
+    @Test func stereoWAVIsResampledToMonoAndSessionShutdownClearsIt() async throws {
+        try await withFolder { folder in
+            let media = SimulatorMediaFeed(fileURL: folder.appending(path: "frames.tcf"), width: 18, height: 32)
+            let wav = folder.appending(path: "stereo.wav")
+            try writeCameraTestWAV([Int16](repeating: 4_000, count: 1_600), to: wav, rate: 16_000, channels: 2)
+            try await media.configure(back: nil, front: nil, audio: wav.path, stop: false)
+            let pcm = try Data(contentsOf: media.microphoneURL)
+            #expect(abs(pcm.count - 9_600) < 20)
+            #expect(pcm.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 2_000, as: Int16.self) } > 3_900)
+            media.stop()
+            #expect(!FileManager.default.fileExists(atPath: media.microphoneURL.path))
+            await #expect(throws: DeviceError.self) {
+                try await media.configure(back: nil, front: nil, audio: wav.path, stop: false)
+            }
+            #expect(!FileManager.default.fileExists(atPath: media.microphoneURL.path))
+        }
+    }
+}

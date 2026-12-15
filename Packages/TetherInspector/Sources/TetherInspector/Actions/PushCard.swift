@@ -9,6 +9,7 @@ struct PushCard: View {
     @State private var isChoosingFile = false
     @State private var isSaving = false
     @State private var isDropTargeted = false
+    @State private var appForNotifications: AppInfo?
 
     static let payloadTypes: [UTType] = [.json, Files.type(forExtension: "apns", conformingTo: .json)]
 
@@ -31,6 +32,18 @@ struct PushCard: View {
             }
             .padding(.vertical, 10)
             ActionStatusView(model: model, action: .push, runningText: "Sending…")
+            if model.session.simulatorUtilities != nil {
+                RowDivider()
+                InspectorRow("Delivered", systemImage: "bell") {
+                    Button("View…") { appForNotifications = model.targetApp }
+                        .controlSize(.small)
+                        .disabled(model.targetApp == nil)
+                        .accessibilityLabel("View Delivered Notifications")
+                }
+            }
+        }
+        .sheet(item: $appForNotifications) { app in
+            SimulatorLibrarySheet(session: model.session, library: .notifications(app))
         }
         .dropDestination(for: URL.self) { urls, _ in
             guard let url = urls.first(where: { AppActionsModel.payloadExtensions.contains($0.pathExtension.lowercased()) })

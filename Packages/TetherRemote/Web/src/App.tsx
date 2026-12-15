@@ -52,6 +52,8 @@ import { linkedManagement } from './lib/deviceLink.ts';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
 import {
   BOOT_TOOL,
+  CLONE_TOOL,
+  ERASE_TOOL as ERASE_SIMULATOR_TOOL,
   SET_SETTING_TOOL,
   SYSTEM_ACTION_TOOL,
   assistantButton,
@@ -61,6 +63,7 @@ import {
   eraseCandidate,
   muteArguments,
   muteProgress,
+  stoppedSimulator,
   systemMenuItems,
   volumeFrom,
 } from './lib/deviceActions.ts';
@@ -69,7 +72,8 @@ import { deviceWindowURL, fleetRoute, linkedBuild, linkedSession, reviewWindowUR
 import { appInstallRefusal } from './lib/appUpload.ts';
 import { buildMatches, buildRefusal } from './lib/fleetBuild.ts';
 import { FleetBuildBar, useFleetBuild } from './components/FleetBuild.tsx';
-import { EraseDeviceDialog, RenameDeviceDialog } from './components/DeviceRowDialogs.tsx';
+import { EraseDeviceDialog, NameDeviceDialog } from './components/DeviceRowDialogs.tsx';
+import { createdSimulatorId } from './lib/newSimulator.ts';
 import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
@@ -422,8 +426,8 @@ function RemoteApp() {
   // The stopped Android emulator whose Edit… or Duplicate… sheet is open.
   const [editingEmulator, setEditingEmulator] = useState<Device | null>(null);
   const [duplicatingEmulator, setDuplicatingEmulator] = useState<Device | null>(null);
-  const [renamingDevice, setRenamingDevice] = useState<Device | null>(null);
-  /** The device whose Delete… or Wipe Data… confirmation is up. */
+  const [nameAsked, setNameAsked] = useState<{ id: string; kind: 'rename' | 'clone' } | null>(null);
+  /** The device whose destructive action is waiting for confirmation. */
   const [eraseAsked, setEraseAsked] = useState<{ id: string; kind: EraseKind } | null>(null);
   /** The device whose mirror the person stopped; it stays stopped until Start Mirroring. */
   const [stoppedMirrorId, setStoppedMirrorId] = useState<string | null>(null);
@@ -2274,7 +2278,10 @@ function RemoteApp() {
   }, [devices]);
 
   // Gone when the device leaves the list, or a wiped one starts, while the question is up.
-  const eraseDevice = eraseCandidate(devices, eraseAsked);
+  const eraseDevice = eraseAsked?.kind === 'erase' && !toolNameSet.has(ERASE_SIMULATOR_TOOL) ? null : eraseCandidate(devices, eraseAsked);
+  const namingDevice = nameAsked?.kind === 'clone'
+    ? (toolNameSet.has(CLONE_TOOL) ? stoppedSimulator(devices, nameAsked.id) : null)
+    : devices.find((device) => device.id === nameAsked?.id) ?? null;
   // Gone when the device stops or leaves the list while the question is up.
   const shutdownCandidate = devices.find((device) => device.id === shutdownAsked && device.state === 'booted') ?? null;
   const cycleCandidate = devices.find((device) => device.id === cycleAsked?.id
@@ -2366,11 +2373,12 @@ function RemoteApp() {
         break;
       case 'stopMirroring': stopMirroring(device); break;
       case 'copyIdentifier': void copyIdentifier(device); break;
-      case 'rename': setRenamingDevice(device); break;
+      case 'rename':
+      case 'clone': setNameAsked({ id: device.id, kind: action }); break;
       case 'edit': setEditingEmulator(device); break;
       case 'duplicate': setDuplicatingEmulator(device); break;
-      case 'wipeData': setEraseAsked({ id: device.id, kind: 'wipeData' }); break;
-      case 'delete': setEraseAsked({ id: device.id, kind: 'delete' }); break;
+      case 'wipeData':
+      case 'delete': setEraseAsked({ id: device.id, kind: action }); break;
       case 'start': void bootDevice(device); break;
       case 'coldBoot': void coldBootDevice(device); break;
       case 'restart':
@@ -2383,7 +2391,12 @@ function RemoteApp() {
           });
         }
         break;
-      case 'erase': setCycleAsked({ id: device.id, kind: 'erase' }); break;
+      case 'erase':
+        if (canErase(device, toolNameSet)) setCycleAsked({ id: device.id, kind: 'erase' });
+        else if (toolNameSet.has(ERASE_SIMULATOR_TOOL) && stoppedSimulator(devices, device.id)) {
+          setEraseAsked({ id: device.id, kind: 'erase' });
+        }
+        break;
       case 'shutDown': askToShutDown(device); break;
     }
   };
@@ -3119,12 +3132,19 @@ function RemoteApp() {
         callDeviceTool={callDeviceTool}
         onDuplicated={emulatorDuplicated}
       />
-      <RenameDeviceDialog
-        device={renamingDevice}
-        onClose={() => setRenamingDevice(null)}
+      <NameDeviceDialog
+        device={namingDevice}
+        clone={nameAsked?.kind === 'clone'}
+        onClose={() => setNameAsked(null)}
         callDeviceTool={callDeviceTool}
-        onRenamed={(message) => {
-          setRenamingDevice(null);
+        onSaved={(message) => {
+          setNameAsked(null);
+          if (nameAsked?.kind === 'clone') {
+            const id = createdSimulatorId(message);
+            if (id) selectDevice(id);
+            else showToast('Simulator cloned.');
+            return;
+          }
           showToast(message);
         }}
       />

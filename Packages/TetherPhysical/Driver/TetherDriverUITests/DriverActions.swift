@@ -239,6 +239,27 @@ final class DriverActions {
     }
 
     func tree(_ request: DriverWire.Tree) throws -> DriverWire.TreeResult {
+        if request.includeWindows == true {
+            var screen = Self.node(from: try springboard.snapshot())
+            screen.role = "Screen"
+            screen.identifier = Self.springboardID
+            for id in Set(request.candidates) where id != Self.springboardID {
+                let app = XCUIApplication(bundleIdentifier: id)
+                guard app.state == .runningForeground, let snapshot = try? app.snapshot() else { continue }
+                // The application itself can span the display even if its window is tiled.
+                // Send only the window bounds, never the contents of other apps.
+                let windows = snapshot.children.filter { $0.elementType == .window && !$0.frame.isEmpty }
+                for window in windows {
+                    let rect = window.frame
+                    let frame = [rect.minX, rect.minY, rect.width, rect.height].map(Double.init)
+                    guard frame.allSatisfy(\.isFinite) else { continue }
+                    screen.children.append(DriverWire.Node(
+                        role: "Application", identifier: id, frame: frame,
+                        isEnabled: true, isSelected: false, hasFocus: false, children: []))
+                }
+            }
+            return DriverWire.TreeResult(bundleID: Self.springboardID, root: screen)
+        }
         let bundleID = request.bundleID ?? foregroundBundleID(candidates: request.candidates) ?? Self.springboardID
         let app = XCUIApplication(bundleIdentifier: bundleID)
         guard app.state != .notRunning else {

@@ -10,6 +10,7 @@ public final class AccessibilityModel {
     public enum Section: String, CaseIterable, Identifiable, Sendable {
         case audit
         case voiceOver
+        case elements
 
         public var id: String { rawValue }
 
@@ -17,6 +18,7 @@ public final class AccessibilityModel {
             switch self {
             case .audit: "Audit"
             case .voiceOver: "VoiceOver"
+            case .elements: "Elements"
             }
         }
 
@@ -26,6 +28,7 @@ public final class AccessibilityModel {
             return switch self {
             case .audit: "Audit"
             case .voiceOver: "TalkBack"
+            case .elements: "Elements"
             }
         }
     }
@@ -100,6 +103,7 @@ public final class AccessibilityModel {
     /// What the canvas should outline for the section on show.
     public var highlights: [AccessibilityHighlight] {
         switch section {
+        case .elements: return []
         case .audit:
             if showsAllIssues { return allIssueHighlights }
             guard let issue = selectedIssue else { return [] }

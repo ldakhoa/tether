@@ -179,6 +179,8 @@ enum DriverWire {
         /// The app to read; the first running candidate in the foreground when nil.
         var bundleID: String?
         var candidates: [String]
+        /// Read SpringBoard's controls and the bounds of visible apps for Split View.
+        var includeWindows: Bool? = nil
     }
 
     struct Node: Codable, Hashable, Sendable {

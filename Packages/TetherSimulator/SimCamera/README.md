@@ -1,23 +1,51 @@
-# Simulator camera
+# Simulator cameras and microphone
 
-The iOS Simulator has no camera. Tether gives one to apps it launches with the camera on, and
-feeds it from this Mac: a still image, a video played in a loop, an animated test pattern, or
-one of the Mac's cameras (built in, Continuity Camera or connected). The source can change
-while the app runs.
+The iOS Simulator has no camera. Tether gives apps it launches front and rear cameras that
+can show a still image, a looping video, an animated test pattern or the picture from a Mac
+camera (built in, Continuity Camera or connected). The two cameras can also
+play different files at the same time. A PCM WAV file can supply the app's microphone.
+Sources can change while the app runs.
 
-Only apps Tether launches with the camera see it, which in practice means your own builds.
-System apps such as Camera are launched by the simulator itself and never see it.
+The cameras and microphone are available in apps Tether launches with its simulator camera
+library, typically your own builds. System apps such as Camera never load the library.
+
+## Separate cameras and microphone input
+
+`SimulatorSession.simulateMedia(back:front:audio:bundleID:stop:)` takes absolute file paths
+on the Mac. Each call changes one or both cameras, changes the microphone, or stops everything.
+For an app that uses all three inputs, set the camera files first and launch it with the audio call.
+
+```swift
+_ = try await session.simulateMedia(
+    back: street.path, front: face.path, audio: nil, bundleID: nil, stop: false)
+_ = try await session.simulateMedia(
+    back: nil, front: nil, audio: voice.path, bundleID: bundleID, stop: false)
+```
+
+- `back` and `front` each accept a still image or looping MOV, MP4 or M4V video. Video plays
+  without its soundtrack. Changing one position leaves the other independent feed running.
+  The first positional source replaces the shared camera. An unconfigured lens shows black.
+  The inspector shows the rear feed when both are set. Choosing a shared source or placeholder
+  in the original camera controls replaces both positional feeds.
+- `audio` takes a PCM WAV file. Set it before the app looks for a microphone. The app can open
+  `AVCaptureDevice.default(for: .audio)` and add its input and an `AVCaptureAudioDataOutput`
+  to a capture session. The file loops as 48 kHz signed 16-bit mono samples. Selecting another
+  recording starts it at the beginning, leaving the cameras running.
+- `bundleID` relaunches the app with the library. Omit it to update already injected apps
+  or prepare feeds for the next launch. All injected apps on that simulator share the files.
+- `stop: true` with all other arguments nil makes both cameras black and the microphone silent.
+  Closing the simulator session also stops the inputs and removes the converted audio file.
 
 ## How it fits together
 
 ```
 Tether (macOS)                                   App in the simulator
 ───────────────                                  ────────────────────
-SimulatorCameraFeed                              TetherSimCamera.dylib
-  image / video / placeholder / Mac camera         (DYLD_INSERT_LIBRARIES)
-  → portrait BGRA frames ──► frames.tcf file ──►   reads the newest frame ~30×/s
-                                                   → AVCaptureDevice, sample buffers,
-                                                     photos, movies, preview layer
+SimulatorMediaFeed                               TetherSimCamera.dylib
+  shared camera ────────────► frames.tcf ──────►   AVCaptureSession
+  independent cameras ──────► back.tcf ────────►   → samples, photos, movies, preview
+                              front.tcf ───────►
+  PCM WAV ──────────────────► microphone.pcm ──►   → audio sample buffers
 ```
 
 1. **Launching.** `SimulatorSession.launchAppWithCamera` launches the app through `simctl launch`
@@ -26,16 +54,19 @@ SimulatorCameraFeed                              TetherSimCamera.dylib
    processes on this Mac, so they can read both paths. A running copy of the app is quit first.
 2. **Frames.** `SimulatorCameraFeed` (in `Sources/TetherSimulator/Camera`) turns the source into
    portrait frames, 1080×1920 on an iPhone and 1440×1920 on an iPad, scaled to fill and centred.
-   It writes them into `<device data>/tmp/dev.tether.camera/frames.tcf`. The file format is in
-   `Sources/TetherCameraFeed/include/TetherCameraFeed.h`: a 4096-byte header with a sequence lock,
-   then the pixels. Both sides compile that C code, so they agree on the layout.
-3. **The app's side.** `TetherSimCamera.m` gives the app a back and a front camera that both show
-   the file, through the AVFoundation calls an app makes: discovery, permission,
+   Each stream writes its own file under `<device data>/tmp/dev.tether.camera/`. The format in
+   `Sources/TetherCameraFeed/include/TetherCameraFeed.h` uses a 4096-byte header with a sequence
+   lock, then the pixels. Both sides compile that C code, so they agree on the layout.
+3. **Audio.** `MicrophoneFile` converts the WAV in chunks on the Mac and atomically replaces
+   `microphone.pcm` next to the frame files. Each app reads 1,600 samples per frame tick and
+   shares the same block between its audio outputs. This takes no input from the Mac's microphone.
+4. **The app's side.** `TetherSimCamera.m` picks the frame for each session's camera position.
+   It provides AVFoundation discovery, permission,
    `AVCaptureDeviceInput`, `AVCaptureVideoDataOutput` (BGRA or 420v/420f at 30 frames a second),
    `AVCapturePhotoOutput` (a JPEG of the current frame), `AVCaptureMovieFileOutput` (video-only
-   H.264 recordings) and `AVCaptureVideoPreviewLayer`. The
-   session and outputs stay the app's real AVFoundation objects; AVFoundation's own calls into
-   them see only the real inputs and connections, so its internal checks keep working.
+   H.264 recordings) and `AVCaptureVideoPreviewLayer`. The session and outputs stay the app's
+   real AVFoundation objects. AVFoundation's own calls see only the real inputs and connections,
+   so its internal checks keep working.
 
 Changing the source rewrites the same file, so running apps see the change at once. Turning the
 camera off marks the file stopped and the app sees black, as with a covered lens.
@@ -76,7 +107,8 @@ to the executable.
 - Unit tests (no simulator): `Scripts/heavy.sh swift test -j 8 --package-path Packages/TetherSimulator --filter Camera`
 - Live test, which builds a small camera app (`Tests/TetherSimulatorTests/CameraFixtureApp.swift`),
   runs it without and with the camera, and checks colours, live switching and mirroring, a photo,
-  video playback, movie recording, and off:
+  video playback, movie recording, simultaneous front and back capture, microphone samples,
+  and stopping all feeds.
 
   ```
   TETHER_SIM_TESTS=1 TETHER_SIM_UDID=<booted simulator> \
@@ -85,7 +117,10 @@ to the executable.
 
 ## Limits
 
-- Only apps Tether launches with the camera get it; system apps such as Camera do not.
+- To use both lenses concurrently in one app, create two `AVCaptureSession` instances.
+  `AVCaptureMultiCamSession` and explicit multi-camera connection graphs are unsupported.
+- The simulated microphone supplies `AVCaptureAudioDataOutput` only. It does not change the
+  simulator's system audio route, `AVAudioEngine` taps or `AVAudioRecorder`.
 - `AVCaptureMetadataOutput` accepts its settings but never reports barcodes or faces.
 - Photos are always JPEG; RAW, ProRAW and HEIF settings are ignored.
 - Rotation, zoom, focus, exposure and torch settings are accepted and have no effect.

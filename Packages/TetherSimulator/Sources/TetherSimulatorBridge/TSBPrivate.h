@@ -31,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSString *)productFamily;
 - (NSString *)modelIdentifier;
 - (float)mainScreenScale;
+- (BOOL)supportsFeature:(NSString *)feature;
 @end
 
 @protocol TSBSimRuntime <NSObject>

@@ -3,9 +3,7 @@ import Foundation
 import Synchronization
 import TetherCore
 
-/// The camera of one simulator: the feed file apps launched with the camera read, and the source
-/// that fills it. One per device, shared by every session and the agent, so the window and an
-/// agent see and change the same camera.
+/// One stream of camera frames, shared by all apps reading this file.
 final class SimulatorCameraFeed: Sendable {
     let fileURL: URL
     let width: Int
@@ -34,12 +32,16 @@ final class SimulatorCameraFeed: Sendable {
 
     /// The renderer and the file, used only on `queue`.
     private final class Output: @unchecked Sendable {
-        let renderer: CameraFrameRenderer
+        // Only active streams need a full-sized pixel buffer and a Core Image context.
+        private let width: Int
+        private let height: Int
+        lazy var renderer = CameraFrameRenderer(width: width, height: height)
         let file: CameraFeedFile
         var hasFrame = false
 
-        init(renderer: CameraFrameRenderer, file: CameraFeedFile) {
-            self.renderer = renderer
+        init(width: Int, height: Int, file: CameraFeedFile) {
+            self.width = width
+            self.height = height
             self.file = file
         }
     }
@@ -53,7 +55,7 @@ final class SimulatorCameraFeed: Sendable {
         self.fileURL = fileURL
         self.width = width
         self.height = height
-        output = Output(renderer: CameraFrameRenderer(width: width, height: height), file: CameraFeedFile(url: fileURL, mirrorMode: mirrorMode))
+        output = Output(width: width, height: height, file: CameraFeedFile(url: fileURL, mirrorMode: mirrorMode))
     }
 
     /// The frame size for a device: portrait, 9:16 for a phone and 3:4 for an iPad, as their
@@ -68,6 +70,8 @@ final class SimulatorCameraFeed: Sendable {
             CameraFeedStatus(source: $0.source, width: width, height: height, framesWritten: $0.framesWritten, problem: $0.problem, isPlaceholder: $0.isPlaceholder, mirrorMode: mirrorMode)
         }
     }
+
+    var isActive: Bool { state.withLock { $0.producer != nil } }
 
     var preview: CGImage? { state.withLock { $0.source != nil || $0.isPlaceholder ? $0.preview : nil } }
 
@@ -98,6 +102,11 @@ final class SimulatorCameraFeed: Sendable {
     func setSource(_ source: CameraFeedSource?, producer: (any CameraFrameProducer)? = nil) async throws {
         let producer = producer ?? source.map(Self.producer(for:))
         if let producer { try await producer.prepare() }
+        try install(source, producer: producer)
+    }
+
+    /// Installs an already prepared source, so several inputs can be checked before changing any.
+    func install(_ source: CameraFeedSource?, producer: (any CameraFrameProducer)?) throws {
         let (generation, previous) = state.withLock { state -> (Int, (any CameraFrameProducer)?) in
             state.generation += 1
             let previous = state.producer
@@ -106,13 +115,19 @@ final class SimulatorCameraFeed: Sendable {
             state.framesWritten = 0
             state.problem = nil
             state.preview = nil
+            state.lastPreview = .distantPast
+            state.rendering = false
             state.keepAlive?.cancel()
             state.keepAlive = nil
             return (state.generation, previous)
         }
         previous?.stop()
         guard let producer else {
-            await stopFile(generation: generation)
+            try queue.sync {
+                guard state.withLock({ $0.generation == generation }) else { return }
+                output.hasFrame = false
+                try output.file.stop()
+            }
             return
         }
         producer.start(
@@ -134,32 +149,8 @@ final class SimulatorCameraFeed: Sendable {
 
     /// Stops the source and marks the feed stopped, for a session that closes.
     func stop() {
-        let previous = state.withLock { state -> (any CameraFrameProducer)? in
-            state.generation += 1
-            state.source = nil
-            state.keepAlive?.cancel()
-            state.keepAlive = nil
-            defer { state.producer = nil }
-            return state.producer
-        }
-        previous?.stop()
-        let output = self.output
-        queue.async {
-            try? output.file.stop()
-            output.file.close()
-        }
-    }
-
-    private func stopFile(generation: Int) async {
-        let output = self.output
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            queue.async { [weak self] in
-                defer { continuation.resume() }
-                guard self?.state.withLock({ $0.generation == generation }) == true else { return }
-                try? output.file.stop()
-                output.hasFrame = false
-            }
-        }
+        try? install(nil, producer: nil)
+        queue.sync { output.file.close() }
     }
 
     private func deliver(_ frame: CameraFrame, generation: Int) {
@@ -171,6 +162,7 @@ final class SimulatorCameraFeed: Sendable {
         guard accepted else { return }
         let output = self.output
         queue.async { [weak self] in
+            guard self?.state.withLock({ $0.generation == generation }) == true else { return }
             output.renderer.render(frame.image)
             var problem: String?
             do {
@@ -186,8 +178,8 @@ final class SimulatorCameraFeed: Sendable {
     /// Counts a written frame and refreshes the preview when it is due. Runs on `queue`.
     private func finishFrame(generation: Int, problem: String?, output: Output) {
         let wantsPreview = state.withLock { state -> Bool in
-            state.rendering = false
             guard state.generation == generation else { return false }
+            state.rendering = false
             if let problem {
                 state.problem = problem
                 return false
@@ -225,15 +217,15 @@ final class SimulatorCameraFeed: Sendable {
 final class SimulatorCameraFeeds: Sendable {
     static let shared = SimulatorCameraFeeds()
 
-    private let feeds = Mutex<[String: SimulatorCameraFeed]>([:])
+    private let feeds = Mutex<[String: SimulatorMediaFeed]>([:])
 
     /// The feed of the simulator `udid`, made the first time. `dataPath` is the device's data
     /// folder; the feed file goes in its temporary folder.
-    func feed(udid: String, dataPath: String?, platform: DevicePlatform) -> SimulatorCameraFeed {
+    func feed(udid: String, dataPath: String?, platform: DevicePlatform) -> SimulatorMediaFeed {
         feeds.withLock { feeds in
             if let existing = feeds[udid] { return existing }
             let size = SimulatorCameraFeed.frameSize(for: platform)
-            let feed = SimulatorCameraFeed(fileURL: Self.fileURL(udid: udid, dataPath: dataPath), width: size.width, height: size.height)
+            let feed = SimulatorMediaFeed(fileURL: Self.fileURL(udid: udid, dataPath: dataPath), width: size.width, height: size.height)
             feeds[udid] = feed
             return feed
         }

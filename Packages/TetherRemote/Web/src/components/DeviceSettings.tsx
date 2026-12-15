@@ -30,7 +30,7 @@ import { playingRoute, routeStatus, setPlayingRoute } from '../lib/routes.ts';
 import type { PlayingRoute } from '../lib/routes.ts';
 import { buildStatusBarArgs, parseJSON, replyText } from '../lib/tools.ts';
 import { errorMessage } from '../types.ts';
-import type { CallTool, Device, RemoteResult } from '../types.ts';
+import type { CallTool, Device, MirrorView, RemoteResult } from '../types.ts';
 import { MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacCollapsibleCard } from '../ui/MacCollapsible.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
@@ -43,6 +43,7 @@ import { BatteryControls, CellularControls, NetworkLinkControls, shown } from '.
 import type { EmulatorSetting } from './EmulatorSettings.tsx';
 import { Icon } from './Icon.tsx';
 import { SimulatorControls } from './SimulatorControls.tsx';
+import { SimulationControls } from './SimulationControls.tsx';
 
 interface Coordinates {
   latitude: number;
@@ -83,6 +84,7 @@ interface Snapshot {
 
 interface DeviceSettingsProps {
   device: Device;
+  mirror: MirrorView;
   callTool: CallTool;
   toolNames: ReadonlySet<string>;
 }
@@ -137,7 +139,7 @@ function optionLabel(choice: string, isAndroid = false, isTextSize = false) {
   return choice.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 }
 
-export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsProps) {
+export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSettingsProps) {
   const isAndroid = device.platform === 'android';
   const [state, setState] = useState<Snapshot | null>(null);
   const [busy, setBusy] = useState(true);
@@ -220,6 +222,7 @@ export function DeviceSettings({ device, callTool, toolNames }: DeviceSettingsPr
         {device.kind === 'emulator' && device.platform === 'android' && (
           <SimulatorControls callTool={callTool} toolNames={toolNames} memoryWarningOnly />
         )}
+        <SimulationControls device={device} mirror={mirror} callTool={callTool} toolNames={toolNames} />
         {state?.readError && (
           <p className="px-2.5 py-1.5 rounded-[8px] bg-error/12 border border-error/25 text-[11.5px] text-error break-words">
             {state.readError}

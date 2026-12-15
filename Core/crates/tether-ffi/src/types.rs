@@ -517,6 +517,56 @@ impl From<&model::EmulatorEvent> for FfiEmulatorEvent {
     }
 }
 
+/// Validated device services dispatched to an optional platform implementation.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDeviceUtility {
+    Setting {
+        action: String,
+        value: Option<String>,
+        bundle_id: Option<String>,
+    },
+    SplitView {
+        action: String,
+    },
+    Media {
+        back: Option<String>,
+        front: Option<String>,
+        audio: Option<String>,
+        bundle_id: Option<String>,
+        stop: bool,
+    },
+}
+
+impl From<&model::DeviceUtility> for FfiDeviceUtility {
+    fn from(request: &model::DeviceUtility) -> Self {
+        match request.clone() {
+            model::DeviceUtility::Setting {
+                action,
+                value,
+                bundle_id,
+            } => Self::Setting {
+                action,
+                value,
+                bundle_id,
+            },
+            model::DeviceUtility::Media {
+                back,
+                front,
+                audio,
+                bundle_id,
+                stop,
+            } => Self::Media {
+                back,
+                front,
+                audio,
+                bundle_id,
+                stop,
+            },
+            model::DeviceUtility::SplitView { action } => Self::SplitView { action },
+        }
+    }
+}
+
 // MARK: UI tree
 
 /// One accessibility element. The tree crosses the boundary flattened depth-first (parents

@@ -87,11 +87,26 @@ struct EmulatorManagementTests {
         try await eventually { !backend.wiped.isEmpty }
         #expect(backend.wiped == ["EMU"])
         #expect(devices.errorMessage == nil)
-        // A running emulator is refused by its backend, and the sidebar says so.
+        // A running emulator is refused, and the sidebar says so.
         devices.wipeData("RUNNING")
         try await eventually { devices.errorMessage != nil }
         #expect(devices.errorMessage?.hasPrefix("Could not wipe the emulator") == true)
         #expect(backend.wiped == ["EMU"])
+    }
+
+    @Test func duplicateAndEraseUseTheSelectedSimulatorAndLeavePhysicalDevicesAlone() async throws {
+        let (model, backend) = await model()
+        let devices = model.devices
+        #expect(await devices.duplicateDevice("SIM", name: "Test Copy") { _ in } == nil)
+        let copy = try #require(devices.selection.flatMap { devices.device($0) })
+        #expect(copy.kind == .simulator && copy.name == "Test Copy" && copy.state == .shutdown)
+        #expect(copy.id != "SIM")
+        #expect(await devices.duplicateDevice("PHONE", name: "Unsupported") { _ in } != nil)
+        devices.wipeData("PHONE")
+        devices.wipeData("SIM")
+        try await eventually { !backend.wiped.isEmpty }
+        #expect(backend.wiped == ["SIM"])
+        #expect(devices.errorMessage == nil)
     }
 
     @Test func theWipeConfirmationNamesTheEmulatorAndSaysWhatIsLost() {

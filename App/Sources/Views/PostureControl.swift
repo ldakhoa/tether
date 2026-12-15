@@ -1,5 +1,6 @@
 import SwiftUI
 import TetherCore
+import TetherTheme
 
 /// What the posture control in the bottom bar shows for a foldable: the posture now (or the one
 /// just asked for), whether it can be changed and why not, and the hinge angle. Kept apart from
@@ -212,6 +213,7 @@ struct PostureButtons: View {
 struct PostureMenu: View {
     let mirror: MirrorModel
     let state: PostureState
+    let window: WindowState
 
     var body: some View {
         let bar = PostureBarState(
@@ -230,8 +232,143 @@ struct PostureMenu: View {
                 }
                 .disabled(!bar.presets.contains(posture))
             }
+            if bar.angleSettable {
+                Divider()
+                HingeTimelineCommand(mirror: mirror, window: window)
+            }
         }
         .disabled(!bar.isEnabled)
         .help(bar.help)
+    }
+}
+
+/// Match the keyframe limits in the fold timeline tool. Validate every field before sending
+/// any angles so a typo at the end never starts a partial sequence.
+struct HingeTimeline {
+    struct Step: Identifiable {
+        let id = UUID()
+        var milliseconds: String
+        var degrees: String
+    }
+
+    static let limit = 32
+    var steps = [
+        Step(milliseconds: "0", degrees: "0"),
+        Step(milliseconds: "1500", degrees: "90"),
+        Step(milliseconds: "3000", degrees: "180"),
+    ]
+
+    var frames: [(milliseconds: Int, request: FoldRequest)]? {
+        guard (2...Self.limit).contains(steps.count) else { return nil }
+        var frames: [(milliseconds: Int, request: FoldRequest)] = []
+        for step in steps {
+            guard let time = Int(step.milliseconds), (0...60_000).contains(time),
+                frames.last.map({ $0.milliseconds < time }) ?? (time == 0),
+                let angle = Double(step.degrees.replacingOccurrences(of: ",", with: ".")),
+                DevicePosture.hingeRange.contains(angle)
+            else { return nil }
+            frames.append((time, .hingeAngle(angle)))
+        }
+        return frames
+    }
+
+    var nextTime: Int? {
+        guard steps.count < Self.limit, let last = frames?.last, last.milliseconds < 60_000 else { return nil }
+        return min(last.milliseconds + 1500, 60_000)
+    }
+
+    mutating func append() {
+        guard let nextTime else { return }
+        let angle = frames?.last?.request.angle == 180 ? "0" : "180"
+        steps.append(Step(milliseconds: String(nextTime), degrees: angle))
+    }
+}
+
+struct HingeTimelineCommand: View {
+    let mirror: MirrorModel
+    let window: WindowState
+
+    var body: some View {
+        if mirror.isPlayingTimeline {
+            Button("Stop Hinge Timeline") { mirror.stopTimeline() }
+        } else {
+            Button("Hinge Timeline…") { window.isEditingHingeTimeline = true }
+                .disabled(window.showsDeviceCanvas)
+        }
+    }
+}
+
+struct HingeTimelineSheet: View {
+    let mirror: MirrorModel
+    @State private var timeline: HingeTimeline
+    @Environment(\.dismiss) private var dismiss
+
+    init(mirror: MirrorModel) {
+        self.mirror = mirror
+        _timeline = State(initialValue: mirror.hingeTimeline)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Hinge Timeline").font(.headline)
+            Text("Set the time from the start in milliseconds and the angle from closed (0°) to flat (180°). A display switch may delay the next angle.")
+                .foregroundStyle(.theme.secondaryText)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach($timeline.steps) { $step in
+                            let id = step.id
+                            let first = id == timeline.steps.first?.id
+                            HStack {
+                                TextField("Time", text: $step.milliseconds)
+                                    .disabled(first)
+                                    .accessibilityLabel("Milliseconds from start")
+                                Text("ms").foregroundStyle(.theme.secondaryText)
+                                TextField("Angle", text: $step.degrees)
+                                    .accessibilityLabel("Hinge angle in degrees")
+                                Text("°").foregroundStyle(.theme.secondaryText)
+                                Button("Remove Angle", systemImage: "minus.circle") {
+                                    timeline.steps.removeAll { $0.id == id }
+                                }
+                                .buttonStyle(.borderless)
+                                .labelStyle(.iconOnly)
+                                .disabled(first || timeline.steps.count <= 2)
+                            }
+                            .monospacedDigit()
+                            .id(id)
+                        }
+                    }
+                    .padding(4)
+                }
+                .frame(height: min(220, CGFloat(timeline.steps.count) * 36 + 8))
+                .onChange(of: timeline.steps.count) { old, new in
+                    if new > old, let id = timeline.steps.last?.id { scroll.scrollTo(id) }
+                }
+            }
+            if timeline.frames == nil {
+                Text("Times must increase up to 60,000 ms. Enter an angle from 0° to 180° for each time.")
+                    .foregroundStyle(.theme.error)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Add Angle", systemImage: "plus") { timeline.append() }
+                    .disabled(timeline.nextTime == nil)
+                    .help("Add up to 32 angles over one minute.")
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Play") {
+                    mirror.playTimeline(timeline)
+                    dismiss()
+                }
+                .disabled(timeline.frames == nil || !mirror.canFold(.hingeAngle(0)) || mirror.isPlayingTimeline)
+                .keyboardShortcut(.defaultAction)
+                .tint(ThemeStyle(.accent))
+            }
+        }
+        .padding(20)
+        .frame(width: 410)
     }
 }

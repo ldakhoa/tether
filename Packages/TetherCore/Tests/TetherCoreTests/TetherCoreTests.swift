@@ -745,6 +745,24 @@ private final class MultiTouchSession: DeviceSession, @unchecked Sendable {
         }
     }
 
+    @Test func theRegistryClonesAndErasesOnlyShutDownSimulators() async throws {
+        let backend = FakeBackend(catalog: FakeBackend.sampleCatalogWithAndroid)
+        let registry = DeviceRegistry(backends: [backend])
+        let android = try await registry.createSimulator(name: "Test Pixel", model: "Pixel 9", osVersion: nil)
+        for id in [DeviceID("FAKE-IPHONE"), DeviceID("FAKE-PHONE"), android.id] {
+            await #expect(throws: DeviceError.self) { try await registry.cloneSimulator(id, name: "Copy") }
+            await #expect(throws: DeviceError.self) { try await registry.eraseSimulator(id) }
+        }
+        let source = try await registry.resolve("Fake iPad")
+        let copy = try await registry.cloneSimulator(source.id, name: "Test Copy")
+        #expect(copy.id != source.id && copy.modelName == source.modelName && copy.state == .shutdown)
+        #expect(try await registry.resolve("Test Copy") == copy)
+        try await registry.eraseSimulator(copy.id)
+        #expect(backend.wiped == [copy.id])
+        #expect(try await registry.resolve("Fake iPad") == source)
+        #expect(try await registry.resolve("Test Copy") == copy)
+    }
+
     @Test func aFakeSessionPressesBackHidesTheKeyboardAndListsRunningApps() async throws {
         let session = FakeSession(device: FakeBackend.sampleDevices()[0])
         try await session.systemBack()

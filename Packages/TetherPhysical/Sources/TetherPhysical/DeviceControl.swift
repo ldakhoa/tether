@@ -46,9 +46,8 @@ public final class DeviceControlConsent: DriverConsent, Sendable {
     ///   - storage: where the choices are kept.
     ///   - setupHint: the words after "This device does not support touch input" for a device
     ///     that is not set up, naming what the person does: "control is not set up; …".
-    ///   - runnerHint: the words after "This device does not support reading the UI tree" for a
-    ///     device set up for live input without a team, naming the optional step that adds the
-    ///     test runner.
+    ///   - runnerHint: the optional step that adds the test runner for operations the
+    ///     device's own services cannot handle.
     public init(storage: any DeviceControlStorage, setupHint: String, runnerHint: String) {
         self.storage = storage
         self.setupHint = setupHint
@@ -174,7 +173,7 @@ public enum DeviceControlStage: Int, CaseIterable, Comparable, Sendable {
 /// How a device set up for control takes its input.
 public enum DeviceControlRoute: Sendable, Equatable {
     /// Over the device's own HID service, which installs nothing. `installsRunner`: a team is
-    /// known, so the test runner (for the UI tree, the foreground app and typing any text) is
+    /// known, so the test runner (for the foreground app, typing any text and as a fallback) is
     /// being built and installed in the background; without one nothing is installed.
     case live(installsRunner: Bool)
     /// Through Tether's test runner, built, installed and started.
@@ -184,8 +183,8 @@ public enum DeviceControlRoute: Sendable, Equatable {
 /// Where Tether's test runner is on a device controlled live, for the Input row and the set-up
 /// sheet's optional step.
 public enum DeviceControlRunnerState: Sendable, Equatable {
-    /// No runner: no team was given, so the UI tree, the foreground app and typing outside the
-    /// US layout are unavailable.
+    /// No team was given. The UI tree is available only through the device's accessibility
+    /// service. The foreground app and typing outside the US layout need a runner.
     case notSetUp
     /// It is built and starts the first time it is needed.
     case startsOnFirstUse
@@ -249,7 +248,7 @@ public enum DeviceControlSetup {
         _ = try await driver.ensureRunning()
         try Task.checkCancellation()
         await progress(.checking)
-        _ = try await physical.uiTree()
+        _ = try await physical.driverTree()
         return .driver
     }
 

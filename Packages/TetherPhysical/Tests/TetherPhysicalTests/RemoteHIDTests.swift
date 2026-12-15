@@ -409,7 +409,10 @@ struct LiveInputSessionTests {
         let phone = DeviceID(Fixture.phoneID)
     }
 
-    private func setup(consents: Bool = true, team: String? = nil, opener: FakeHIDOpener = FakeHIDOpener()) async throws -> Setup {
+    private func setup(
+        consents: Bool = true, team: String? = nil, opener: FakeHIDOpener = FakeHIDOpener(),
+        locator: RemoteHIDLocator = RemoteHIDLocator(readConnections: { "" }), channel: FixtureChannel? = nil
+    ) async throws -> Setup {
         let folder = FileManager.default.temporaryDirectory.appending(path: "LiveInputTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         let consent = DeviceControlConsent(
             storage: DeviceControlFile(url: folder.appending(path: "DeviceControl.json")), setupHint: "run tether control on",
@@ -425,7 +428,12 @@ struct LiveInputSessionTests {
                 pollInterval: .seconds(3600), mirror: .screenshots
             ),
             deviceCtl: DeviceCtl(runner: fake.runner),
-            remoteHIDOpener: { _, _ in try opener.open() }
+            remoteHIDOpener: { _, _ in try opener.open() },
+            hidLocator: locator,
+            connectAX: { endpoint in
+                #expect(endpoint == RemoteHIDEndpoint(address: "fd00::1", port: 52000))
+                return try #require(channel)
+            }
         )
         let phone = DeviceID(Fixture.phoneID)
         _ = try await backend.devices()
@@ -453,14 +461,70 @@ struct LiveInputSessionTests {
     }
 
     @Test func withoutConsentTheDeviceOnlyMirrors() async throws {
-        let setup = try await setup(consents: false)
+        let channel = FixtureChannel(try AXFixture.stream())
+        let setup = try await setup(consents: false, locator: AXFixture.locator(), channel: channel)
         let session = try await session(setup)
         #expect(session.remoteHID == nil)
         #expect(!session.supportsLockScreenKeypad)
         #expect(!session.capabilities.contains(.touch))
+        #expect(!session.capabilities.contains(.uiTree))
+        await #expect(throws: DeviceError.self) { try await session.uiTree() }
+        #expect(channel.sent.isEmpty)
         await #expect(throws: DeviceError.self) {
             try await session.sendLiveTouches([TouchPoint(finger: 0, phase: .began, location: CGPoint(x: 10, y: 10))])
         }
+        #expect(setup.opener.attempts == 0)
+        await session.invalidate()
+    }
+
+    @Test func controlWithoutATeamReadsTheTreeOnlyOnDemand() async throws {
+        let channel = FixtureChannel(try AXFixture.stream())
+        let setup = try await setup(locator: AXFixture.locator(), channel: channel)
+        let registry = DeviceRegistry(backends: [setup.backend])
+        let device = try #require(await registry.refresh().first)
+        #expect(try await DeviceControlSetup.setUp(device, in: registry) == .live(installsRunner: false))
+        let session = try #require(await registry.openedSession(for: device.id) as? PhysicalDeviceSession)
+        #expect(session.driver == nil && session.hasLiveAccessibility && session.capabilities.contains(.uiTree))
+        #expect(await session.diagnostics().input?.contains("CoreDevice accessibility") == true)
+        #expect(channel.sent.isEmpty)
+        let root = try await session.uiTree()
+        #expect(root.frame.size == session.displayInfo.pointSize)
+        #expect(root.children.first?.identifier == "save")
+        #expect(setup.opener.latest?.sent.isEmpty == true)
+        setup.consent.revoke(udid: nil, deviceID: device.id)
+        await #expect(throws: DeviceError.self) { try await session.uiTree() }
+        #expect(channel.sent.count == 4)
+        await registry.closeSession(for: device.id)
+        await #expect(throws: CancellationError.self) { try await session.uiTree() }
+    }
+
+    @Test func aForeignOrEncryptedServiceDoesNotOfferATree() async throws {
+        for locator in [AXFixture.locator(udid: "another-device"), AXFixture.locator(encrypted: true)] {
+            let setup = try await setup(locator: locator)
+            let session = try await session(setup)
+            #expect(session.hasLiveInput && !session.hasLiveAccessibility && !session.capabilities.contains(.uiTree))
+            await #expect(throws: DeviceError.self) { try await session.uiTree() }
+            await session.invalidate()
+        }
+    }
+
+    @Test func unavailableAccessibilityFallsBackToAnApprovedRunner() async throws {
+        let channel = FixtureChannel(Data(repeating: 0, count: 32))
+        let setup = try await setup(team: "ABCDE12345", locator: AXFixture.locator(), channel: channel)
+        let session = try await session(setup)
+        #expect(session.driver != nil && session.hasLiveAccessibility)
+        await expectDriverWasAsked { _ = try await session.uiTree() }
+        #expect(channel.isClosed)
+        await session.invalidate()
+    }
+
+    @Test func aReadableTreeDoesNotStartAnAvailableRunner() async throws {
+        let channel = FixtureChannel(try AXFixture.stream())
+        let setup = try await setup(team: "ABCDE12345", locator: AXFixture.locator(), channel: channel)
+        let session = try await session(setup)
+        #expect(session.driver != nil)
+        #expect(try await session.uiTree().children.first?.label == "Save")
+        #expect(await session.runnerState() == .startsOnFirstUse)
         #expect(setup.opener.attempts == 0)
         await session.invalidate()
     }

@@ -73,7 +73,7 @@ fn setup() -> Setup {
 }
 
 #[tokio::test]
-async fn the_tools_are_listed_only_with_a_prompt_host_and_a_device_that_has_a_tree() {
+async fn the_tools_are_listed_only_with_a_prompt_host_and_a_known_device() {
     let s = setup();
     for tool in [Tool::GetAlert, Tool::HandleAlert] {
         assert!(s.h.host.offers(tool));
@@ -93,50 +93,50 @@ async fn the_tools_are_listed_only_with_a_prompt_host_and_a_device_that_has_a_tr
         "Reading and answering alerts is not available in this build of Tether."
     );
 
-    // Only an Android emulator is known: nothing to read an accessibility tree from.
-    let mut android = sample_devices("fake");
-    android.truncate(1);
-    android[0].platform = DevicePlatform::Android;
-    android[0].kind = DeviceKind::Emulator;
-    s.h.backend.set_devices(android);
+    s.h.backend.set_devices(vec![]);
     let listed = s.h.session.offered_tools().await;
     assert!(!listed.contains(&Tool::GetAlert) && !listed.contains(&Tool::HandleAlert));
     assert!(listed.contains(&Tool::Tap));
 }
 
 #[tokio::test]
-async fn on_android_both_tools_say_it_is_not_supported_yet() {
-    let s = setup();
-    let mut devices = sample_devices("fake");
-    let mut pixel = devices[0].clone();
-    pixel.id = "FAKE-PIXEL".into();
-    pixel.name = "Fake Pixel".into();
-    pixel.platform = DevicePlatform::Android;
-    pixel.kind = DeviceKind::Emulator;
-    devices.push(pixel);
-    s.h.backend.set_devices(devices);
-    // Listed, because an iPhone is known too.
-    assert!(
-        s.h.session
-            .offered_tools()
-            .await
-            .contains(&Tool::HandleAlert)
-    );
-    for (tool, args) in [
-        ("get_alert", json!({"device": "FAKE-PIXEL"})),
-        (
-            "handle_alert",
-            json!({"device": "FAKE-PIXEL", "action": "accept"}),
-        ),
-    ] {
-        let message = failure(s.h.call(tool, args).await);
-        assert!(
-            message.starts_with(&format!("{tool} is not supported on Android yet"))
-                && message.contains("Fake Pixel"),
-            "{message}"
+async fn android_emulators_and_physical_devices_can_read_and_answer_permission_prompts() {
+    for kind in [DeviceKind::Emulator, DeviceKind::Physical] {
+        let s = setup();
+        let mut pixel = sample_devices("fake").remove(0);
+        pixel.id = "FAKE-PIXEL".into();
+        pixel.name = "Fake Pixel".into();
+        pixel.platform = DevicePlatform::Android;
+        pixel.kind = kind;
+        s.h.backend.set_devices(vec![pixel]);
+        let listed = s.h.session.offered_tools().await;
+        assert!(listed.contains(&Tool::GetAlert) && listed.contains(&Tool::HandleAlert));
+
+        let mut prompt = location();
+        prompt.title = Some("Allow Fixture to access this device’s location?".into());
+        prompt.buttons = vec![
+            button("While using the app", "allowWhileUsing"),
+            button("Only this time", "allowOnce"),
+            button("Don’t allow", "dontAllow"),
+        ];
+        for (action, label) in [
+            ("accept", "While using the app"),
+            ("dismiss", "Don’t allow"),
+        ] {
+            s.prompts.show("FAKE-PIXEL", prompt.clone());
+            let text = s.h.text("get_alert", json!({})).await;
+            assert!(text.contains("Fake Pixel") && text.contains("Only this time"));
+            let text = s.h.text("handle_alert", json!({"action": action})).await;
+            assert!(text.contains(label) && text.contains("The prompt is gone."));
+        }
+        let none = s.h.text("get_alert", json!({})).await;
+        assert!(none.contains("No system permission prompt") && none.contains("describe_ui"));
+        assert_eq!(
+            failure(s.h.call("handle_alert", json!({"action":"accept"})).await),
+            none
         );
+        assert!(s.h.approvals.asked_titles().is_empty());
     }
-    assert_eq!(s.prompts.reads(), 0);
 }
 
 #[tokio::test]

@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
+use tether_core::keyboard;
 
 use crate::app::{AppVerb, McpVerb, SetupAgent};
 use crate::skill::{Agent, Request, Verb};
@@ -82,6 +83,8 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("release_device", "release"),
     ("create_simulator", "sim-create"),
     ("rename_simulator", "sim-rename"),
+    ("clone_simulator", "sim-clone"),
+    ("erase_simulator", "sim-erase"),
     ("delete_simulator", "sim-delete"),
     ("list_simulator_models", "sim-models"),
     ("start_mirroring", "mirror start"),
@@ -113,6 +116,8 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("rotate_crown", "crown"),
     ("system_action", "system"),
     ("press_key", "key"),
+    ("assert_ui", "assert"),
+    ("set_slider", "slider"),
     ("wait_for", "wait-for"),
     ("set_device_language", "language"),
     ("list_apps", "apps"),
@@ -150,6 +155,8 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("swipe", "swipe"),
     ("drag", "drag"),
     ("pinch", "pinch"),
+    ("gesture", "gesture"),
+    ("fold_timeline", "fold --keyframes"),
     ("scroll", "scroll"),
     ("type_text", "type"),
     ("fill", "fill"),
@@ -172,6 +179,17 @@ const TOOL_COMMANDS: &[(&str, &str)] = &[
     ("set_status_bar", "status-bar set"),
     ("clear_status_bar", "status-bar clear"),
     ("reset_keychain", "keychain reset"),
+    ("simulate_biometric", "biometric"),
+    ("set_radio", "radio"),
+    ("set_time_zone", "timezone"),
+    ("list_contacts", "contacts list"),
+    ("import_contacts", "contacts import"),
+    ("clear_contacts", "contacts clear"),
+    ("clear_photos", "photos clear"),
+    ("list_notifications", "notifications list"),
+    ("clear_notifications", "notifications clear"),
+    ("simulate_media", "media-feed"),
+    ("split_view", "split-view"),
     ("incoming_call", "incoming-call"),
     ("incoming_sms", "sms"),
     ("edit_emulator", "emulator edit"),
@@ -300,8 +318,10 @@ fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
     let label = p.positionals.first();
     let identifier = p.value("id");
     let (x, y) = (p.value("x"), p.value("y"));
-    let kinds = usize::from(label.is_some())
-        + usize::from(identifier.is_some())
+    let reference = label.is_some_and(|s| tether_core::ax_refs::is_element_ref(s));
+    let filter = p.value("role").is_some() || p.value("state").is_some() || identifier.is_some();
+    let kinds = usize::from(reference)
+        + usize::from((label.is_some() && !reference) || filter)
         + usize::from(x.is_some() || y.is_some());
     if kinds == 0 {
         return Err("say what to touch: a label, @eN, --id <identifier>, or --x and --y".into());
@@ -322,6 +342,8 @@ fn target(p: &Parsed) -> Result<Map<String, Value>, String> {
         args.insert(key.into(), json!(label));
     }
     set_text(&mut args, "identifier", identifier);
+    set_text(&mut args, "role", p.value("role"));
+    set_text(&mut args, "state", p.value("state"));
     set(&mut args, "x", opt_number(p, "x")?);
     set(&mut args, "y", opt_number(p, "y")?);
     Ok(args)
@@ -1372,8 +1394,9 @@ fn create_simulator(p: &Parsed) -> Built {
     plan("create_simulator", args)
 }
 
-/// `sim-rename <device> <name>`, or the name alone with `--device` or `TETHER_DEVICE`.
-fn rename_simulator(p: &Parsed) -> Built {
+/// `sim-rename` and `sim-clone` take a device and a name, or just the name with
+/// `--device` or `TETHER_DEVICE`.
+fn simulator_with_name(p: &Parsed, tool: &'static str) -> Built {
     let (device, name) = if p.positionals.len() > 1 {
         (p.positionals.first(), positional(p, 1, "new name")?)
     } else {
@@ -1381,7 +1404,11 @@ fn rename_simulator(p: &Parsed) -> Built {
     };
     let mut args = named_device(p, device)?;
     args.insert("name".into(), json!(name));
-    plan("rename_simulator", args)
+    plan(tool, args)
+}
+
+fn erase_simulator(p: &Parsed) -> Built {
+    plan("erase_simulator", device_argument(p)?)
 }
 
 fn delete_simulator(p: &Parsed) -> Built {
@@ -1661,8 +1688,31 @@ fn swipe(p: &Parsed) -> Built {
     plan("swipe", args)
 }
 
+fn element_argument(raw: &str) -> Result<Value, String> {
+    if raw.trim_start().starts_with('{') {
+        serde_json::from_str(raw).map_err(|e| format!("invalid selector: {e}"))
+    } else if raw.trim().is_empty() {
+        Err("give an element selector".into())
+    } else {
+        Ok(json!(raw))
+    }
+}
+
 fn drag(p: &Parsed) -> Built {
-    let mut args = stroke(p)?;
+    let mut args = match p.positionals.as_slice() {
+        [] => stroke(p)?,
+        [from, to]
+            if ["from", "to", "path"]
+                .iter()
+                .all(|key| p.value(key).is_none()) =>
+        {
+            Map::from_iter([
+                ("from".into(), element_argument(from)?),
+                ("to".into(), element_argument(to)?),
+            ])
+        }
+        _ => return Err("give two elements, --from and --to, or --path".into()),
+    };
     set(&mut args, "hold_ms", opt_whole(p, "hold")?);
     set(&mut args, "duration_ms", opt_whole(p, "duration")?);
     plan("drag", args)
@@ -1675,6 +1725,17 @@ fn scroll(p: &Parsed) -> Built {
     set(&mut args, "distance", opt_number(p, "distance")?);
     if p.has("stop-before-lift") {
         args.insert("stop_before_lift".into(), json!(true));
+    }
+    for key in ["inside", "until"] {
+        if let Some(raw) = p.value(key) {
+            args.insert(key.into(), element_argument(raw)?);
+        }
+    }
+    if let Some(max) = opt_whole(p, "max-passes")? {
+        if p.value("until").is_none() || !matches!(max.as_u64(), Some(1..=50)) {
+            return Err("--max-passes requires --until and a count from 1 to 50".into());
+        }
+        args.insert("max_passes".into(), max);
     }
     plan("scroll", args)
 }
@@ -1696,12 +1757,78 @@ fn pinch(p: &Parsed) -> Built {
     plan("pinch", args)
 }
 
+/// Accept the MCP array as JSON or a short list of time:value pairs.
+fn timed_entries(text: &str, name: &str) -> Result<Value, String> {
+    if text.trim_start().starts_with('[') {
+        return serde_json::from_str(text).map_err(|e| format!("invalid --{name} JSON: {e}"));
+    }
+    let mut entries = Vec::new();
+    for item in text.split_whitespace() {
+        let (ms, value) = item
+            .split_once(':')
+            .ok_or_else(|| format!("--{name} needs a time in ms followed by ':' in {item}"))?;
+        let at = whole(ms, "sample time")?;
+        entries.push(if name == "keyframes" {
+            json!({"at_ms": at, "angle": number_value(number(value, "hinge angle")?)})
+        } else {
+            let points = value
+                .split(':')
+                .map(|pair| point(pair, "--samples"))
+                .collect::<Result<Vec<_>, _>>()?;
+            json!({"at_ms": at, "points": points})
+        });
+    }
+    Ok(Value::Array(entries))
+}
+
+/// Check the same combinations and timeline limits locally as the server does.
+fn timed_plan(tool: tether_core::tools::Tool, args: Map<String, Value>) -> Built {
+    tether_core::tools::call::ParsedCall::parse(tool, &args, Path::new(""))
+        .map_err(|error| error.to_string())?;
+    plan(tool.name(), args)
+}
+
+fn gesture(p: &Parsed) -> Built {
+    let kind = positional(
+        p,
+        0,
+        "gesture kind (rotate, pan, transform, tap, swipe or path)",
+    )?;
+    let mut args = Map::from_iter([("kind".into(), json!(kind))]);
+    for key in ["x", "y", "dx", "dy", "degrees", "scale", "radius"] {
+        set(&mut args, key, opt_number(p, key)?);
+    }
+    for key in ["from", "to"] {
+        if let Some(value) = p.value(key) {
+            let xy = point(value, &format!("--{key}"))?;
+            args.insert(format!("{key}_x"), xy["x"].clone());
+            args.insert(format!("{key}_y"), xy["y"].clone());
+        }
+    }
+    set(&mut args, "duration_ms", opt_whole(p, "duration")?);
+    if let Some(samples) = p.value("samples") {
+        args.insert("samples".into(), timed_entries(samples, "samples")?);
+    }
+    timed_plan(tether_core::tools::Tool::Gesture, args)
+}
+
 fn type_text(p: &Parsed) -> Built {
-    if p.positionals.is_empty() {
+    let words: Vec<_> = p
+        .positionals
+        .iter()
+        .chain(&p.rest)
+        .map(String::as_str)
+        .collect();
+    if words.is_empty() {
         return Err("missing text to type".into());
     }
+    let text = words.join(" ");
     let mut args = Map::new();
-    args.insert("text".into(), json!(p.positionals.join(" ")));
+    if let Some(layout) = p.value("layout") {
+        keyboard::KeyboardLayout::parse(layout)?.prepare(&text)?;
+        args.insert("layout".into(), json!(layout.to_ascii_lowercase()));
+    }
+    args.insert("text".into(), Value::String(text));
     set_flag(&mut args, "clear", p.has("clear"));
     set_flag(&mut args, "submit", p.has("submit"));
     plan("type_text", args)
@@ -1838,6 +1965,14 @@ fn rotate(p: &Parsed) -> Built {
 
 /// `closed`, `half-open` or `open`, or a hinge angle in degrees.
 fn fold(p: &Parsed) -> Built {
+    if let Some(keyframes) = p.value("keyframes") {
+        at_most(p, 0)?;
+        let frames = timed_entries(keyframes, "keyframes")?;
+        return timed_plan(
+            tether_core::tools::Tool::FoldTimeline,
+            Map::from_iter([("keyframes".into(), frames)]),
+        );
+    }
     let word = positional(
         p,
         0,
@@ -1907,16 +2042,6 @@ fn system(p: &Parsed) -> Built {
     plan("system_action", args)
 }
 
-fn modifier_name(name: &str) -> String {
-    match name.to_lowercase().as_str() {
-        "cmd" | "command" | "meta" => "command".into(),
-        "ctrl" | "control" => "control".into(),
-        "alt" | "option" | "opt" => "option".into(),
-        "shift" => "shift".into(),
-        other => other.to_owned(),
-    }
-}
-
 fn key(p: &Parsed) -> Built {
     let given = positional(p, 0, "key (return, escape, tab, an arrow, a letter, …)")?;
     let mut modifiers: Vec<String> = p
@@ -1924,27 +2049,65 @@ fn key(p: &Parsed) -> Built {
         .iter()
         .flat_map(|v| v.split(','))
         .filter(|m| !m.is_empty())
-        .map(modifier_name)
+        .map(keyboard::modifier_name)
         .collect();
-    // `command+a`: everything before the last plus is a modifier. A lone "+" is the key.
-    let name = match given.rfind('+') {
-        Some(at) if at > 0 && at + 1 < given.len() => {
-            modifiers.extend(
-                given[..at]
-                    .split('+')
-                    .filter(|m| !m.is_empty())
-                    .map(modifier_name),
-            );
-            &given[at + 1..]
-        }
-        _ => given,
-    };
+    let (name, chord_modifiers) = keyboard::split_chord(given);
+    modifiers.extend(chord_modifiers);
     let mut args = Map::new();
     args.insert("key".into(), json!(name));
     if !modifiers.is_empty() {
         args.insert("modifiers".into(), json!(modifiers));
     }
     plan("press_key", args)
+}
+
+fn key_sequence(p: &Parsed) -> Built {
+    let sequence: Vec<_> = p.positionals.iter().chain(&p.rest).cloned().collect();
+    keyboard::key_sequence(&sequence)?;
+    plan(
+        "press_key",
+        Map::from_iter([("sequence".into(), json!(sequence))]),
+    )
+}
+
+fn assert_ui(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    let predicate = positional(p, 0, "predicate")?;
+    if !matches!(
+        predicate,
+        "visible"
+            | "hidden"
+            | "exists"
+            | "absent"
+            | "enabled"
+            | "disabled"
+            | "selected"
+            | "focused"
+            | "checked"
+            | "unchecked"
+    ) {
+        return Err("unknown assertion predicate".into());
+    }
+    set_text(&mut args, "label", p.positionals.get(1).map(String::as_str));
+    for key in ["role", "state", "value"] {
+        set_text(&mut args, key, p.value(key));
+    }
+    set_text(&mut args, "identifier", p.value("id"));
+    if args.is_empty() {
+        return Err("give a label, --id, --role, --state or --value".into());
+    }
+    args.insert("predicate".into(), json!(predicate));
+    plan("assert_ui", args)
+}
+
+fn slider(p: &Parsed) -> Built {
+    let mut args = target(p)?;
+    let value = opt_number(p, "value")?.ok_or("--value is required")?;
+    if !value.as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)) {
+        return Err("--value must be a percentage from 0 to 100".into());
+    }
+    args.insert("value".into(), value);
+    plan("set_slider", args)
 }
 
 fn wait_for(p: &Parsed) -> Built {
@@ -1957,6 +2120,7 @@ fn wait_for(p: &Parsed) -> Built {
     set_text(&mut args, "identifier", p.value("id"));
     set_text(&mut args, "value", p.value("value"));
     set_text(&mut args, "role", p.value("role"));
+    set_text(&mut args, "state", p.value("state"));
     if args.is_empty() {
         return Err("say what to wait for: a label, --id, --value or --role".into());
     }
@@ -2581,6 +2745,100 @@ fn keychain(p: &Parsed) -> Built {
     plan("reset_keychain", Map::new())
 }
 
+fn biometric(p: &Parsed) -> Built {
+    let sensor = match positional(p, 0, "sensor")? {
+        "face-id" | "faceid" | "face_id" => "face_id",
+        "touch-id" | "touchid" | "touch_id" => "touch_id",
+        _ => return Err("use face-id or touch-id".into()),
+    };
+    let action = positional(p, 1, "action")?;
+    if !matches!(action, "enroll" | "unenroll" | "match" | "nonmatch") {
+        return Err("use enroll, unenroll, match or nonmatch".into());
+    }
+    plan(
+        "simulate_biometric",
+        Map::from_iter([
+            ("sensor".into(), json!(sensor)),
+            ("action".into(), json!(action)),
+        ]),
+    )
+}
+
+fn radio(p: &Parsed) -> Built {
+    let name = positional(p, 0, "radio")?.replace('-', "_");
+    if !matches!(
+        name.as_str(),
+        "wifi" | "bluetooth" | "airplane" | "mobile_data"
+    ) {
+        return Err("use wifi, bluetooth, airplane or mobile-data".into());
+    }
+    let enabled = match positional(p, 1, "on or off")? {
+        "on" => true,
+        "off" => false,
+        _ => return Err("use on or off".into()),
+    };
+    plan(
+        "set_radio",
+        Map::from_iter([
+            ("radio".into(), json!(name)),
+            ("enabled".into(), json!(enabled)),
+        ]),
+    )
+}
+
+fn contacts(p: &Parsed) -> Built {
+    match positional(p, 0, "contacts action")? {
+        "list" if p.positionals.len() == 1 => plan("list_contacts", Map::new()),
+        "clear" if p.positionals.len() == 1 => plan("clear_contacts", Map::new()),
+        "import" => plan(
+            "import_contacts",
+            Map::from_iter([("path".into(), json!(absolute(positional(p, 1, "file")?)))]),
+        ),
+        _ => Err("use contacts list, import <file> or clear".into()),
+    }
+}
+
+fn notifications(p: &Parsed) -> Built {
+    let tool = match positional(p, 0, "action")? {
+        "list" => "list_notifications",
+        "clear" => "clear_notifications",
+        _ => return Err("use list or clear".into()),
+    };
+    plan(
+        tool,
+        Map::from_iter([("bundle_id".into(), json!(positional(p, 1, "bundle id")?))]),
+    )
+}
+
+fn media_feed(p: &Parsed) -> Built {
+    let mut args = Map::new();
+    for key in ["back", "front", "audio"] {
+        if let Some(value) = p.value(key) {
+            if value.is_empty() {
+                return Err(format!("--{key} needs a file"));
+            }
+            args.insert(key.into(), json!(absolute(value)));
+        }
+    }
+    let stop = p.has("stop");
+    if [
+        stop,
+        p.value("front").is_some() || p.value("back").is_some(),
+        p.value("audio").is_some(),
+    ]
+    .into_iter()
+    .filter(|v| *v)
+    .count()
+        != 1
+        || (stop && p.value("bundle-id").is_some())
+    {
+        return Err("give --back and/or --front, --audio or --stop alone".into());
+    }
+    set_text(&mut args, "bundle_id", p.value("bundle-id"));
+    set_flag(&mut args, "stop", stop);
+    plan("simulate_media", args)
+}
+
 fn incoming_call(p: &Parsed) -> Built {
     let first = positional(p, 0, "phone number")?;
     let (action, number) = if matches!(first, "ring" | "end") {
@@ -2992,6 +3250,16 @@ fn save_screenshot(p: &Parsed) -> Built {
 
 // MARK: The table
 
+const ELEMENT_ROLE: Opt = Opt::value(
+    "role",
+    "role",
+    "Match the accessibility role, such as Button.",
+);
+const ELEMENT_STATE: Opt = Opt::value(
+    "state",
+    "state",
+    "Require enabled, disabled, selected, focused, checked or unchecked.",
+);
 const ID: Opt = Opt::value(
     "id",
     "identifier",
@@ -3931,7 +4199,7 @@ are left out unless --real-devices is given.",
             ),
         ],
         max_positionals: 2,
-        notes: "A real device mirrors with nothing installed; touches, typing, buttons and reading the screen need control set up. on lets Tether control the named device only: touches, keys and buttons go to it live over its own input service, which installs nothing and needs no team. With a team, on then builds Tether's test runner, signs it with the team and installs it on the device in the background, for describe_ui, the foreground app and typing text outside the US keyboard layout; without one those are not available, and on with --team later adds them. Where the input service cannot be reached, on builds the runner, installs it and starts it before it returns, and needs a team (the first build takes a few minutes; raise --timeout if it needs more than five). The device must be connected, unlocked and in Developer Mode. It asks the person every time, even with --allow all. off forgets the choice and uninstalls the runner if it is there; the mirror keeps working. For the standalone host (tether serve), which remembers the choice in its state folder; in Tether.app, choose Set Up Control… on the device instead.",
+        notes: "A real device mirrors with nothing installed; touches, typing, buttons and reading the screen need control set up. on lets Tether control the named device only: touches, keys and buttons go to it live over its own input service, which installs nothing and needs no team. Supported devices also provide describe_ui over live accessibility. With a team, on then builds Tether's test runner, signs it with the team and installs it on the device in the background, for a fallback UI tree, the foreground app and arbitrary text input. You can add it later with --team. Where the input service cannot be reached, on builds the runner, installs it and starts it before it returns, and needs a team (the first build takes a few minutes; raise --timeout if it needs more than five). The device must be connected, unlocked and in Developer Mode. It asks the person every time, even with --allow all. off forgets the choice and uninstalls the runner if it is there; the mirror keeps working. For the standalone host (tether serve), which remembers the choice in its state folder; in Tether.app, choose Set Up Control… on the device instead.",
         example: "tether control on \"Test iPhone\" --team ABCDE12345\n  tether control off \"Test iPhone\"",
         build: control,
     },
@@ -4024,7 +4292,29 @@ are left out unless --real-devices is given.",
         max_positionals: 2,
         notes: "Its id stays, so commands that name it by id keep working; it may be running or shut down. With --device or TETHER_DEVICE, give only the new name. A real device is refused: its name is set on the device.",
         example: "tether sim-rename \"iPhone 17\" \"Checkout flow\"",
-        build: rename_simulator,
+        build: |p| simulator_with_name(p, "rename_simulator"),
+    },
+    Cmd {
+        name: "sim-clone",
+        group: Group::Devices,
+        summary: "Copy a shut-down Apple simulator with its apps, data and settings.",
+        usage: "<device> <name>",
+        options: &[],
+        max_positionals: 2,
+        notes: "The copy gets a new id in the same device set and stays shut down until you start it with `tether boot`. With --device or TETHER_DEVICE, give only the copy's name. For Android, use `tether emulator duplicate`.",
+        example: "tether sim-clone \"iPhone 17\" \"Checkout flow\"",
+        build: |p| simulator_with_name(p, "clone_simulator"),
+    },
+    Cmd {
+        name: "sim-erase",
+        group: Group::Devices,
+        summary: "Erase all content and settings on a shut-down Apple simulator.",
+        usage: "<device>",
+        options: &[],
+        max_positionals: 1,
+        notes: "The simulator keeps its name and id. Erasing cannot be undone. Tether asks for approval every time and exits 4 if you decline. For Android, use `tether emulator wipe`.",
+        example: "tether sim-erase \"Checkout flow\"",
+        build: erase_simulator,
     },
     Cmd {
         name: "sim-delete",
@@ -4149,6 +4439,111 @@ are left out unless --real-devices is given.",
         notes: "Every app on the simulator loses the passwords and tokens it saved. It cannot be undone, so it is asked about every time.",
         example: "tether keychain reset",
         build: keychain,
+    },
+    Cmd {
+        name: "biometric",
+        group: Group::Devices,
+        summary: "Simulate Face ID or Touch ID on an iOS simulator.",
+        usage: "<face-id|touch-id> <enroll|unenroll|match|nonmatch>",
+        options: &[],
+        max_positionals: 2,
+        notes: "",
+        example: "tether biometric face-id match",
+        build: biometric,
+    },
+    Cmd {
+        name: "radio",
+        group: Group::Devices,
+        summary: "Change Android connectivity. A wireless device may disconnect.",
+        usage: "<wifi|bluetooth|airplane|mobile-data> <on|off>",
+        options: &[],
+        max_positionals: 2,
+        notes: "",
+        example: "tether radio wifi on",
+        build: radio,
+    },
+    Cmd {
+        name: "timezone",
+        group: Group::Devices,
+        summary: "Set the time zone on an iOS simulator or Android.",
+        usage: "<IANA zone|reset>",
+        options: &[],
+        max_positionals: 1,
+        notes: "",
+        example: "tether timezone Asia/Singapore",
+        build: |p| {
+            let zone = positional(p, 0, "time zone")?;
+            plan("set_time_zone", Map::from_iter([("zone".into(), json!(zone))]))
+        },
+    },
+    Cmd {
+        name: "contacts",
+        group: Group::Devices,
+        summary: "Read, import or erase simulator contacts.",
+        usage: "list | import <file> | clear",
+        options: &[],
+        max_positionals: 2,
+        notes: "",
+        example: "tether contacts list",
+        build: contacts,
+    },
+    Cmd {
+        name: "photos",
+        group: Group::Devices,
+        summary: "Clear a simulator’s photo library after confirmation.",
+        usage: "clear",
+        options: &[],
+        max_positionals: 1,
+        notes: "",
+        example: "tether photos clear",
+        build: |p| {
+            if positional(p, 0, "clear")? != "clear" {
+                return Err("use photos clear".into());
+            }
+            plan("clear_photos", Map::new())
+        },
+    },
+    Cmd {
+        name: "notifications",
+        group: Group::Devices,
+        summary: "List or clear one app’s delivered notifications on a simulator.",
+        usage: "<list|clear> <bundle id>",
+        options: &[],
+        max_positionals: 2,
+        notes: "",
+        example: "tether notifications list com.example.app",
+        build: notifications,
+    },
+    Cmd {
+        name: "media-feed",
+        group: Group::Devices,
+        summary: "Feed an iOS simulator app separate cameras or a microphone recording.",
+        usage: "([--back file] [--front file] | --audio file) [--bundle-id id] | --stop",
+        options: &[
+            Opt::value("front", "file", "Front camera image or video."),
+            Opt::value("back", "file", "Back camera image or video."),
+            Opt::value("audio", "file", "PCM WAV file for microphone input."),
+            Opt::value("bundle-id", "id", "Launch this app with the feed."),
+            Opt::flag("stop", "Stop all simulated inputs."),
+        ],
+        max_positionals: 0,
+        notes: "",
+        example: "tether media-feed --back street.mp4 --front portrait.mp4",
+        build: media_feed,
+    },
+    Cmd {
+        name: "split-view",
+        group: Group::Devices,
+        summary: "Read or arrange tiled apps on supported iPads and iPhone Duo.",
+        usage: "<status|left|right|swap|full-left|full-right|home-left|home-right|pin|unpin>",
+        options: &[],
+        max_positionals: 1,
+        notes: "",
+        example: "tether split-view left",
+        build: |p| {
+            let action = positional(p, 0, "action")?.replace('-', "_");
+            plan("split_view", Map::from_iter([("action".into(), json!(action))]))
+        },
     },
     Cmd {
         name: "incoming-call",
@@ -4466,7 +4861,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         group: Group::Touch,
         summary: "Tap an element or a point.",
         usage: "(@eN | <label> | --id <id> | --x <x> --y <y>) [--settle [--timeout <ms>]]",
-        options: &[ID, X, Y, SETTLE_FLAG, GESTURE_TIMEOUT],
+        options: &[ID, ELEMENT_ROLE, ELEMENT_STATE, X, Y, SETTLE_FLAG, GESTURE_TIMEOUT],
         max_positionals: 1,
         notes: "Prefer a label or identifier to coordinates. A label matches ignoring case, then as a part of the name.",
         example: "tether tap @e2 --settle\n  tether tap \"Sign In\"",
@@ -4477,7 +4872,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         group: Group::Touch,
         summary: "Double-tap an element or a point.",
         usage: "(@eN | <label> | --id <id> | --x <x> --y <y>) [--settle [--timeout <ms>]]",
-        options: &[ID, X, Y, SETTLE_FLAG, GESTURE_TIMEOUT],
+        options: &[ID, ELEMENT_ROLE, ELEMENT_STATE, X, Y, SETTLE_FLAG, GESTURE_TIMEOUT],
         max_positionals: 1,
         notes: "",
         example: "tether double-tap --x 200 --y 400",
@@ -4489,7 +4884,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         summary: "Press and hold an element or a point.",
         usage: "(@eN | <label> | --id <id> | --x <x> --y <y>) [--duration <ms>] [--settle [--timeout <ms>]]",
         options: &[
-            ID,
+            ID, ELEMENT_ROLE, ELEMENT_STATE,
             X,
             Y,
             Opt::value("duration", "ms", "How long to hold. Default 800."),
@@ -4521,7 +4916,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         name: "drag",
         group: Group::Touch,
         summary: "Press, hold, move and release: drag and drop, reordering.",
-        usage: "--from <x,y> --to <x,y> | --path \"x,y x,y …\"",
+        usage: "<from> <to> | --from <x,y> --to <x,y> | --path \"x,y x,y …\"",
         options: &[
             FROM,
             TO,
@@ -4533,27 +4928,30 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
             ),
             DURATION_MS,
         ],
-        max_positionals: 0,
-        notes: "",
-        example: "tether drag --from 60,300 --to 60,500",
+        max_positionals: 2,
+        notes: "An element can be a label, @eN, a quoted #identifier, or a JSON selector.",
+        example: "tether drag @e1 @e2\n  tether drag --from 60,300 --to 60,500",
         build: drag,
     },
     Cmd {
         name: "scroll",
         group: Group::Touch,
         summary: "Scroll so more content comes into view.",
-        usage: "<up|down|left|right> [--distance <0-1>] [--stop-before-lift]",
+        usage: "<up|down|left|right> [--stop-before-lift] [--distance <0-1>] [--inside <container>] [--until <target> [--max-passes <n>]]",
         options: &[
+            Opt::value("inside", "container", "Scroll inside a label, @eN, quoted #identifier or JSON selector."),
+            Opt::value("until", "target", "Stop when this element is visible. Accepts the same selectors as --inside."),
+            Opt::value("max-passes", "n", "Bound the number of swipes from 1 to 50. Default 10."),
             Opt::value(
                 "distance",
                 "fraction",
-                "Fraction of the screen to scroll, 0 to 1. Default 0.5.",
+                "Fraction of the screen or container to scroll, 0 to 1. Default 0.5.",
             ),
             Opt::flag("stop-before-lift", "Pause at the end to reduce gliding when supported."),
         ],
         max_positionals: 1,
         notes: "The direction is where the content moves into view: down reveals content further down.",
-        example: "tether scroll down --distance 0.8",
+        example: "tether scroll down --inside '#inbox' --until Archive",
         build: scroll,
     },
     Cmd {
@@ -4568,11 +4966,39 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         build: pinch,
     },
     Cmd {
+        name: "gesture",
+        group: Group::Touch,
+        summary: "Move two fingers together or play a timed path with one or two fingers.",
+        usage: "<rotate|pan|transform|tap|swipe|path> [options]",
+        options: &[
+            X,
+            Y,
+            Opt::value("radius", "points", "Initial distance from the centre to each finger. Defaults to at most 40."),
+            Opt::value("degrees", "degrees", "Rotation for rotate or transform. Positive turns clockwise."),
+            Opt::value("scale", "factor", "Scale for transform, from 0.1 to 10."),
+            Opt::value("dx", "points", "Horizontal travel for pan or transform. Positive moves right."),
+            Opt::value("dy", "points", "Vertical travel for pan or transform. Positive moves down."),
+            Opt::value("from", "x,y", "Starting centre for swipe."),
+            Opt::value("to", "x,y", "Ending centre for swipe."),
+            DURATION_MS,
+            Opt::value("samples", "samples", "For path, space-separated ms:x,y or ms:x,y:x,y entries, or a JSON array of {at_ms,points} objects."),
+        ],
+        max_positionals: 1,
+        notes: "Use upright display points. The centre defaults to the middle of the screen. Duration is 1 to 60000 ms. Paths take 2 to 1024 samples starting at 0 ms, with increasing times and the same finger order throughout.",
+        example: "tether gesture rotate --degrees 90\n  tether gesture pan --dy -100\n  tether gesture transform --degrees -45 --scale 1.5 --dx 20\n  tether gesture tap --x 125 --y 300\n  tether gesture swipe --from 200,600 --to 200,200\n  tether gesture path --samples '0:100,200:200,200 150:90,220:210,180 400:80,230:220,170'",
+        build: gesture,
+    },
+    Cmd {
         name: "type",
         group: Group::Touch,
         summary: "Type text into the field that has keyboard focus.",
-        usage: "<text> [--clear] [--submit]",
+        usage: "<text> [--layout <us|fr|de|gb>] [--clear] [--submit]",
         options: &[
+            Opt::value(
+                "layout",
+                "name",
+                "Send hardware keystrokes for the device's active Apple keyboard layout (us, French, German or British). This does not switch layouts.",
+            ),
             Opt::flag(
                 "clear",
                 "Empty the focused field first (select all, then delete).",
@@ -4581,7 +5007,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         ],
         max_positionals: usize::MAX,
         notes: "Several words are typed with spaces between them. Put -- before text that starts with a dash. To empty the focused field without typing, pass an empty text: tether type --clear \"\".",
-        example: "tether type \"hello@example.com\" --submit\n  tether type --clear \"new name\"",
+        example: "tether type \"hello@example.com\" --submit\n  tether type --clear \"new name\"\n  tether type --layout fr \"Café à Paris\"",
         build: type_text,
     },
     Cmd {
@@ -4624,12 +5050,16 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
     Cmd {
         name: "fold",
         group: Group::Touch,
-        summary: "Fold or unfold a foldable (iPhone Duo or Android foldable): a posture or a hinge angle.",
-        usage: "<closed|half-open|open|degrees>",
-        options: &[],
+        summary: "Set a posture, a hinge angle or a sequence of timed hinge angles.",
+        usage: "<closed|half-open|open|degrees> | --keyframes 'ms:degrees …'",
+        options: &[Opt::value(
+            "keyframes",
+            "targets",
+            "2 to 32 space-separated ms:degrees targets or a JSON array of {at_ms,angle} objects. Start at 0 ms and increase up to 60000 ms. Each fold waits for the previous one to finish.",
+        )],
         max_positionals: 1,
         notes: "closed lights the cover display, half-open and open (180°) the inner one; a number sets the hinge from 0 (closed) to 180 (flat). It waits for the display to change and prints the posture, the hinge angle and the display in use; coordinates for touches are on that display. `tether device-settings` reads them without changing anything. Works on foldable Android emulators (dual-display and sub-region) and iPhone Duo simulators (Xcode 27+); non-foldable devices refuse it.",
-        example: "tether fold open\n  tether fold 90",
+        example: "tether fold open\n  tether fold 90\n  tether fold --keyframes '0:0 1000:90 2000:180'",
         build: fold,
     },
     Cmd {
@@ -4712,12 +5142,45 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         build: key,
     },
     Cmd {
+        name: "key-sequence",
+        group: Group::Touch,
+        summary: "Press a sequence of keys and shortcuts in order.",
+        usage: "<key> [<key> ...]",
+        options: &[],
+        max_positionals: keyboard::MAX_SEQUENCE,
+        notes: "Give 1 to 200 keys as separate arguments. Use the same key names and shortcuts as tether key. Each key releases its modifiers before the next.",
+        example: "tether key-sequence cmd+a delete tab shift+tab return",
+        build: key_sequence,
+    },
+    Cmd {
+        name: "assert",
+        group: Group::Touch,
+        summary: "Check a UI condition immediately and fail if it is false.",
+        usage: "<predicate> [<label>] [--id <id>] [--role <role>] [--state <state>] [--value <text>]",
+        options: &[ID, ELEMENT_ROLE, ELEMENT_STATE, Opt::value("value", "text", "Match an exact accessibility value.")],
+        max_positionals: 2,
+        notes: "Use visible, hidden, exists, absent, enabled, disabled, selected, focused, checked or unchecked. All filters must match the same element. Hidden includes absent elements.",
+        example: "tether assert enabled Save --role Button",
+        build: assert_ui,
+    },
+    Cmd {
+        name: "slider",
+        group: Group::Touch,
+        summary: "Set and verify a horizontal slider by percentage.",
+        usage: "(@eN | <label> | --id <id>) --value <0-100>",
+        options: &[ID, ELEMENT_ROLE, ELEMENT_STATE, Opt::value("value", "percent", "Target percentage from 0 to 100.")],
+        max_positionals: 1,
+        notes: "Requires a readable slider value. Verification allows one percentage point of rounding.",
+        example: "tether slider Volume --value 75",
+        build: slider,
+    },
+    Cmd {
         name: "wait-for",
         group: Group::Touch,
         summary: "Wait until an element appears (or disappears), or fail.",
-        usage: "<label> [--gone] [--within <seconds>]",
+        usage: "[<label>] [--id <id>] [--role <role>] [--state <state>] [--value <text>] [--gone] [--within <seconds>]",
         options: &[
-            ID,
+            ID, ELEMENT_STATE,
             Opt::value("value", "text", "Wait for an element holding this value."),
             Opt::value(
                 "role",
@@ -4759,6 +5222,7 @@ Ids are the numbers tree prints; leave out the # in a shell, where it starts a c
         example: "tether batch steps.json",
         build: batch,
     },
+    crate::script::REPLAY,
     Cmd {
         name: "apps",
         group: Group::Apps,
@@ -6510,6 +6974,114 @@ mod tests {
     }
 
     #[test]
+    fn selectors_gestures_and_device_utilities() {
+        for (cmd, args, tool, expected) in [
+            (
+                "tap",
+                vec!["Save", "--role", "Button", "--state", "enabled"],
+                "tap",
+                json!({"label":"Save","role":"Button","state":"enabled"}),
+            ),
+            (
+                "assert",
+                vec!["disabled", "Save", "--role", "Button"],
+                "assert_ui",
+                json!({"predicate":"disabled","label":"Save","role":"Button"}),
+            ),
+            (
+                "slider",
+                vec!["@e2", "--value", "75"],
+                "set_slider",
+                json!({"ref":"@e2","value":75}),
+            ),
+            (
+                "drag",
+                vec!["@e1", "@e2"],
+                "drag",
+                json!({"from":"@e1","to":"@e2"}),
+            ),
+            (
+                "scroll",
+                vec![
+                    "down",
+                    "--inside",
+                    "#list",
+                    "--until",
+                    r#"{"label":"End","role":"Button"}"#,
+                    "--max-passes",
+                    "3",
+                ],
+                "scroll",
+                json!({"direction":"down","inside":"#list","until":{"label":"End","role":"Button"},"max_passes":3}),
+            ),
+            (
+                "biometric",
+                vec!["face-id", "nonmatch"],
+                "simulate_biometric",
+                json!({"sensor":"face_id","action":"nonmatch"}),
+            ),
+            (
+                "radio",
+                vec!["mobile-data", "off"],
+                "set_radio",
+                json!({"radio":"mobile_data","enabled":false}),
+            ),
+            (
+                "timezone",
+                vec!["Asia/Singapore"],
+                "set_time_zone",
+                json!({"zone":"Asia/Singapore"}),
+            ),
+            (
+                "contacts",
+                vec!["import", "/tmp/test.vcf"],
+                "import_contacts",
+                json!({"path":"/tmp/test.vcf"}),
+            ),
+            ("photos", vec!["clear"], "clear_photos", json!({})),
+            (
+                "notifications",
+                vec!["clear", "com.test"],
+                "clear_notifications",
+                json!({"bundle_id":"com.test"}),
+            ),
+            (
+                "media-feed",
+                vec!["--back", "/tmp/b.mov", "--front", "/tmp/f.mov"],
+                "simulate_media",
+                json!({"front":"/tmp/f.mov","back":"/tmp/b.mov"}),
+            ),
+            (
+                "media-feed",
+                vec!["--audio", "/tmp/mic.wav"],
+                "simulate_media",
+                json!({"audio":"/tmp/mic.wav"}),
+            ),
+            (
+                "split-view",
+                vec!["full-right"],
+                "split_view",
+                json!({"action":"full_right"}),
+            ),
+        ] {
+            assert_eq!(tool_and_args(cmd, &args), (tool.into(), expected), "{cmd}");
+        }
+        for (cmd, args) in [
+            ("slider", vec!["Music", "--value", "101"]),
+            ("drag", vec!["@e1"]),
+            ("scroll", vec!["down", "--max-passes", "3"]),
+            ("assert", vec!["enabled"]),
+            ("tap", vec!["@e1", "--role", "Button"]),
+            ("media-feed", vec!["--stop", "--audio", "m.wav"]),
+            ("radio", vec!["wifi", "offf"]),
+            ("contacts", vec!["clear", "one"]),
+            ("photos", vec!["list"]),
+        ] {
+            assert!(plan_for(cmd, &args).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
     fn strokes_scrolls_and_pinches() {
         assert_eq!(
             tool_and_args(
@@ -6547,6 +7119,84 @@ mod tests {
             tool_and_args("pinch", &["out"]),
             ("pinch".into(), json!({"scale": 0.5}))
         );
+    }
+
+    #[test]
+    fn gesture_options_and_timed_samples() {
+        for (words, expected) in [
+            (
+                vec!["rotate", "--degrees", "-90", "--duration", "500"],
+                json!({"kind":"rotate","degrees":-90,"duration_ms":500}),
+            ),
+            (vec!["pan", "--dx", "40"], json!({"kind":"pan","dx":40})),
+            (
+                vec![
+                    "transform",
+                    "--dy",
+                    "-40",
+                    "--degrees",
+                    "30",
+                    "--scale",
+                    "1.5",
+                ],
+                json!({"kind":"transform","dy":-40,"degrees":30,"scale":1.5}),
+            ),
+            (
+                vec!["tap", "--x", "100", "--y", "200", "--radius", "25"],
+                json!({"kind":"tap","x":100,"y":200,"radius":25}),
+            ),
+            (
+                vec!["swipe", "--from", "200,600", "--to", "200,200"],
+                json!({"kind":"swipe","from_x":200,"from_y":600,"to_x":200,"to_y":200}),
+            ),
+            (
+                vec!["path", "--samples", "0:10,20:30,40 120:20,30:40,50"],
+                json!({"kind":"path","samples":[
+                    {"at_ms":0,"points":[{"x":10,"y":20},{"x":30,"y":40}]},
+                    {"at_ms":120,"points":[{"x":20,"y":30},{"x":40,"y":50}]}
+                ]}),
+            ),
+        ] {
+            assert_eq!(
+                tool_and_args("gesture", &words),
+                ("gesture".into(), expected)
+            );
+        }
+        let samples = json!([
+            {"at_ms":0,"points":[{"x":10,"y":20}]},
+            {"at_ms":50,"points":[{"x":20,"y":30}]}
+        ]);
+        assert_eq!(
+            tool_and_args("gesture", &["path", "--samples", &samples.to_string()]),
+            ("gesture".into(), json!({"kind":"path","samples":samples}))
+        );
+        for bad in [
+            vec!["rotate"],
+            vec!["pan", "--dx", "NaN"],
+            vec!["tap", "--dx", "5"],
+            vec!["swipe", "--from", "1,2"],
+            vec!["path", "--samples", "0:1,2 100:3,4:5,6"],
+            vec!["path", "--samples", "0:1,2 100:3,4", "--duration", "50"],
+            vec!["path", "--samples", "0:1,2 100:3"],
+        ] {
+            assert!(plan_for("gesture", &bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn fold_keyframes_take_offsets_and_angles() {
+        let frames =
+            json!([{"at_ms":0,"angle":0},{"at_ms":400,"angle":72.5},{"at_ms":1500,"angle":180}]);
+        for input in ["0:0 400:72.5 1500:180".to_owned(), frames.to_string()] {
+            assert_eq!(
+                tool_and_args("fold", &["--keyframes", &input]),
+                ("fold_timeline".into(), json!({"keyframes":frames}))
+            );
+        }
+        assert!(plan_for("fold", &["open", "--keyframes", "0:0 800:180"]).is_err());
+        for bad in ["0:0", "0:90 0:180", "0:90 1:190", "bad", "[bad"] {
+            assert!(plan_for("fold", &["--keyframes", bad]).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -7245,6 +7895,37 @@ mod tests {
     }
 
     #[test]
+    fn hardware_typing_and_key_sequences() {
+        assert_eq!(
+            tool_and_args(
+                "type",
+                &[
+                    "--layout", "fr", "Café", "à", "Paris", "--clear", "--submit"
+                ]
+            ),
+            (
+                "type_text".into(),
+                json!({"layout": "fr", "text": "Café à Paris", "clear": true, "submit": true})
+            )
+        );
+        assert_eq!(
+            tool_and_args("type", &["--layout", "DE", "--", "-ö"]),
+            ("type_text".into(), json!({"layout": "de", "text": "-ö"}))
+        );
+        assert!(plan_for("type", &["--layout", "unknown", "a"]).is_err());
+        assert!(plan_for("type", &["--layout", "gb", "😺"]).is_err());
+        assert_eq!(
+            tool_and_args("key-sequence", &["cmd+a", "delete", "shift+tab", "return"]),
+            (
+                "press_key".into(),
+                json!({"sequence": ["cmd+a", "delete", "shift+tab", "return"]})
+            )
+        );
+        assert!(plan_for("key-sequence", &[]).is_err());
+        assert!(plan_for("key-sequence", &["tab", "unknown"]).is_err());
+    }
+
+    #[test]
     fn text_and_keys() {
         assert_eq!(
             tool_and_args("type", &["hello", "world", "--submit"]),
@@ -7559,6 +8240,31 @@ mod tests {
             ("delete_simulator".into(), json!({"device": "ABC"}))
         );
         assert!(refused("sim-delete", &[]).starts_with("missing device"));
+    }
+
+    #[test]
+    fn cloning_and_erasing_simulators() {
+        for args in [
+            &["Test iPad", "Checkout flow"][..],
+            &["--device", "Test iPad", "Checkout flow"][..],
+        ] {
+            assert_eq!(
+                tool_and_args("sim-clone", args),
+                (
+                    "clone_simulator".into(),
+                    json!({"device": "Test iPad", "name": "Checkout flow"})
+                )
+            );
+        }
+        for args in [&["ABC"][..], &["--device", "ABC"][..]] {
+            assert_eq!(
+                tool_and_args("sim-erase", args),
+                ("erase_simulator".into(), json!({"device": "ABC"}))
+            );
+        }
+        assert!(refused("sim-clone", &[]).starts_with("missing new name"));
+        assert!(refused("sim-clone", &["Copy"]).starts_with("missing device"));
+        assert!(refused("sim-erase", &[]).starts_with("missing device"));
     }
 
     #[test]

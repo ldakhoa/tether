@@ -4,6 +4,7 @@
 
 import type { ToolOutput } from './network.ts';
 import type { DeviceSpec } from './screens.ts';
+import type { DeliveredNotification } from '../lib/simulatorTools.ts';
 
 export function said(text: string): ToolOutput {
   return { text };
@@ -25,6 +26,10 @@ export interface DemoSnapshot {
 
 export interface DeviceMemory {
   locale: { language: string; region: string };
+  timeZone: string | null;
+  radios: Map<string, boolean>;
+  enrolled: boolean;
+  notifications: DeliveredNotification[];
   camera: { source: 'placeholder' | 'off'; mirror: 'auto' | 'on' | 'off' };
   /** The permissions a tool set, over what Lakeside asked for itself. */
   permissions: Map<string, 'granted' | 'denied' | 'reset'>;
@@ -40,6 +45,10 @@ export interface DeviceMemory {
 export function initialMemory(spec: DeviceSpec, now: number): DeviceMemory {
   return {
     locale: { language: 'en', region: 'US' },
+    timeZone: null,
+    radios: new Map(),
+    enrolled: false,
+    notifications: [],
     camera: { source: 'placeholder', mirror: 'auto' },
     permissions: new Map(),
     recording: false,

@@ -21,6 +21,8 @@ Tether may offer more tools than this file lists.
 - `release_device`: `device`*. Offered only on a Mac that keeps one person per device: the agents
   are done with the device, so a person can use it at once. A simulator the agents' calls started
   is shut down.
+- `clone_simulator`: `device`* and `name`* to copy a shut-down Apple simulator with its apps and data.
+- `erase_simulator`: `device`* to reset a shut-down Apple simulator after approval.
 - `create_simulator`: `name`*, `model`* (a device type name or identifier, or an Android profile
   such as `Pixel 9`), `os_version` (such as `26.3`, or an Android system image id), `temporary`
   (default false). Creates it shut down. An Android emulator's AVD ID is made from the name (other
@@ -68,8 +70,8 @@ Tether may offer more tools than this file lists.
   identifier prefix; `dev.tether.driver.<team>` by default). A paired real iPhone or iPad only, in
   the standalone host (Tether.app sets up control from its window). Lets Tether control that one
   device: touches, keys and buttons go to its own input service, live, with nothing installed and
-  no team needed. `describe_ui`, `get_foreground_app` and typing outside the US keyboard layout
-  need Tether's test runner, built with Xcode and signed with the team: with a team, set-up builds
+  no team needed. With live accessibility, `describe_ui` can also work without a team. Otherwise
+  the tree, like `get_foreground_app` and arbitrary text input, needs the signed runner. With a team, set-up builds
   and installs it in the background (minutes; those tools wait for it); without one they fail at
   once, saying to call this again with `team`. On a device whose input service cannot be reached,
   set-up builds, installs and starts the runner before it returns, and needs a team. Asks the person every
@@ -136,13 +138,13 @@ Tether may offer more tools than this file lists.
   last ref snapshot or diff. The added and removed lists contain elements with refs. The
   changed list contains before and after elements for label, value or enabled changes.
   A timeout returns the diff through the last completed UI read.
-- `wait_for`: `label`, `identifier`, `value`, `role`, `timeout_ms`, `gone`.
+- `wait_for`: `label`, `identifier`, `value`, `role`, `state`, `timeout_ms` and `gone`. Combine filters to require an exact match on one node.
+- `assert_ui`: `label`, `identifier`, `value`, `role`, `state` and `predicate`. Checks immediately. Use `visible` (default), `hidden`, `exists` (including offscreen), `absent`, or an element state such as `enabled`, `disabled`, `selected`, `focused`, `checked` or `unchecked`.
 - `get_foreground_app`.
 
 ## Touch and keys
 
-- `tap`, `double_tap`, `long_press`: one of `ref` (e.g. `@e2`), `label`, `identifier`, or
-  `x` with `y`. A ref is resolved against the live tree and can fail with no_snapshot,
+- `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled or offscreen. `settle=true` adds the settle status and diff
   after the gesture. It accepts `timeout_ms` and `format` (default `json` with settle).
   A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
@@ -153,19 +155,18 @@ Tether may offer more tools than this file lists.
   since iOS leaves what the keyboard covers out of the tree: call `hide_keyboard` first.
 - `long_press`: the same, and `duration_ms`.
 - `swipe`: `from_x`, `from_y`, `to_x`, `to_y`, or `path` (2 to 500 points of `x`,`y`), and `duration_ms`.
-- `drag`: the same as `swipe`, and `hold_ms`.
-- `pinch`: `scale`*, `x`, `y`, `duration_ms`, or `ref`, `label` or `identifier` instead of coordinates.
-  Element gestures check the point first on iOS simulators with a display and on the primary
-  display of Android 8+ emulators with the current helper. Both checks must agree on the landing
-  point, which may be away from the centre. Check the app's response separately.
-- `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1),
-  `stop_before_lift` (pause at the end to reduce gliding, except on swipe-only devices).
+- `drag`: the same path as `swipe` or two elements in `from` and `to`, plus `hold_ms` and `duration_ms`. Element endpoints can be labels, `#identifier`, `@eN` or selector objects.
+- `set_slider`: a `ref` or selector and numeric `value`* (0–100 percent). It verifies the result on a horizontal slider.
+- `gesture`: `kind`* (`rotate`, `pan`, `transform`, `tap`, `swipe` or `path`). Combine `degrees`, `scale`, `dx` and `dy` with a transform. A path takes `samples` of `{at_ms,points:[{x,y},…]}` with one or two fingers.
+- `fold_timeline`: 2–32 `keyframes`* of `{at_ms,angle}` starting at 0 ms on a device with a controllable hinge.
+- `pinch`: `scale`*, `x`, `y`, `duration_ms`.
+- `scroll`: `direction`* (`up` | `down` | `left` | `right`), `distance` (0 to 1), `until` (target), `inside` (container), `max_passes` (1–50, default 10), `stop_before_lift` (reduce gliding). Use the same selectors as `drag`.
 - `type_text`: `text`*, `clear` (replace the focused field; Android emulators need Android 13+
-  with the helper), `submit` (hardware Return). A simulator is typed to
+  with the helper), `submit` (hardware Return). Set `layout` for explicit hardware keystrokes. By default a simulator is typed to
   with the US keyboard layout; text it has no key for goes in through the pasteboard, only while
   Simulator's Automatically Sync Pasteboard is off on the Mac, and is refused otherwise.
 - `fill`: `fields`* (each `label` or `identifier`, `text`*, `clear`), `submit`.
-- `press_key`: `key`* (return, escape, tab, space, delete, an arrow, home, end, pageup,
+- `press_key`: `sequence` (up to 200 keys, e.g. `["cmd+a","delete","tab"]`) or `key` (return, escape, tab, space, delete, an arrow, home, end, pageup,
   pagedown or one character), `modifiers` (`shift`, `control`, `option`, `command`).
   `key: ime_action` takes no modifiers. It invokes the focused field's action on Android 11+
   emulators or a visible iPhone or iPad simulator keyboard and may submit a form.
@@ -191,7 +192,7 @@ Tether may offer more tools than this file lists.
 - `batch`: `steps`* (each `tool`*, `arguments`, `include_image`); up to 200 steps;
   `batch` and `request_user` cannot be steps.
 
-## Alerts (offered for iOS family devices)
+## Alerts on Apple devices and Android system permission dialogs
 
 - `get_alert`: `device`. The permission prompt or app alert on screen: kind, permission, app,
   title, message, buttons (label, role, enabled) and whether only the person can answer it.
@@ -381,6 +382,17 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
   Changes the whole device; `get_device_settings` lists the current language and region. For
   one launch of one app use `launch_app` with `language` or `locale`.
 
+## Additional device controls
+
+- `simulate_biometric`: `sensor`* (`face_id` or `touch_id`) and `action`* (`enroll`, `unenroll`, `match` or `nonmatch`) on a supported iOS simulator.
+- `set_radio`: Android `radio`* (`wifi`, `bluetooth`, `mobile_data` or `airplane`) and boolean `enabled`*.
+- `set_time_zone`: an IANA `zone`* or `zone=reset` on Android or iOS simulators. Relaunch simulator apps after changing it.
+- `split_view`: `action`* (`status`, `left`, `right`, `swap`, `home_left`, `home_right`, `full_left`, `full_right`, or Duo-only `pin` and `unpin`). Choose the second app after placing the first.
+- `list_contacts`, `clear_contacts` and `clear_photos`: iOS simulator only. Both clearing operations affect the entire library.
+- `import_contacts`: absolute `path`* to a vCard file on the host.
+- `list_notifications` and `clear_notifications`: `bundle_id`* for one iOS simulator app.
+- `simulate_media`: absolute paths to `front` and/or `back` camera files or an `audio` PCM WAV on the host. Pass `bundle_id` to launch the simulator app with the capture library. Use `stop=true` alone to stop all inputs.
+
 ## Simulator controls
 
 - `set_app_permission`: `action`* (grant, revoke or reset), `service`*, `bundle_id` (required for grant and revoke).
@@ -458,6 +470,10 @@ folder; its browser page is offered capture only with `tether serve --browser-ne
 | `tether settle [--timeout <ms>] [--json]` | `settle` |
 | `tether watch [--fps n] [--native] [--view-only]` (the live screen for a person at a terminal, who can click, type, pinch, zoom, record, switch devices and open an inspector in it; it needs a tty, so not for agents) | `watch_frame`, repeatedly (`screenshot` against an older Tether), and the person's taps, swipes, pinches, keys, buttons, recordings, device-list actions and inspector actions as their own tools (`list_devices`, `boot_device`, `shutdown_device`, `rename_simulator`, `delete_simulator`, `start_recording`, `stop_recording`, `recording_status`, `list_apps`, `launch_app`, `terminate_app`, `uninstall_app`, `install_app`, `download_app_data`, `read_logs`, `list_crash_reports`, `read_crash_report`, `get_device_settings`, `set_device_setting`, `set_location`, `clear_location`, `set_device_language`, `incoming_call`, `incoming_sms`, `list_emulator_snapshots`, `save_emulator_snapshot`, `load_emulator_snapshot`, `delete_emulator_snapshot`, `send_push_notification`, `set_app_permission`, `list_app_permissions`, `set_status_bar`, `clear_status_bar`, `reset_keychain`, `network_status`, `network_start`, `network_stop`, `network_requests`, `network_request`, `network_clear`, `network_export_har`, `network_set_conditions`, `list_schemes`, `build_and_run`, `build_history`, `accessibility_audit`, `describe_ui`) |
 | `tether tap @eN`, `tether double-tap @eN`, `tether long-press @eN` (each accepts `--settle [--timeout <ms>]`) | `tap`, `double_tap`, `long_press` |
+| `tether assert`, `tether slider`, `tether gesture`, `tether fold --keyframes`, `tether key-sequence` | `assert_ui`, `set_slider`, `gesture`, `fold_timeline`, `press_key` |
+| `tether sim-clone`, `tether sim-erase`, `tether biometric`, `tether radio`, `tether timezone`, `tether split-view` | `clone_simulator`, `erase_simulator`, `simulate_biometric`, `set_radio`, `set_time_zone`, `split_view` |
+| `tether contacts`, `tether photos clear`, `tether notifications`, `tether media-feed` | `list_contacts`, `import_contacts`, `clear_contacts`, `clear_photos`, `list_notifications`, `clear_notifications`, `simulate_media` |
+| `tether replay steps.jsonl` | Runs the calls saved with `--save-script steps.jsonl` in order. Arguments are plain text. Avoid storing secrets. |
 | `tether swipe`, `tether drag`, `tether scroll`, `tether pinch` | `swipe`, `drag`, `scroll`, `pinch` |
 | `tether type [--clear]`, `tether fill`, `tether key`, `tether press [--hold ms]`, `tether crown <amount> [--ms]`, `tether system`, `tether rotate <orientation>`, `tether fold <closed\|half-open\|open\|degrees>`, `tether back`, `tether hide-keyboard`, `tether toggle-keyboard` | `type_text`, `fill`, `press_key`, `press_button`, `rotate_crown`, `system_action`, `rotate`, `set_device_setting`, `go_back`, `hide_keyboard`, `toggle_keyboard` |
 | `tether alert [<action>]` | `get_alert`, `handle_alert` |
@@ -783,9 +799,8 @@ Tether.app.
 
 The standalone host lists, mirrors and controls real iPhones and iPads too. It only mirrors one
 until the person runs `tether control on <device>` (`set_up_device_control`), which lets Tether
-control that device alone: touches, keys and buttons go to it live, and with `--team <team ID>`
-Tether's test runner, for `describe_ui`, is built and installed there in the background. Until then touches and
-`describe_ui` on it are refused with that advice. Over USB the live mirror needs camera access for the app the host
+control that device alone. It uses live accessibility where available. With `--team <team ID>`
+Tether also builds and installs the optional runner for fallback accessibility and foreground app detection. Over USB the live mirror needs camera access for the app the host
 runs in; without it the mirror is slower screenshots.
 
 For an Android host, use `tether serve --android-only --boot-avd <avd-id>`. You can repeat

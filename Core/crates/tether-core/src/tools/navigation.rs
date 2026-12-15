@@ -4,7 +4,7 @@
 //! None of them has one answer on every device, so each says what it did (or why it could not):
 //!
 //! - `rotate` turns a simulator or an Android emulator and reports the orientation it ended in.
-//!   A real device cannot be turned from here.
+//!   Real devices need backend rotation support.
 //! - `go_back` is Android's Back key and an Apple TV's Menu button. An iPhone or iPad has no such
 //!   key: the way back is the back button in the navigation bar, found in the accessibility
 //!   tree, and without one a swipe in from the left edge.
@@ -84,7 +84,7 @@ pub fn title(tool: Tool) -> &'static str {
 pub fn description(tool: Tool) -> &'static str {
     match tool {
         Tool::Rotate => {
-            "Turn a simulator or an Android emulator to portrait, landscape_left (the top edge points left), landscape_right (the top edge points right) or portrait_upside_down, or a quarter turn from where it is with left or right. Returns the orientation it ended in. Afterwards screenshots, describe_ui and every point you give are in the turned screen, so look before tapping. An app that does not support the orientation stays as it was, and an iPhone never shows its interface upside down. A real device cannot be turned from here: turn it by hand, or ask the person with request_user. Folding and unfolding a foldable is not a rotation: use set_device_setting with posture."
+            "Turn a simulator or an Android emulator to portrait, landscape_left (the top edge points left), landscape_right (the top edge points right) or portrait_upside_down, or a quarter turn from where it is with left or right. Returns the orientation it ended in. Afterwards screenshots, describe_ui and every point you give are in the turned screen, so look before tapping. An app that does not support the orientation stays as it was, and an iPhone never shows its interface upside down. On a real device rotation depends on the connected service or test runner. If unsupported, ask the person with request_user. Folding and unfolding a foldable is not a rotation: use set_device_setting with posture."
         }
         Tool::GoBack => {
             "Go back one screen the way a person would. On Android it presses the Back key and on Apple TV the Menu button. On an iPhone or iPad it taps the back button of the navigation bar when describe_ui shows one, and otherwise swipes in from the left edge of the screen. The result says which of these it did. An app can ignore the gesture or have nothing to go back to, so take a screenshot or call describe_ui afterwards to check where you are."
@@ -206,7 +206,7 @@ impl NavigationCall {
 
 fn rotate_unsupported(device: &DeviceDescriptor) -> ToolFailure {
     ToolFailure::Failed(format!(
-        "{} cannot be turned from here: only simulators and Android emulators can. On a real device, turn it by hand, or ask the person with request_user.",
+        "{} does not support rotation through the current connection. On a real device, turn it by hand, or ask the person with request_user.",
         device.name
     ))
 }

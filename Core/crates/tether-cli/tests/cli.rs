@@ -31,6 +31,9 @@ mod flow_import;
 #[path = "flow/record.rs"]
 mod flow_record;
 
+#[path = "cli/script.rs"]
+mod script;
+
 /// Pretends to record, and says where the movie went.
 struct FakeRecorder;
 
@@ -3250,6 +3253,24 @@ fn remote_browser_declined_failed_missing_or_unreachable_says_why() {
         ran.stderr
     );
     let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+}
+
+#[test]
+fn cloning_and_erasing_simulators_use_the_copy_id_and_respect_denials() {
+    let world = allow();
+    let cloned = world.tether(&["sim-clone", "Fake iPad", "Test Copy"]);
+    assert_eq!(cloned.code, 0, "{}", cloned.stderr);
+    let id = tether_core::tools::simulators::created_simulator_id(&cloned.stdout).unwrap();
+    assert_ne!(id, "FAKE-IPAD");
+    let erased = world.tether(&["sim-erase", "Test Copy"]);
+    assert_eq!(erased.code, 0, "{}", erased.stderr);
+    assert_eq!(world.backend.wiped(), [id]);
+    assert!(world.backend.deleted().is_empty());
+
+    let refused = World::start(ApprovalDecision::Deny);
+    let result = refused.tether(&["sim-erase", "FAKE-IPAD"]);
+    assert_eq!(result.code, 4, "{}", result.stderr);
+    assert!(refused.backend.wiped().is_empty());
 }
 
 // MARK: Temporary simulators

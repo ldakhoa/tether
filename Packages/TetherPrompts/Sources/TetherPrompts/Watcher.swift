@@ -65,7 +65,7 @@ public struct PromptWatcher: Sendable {
             do {
                 let tree = try await session.uiTree()
                 let fingerprint = tree.hashValue
-                let prompt = recognizer.recognize(tree)
+                let prompt = recognizer.recognize(tree, platform: session.device.platform)
                 if prompt?.identity != shown?.identity {
                     if let shown { report(.disappeared(shown)) }
                     if let prompt { report(.appeared(prompt)) }

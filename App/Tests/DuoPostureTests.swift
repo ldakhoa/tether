@@ -196,8 +196,53 @@ struct DuoMirrorTests {
         #expect(!mirror.canFold(.posture(.open)))
         #expect(!mirror.canFold(.hingeAngle(90)))
         mirror.fold(.posture(.open))
+        mirror.playTimeline(HingeTimeline())
+        #expect(!mirror.isPlayingTimeline)
         #expect(mirror.pendingFold == nil)
         #expect(!session.events.contains { if case .fold = $0 { true } else { false } })
+    }
+
+    @Test func hingeTimelineRequiresIncreasingOffsetsAndValidAnglesBeforePlaying() {
+        var timeline = HingeTimeline()
+        #expect(timeline.frames?.count == 3)
+        timeline.steps[1].milliseconds = "0"
+        #expect(timeline.frames == nil)
+        timeline.steps[1].milliseconds = "500"
+        timeline.steps[2].milliseconds = "60001"
+        #expect(timeline.frames == nil)
+        timeline.steps[2].milliseconds = "60000"
+        for invalid in ["-1", "180.1", "nan", "inf", ""] {
+            timeline.steps[2].degrees = invalid
+            #expect(timeline.frames == nil)
+        }
+        timeline.steps[2].degrees = "112,5"
+        #expect(timeline.frames?.last?.request == .hingeAngle(112.5))
+    }
+
+    @Test func hingeTimelineFollowsTheClockAndManualFoldingCancelsLaterAngles() async throws {
+        let (mirror, session) = try await connectedDuo(PostureState(
+            posture: .closed, settable: Set(DevicePosture.presets), hingeAngle: 0, angleSettable: true))
+        var timeline = HingeTimeline()
+        timeline.steps[1].milliseconds = "10"
+        timeline.steps[2].milliseconds = "20"
+        mirror.playTimeline(timeline)
+        try await waitUntil { !mirror.isPlayingTimeline }
+        #expect(mirror.hingeAngle == 180)
+        let angles = session.events.compactMap { event -> Double? in
+            if case .fold(let request) = event { return request.angle }
+            return nil
+        }
+        #expect(angles == [0, 90, 180])
+
+        timeline.steps[1].milliseconds = "10000"
+        timeline.steps[2].milliseconds = "20000"
+        mirror.playTimeline(timeline)
+        try await waitUntil { mirror.hingeAngle == 0 && mirror.pendingFold == nil }
+        #expect(mirror.isPlayingTimeline)
+        mirror.fold(.hingeAngle(45))
+        try await waitUntil { mirror.pendingFold == nil }
+        #expect(!mirror.isPlayingTimeline)
+        #expect(mirror.hingeAngle == 45)
     }
 
     /// The bottom bar with the posture control, the hinge slider and the Duo's frames, for

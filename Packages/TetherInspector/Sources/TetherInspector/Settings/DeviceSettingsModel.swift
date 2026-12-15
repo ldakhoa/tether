@@ -222,7 +222,13 @@ public final class DeviceSettingsModel {
     public var isAndroid: Bool { session.device.platform == .android }
     public var supportsSettings: Bool { session.capabilities.contains(.settings) }
     public var supportsLocation: Bool { session.capabilities.contains(.location) }
-    public var isSupported: Bool { supportsSettings || supportsLocation }
+    var showsSplitView: Bool {
+        guard session.capabilities.contains(.uiTree) else { return false }
+        return session.device.platform == .iPadOS
+            || (session.device.platform == .iOS && session.capabilities.contains(.foldable))
+    }
+
+    public var isSupported: Bool { supportsSettings || supportsLocation || session.supportsUtilities || showsSplitView }
 
     /// Display & accessibility rows relevant to this device's platform. Android leaves out
     /// Apple-only controls (Liquid Glass, Show Borders, Reduce Transparency, VoiceOver).
@@ -286,7 +292,7 @@ public final class DeviceSettingsModel {
         !availableDisplayFields.isEmpty || showsLocationCard || !availableSoundFields.isEmpty
             || !availableBatteryFields.isEmpty || !availableNetworkLinkFields.isEmpty || !availableCellularFields.isEmpty
             || !availableConnectionFields.isEmpty
-            || emulatorEvents != nil || emulatorSnapshots != nil
+            || emulatorEvents != nil || emulatorSnapshots != nil || session.supportsUtilities || showsSplitView
     }
 
     /// Platform-idiomatic row title for `field`.

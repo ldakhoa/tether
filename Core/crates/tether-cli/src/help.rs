@@ -88,6 +88,9 @@ pub fn command(command: &Cmd) -> String {
     let common = COMMON.iter().filter(|option| {
         !command.options.iter().any(|specific| specific.long == option.long)
             && (command.group != Group::Agents || option.long == "help")
+            && !(matches!(option.long, "save-script" | "save-script-input")
+                && matches!(command.name, "status" | "connect" | "disconnect" | "tunnel" | "app"
+                    | "mcp" | "headless" | "serve" | "remote" | "simulator" | "watch" | "tools" | "replay"))
             && !(matches!(command.name, "app" | "mcp" | "headless" | "tunnel" | "connect" | "disconnect")
                 && option.long == "url")
             && !(matches!(command.name, "app" | "mcp" | "headless" | "disconnect")

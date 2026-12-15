@@ -528,6 +528,8 @@ no longer be confirmed. Ending the session or replaying a flow in the browser re
 Watch simulators have no such switch. The Network tab's "offline" condition is separate: it
 fails only the requests Tether's proxy is capturing.
 
+A paired browser can clone a stopped Apple simulator, including its apps and data.
+
 ### Debugging tools beside the mirror
 
 Beside the mirror, the page has a panel of debugging tools. The panel uses the browser's paired
@@ -542,6 +544,9 @@ Allow Debugging Tools in the Browser controls access to the panel.
   **Add Apps…**, to [install it](../Packages/TetherRemote/Web/README.md#installing-apps) once the
   person at the Mac allows it. **Uninstall…** in the menu of an app you installed removes it and
   its data, once the person at the Mac allows that too.
+  **Clear App Data…** resets one app on a simulator or emulator and keeps it installed.
+  Someone at the Mac must approve each reset. You can also inspect and clear delivered
+  notifications for a simulator app.
 - **App actions**: simulator permissions for the app in front, the camera's placeholder and
   mirroring, and Core Animation debug overlays.
 - **Reports**: recent logs, and crash, hang and diagnostic reports to filter, read as summaries or
@@ -584,9 +589,12 @@ Allow Debugging Tools in the Browser controls access to the panel.
   Older Macs without structured logs show all matching lines.
 - **Settings**: the device's appearance, accessibility options, sound and simulated location
   (preset places, coordinates or a GPX route played at the route editor's walking, cycling,
-  driving or typed speed), with controls for the options that device supports.
+  driving or typed speed), with controls for the options that device supports. The page also
+  offers biometric events, Android radios, time zones, Split View, keyboard layouts, key sequences, two-finger gestures and fold
+  sequences. Radio and time zone changes from the browser are limited to virtual devices.
 - **Accessibility**: the audit of the screen and the walk through it in VoiceOver's order, as in
-  the Mac app's Accessibility tab.
+  the Mac app's Accessibility tab. Choose **Elements** to check a state, scroll to a target,
+  drag between elements or set a slider. Enter the label or a `#identifier` and an optional role.
 - **View Inspector** (More Actions ▸ Inspect Views…): read-only; see
   [Inspecting views and web pages](inspecting.md#in-the-browser-page).
 - **Agent**: there on the Mac app's page and `tether serve`'s alike. It shows whether the MCP
@@ -613,6 +621,10 @@ bring the device out of offline mode first. With **Launch first** on a managed i
 simulator, replay also resets the last keyboard selection for newly launched apps.
 See [Capture a flow](flows.md#capture-a-flow-in-the-browser) for private inputs, position steps
 and what to check before replaying.
+
+
+Use the Mac app or CLI to choose local media and contact files, manage simulator contacts or
+clear a photo library. The browser cannot open these files by path on the Mac.
 
 ### Screenshots, recordings and settings
 

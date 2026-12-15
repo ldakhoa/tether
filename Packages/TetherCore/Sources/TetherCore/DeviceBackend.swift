@@ -39,6 +39,10 @@ public protocol DeviceBackend: AnyObject, Sendable {
     /// Creates a device, shut down, and returns it.
     func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor
     func renameDevice(_ id: DeviceID, to name: String) async throws
+    /// Copies a shut-down Apple simulator under a new id in the same device set.
+    func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor
+    /// Resets a shut-down Apple simulator's contents and settings while keeping its id.
+    func eraseSimulator(_ id: DeviceID) async throws
     /// Deletes the device and its data, shutting it down first when it is running.
     func deleteDevice(_ id: DeviceID) async throws
     /// Erases a stopped simulator's or Android emulator's apps and data so it starts as new,
@@ -93,6 +97,14 @@ extension DeviceBackend {
 
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         throw DeviceError.unsupported("renaming devices")
+    }
+
+    public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
+        throw DeviceError.unsupported("cloning simulators")
+    }
+
+    public func eraseSimulator(_ id: DeviceID) async throws {
+        throw DeviceError.unsupported("erasing simulators")
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {

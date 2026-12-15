@@ -164,6 +164,8 @@ struct tcf_reader {
     ino_t inode;
     uint8_t *buffer;
     size_t capacity;
+    off_t audio_offset;
+    off_t file_size;
 };
 
 tcf_reader *tcf_reader_create(const char *path) {
@@ -202,6 +204,8 @@ static int reader_open(tcf_reader *reader) {
     }
     reader->device = opened.st_dev;
     reader->inode = opened.st_ino;
+    reader->file_size = opened.st_size;
+    reader->audio_offset = 0;
     return 2;
 }
 
@@ -263,6 +267,31 @@ tcf_read_result tcf_reader_read(tcf_reader *reader, uint64_t *last_sequence, tcf
         return TCF_READ_NEW;
     }
     return TCF_READ_BUSY;
+}
+
+void tcf_reader_read_audio(tcf_reader *reader, int16_t *samples, size_t count) {
+    if (!samples || count > SIZE_MAX / sizeof *samples) return;
+    size_t bytes = count * sizeof *samples;
+    size_t written = 0;
+    if (reader && reader_open(reader) && reader->file_size > 0 && reader->file_size % 2 == 0) {
+        size_t length = (size_t)reader->file_size;
+        uint8_t *out = (uint8_t *)samples;
+        while (written < bytes && written < length) {
+            size_t available = length - (size_t)reader->audio_offset;
+            size_t n = bytes - written < available ? bytes - written : available;
+            if (!read_all(reader->fd, out + written, n, reader->audio_offset)) break;
+            written += n;
+            reader->audio_offset = (reader->audio_offset + (off_t)n) % reader->file_size;
+        }
+        // A very short sound can repeat many times within a single callback.
+        while (written >= length && written < bytes) {
+            size_t n = bytes - written < length ? bytes - written : length;
+            memcpy(out + written, out + written - length, n);
+            written += n;
+            reader->audio_offset = (reader->audio_offset + (off_t)n) % reader->file_size;
+        }
+    }
+    if (written != bytes) memset(samples, 0, bytes);
 }
 
 void tcf_reader_free(tcf_reader *reader) {

@@ -10,6 +10,9 @@ import UniformTypeIdentifiers
 struct CameraCard: View {
     let model: AppActionsModel
     @State private var camera: CameraFeedModel
+    @State private var showingInputs = false
+
+    private var media: (any MediaSimulation)? { model.session as? any MediaSimulation }
 
     init(model: AppActionsModel) {
         self.model = model
@@ -17,8 +20,8 @@ struct CameraCard: View {
     }
 
     var body: some View {
-        ActionCard("Camera", unsupportedReason: camera.unsupportedReason) {
-            InspectorRow("Source", systemImage: "camera") {
+        ActionCard(media == nil ? "Camera" : "Camera and Microphone", unsupportedReason: camera.unsupportedReason) {
+            InspectorRow(media == nil ? "Source" : "Camera Source", systemImage: "camera") {
                 InspectorPopUp("Camera Source", selection: choice, valueTitle: camera.isChanging ? "Changing…" : camera.choice.title) {
                     Text("Off").tag(CameraFeedModel.Choice.off)
                     Divider()
@@ -30,6 +33,19 @@ struct CameraCard: View {
                 }
             }
             sourceDetailRow
+            if let media {
+                RowDivider()
+                InspectorRow("Input Files", systemImage: "mic") {
+                    Button("Set Up…") { showingInputs = true }
+                        .help("Choose separate back and front camera files or a WAV microphone recording")
+                        .accessibilityLabel("Set Up Camera and Microphone Files")
+                        .controlSize(.small)
+                        .disabled(camera.isChanging || camera.isLaunching)
+                }
+                .sheet(isPresented: $showingInputs, onDismiss: { camera.refresh() }) {
+                    MediaInputsSheet(session: media, deviceName: model.session.device.name, app: model.targetApp)
+                }
+            }
             RowDivider()
             InspectorRow("Preview Mirroring", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
                 InspectorPopUp("Preview Mirroring", selection: mirrorMode, valueTitle: camera.status.mirrorMode.rawValue.capitalized) {
@@ -58,9 +74,11 @@ struct CameraCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(model.targetApp == nil || camera.isLaunching)
+                .disabled(model.targetApp == nil || model.targetApp?.isSystemApp == true || camera.isLaunching)
                 .help("Quit the app if it runs and start it with this camera.")
-                CardNote("Only apps Tether launches with the camera see it; system apps such as Camera don’t. Changing the source reaches a running app at once.")
+                CardNote(media == nil
+                    ? "Only apps Tether launches with the camera see it. Changing the source reaches a running app at once."
+                    : "Camera Source sets both lenses. Use Input Files for separate lenses or a WAV microphone. System apps can’t use simulated inputs.")
             }
             .padding(.vertical, 10)
             launchStatus
@@ -113,7 +131,7 @@ struct CameraCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(camera.status.width) × \(camera.status.height) portrait")
                     .font(.callout)
-                Text("Back and front camera")
+                Text(media == nil ? "Back and front camera" : "Camera preview")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
