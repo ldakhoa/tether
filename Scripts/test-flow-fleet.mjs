@@ -129,14 +129,14 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         deviceEnv.DEVELOPER_DIR = process.env.DEVELOPER_DIR
             || execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim()
     }
-    const startDaemon = () => start('tether-daemon', [
+    const startDaemon = (credential = host, state = 'daemon', endpoint = socket) => start('tether-daemon', [
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
-        '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
+        '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
-    ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
+    ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
     async function watchFrame(link, sample) {
         const url = new URL(link)
@@ -485,7 +485,13 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             return expected === 0 ? JSON.parse(child.output) : child.errors
         }
     }
-    return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    async function addDemoMac() {
+        assert.ok(!liveName)
+        const other = await account({ action: 'token', name: 'Neighbor', host: true, write: false })
+        startDaemon(other, 'neighbor', join(directory, 'neighbor.sock'))
+        return until('second demo Mac', async () => (await devices()).find(row => row.host === 'Neighbor' && row.state === 'booted'))
+    }
+    return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -619,6 +625,26 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('one MCP queue request takes only the first released candidate across two Macs', async context => {
+    const { devices, captureAgent, addDemoMac } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    const right = await addDemoMac()
+    const [first, second, next] = await Promise.all(Array.from({ length: 3 }, () => captureAgent({ uploadBuild: false })))
+    await first.call(left.sessionId, 'connect_device', { revision: left.revision })
+    await second.call(right.sessionId, 'connect_device', { revision: right.revision })
+    const options = { revision: left.revision, waitSeconds: 5,
+        alternatives: [{ sessionId: right.sessionId, revision: right.revision }] }
+    const waiting = next.call(left.sessionId, 'connect_device', options)
+    await delay(150)
+    await second.call(right.sessionId, 'disconnect_device')
+    assert.equal((await waiting).sessionId, right.sessionId)
+    await first.call(left.sessionId, 'disconnect_device')
+    await until('losing ticket removed', async () => (await devices()).some(row => row.sessionId === left.sessionId && !row.busy))
+    await first.call(left.sessionId, 'connect_device', { revision: left.revision })
+    await next.call(right.sessionId, 'disconnect_device')
+    await first.call(left.sessionId, 'disconnect_device')
+})
 
 test('MCP queue expires without stealing and grants a waiting owner after release', async context => {
     const { devices, captureAgent } = await fleet(context)

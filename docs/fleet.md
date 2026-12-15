@@ -738,6 +738,22 @@ Each Mac accepts up to 32 queued requests, including up to four per account acro
 A disconnect cancels the wait. A replacement Mac or changed device requires
 new discovery. The Mac still decides ownership and may refuse a grant.
 
+When the caller explicitly accepts interchangeable devices, pass up to three
+`alternatives` to MCP `connect_device` alongside the primary `sessionId`,
+`revision` and `waitSeconds`. Each entry contains a distinct `sessionId` and
+its `revision` from the same discovery. Choose devices that meet the same
+platform, build, model, OS, capability and isolation requirements. Omit
+alternatives for a pinned request.
+
+The hub validates the entire list against the token's current pool grants
+before queueing. It tries the primary first, then candidates in list order.
+Each ticket counts toward its Mac's queue limits. Unrelated devices can
+proceed. The first reservation removes all sibling tickets before dispatch.
+If the Mac refuses, the connection drops or the outcome is uncertain, the
+hub never repeats the claim on a different Mac after dispatch. Use the
+**returned** `sessionId` for actions, capture and disconnection. An older
+hub cannot serve this request. List devices again after a revision conflict.
+
 One stdio connection
 holds one device at a time. Hidden devices are still eligible. Boot a stopped device with
 `boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on

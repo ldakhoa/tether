@@ -78,6 +78,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
             "Call get_testing_guide first. Hold one free virtual device for this connection. Call disconnect_device when done."
         },
         json!({"revision":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$","description":"Pass the revision from list_devices to reject a changed device before claiming it."},
+            "alternatives":{"type":"array","minItems":1,"maxItems":3,"description":"Only if interchangeable devices are explicitly allowed. Also queue on these targets. Requires revision and waitSeconds. Use the returned sessionId for all actions.","items":{"type":"object","additionalProperties":false,"required":["sessionId","revision"],"properties":{"sessionId":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"},"revision":{"type":"string","pattern":"^[A-Za-z0-9_-]{43}$"}}}},
             "waitSeconds":{"type":"integer","minimum":1,"maximum":300,"description":"Wait in the hub queue for this device. Requires its revision. Omit for immediate admission."},
             "capture":{"type":"boolean","description":"True starts a new in-memory recording, replacing the previous one. False discards it. Omit to resume on the same session. Use type_text, never character keys. Verification requires --allow-clear-state."}}),
         &[],
@@ -308,20 +309,50 @@ pub(crate) fn valid_session(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
-fn valid(request: &Request) -> bool {
+fn alternatives<'a>(id: &'a str, request: &'a Request) -> Option<Vec<(&'a str, &'a str)>> {
+    let args = &request.arguments;
+    let rows = args.get("alternatives")?.as_array()?;
+    if !(1..=3).contains(&rows.len()) {
+        return None;
+    }
+    let mut choices = vec![(id, args.get("revision")?.as_str()?)];
+    for row in rows {
+        let fields = row.as_object()?;
+        let session = fields.get("sessionId")?.as_str()?;
+        let revision = fields.get("revision")?.as_str()?;
+        if fields.len() != 2
+            || !valid_session(session)
+            || !valid_session(revision)
+            || choices.iter().any(|(candidate, _)| *candidate == session)
+        {
+            return None;
+        }
+        choices.push((session, revision));
+    }
+    Some(choices)
+}
+
+fn valid(id: &str, request: &Request) -> bool {
     if request.tool == "connect_device" {
         let args = &request.arguments;
-        return args.is_empty()
-            || (args
-                .get("revision")
-                .and_then(Value::as_str)
-                .is_some_and(valid_session)
-                && (args.len() == 1
-                    || (args.len() == 2
-                        && args
-                            .get("waitSeconds")
-                            .and_then(Value::as_u64)
-                            .is_some_and(|n| (1..=300).contains(&n)))));
+        if args.is_empty() {
+            return true;
+        }
+        if !args
+            .get("revision")
+            .and_then(Value::as_str)
+            .is_some_and(valid_session)
+        {
+            return false;
+        }
+        if args.len() == 1 {
+            return true;
+        }
+        return args
+            .get("waitSeconds")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| (1..=300).contains(&n))
+            && (args.len() == 2 || (args.len() == 3 && alternatives(id, request).is_some()));
     }
     if request.disconnect() {
         return true;
@@ -482,7 +513,7 @@ impl Devices {
             tool: name.to_owned(),
             arguments,
         };
-        if !valid(&request)
+        if !valid(&id, &request)
             || serde_json::to_vec(&request).map_err(|_| invalid())?.len() > MAX_REQUEST
         {
             return Err(invalid());
@@ -516,7 +547,11 @@ impl Devices {
     ) -> Result<CallToolResult, &'static str> {
         if request.tool == "connect_device" {
             let revision = request.arguments.get("revision").and_then(Value::as_str);
+            let flexible = request.arguments.contains_key("alternatives");
             if state.current.is_some() {
+                if flexible {
+                    return Err("Disconnect the current device before queueing alternatives.");
+                }
                 if let Some(enabled) = capture
                     && state.current.as_ref().is_some_and(|connection| {
                         connection.id == id
@@ -531,18 +566,23 @@ impl Devices {
                 return Err("Disconnect the current device first.");
             }
             let queue = request.arguments.get("waitSeconds").and_then(Value::as_u64);
-            let mut connection = match Connection::open_queued(
-                &self.dialer,
-                &self.token,
-                &id,
-                revision,
-                queue,
-            )
-            .await
-            {
+            let result = if flexible {
+                let choices = alternatives(&id, &request).ok_or("Invalid alternative device.")?;
+                Connection::open_any(
+                    &self.dialer,
+                    &self.token,
+                    &choices,
+                    queue.ok_or("Missing wait.")?,
+                )
+                .await
+            } else {
+                Connection::open_queued(&self.dialer, &self.token, &id, revision, queue).await
+            };
+            let mut connection = match result {
                 Ok(connection) => Box::new(connection),
                 Err(error) => return Ok(failure(&error.to_string())),
             };
+            let id = connection.id.clone();
             let mut ready = json!({"sessionId":id,"connected":true,"idleTimeoutSeconds":tether_hub_link::agent::IDLE.as_secs()});
             if self.share_live {
                 let (_, url) = connection.share(&self.dialer).await?;
@@ -666,6 +706,45 @@ impl Connection {
         revision: Option<&str>,
     ) -> Result<Self, ClaimError> {
         Self::open_queued(dialer, token, id, revision, None).await
+    }
+
+    pub(crate) async fn open_any(
+        dialer: &Dialer,
+        token: &str,
+        choices: &[(&str, &str)],
+        wait: u64,
+    ) -> Result<Self, ClaimError> {
+        if !(1..=4).contains(&choices.len()) || !(1..=300).contains(&wait) {
+            return Err("Invalid device queue.".into());
+        }
+        let mut path = format!("/api/v1/devices/any?wait={wait}");
+        for &(id, revision) in choices {
+            if !valid_session(id) || !valid_session(revision) {
+                return Err("Invalid candidate.".into());
+            }
+            path.push_str(&format!("&candidate={id}.{revision}"));
+        }
+        let socket = dialer
+            .open(&path, token)
+            .await
+            .map_err(|_| "Cannot queue devices. Check hub support, token and revisions.")?;
+        let mut stream = WsByteStream::new(socket);
+        match receive(&mut stream, MAX_REPLY).await.map_err(|_| LOST)? {
+            Reply::Selected { session, revision }
+                if choices.contains(&(session.as_str(), revision.as_str())) =>
+            {
+                Ok(Self {
+                    id: session,
+                    revision: Some(revision),
+                    recording: false,
+                    stream,
+                    timeline: None,
+                })
+            }
+            Reply::Failed { message } => Err(ClaimError::Refused(message)),
+            Reply::Waiting { reason } => Err(ClaimError::Waiting(reason)),
+            _ => Err(LOST.into()),
+        }
     }
 
     async fn open_queued(
@@ -811,10 +890,13 @@ mod tests {
     #[test]
     fn revision_is_optional_and_must_be_one_opaque_value() {
         let connect = |args: Value| {
-            valid(&Request {
-                tool: "connect_device".into(),
-                arguments: args.as_object().unwrap().clone(),
-            })
+            valid(
+                &"p".repeat(43),
+                &Request {
+                    tool: "connect_device".into(),
+                    arguments: args.as_object().unwrap().clone(),
+                },
+            )
         };
         assert!(connect(json!({})));
         assert!(connect(json!({"revision":"r".repeat(43)})));
@@ -822,6 +904,25 @@ mod tests {
         assert!(!connect(json!({"revision":null})));
         assert!(connect(
             json!({"revision":"r".repeat(43),"waitSeconds":300})
+        ));
+        let alt = json!({"sessionId":"s".repeat(43), "revision":"v".repeat(43)});
+        let choice = |rows: Value| {
+            connect(json!({"revision":"r".repeat(43),"waitSeconds":2,"alternatives":rows}))
+        };
+        assert!(choice(json!([alt])));
+        assert!(!choice(json!([alt, alt])));
+        assert!(!choice(json!([])));
+        assert!(!choice(
+            json!([{"sessionId":"p".repeat(43),"revision":"v".repeat(43)}])
+        ));
+        assert!(!choice(
+            json!([{"sessionId":"s".repeat(43),"revision":"&".repeat(43)}])
+        ));
+        assert!(!choice(
+            json!([{"sessionId":"s".repeat(43),"revision":"v".repeat(43),"other":1}])
+        ));
+        assert!(!connect(
+            json!({"revision":"r".repeat(43),"alternatives":[alt]})
         ));
         assert!(!connect(json!({"waitSeconds":1})));
         for wait in [json!(0), json!(301), json!(1.5), json!("1"), Value::Null] {
