@@ -194,7 +194,13 @@ fn parse(xml: &str, messages: bool) -> Result<Vec<Test>, &'static str> {
 /// Publish a finished report without opening a device or forwarding captured output.
 pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<Value, String> {
     let tests = read(path, parsed.has("share-messages"))?;
-    publish(client, metadata(parsed)?, tests, None)
+    let mut body = metadata(parsed)?;
+    body["flows"] = names(&tests);
+    publish(Run::create(client, body, false)?, tests, None)
+}
+
+fn names(tests: &[Test]) -> Value {
+    tests.iter().map(|test| json!({"name":test.name})).collect()
 }
 
 fn read(path: &str, messages: bool) -> Result<Vec<Test>, String> {
@@ -216,6 +222,34 @@ fn read(path: &str, messages: bool) -> Result<Vec<Test>, String> {
     Ok(parse(&xml, messages)?)
 }
 
+pub(in crate::flow) struct Active(Run);
+
+pub(in crate::flow) fn begin(
+    client: HttpClient,
+    mut body: Value,
+    junit: bool,
+    row: &Row,
+    watch: Option<&str>,
+) -> Result<Active, String> {
+    body["flows"] = json!([{"name":"External command"}]);
+    if junit {
+        body["deferredCases"] = json!(true);
+    }
+    let run = Run::create(client, body, false)?;
+    let mut device = json!({"sessionId":format!("{}-0",run.id),"deviceId":row.id,"platform":row.platform,"cold":false});
+    if super::label(&row.name) && row.name.len() <= 200 {
+        device["deviceName"] = json!(row.name);
+    }
+    if let Some(id) = watch {
+        device["watchId"] = json!(id);
+    }
+    run.post("device", device.clone())
+        .and_then(|_| run.post("flows/0/start", device))
+        .map_err(|error| run.abort(&error))?;
+    diagnostic!("Started Fleet run {}", run.id);
+    Ok(Active(run))
+}
+
 pub(in crate::flow) struct CommandResult<'a> {
     pub row: &'a Row,
     pub code: i32,
@@ -225,13 +259,17 @@ pub(in crate::flow) struct CommandResult<'a> {
 }
 
 pub(in crate::flow) fn publish_command(
-    client: HttpClient,
+    Active(run): Active,
     parsed: &Parsed,
     mut command: CommandResult<'_>,
 ) -> Result<Value, String> {
     let tests = if let Some(path) = parsed.value("junit").filter(|_| !command.aborted) {
         match read(path, parsed.has("share-messages")) {
-            Ok(cases) => Some(cases),
+            Ok(cases) => {
+                run.post("cases", json!({"flows":names(&cases)}))
+                    .map_err(|e| run.abort(&e))?;
+                Some(cases)
+            }
             Err(message) => {
                 diagnostic!("Cannot publish test cases: {message}");
                 command.aborted = true;
@@ -261,17 +299,14 @@ pub(in crate::flow) fn publish_command(
             result,
         }]
     });
-    publish(client, metadata(parsed)?, tests, Some(command))
+    publish(run, tests, Some(command))
 }
 
 fn publish(
-    client: HttpClient,
-    mut body: Value,
+    run: Run,
     tests: Vec<Test>,
     mut command: Option<CommandResult<'_>>,
 ) -> Result<Value, String> {
-    body["flows"] = tests.iter().map(|test| json!({"name":test.name})).collect();
-    let run = Run::create(client, body, false)?;
     let clip_index = tests
         .iter()
         .position(|test| test.result["status"] != "skipped");
@@ -296,20 +331,7 @@ fn publish(
             }
         }
         if let Err(error) = run.result(index, result) {
-            let abort = run.post(
-                "finish",
-                json!({"status":"aborted","exitCode":2,"failureKind":"environment"}),
-            );
-            let state = if abort.is_ok() {
-                "aborted"
-            } else {
-                "could not be closed"
-            };
-            return Err(format!(
-                "Run {} {state} at case {}: {error}",
-                run.id,
-                index + 1
-            ));
+            return Err(run.abort(&format!("case {}: {error}", index + 1)));
         }
     }
     let (status, exit) = if let Some(cmd) = command.as_mut() {

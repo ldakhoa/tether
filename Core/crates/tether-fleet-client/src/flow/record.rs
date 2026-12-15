@@ -199,11 +199,32 @@ impl Run {
             .as_str()
             .filter(|id| valid_id(id))
             .ok_or("invalid run id")?;
-        Ok(Self {
+        let run = Self {
             client,
             id: id.to_owned(),
             private,
-        })
+        };
+        if body["deferredCases"] == true && response["deferredCases"] != true {
+            return Err(
+                run.abort("Update the Fleet hub to report test cases from a running command.")
+            );
+        }
+        Ok(run)
+    }
+
+    fn abort(&self, message: &str) -> String {
+        let closed = self
+            .post(
+                "finish",
+                json!({"status":"aborted","exitCode":2,"failureKind":"environment"}),
+            )
+            .is_ok();
+        let state = if closed {
+            "aborted"
+        } else {
+            "could not be closed"
+        };
+        format!("Run {} {state}: {message}", self.id)
     }
 
     fn post(&self, suffix: &str, body: Value) -> Result<(), String> {

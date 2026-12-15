@@ -277,7 +277,7 @@ environment failures, and 130 or 143 for cancellation by SIGINT or SIGTERM durin
 
 ### Run an external test suite on a Fleet device
 
-Run on the joined Mac as the user running Tether. Update the Mac host first. Set a device
+Run on the joined Mac as the user running Tether. Update the Mac host and hub first. Set a device
 control token in `TETHER_HUB_API_TOKEN` and a separate write token in `TETHER_HUB_RUN_TOKEN`.
 Choose a booted iOS simulator or Android emulator. On fleets with several eligible Macs use
 the exact Mac name or select a device by session ID.
@@ -299,6 +299,10 @@ Fleet verifies the Mac, user and device before installation. `--build` installs 
 the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
 Fleet sends no test input or app resets. On lost ownership, SIGINT or SIGTERM, it stops the
 command's process group. The CLI releases the device before uploading results.
+
+Open **Runs** to follow the external command from startup. If live sharing is enabled,
+the device and write tokens must belong to the same member for the watch link to appear.
+Once the command exits, Fleet replaces the running command with the cases from its report.
 
 Without `--junit`, Runs shows one result based on the exit status. With it, choose a new file
 path for each run. See the JUnit limits below. The CLI returns the child's exit status.

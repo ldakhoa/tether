@@ -41,7 +41,7 @@ fn listing(listener: &TcpListener) {
     http(listener, "/api/v1/devices", "200 OK", &data.to_string());
 }
 
-fn agent_session(listener: &TcpListener, wrong_mac: bool) -> Vec<String> {
+fn agent_session(listener: &TcpListener, wrong_mac: bool, sharing: bool) -> Vec<String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -91,6 +91,27 @@ fn agent_session(listener: &TcpListener, wrong_mac: bool) -> Vec<String> {
                 agent::send(&mut stream, &reply, agent::MAX_REPLY)
                     .await
                     .unwrap();
+                if (sharing && cmd.tool == agent::SHARE) || (!sharing && cmd.tool == "check_flow") {
+                    let create = http(
+                        listener,
+                        "/api/v1/runs",
+                        "201 Created",
+                        &json!({"id":ID,"deferredCases":true}).to_string(),
+                    );
+                    let body: Value = serde_json::from_slice(&create).unwrap();
+                    assert_eq!(body["flows"], json!([{"name":"External command"}]));
+                    assert_eq!(body["deferredCases"] == true, sharing);
+                    let device = http(listener, &format!("/api/v1/runs/{ID}/device"), "200 OK", OK);
+                    let device: Value = serde_json::from_slice(&device).unwrap();
+                    assert_eq!(device["watchId"].as_str(), sharing.then_some(ID));
+                    assert_eq!(device["deviceId"], "a".repeat(43));
+                    http(
+                        listener,
+                        &format!("/api/v1/runs/{ID}/flows/0/start"),
+                        "200 OK",
+                        OK,
+                    );
+                }
                 actions.push(cmd.tool);
                 if matches!(reply, Reply::Released) {
                     break;
@@ -131,7 +152,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             listing(&listener);
-            let actions = agent_session(&listener, mismatch);
+            let actions = agent_session(&listener, mismatch, true);
             if mismatch {
                 assert_eq!(actions, [local::CHECK, "disconnect_device"]);
                 return;
@@ -142,19 +163,14 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
                     local::CHECK,
                     "check_flow",
                     agent::SHARE,
-                    agent::VIDEO_START,
                     local::CHECK,
+                    agent::VIDEO_START,
                     agent::VIDEO_STOP,
                     agent::VIDEO_READ,
                     "disconnect_device"
                 ]
             );
-            let create = http(
-                &listener,
-                "/api/v1/runs",
-                "201 Created",
-                &json!({"id":ID}).to_string(),
-            );
+            let create = http(&listener, &format!("/api/v1/runs/{ID}/cases"), "200 OK", OK);
             let body: Value = serde_json::from_slice(&create).unwrap();
             assert_eq!(body["flows"], json!([{"name":"before"},{"name":"login"}]));
             let base = format!("/api/v1/runs/{ID}");
@@ -201,4 +217,88 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
         }
         server.join().unwrap();
     }
+}
+
+#[test]
+fn command_with_no_report_preserves_exit_status_and_interruptions() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for (script, code, outcome) in [
+        ("exit 0", 0, "passed"),
+        ("exit 23", 23, "failed"),
+        ("kill -KILL $$", 137, "failed"),
+        ("touch started; sleep 20", 143, "aborted"),
+    ] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            listing(&listener);
+            let actions = agent_session(&listener, false, false);
+            assert_eq!(actions.last().unwrap(), "disconnect_device");
+            let result = http(
+                &listener,
+                &format!("/api/v1/runs/{ID}/flows/0"),
+                "200 OK",
+                OK,
+            );
+            let result: Value = serde_json::from_slice(&result).unwrap();
+            assert_eq!(
+                result["status"],
+                if code == 0 { "passed" } else { "failed" }
+            );
+            let finish = http(
+                &listener,
+                &format!("/api/v1/runs/{ID}/finish"),
+                "200 OK",
+                OK,
+            );
+            let finish: Value = serde_json::from_slice(&finish).unwrap();
+            assert_eq!(finish["exitCode"], code);
+            assert_eq!(finish["status"], outcome);
+        });
+        let mut child = cli(root.path())
+            .env("ANDROID_HOME", root.path())
+            .args([
+                "run", "--hub", &origin, "--device", "Phone", "--", "/bin/sh", "-ec", script,
+            ])
+            .spawn()
+            .unwrap();
+        if code == 143 {
+            let start = Instant::now();
+            while !root.path().join("started").exists() {
+                assert!(start.elapsed() < Duration::from_secs(8));
+                thread::sleep(Duration::from_millis(10));
+            }
+            kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(code));
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn old_reports_and_invalid_arguments_never_connect_or_launch() {
+    let root = tempdir().unwrap();
+    fs::write(root.path().join("existing.xml"), "earlier report").unwrap();
+    for opts in [
+        vec!["--junit", "existing.xml"],
+        vec!["--share-messages"],
+        vec!["--json"],
+        vec!["--platform", "invalid"],
+    ] {
+        invoke(
+            cli(root.path())
+                .args(["run", "--hub", "http://127.0.0.1:1"])
+                .args(opts)
+                .args(["--", "/usr/bin/touch", "started"]),
+            2,
+        );
+    }
+    assert!(!root.path().join("started").exists());
+    assert_eq!(
+        fs::read_to_string(root.path().join("existing.xml")).unwrap(),
+        "earlier report"
+    );
 }

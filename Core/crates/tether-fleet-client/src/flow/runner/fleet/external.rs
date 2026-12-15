@@ -11,7 +11,7 @@ use super::{Device, Fleet, LOST, Row, request, wait};
 use crate::flow::{
     fleet::Signals,
     record::{
-        junit::{CommandResult, publish_command},
+        junit::{CommandResult, begin, publish_command},
         metadata,
     },
     video::{Capture, Clip},
@@ -176,7 +176,7 @@ pub fn external(
         .ok_or("Set TETHER_HUB_RUN_TOKEN to record the command.")?;
     let client = HttpClient::hub(origin, "--hub", Some(writer))
         .map_err(|e| e.replace("TETHER_HUB_API_TOKEN", "TETHER_HUB_RUN_TOKEN"))?;
-    metadata(parsed)?;
+    let body = metadata(parsed)?;
     let fleet =
         Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
@@ -201,9 +201,6 @@ pub fn external(
                 diagnostic!("Watch the device: {url}");
             }
         }
-        if parsed.has("share-video") {
-            device.record_command()?;
-        }
         let verify = |device: &mut Device| {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let actual = device.local_tag(&nonce)?;
@@ -212,11 +209,23 @@ pub fn external(
             }
             Ok(())
         };
-        verify(&mut device)?;
+        let run = begin(
+            client,
+            body,
+            parsed.value("junit").is_some(),
+            &row,
+            device.watch_id.as_deref(),
+        )?;
         let start = Instant::now();
-        let status = supervise(driver(&parsed.rest, &native, &row), &fleet.stop, || {
-            verify(&mut device)
-        });
+        let status = (|| {
+            verify(&mut device)?;
+            if parsed.has("share-video") {
+                device.record_command()?;
+            }
+            supervise(driver(&parsed.rest, &native, &row), &fleet.stop, || {
+                verify(&mut device)
+            })
+        })();
         let duration = start.elapsed().as_millis() as u64;
         if let Err(error) = status {
             diagnostic!("{error}");
@@ -232,7 +241,7 @@ pub fn external(
             diagnostic!("{message}");
         }
         let report = publish_command(
-            client,
+            run,
             parsed,
             CommandResult {
                 row: &row,
