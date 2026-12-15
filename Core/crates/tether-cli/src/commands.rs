@@ -860,6 +860,16 @@ fn check_agents_only(p: &Parsed) -> Result<(), String> {
     if p.value("fleet-simulator").is_some() && p.value("fleet-emulator").is_some() {
         return Err("Specify only one Fleet device per worker.".into());
     }
+    if let Some(path) = p.value("fleet-worker-pool") {
+        if p.value("fleet-simulator").is_none() && p.value("fleet-emulator").is_none() {
+            return Err(
+                "--fleet-worker-pool requires --fleet-simulator or --fleet-emulator".into(),
+            );
+        }
+        if !path.starts_with('/') || p.values("fleet-worker-pool").len() != 1 {
+            return Err("Specify --fleet-worker-pool once with an absolute path.".into());
+        }
+    }
     if let Some(raw) = p.value("fleet-worker-limit") {
         if !p.has("detached") || !p.has("fleet-worker-warm") {
             return Err("--fleet-worker-limit requires --detached and --fleet-worker-warm".into());
@@ -1037,7 +1047,7 @@ fn serve(p: &Parsed) -> Built {
     } else {
         crate::remote_browser::Request::default()
     };
-    Ok(Plan::of(Action::Serve(crate::serve::Request {
+    Ok(Plan::of(Action::Serve(Box::new(crate::serve::Request {
         allow: p.value("allow").map(str::to_owned),
         device_set: p.value("device-set").map(absolute),
         state_dir: p.value("state-dir").map(absolute),
@@ -1062,6 +1072,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agents_only: p.has("fleet-agents-only"),
         fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
         fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+        fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
         fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
         fleet_worker_warm: p.has("fleet-worker-warm"),
         fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
@@ -1073,7 +1084,7 @@ fn serve(p: &Parsed) -> Built {
         agent_devices,
         device_sound: device_sound(p)?,
         browser_microphone: p.has("browser-microphone"),
-    }))
+    })))
     .without_launch())
 }
 
@@ -1151,6 +1162,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agents_only: p.has("fleet-agents-only"),
             fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
             fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+            fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
             fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
             fleet_worker_warm: p.has("fleet-worker-warm"),
             fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
@@ -1194,6 +1206,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "allow-display-sleep",
     "fleet-agent-access",
     "fleet-agents-only",
+    "fleet-worker-pool",
     "fleet-worker-limit",
     "fleet-worker-warm",
     "fleet-simulator",
@@ -3816,6 +3829,11 @@ pub static COMMANDS: &[Cmd] = &[
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
             Opt::value(
+                "fleet-worker-pool",
+                "path",
+                "Reserve a numbered local slot before provisioning a disposable worker. Use an absolute directory path.",
+            ),
+            Opt::value(
                 "fleet-worker-limit",
                 "count",
                 "Supply 1 to 16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.",
@@ -3991,6 +4009,11 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "allow-display-sleep",
                 "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::value(
+                "fleet-worker-pool",
+                "path",
+                "Reserve a numbered local slot before provisioning a disposable worker. Use an absolute directory path.",
             ),
             Opt::value(
                 "fleet-worker-limit",
@@ -5919,6 +5942,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_pool: None,
                 fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
@@ -6451,7 +6475,7 @@ mod tests {
         assert!(plan.never_launches);
         assert_eq!(
             plan.action,
-            Action::Serve(crate::serve::Request {
+            Action::Serve(Box::new(crate::serve::Request {
                 allow: Some("open_url".into()),
                 device_set: Some("/tmp/sims".into()),
                 state_dir: Some("/tmp/state".into()),
@@ -6476,6 +6500,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_pool: None,
                 fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
@@ -6487,7 +6512,7 @@ mod tests {
                 agent_devices: None,
                 device_sound: None,
                 browser_microphone: false,
-            })
+            }))
         );
         assert_eq!(
             built(
@@ -6503,7 +6528,7 @@ mod tests {
             )
             .unwrap()
             .action,
-            Action::Serve(crate::serve::Request {
+            Action::Serve(Box::new(crate::serve::Request {
                 allow: None,
                 device_set: None,
                 state_dir: None,
@@ -6531,6 +6556,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_pool: None,
                 fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
@@ -6542,7 +6568,7 @@ mod tests {
                 agent_devices: None,
                 device_sound: None,
                 browser_microphone: false,
-            })
+            }))
         );
         assert!(
             built("serve", &["--no-web", "--tunnel"])
@@ -6594,6 +6620,20 @@ mod tests {
         let emulator = [&dedicated[..], &["--fleet-emulator", "phone@image"]].concat();
         assert!(matches!(built("serve", &emulator).unwrap().action,
             Action::Serve(request) if request.fleet_emulator.as_deref() == Some("phone@image")));
+        let slots = ["--fleet-worker-pool", "/tmp/private pool"];
+        assert!(built("serve", &[&dedicated[..], &slots].concat()).is_err());
+        assert!(built("serve", &[&emulator[..], &slots, &slots].concat()).is_err());
+        assert!(
+            built(
+                "serve",
+                &[&emulator[..], &["--fleet-worker-pool", "relative"]].concat()
+            )
+            .is_err()
+        );
+        assert!(
+            matches!(built("serve", &[&emulator[..], &slots].concat()).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_pool.as_deref() == Some("/tmp/private pool"))
+        );
         let idle = ["--fleet-worker-idle", "15m"];
         let warm = ["--fleet-worker-warm"];
         let pool = [&emulator[..], &idle, &warm, &["--fleet-worker-limit", "2"]].concat();
