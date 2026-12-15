@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -24,6 +25,12 @@ public final class SessionProbe extends Instrumentation {
     @Override public void onCreate(Bundle args) {
         Bundle result = new Bundle();
         try {
+            // Only inspect the app's permission state. Never access the sensors.
+            Context app = getTargetContext();
+            result.putBoolean("microphone", app.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED);
+            result.putBoolean("location", app.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == PackageManager.PERMISSION_GRANTED);
             result.putString("session", check(args.getString("mode")));
             finish(Activity.RESULT_OK, result);
         } catch (Exception e) {

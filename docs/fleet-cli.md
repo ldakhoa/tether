@@ -554,8 +554,12 @@ This also builds a second disposable APK once and installs the same signed
 file on both workers. Its instrumentation checks that preferences and the
 app's Android Keystore alias are initially empty. The first job signs a
 synthetic account identifier with an app key, saves the token, force-stops
-the app and verifies the token in a new process. The QA job must find
-neither the key nor the token. No external account is used. Cloud backup,
+the app and verifies the token in a new process. The driver grants microphone
+and approximate location permissions on that private emulator only. The app
+checks both permissions are initially denied, granted after the change and
+still granted after process restart. It never records audio or reads location.
+The QA job must start with both permissions denied and find neither the
+key nor the token. No external account is used. Cloud backup,
 system accounts, identity providers and hardware-backed keys need separate
 verification.
 
