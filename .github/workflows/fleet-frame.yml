@@ -64,4 +64,6 @@ jobs:
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite

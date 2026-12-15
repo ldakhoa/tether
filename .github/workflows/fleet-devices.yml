@@ -36,6 +36,8 @@ jobs:
           TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
+        env:
+          TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
       - name: Check iPhone gestures and silent recording
         run: bash Scripts/test-flow-live.sh ios
