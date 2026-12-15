@@ -850,7 +850,10 @@ reports `busy: true` during this interval, including while the Mac is deciding
 whether to grant control. The Mac still checks ownership, permissions and load.
 If the Mac reports that the device disappeared or its identity changed, the
 hub cancels that device’s agent connection or inspection. A change in boot
-state alone keeps the reservation. Rediscover the device and check the
+state alone keeps the reservation. During explicit release, a retiring
+worker may disappear before its acknowledgement arrives. The hub keeps
+the slot reserved for that final exchange and accepts no further tools.
+Rediscover the device and check the
 result of any pending action before proceeding. A replacement with identical
 metadata and no reported gap is indistinguishable from the original.
 If the Mac reconnects, start a fresh request. Reservations belong to a single

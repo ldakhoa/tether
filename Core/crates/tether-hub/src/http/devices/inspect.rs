@@ -242,6 +242,9 @@ async fn inspect(
             response = operation.payload(reply);
         }
     }
+    if !lease.begin_release() {
+        return Err(LOST);
+    }
     let close = Request {
         tool: "disconnect_device".into(),
         arguments: Default::default(),

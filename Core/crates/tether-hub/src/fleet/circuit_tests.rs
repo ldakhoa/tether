@@ -903,3 +903,26 @@ async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
         assert!(first.try_recv().is_err());
     }
 }
+
+#[tokio::test]
+async fn releasing_slot_survives_inventory_withdrawal_but_not_host_replacement() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "one");
+    let lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let rows = lock(&shared.hosts)["one"].devices.clone();
+    assert!(lease.begin_release());
+    assert!(!lease.begin_release());
+    shared.set_devices("one", lease.connection, vec![]);
+    shared.set_devices("one", lease.connection, rows);
+    assert!(!lease.disconnected.is_cancelled());
+    let revision = lock(&shared.hosts)["one"].agent_revisions["a"].clone();
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &revision),
+        Err(CircuitError::Busy)
+    ));
+    let (_next, current) = agent_host(&shared, "one");
+    assert!(lease.disconnected.is_cancelled());
+    let successor = shared.reserve_agent("one", "a", &current["a"]).unwrap();
+    drop(lease);
+    assert!(successor.begin_release());
+}

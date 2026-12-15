@@ -21,6 +21,9 @@ use super::{add, admin, apk, ok, send, watch_message};
 struct TestMac {
     dedicated: bool,
     replaced: Arc<AtomicBool>,
+    retire_on_release: Arc<AtomicBool>,
+    retired: Arc<AtomicBool>,
+    resume_release: Arc<tokio::sync::Notify>,
     held: Arc<AtomicBool>,
     captures: Arc<AtomicUsize>,
     inspection: Option<Arc<Inspection>>,
@@ -42,6 +45,9 @@ impl HostActions for TestMac {
     }
 
     async fn devices(&self) -> Vec<DeviceSummary> {
+        if self.retired.load(Ordering::SeqCst) {
+            return vec![];
+        }
         let mut devices = StandIn::new("Virtual").devices.clone();
         let mut android = devices[0].clone();
         devices[0].model = Some(if self.replaced.load(Ordering::SeqCst) {
@@ -108,6 +114,10 @@ impl DeviceAgent for TestMac {
     }
 
     async fn release(&self) {
+        if self.retire_on_release.swap(false, Ordering::SeqCst) {
+            self.retired.store(true, Ordering::SeqCst);
+            self.resume_release.notified().await;
+        }
         self.held.store(false, Ordering::SeqCst);
     }
 
@@ -527,6 +537,24 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
         Reply::Released
     ));
     assert!(!actions.held.load(Ordering::SeqCst));
+    // HTTP inspections also release before returning the captured payload.
+    actions.retire_on_release.store(true, Ordering::SeqCst);
+    let retire = async {
+        eventually("retiring inspection", async || {
+            list().await["items"].as_array().unwrap().is_empty()
+        })
+        .await;
+        actions.resume_release.notify_one();
+    };
+    let (captured, ()) = tokio::join!(get(&screen), retire);
+    assert_eq!(captured.status, StatusCode::OK);
+    assert!(!actions.held.load(Ordering::SeqCst));
+    actions.retired.store(false, Ordering::SeqCst);
+    mac.devices_changed();
+    eventually("fresh inventory", async || {
+        list().await["items"].as_array().unwrap().len() == 2
+    })
+    .await;
     probe.stall.store(true, Ordering::SeqCst);
     let revoke = async {
         eventually("reading", async || probe.reading.load(Ordering::SeqCst)).await;
@@ -1065,6 +1093,7 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
     let actions = Arc::new(TestMac::default());
     let held = actions.held.clone();
     let replaced = actions.replaced.clone();
+    let retirement = actions.clone();
     let ordinary = fleet
         .connect_actions(
             &fleet.add_mac("Browser"),
@@ -1261,11 +1290,23 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
                 tool: "disconnect_device".into(),
                 arguments: Default::default(),
             };
+            retirement.retire_on_release.store(true, Ordering::SeqCst);
             agent::send(&mut stream, &close, MAX_REQUEST).await.unwrap();
+            eventually("retiring before release acknowledgement", async || {
+                list().await["items"].as_array().unwrap().is_empty()
+            })
+            .await;
+            retirement.resume_release.notify_one();
             assert!(matches!(
                 agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
                 Reply::Released
             ));
+            retirement.retired.store(false, Ordering::SeqCst);
+            mac.devices_changed();
+            eventually("replacement available", async || {
+                list().await["items"].as_array().unwrap().len() == 2
+            })
+            .await;
         }
         eventually("agent release", async || !held.load(Ordering::SeqCst)).await;
     }

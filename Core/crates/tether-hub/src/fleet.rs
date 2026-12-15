@@ -159,9 +159,17 @@ pub struct LiveHost {
     pairings: HashMap<u64, oneshot::Sender<Result<String, String>>>,
     ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
     pending_circuits: usize,
-    agent_leases: HashMap<String, (String, CancellationToken)>,
+    agent_leases: HashMap<String, AgentSlot>,
     queue: queue::Queue,
     agent_revisions: HashMap<String, String>,
+}
+
+enum AgentSlot {
+    Active {
+        revision: String,
+        cancelled: CancellationToken,
+    },
+    Releasing,
 }
 
 /// Exclusive for the lifetime of one authenticated request, including the wait
@@ -177,6 +185,27 @@ pub(crate) struct AgentLease<'a> {
 }
 
 impl AgentLease<'_> {
+    /// A single-use Mac may withdraw its inventory before acknowledging
+    /// disconnect. Keep the slot exclusive until this terminal exchange
+    /// finishes. Host cancellation still closes the original connection.
+    pub(crate) fn begin_release(&self) -> bool {
+        let mut hosts = lock(&self.shared.hosts);
+        let Some(host) = hosts.get_mut(self.host) else {
+            return false;
+        };
+        if host.connection != self.connection || self.disconnected.is_cancelled() {
+            return false;
+        }
+        let Some(slot) = host.agent_leases.get_mut(self.device) else {
+            return false;
+        };
+        if !matches!(slot, AgentSlot::Active { revision, .. } if revision == &self.revision) {
+            return false;
+        }
+        *slot = AgentSlot::Releasing;
+        true
+    }
+
     /// Queuing may span another owner's boot or shutdown.
     pub(crate) fn cold(&self) -> Option<bool> {
         let hosts = lock(&self.shared.hosts);
@@ -812,8 +841,13 @@ impl Shared {
             // Stop live agent and inspection traffic on identity loss, even
             // when the Mac stays online. Keep the slot until the request
             // drops its lease so teardown cannot release a successor.
-            for (device, (revision, cancelled)) in &host.agent_leases {
-                if !host.matches_agent(device, revision) {
+            for (device, slot) in &host.agent_leases {
+                if let AgentSlot::Active {
+                    revision,
+                    cancelled,
+                } = slot
+                    && !host.matches_agent(device, revision)
+                {
                     cancelled.cancel();
                 }
             }
@@ -1247,7 +1281,10 @@ impl Shared {
         let disconnected = host.cancel.child_token();
         host.agent_leases.insert(
             device.to_owned(),
-            (revision.to_owned(), disconnected.clone()),
+            AgentSlot::Active {
+                revision: revision.to_owned(),
+                cancelled: disconnected.clone(),
+            },
         );
         AgentLease {
             shared: self,

@@ -303,17 +303,12 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         let target = &targets[index];
         let _host_permit = circuit.permit;
-        let platform = if target.summary["kind"] == "simulator" {
-            Platform::Ios
-        } else {
-            Platform::Android
-        };
         tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => {}
             _ = lease.disconnected.cancelled() => {}
             _ = revoked(&shared, &hash) => {}
-            _ = relay(&shared, &hash, target, cold, platform, client, Circuit::new(circuit.socket)) => {}
+            _ = relay(&shared, &hash, target, cold, &lease, client, Circuit::new(circuit.socket)) => {}
         }
     });
     switching(accept)
@@ -351,10 +346,15 @@ async fn relay(
     hash: &str,
     target: &Target,
     cold: Option<bool>,
-    platform: Platform,
+    lease: &crate::fleet::AgentLease<'_>,
     mut client: Circuit,
     mut host: Circuit,
 ) -> io::Result<()> {
+    let platform = if target.summary["kind"] == "simulator" {
+        Platform::Ios
+    } else {
+        Platform::Android
+    };
     let hello: Reply = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)).await??;
     let session = target.summary["sessionId"].as_str().unwrap();
     let ready = matches!(hello, Reply::Ready);
@@ -400,6 +400,9 @@ async fn relay(
         let disconnect = request.disconnect();
         if disconnect {
             watch.end();
+            if !lease.begin_release() {
+                return Ok(());
+            }
         }
         let reply = tokio::select! {
             biased;
