@@ -569,6 +569,13 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
         Some("0") => Some(false),
         _ => return Err(invalid("Choose 1 or 0 for flaky.")),
     };
+    let context = query["context"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if context.is_some_and(|value| value.contains('\0') || value.chars().count() > 500) {
+        return Err(invalid("Enter up to 500 characters to find a run."));
+    }
     let order = if after.is_some() { "ASC" } else { "DESC" };
     let sql = format!("{SELECT} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
         AND (?4 IS NULL OR r.build_id=?4) AND (?5 IS NULL OR r.status=?5)
@@ -577,7 +584,10 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
         AND (?8 IS NULL OR ?8=EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
             AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
             AND json_extract(result,'$.flaky')=1))
-        ORDER BY r.seq {order} LIMIT ?9");
+        AND (?9 IS NULL OR instr(lower(r.id),lower(?9))>0 OR instr(lower(r.author),lower(?9))>0
+            OR instr(lower(a.name),lower(?9))>0 OR instr(lower(json_extract(r.ci,'$.branch')),lower(?9))>0
+            OR instr(lower(json_extract(r.ci,'$.commit')),lower(?9))>0)
+        ORDER BY r.seq {order} LIMIT ?10");
     let mut results = database
         .prepare(&sql)?
         .query_map(
@@ -590,6 +600,7 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
                 text(query, "flow", 500),
                 failure,
                 flaky,
+                context,
                 limit + 1
             ],
             |row| Ok((row.get::<_, i64>("seq")?, summary(row)?)),

@@ -823,7 +823,7 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
     )
     .await);
     let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
-    let create = json!({"client":"test runner","buildId":1,"ci":{"provider":"CI","jobUrl":"https://example.com/job/2"},"flows":[{"name":"Welcome"},{"name":"Payment"}]});
+    let create = json!({"client":"test runner","buildId":1,"ci":{"provider":"CI","branch":"release/QA_2","commit":"abcdef987654","jobUrl":"https://example.com/job/2"},"flows":[{"name":"Welcome"},{"name":"Payment"}]});
     let post = async |route: &str, input: Value| {
         fleet
             .send(
@@ -989,9 +989,35 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
         )
         .await);
     assert_eq!(matching["items"][0]["id"], run["id"]);
-    for filter in ["flaky=0", "flaky=1&flow=Payment"] {
+    for term in [
+        "NOTes",
+        "Release%2Fqa_2",
+        "ABcdef98",
+        run["id"].as_str().unwrap(),
+    ] {
+        let route = format!("/api/v1/runs?context={term}&flow=Wel&flaky=1&ci=1&build=1");
+        assert_eq!(
+            ok(fleet.get(&route, &admin).await)["items"][0]["id"],
+            run["id"]
+        );
+    }
+    for filter in [
+        "flaky=0",
+        "flaky=1&flow=Payment",
+        "context=qa%252",
+        "context=example.com",
+        "context=Welcome",
+        "context=notes&ci=0",
+    ] {
         let page = ok(fleet.get(&format!("/api/v1/runs?{filter}"), &admin).await);
         assert_eq!(page["items"], json!([]));
+    }
+    for term in ["%00".to_owned(), "x".repeat(501)] {
+        let route = format!("/api/v1/runs?context={term}");
+        assert_eq!(
+            fleet.get(&route, &admin).await.status,
+            StatusCode::BAD_REQUEST
+        );
     }
     assert_eq!(
         ok(fleet.get("/api/v1/runs?flaky=0&flow=Payment", &admin).await)["items"][0]["id"],
@@ -1224,10 +1250,15 @@ async fn run_pages_use_stable_cursors_and_enforce_owner_and_viewer_roles() {
     for _ in 0..3 {
         ok(send(&fleet, &admin, "POST", "/api/v1/runs", request.clone()).await);
     }
-    let first = ok(fleet.get("/api/v1/runs?limit=2&ci=0", &admin).await);
+    let first = ok(fleet
+        .get("/api/v1/runs?context=dMiN&limit=2&ci=0", &admin)
+        .await);
     let older = ok(fleet
         .get(
-            &format!("/api/v1/runs?limit=2&before={}", first["nextCursor"]),
+            &format!(
+                "/api/v1/runs?context=Admin&limit=2&before={}",
+                first["nextCursor"]
+            ),
             &admin,
         )
         .await);
@@ -1236,7 +1267,10 @@ async fn run_pages_use_stable_cursors_and_enforce_owner_and_viewer_roles() {
     assert_eq!(
         ok(fleet
             .get(
-                &format!("/api/v1/runs?limit=2&after={}", older["prevCursor"]),
+                &format!(
+                    "/api/v1/runs?context=Admin&limit=2&after={}",
+                    older["prevCursor"]
+                ),
                 &admin
             )
             .await),
