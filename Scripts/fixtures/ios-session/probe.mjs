@@ -4,7 +4,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export async function checkLogin(id, name, listing) {
+export async function checkLogin(id, name, listing, execute = execFileSync) {
     assert.match(id, /^[a-f0-9-]{36}$/i)
     assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
     const targets = Object.values(listing.devices).flat().filter(device => device.name === name)
@@ -13,11 +13,13 @@ export async function checkLogin(id, name, listing) {
     // A Booted inventory row can precede service readiness on a cold runner.
     // Wait on this exact simulator without issuing a second boot or install.
     function sim(command, ...args) {
-        const stage = command.replaceAll('_', '-')
+        const stage = command === 'launch' ? 'launch ' + args[1] : command.replaceAll('_', '-')
         console.error('worker check: ios ' + stage)
         try {
-            return execFileSync('xcrun', ['simctl', command, id, ...args], {
-                encoding: 'utf8', timeout: command === 'bootstatus' ? 90000 : 30000, stdio: 'pipe',
+            return execute('xcrun', ['simctl', command, id, ...args], {
+                encoding: 'utf8', stdio: 'pipe',
+                // Hosted cold launches can exceed 30 s even after bootstatus.
+                timeout: command === 'bootstatus' || command === 'launch' ? 90000 : 30000,
             }).trim()
         } catch (error) {
             // Never expose the raw command, simulator identifiers or sandbox paths.

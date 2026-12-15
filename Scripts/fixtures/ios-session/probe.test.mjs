@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -50,4 +50,22 @@ exit 0
         if (fail === 'get_app_container') expected.push('simctl get_app_container ' + id + ' dev.tether.sessionprobe data')
         assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), expected)
     }
+})
+
+test('an ambiguous launch timeout identifies the phase and never dispatches again', async t => {
+    const dataPath = mkdtempSync(join(tmpdir(), 'launch-'))
+    t.after(() => rmSync(dataPath, { recursive: true, force: true }))
+    const data = join(dataPath, 'Containers', 'Data', 'Application', 'sandbox')
+    mkdirSync(join(data, 'Documents'), { recursive: true })
+    const calls = []
+    function execute(binary, [tool, command, target, ...args], options) {
+        calls.push([binary, tool, command, target, ...args, options.timeout])
+        if (command === 'get_app_container') return data
+        if (command === 'launch') throw Object.assign(new Error('private-data'), { code: 'ETIMEDOUT' })
+        return ''
+    }
+    await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute),
+        { message: 'worker check: ios launch seed timeout' })
+    assert.deepEqual(calls.map(call => call[2]), ['bootstatus', 'install', 'get_app_container', 'launch'])
+    assert.deepEqual(calls.at(-1), ['xcrun', 'simctl', 'launch', id, 'dev.tether.sessionprobe', 'seed', 90000])
 })
