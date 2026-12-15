@@ -2,10 +2,21 @@
 #import <Security/Security.h>
 #import <AVFoundation/AVFoundation.h>
 
-// Synthetic markers in this test application's sandbox and simulator
-// keychain only. Do not read credentials or open the camera.
+// Synthetic markers only. Never read pasteboard contents, credentials or camera images.
+// The driver requests this check only on a dedicated simulator with Mac sync off.
+static BOOL checkPrivatePasteboard(BOOL seed, NSData *marker) {
+    UIPasteboard *board = UIPasteboard.generalPasteboard;
+    NSString *type = @"dev.tether.sessionprobe.lease";
+    if (seed) {
+        if (board.numberOfItems != 0) return NO;
+        [board setItems:@[@{type: marker}] options:@{UIPasteboardOptionLocalOnly: @YES}];
+    }
+    return board.numberOfItems == 1 && [board containsPasteboardTypes:@[type]];
+}
+
 @interface SessionProbe : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
+@property(nonatomic, copy) void (^pendingCheck)(void);
 @end
 
 @implementation SessionProbe
@@ -36,8 +47,26 @@
     } else {
         status = [NSString stringWithFormat:@"state %d %d %ld", exists, (int)key, (long)camera];
     }
-    [status writeToURL:[root URLByAppendingPathComponent:result] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    NSURL *report = [root URLByAppendingPathComponent:result];
+    if ([args containsObject:@"private-pasteboard"] &&
+        [status isEqualToString:(seed ? @"seeded" : @"resumed")]) {
+        // UIPasteboard access requires a foreground app. Publish the receipt
+        // only after the check, once even if the app becomes active again.
+        self.pendingCheck = ^{
+            NSString *receipt = checkPrivatePasteboard(seed, marker)
+                ? [status stringByAppendingString:@"-private"] : @"pasteboard";
+            [receipt writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        };
+    } else {
+        [status writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
     return YES;
+}
+
+- (void)applicationDidBecomeActive:(UIApplication *)application {
+    void (^check)(void) = self.pendingCheck;
+    self.pendingCheck = nil;
+    if (check) check();
 }
 @end
 

@@ -77,9 +77,11 @@ test('only the first launch can borrow time and the total deadline still applies
     mkdirSync(join(data, 'Documents'), { recursive: true })
     const launches = []
     let elapsed = 0
-    function execute(_, [, command, , , mode], options) {
+    function execute(binary, [, command, , , mode, ...extra], options) {
+        assert.equal(binary, 'xcrun', 'shared probes must not inspect Mac preferences')
         if (command === 'get_app_container') return data
         if (command === 'launch') {
+            assert.deepEqual(extra, [], 'shared probes must never request clipboard access')
             launches.push([mode, options.timeout])
             elapsed += mode === 'seed' ? 180_000 : 90_000
             writeFileSync(join(data, 'Documents', mode), mode === 'seed' ? 'seeded' : 'resumed')

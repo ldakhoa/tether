@@ -588,7 +588,12 @@ pass the sandbox, Keychain and camera checks above, receive a Watch frame
 and reject a competing command. Each retirement must clear the provisioning
 marker and leave no simulator UUID entries. If cleanup is uncertain, inspect
 the retained test directory using the [worker recovery instructions](fleet.md).
-This check does not exercise clipboard contents or network isolation.
+Before each launch the driver checks that Simulator pasteboard sync is still
+off. On each private simulator the probe requires an empty general pasteboard
+at first launch, writes one local-only synthetic item and checks its type
+after relaunch and reinstall. It never reads the contents. An existing item
+fails the check before the probe writes anything. Network isolation requires
+a separate test.
 
 To test idle expiry followed by two disposable Android jobs on the same Mac, run
 

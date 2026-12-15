@@ -52,7 +52,7 @@ test('private inventory rejects duplicate, wrong state, unowned or redirected st
     assert.equal(emptySet(set), false)
 })
 
-test('every native probe command uses the private set and pinned id through reinstall', async t => {
+function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-private' : 'resumed-private' } = {}) {
     const { root, set, row } = fixture(t)
     const cwd = process.cwd()
     process.chdir(root)
@@ -60,16 +60,68 @@ test('every native probe command uses the private set and pinned id through rein
     const sandbox = join(row.dataPath, 'Containers', 'Data', 'Application', 'sandbox')
     mkdirSync(join(sandbox, 'Documents'), { recursive: true })
     const commands = []
-    function execute(binary, [tool, flag, path, command, target, , mode]) {
+    const launches = []
+    function execute(binary, args, options) {
+        if (binary === '/usr/bin/defaults') {
+            assert.deepEqual(args, ['read', 'com.apple.iphonesimulator', 'PasteboardAutomaticSync'])
+            assert.equal(options.timeout, 5000)
+            commands.push('sync')
+            return sync(launches.length)
+        }
+        const [tool, flag, path, command, target, , mode, marker] = args
         assert.deepEqual([binary, tool, flag, path, target], ['xcrun', 'simctl', '--set', set, id])
         commands.push(command)
         if (command === 'get_app_container') return sandbox
         if (command === 'launch') {
-            writeFileSync(join(sandbox, 'Documents', mode), mode === 'seed' ? 'seeded' : 'resumed')
+            assert.equal(marker, 'private-pasteboard')
+            launches.push(mode)
+            writeFileSync(join(sandbox, 'Documents', mode), report(mode))
         }
         return ''
     }
-    await checkLogin(id, name, { devices: { ios: [row] } }, execute, undefined, set)
-    assert.deepEqual(commands, ['bootstatus', 'install', 'get_app_container', 'launch', 'terminate',
-        'privacy', 'get_app_container', 'launch', 'terminate', 'install', 'get_app_container', 'launch', 'terminate'])
+    const run = now => checkLogin(id, name, { devices: { ios: [row] } }, execute, now, set)
+    return { commands, launches, run }
+}
+
+test('a slow sync check cannot extend the shared deadline or start the app', async t => {
+    let elapsed = 0
+    const { run, launches } = privateProbe(t, { sync: () => {
+        elapsed = 480_000
+        return '0'
+    } })
+    await assert.rejects(run(() => elapsed), { message: 'worker check: ios launch seed deadline' })
+    assert.deepEqual(launches, [])
 })
+
+test('private probe pins the set and checks sync before every launch through reinstall', async t => {
+    const { commands, launches, run } = privateProbe(t)
+    await run()
+    assert.deepEqual(launches, ['seed', 'resume', 'reinstall'])
+    assert.deepEqual(commands, ['bootstatus', 'install', 'get_app_container', 'sync', 'launch', 'terminate',
+        'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
+})
+
+for (const [name, sync, expected] of [
+    ['enabled', () => '1', []],
+    ['missing', () => { throw new Error('private path') }, []],
+    ['malformed', () => 'false', []],
+    ['enabled after seed', count => count ? '1' : '0', ['seed']],
+]) {
+    test('private probe stops before launch when sync is ' + name, async t => {
+        const { launches, run } = privateProbe(t, { sync })
+        await assert.rejects(run(), { message: 'worker check: ios pasteboard sync unsafe' })
+        assert.deepEqual(launches, expected)
+    })
+}
+
+for (const [name, report, failure] of [
+    ['stale pasteboard', () => 'pasteboard', 'pasteboard seed'],
+    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-private' : 'pasteboard', 'pasteboard resume'],
+    ['legacy probe', () => 'seeded', 'unexpected status seed'],
+    ['untrusted result', () => 'private path', 'unexpected status seed'],
+]) {
+    test('private probe rejects ' + name + ' without logging contents', async t => {
+        const { run } = privateProbe(t, { report })
+        await assert.rejects(run(), { message: 'worker check: ios ' + failure })
+    })
+}

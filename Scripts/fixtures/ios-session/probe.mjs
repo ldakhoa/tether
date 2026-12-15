@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 export async function checkLogin(id, name, listing, execute = execFileSync, now = () => performance.now(), privateSet) {
     assert.match(id, /^[a-f0-9-]{36}$/i)
+    const host = execute
     if (privateSet) {
         const { privateTarget, privateCommands } = await import('./private.mjs')
         privateTarget(privateSet, name, listing, 'Booted')
@@ -52,13 +53,25 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         assert.ok(realpathSync(data).startsWith(root + '/'))
         const file = join(data, 'Documents', mode)
         assert.ok(!existsSync(file), 'stale probe status')
-        sim('launch', app, mode)
+        if (privateSet) {
+            // Recheck immediately before each launch, including after slow installs.
+            const timeout = Math.min(5000, Math.floor(deadline - now()))
+            if (timeout <= 0) throw new Error('worker check: ios pasteboard sync deadline')
+            let sync
+            try {
+                sync = host('/usr/bin/defaults', ['read', 'com.apple.iphonesimulator', 'PasteboardAutomaticSync'],
+                    { encoding: 'utf8', stdio: 'pipe', timeout, killSignal: 'SIGKILL' }).trim()
+            } catch { /* Unknown sync state must stop the probe. */ }
+            assert.ok(sync === '0', 'worker check: ios pasteboard sync unsafe')
+        }
+        sim('launch', app, mode, ...(privateSet ? ['private-pasteboard'] : []))
         console.error('worker check: ios ' + mode + ' status')
         for (let i = 0; i < 600 && now() < deadline && !existsSync(file); i++) await delay(100)
         assert.ok(existsSync(file), 'missing status')
         const status = readFileSync(file, 'utf8')
         if (/^(?:write|state)(?: -?\d+){1,3}$/.test(status)) console.error('worker check: ' + status)
-        assert.equal(status, expected)
+        if (privateSet && status === 'pasteboard') throw new Error('worker check: ios pasteboard ' + mode)
+        assert.ok(status === (privateSet ? expected + '-private' : expected), 'worker check: ios unexpected status ' + mode)
         sim('terminate', app)
     }
     sim('bootstatus')
