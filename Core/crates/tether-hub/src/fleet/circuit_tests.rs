@@ -806,3 +806,24 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
         assert_eq!(host.pending_circuits, 0);
     }
 }
+
+#[test]
+fn queued_rosters_cannot_restore_a_removed_administrator() {
+    let (_folder, shared) = agent_hub();
+    let obsolete = HubMessage::Members {
+        members: vec!["removed".into()],
+        administrators: vec!["removed".into()],
+    };
+    let HubMessage::Members {
+        members,
+        administrators,
+    } = shared.outgoing_control(obsolete)
+    else {
+        panic!("expected membership update");
+    };
+    assert!(members.is_empty() && administrators.is_empty());
+    assert!(matches!(
+        shared.outgoing_control(HubMessage::Rescan),
+        HubMessage::Rescan
+    ));
+}

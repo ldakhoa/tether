@@ -157,6 +157,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     }
                 }
                 Some(message) = outgoing.recv() => {
+                    let message = shared.outgoing_control(message);
                     if sink.send(text(&message)).await.is_err() {
                         ended = "went away";
                         break;

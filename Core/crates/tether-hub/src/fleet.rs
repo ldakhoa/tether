@@ -600,6 +600,16 @@ impl Shared {
         }
     }
 
+    /// Concurrent refreshes can enqueue snapshots in reverse order. A queued
+    /// roster signals a change. Always resolve it against the current registry
+    /// before sending, including after the initial welcome.
+    pub fn outgoing_control(&self, queued: HubMessage) -> HubMessage {
+        match queued {
+            HubMessage::Members { .. } => self.members_message(),
+            other => other,
+        }
+    }
+
     /// The ids of every member of the fleet now, one per invite.
     pub fn members_message(&self) -> HubMessage {
         let registry = lock(&self.registry);
