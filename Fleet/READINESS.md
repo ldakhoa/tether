@@ -48,8 +48,8 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. Verify real host behavior, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Open · worker polls a fixed device | No hub queue evidence. Test noisy clients, starvation, simultaneous cancellation and wakeup, quotas and bounded memory. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2. Test stale telemetry, failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
-| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. Add pool-specific credentials, provisioning provenance, limits, cleanup and cross-pool denial. |
-| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Open · R host disconnect grace and explicit flow reset | E9 covers external command timeout only. No crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
+| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. Add pool-specific credentials, provisioning provenance, limits, cleanup and cross-pool denial. |
+| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Open · R host disconnect grace and explicit flow reset | E9 covers external command timeout. E11 and E12 fence released boots and single-use hosts. No crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
 | L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
 | AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
 | SAFE · U4 R1 #1202 | Slow readers, oversized messages, disk reserve, memory pressure and shutdown preserve service and bounded resources. No orphan streams, workers or helper processes. | Partial · H/src/fleet.rs, H/src/runs, R transport | H/src/fleet/circuit_tests.rs and H/tests/library/videos.rs. Stress many clients, interrupted downloads, upload exhaustion, disconnect storms and actual process termination. |
@@ -212,6 +212,19 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   after first release on a single-use host.
   Quarantine lasts for the actor lifetime. A native boot that outlives its
   callback still needs runtime fault injection.
+
+- E12 · Local 2948d9ba and e8353fdd, 2026-12-15. With
+  TETHER_TEST_FLEET_RUNTIME=com.apple.CoreSimulator.SimRuntime.iOS-26-3,
+  swift test --package-path Packages/TetherDaemon --filter 'FleetSimulatorSlot|HubOptionsTests'
+  passed 15 tests. A private CoreSimulator set created and retired a stopped iPhone
+  17. Fakes verified denial of unrelated IDs, catalog mismatch, identity changes
+  and repeat retirement. File tests covered simultaneous workers and symlink denial.
+  The dedicated daemon requires pasteboard sync off, checks for leftover devices
+  and exposes only its own new simulator. A two-second interval allows the release
+  reply to flush before disconnect. It does not guarantee delivery. Verify late
+  replies and actual host teardown. Pasteboard sync is enabled on the local test
+  Mac and was left unchanged. Live single-use boot, multiple principals, clean
+  app state, permission and network proof, orphan recovery and Android still open.
 
 ## Measurement and release protocol
 
