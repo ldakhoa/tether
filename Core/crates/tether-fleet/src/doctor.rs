@@ -10,10 +10,12 @@ use tether_hub_link::health::{self, HUB_HEADER, LISTEN_VARIABLE};
 use crate::{android, ios, network, probe};
 
 const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]
+       tether-fleet doctor hub --hub <origin> [--json]
        tether-fleet doctor net-filter [--json]
 Check local host tools and the local hub port without booting devices.
 Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
-On a busy loopback port, check /healthz without credentials. No remote connections.
+On a busy loopback port, check /healthz without credentials. Only --hub contacts an explicit origin.
+Use --hub to check /healthz via HTTPS (HTTP only on loopback). No credentials or redirects.
 Default: Android, plus iOS on macOS. Use net-filter to require only the iOS network filter.
 Warnings do not change the exit status. Failed checks exit 1.";
 
@@ -210,16 +212,45 @@ pub fn run(args: &[String]) -> Result<i32, String> {
     let mut as_json = false;
     let mut words = Vec::new();
     let mut listen = None;
+    let mut origin = None;
     let mut arguments = args.iter();
     while let Some(word) = arguments.next() {
         match word.as_str() {
             "--json" if !as_json => as_json = true,
+            "--hub" if origin.is_none() => origin = Some(arguments.next().ok_or(HELP)?.as_str()),
+            flag if flag.starts_with("--hub=") && origin.is_none() => {
+                origin = flag.strip_prefix("--hub=")
+            }
             "--listen" if listen.is_none() => listen = Some(arguments.next().ok_or(HELP)?.as_str()),
             flag if flag.starts_with("--listen=") && listen.is_none() => {
                 listen = flag.strip_prefix("--listen=")
             }
             other => words.push(other),
         }
+    }
+    if let Some(raw) = origin {
+        if words != ["doctor", "hub"] || listen.is_some() {
+            return Err(HELP.into());
+        }
+        let address = tether_hub_link::HubAddress::parse(raw).map_err(|_| {
+            format!("{HELP}\nSpecify only the hub origin without a path or credentials.")
+        })?;
+        let check = match tether_fleet_client::http_client::probe_hub_health(&address) {
+            Ok(()) => Check::new(
+                "hub_health",
+                Status::Ok,
+                "Fleet /healthz responded. Login and WebSockets were not tested.",
+            ),
+            Err(reason) => Check::new("hub_health", Status::Fail, reason),
+        };
+        return Ok(report(
+            [
+                ("common", Some(vec![check])),
+                ("ios", None),
+                ("android", None),
+            ],
+            as_json,
+        ));
     }
     let (check_ios, check_android) = match words.as_slice() {
         ["doctor", "--help" | "-h"]

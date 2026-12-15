@@ -94,7 +94,10 @@ Use only data you can share with the team and the [hub operator](fleet.md#what-t
    tether hub serve --join --public-origin https://fleet.example.com
    ```
 
-3. From another computer, sign in at `https://fleet.example.com/account`. Open a simulator
+3. From another computer, optionally check the proxy with
+   `tether-fleet doctor hub --hub https://fleet.example.com`. This checks
+   HTTPS and Fleet health without sending credentials.
+   Sign in at `https://fleet.example.com/account`. Open a simulator
    and verify that you can interact with it. Select **End Session**.
 4. In **Settings → Team**, enter a teammate's email address. Choose **Viewer** to let them
    test and comment, or **Developer** or **QA** if they also need to upload builds.

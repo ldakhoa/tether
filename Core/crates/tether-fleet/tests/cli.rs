@@ -230,6 +230,88 @@ fn exchange(listener: &TcpListener, reply: &str) -> Request {
 }
 
 #[test]
+fn explicit_hub_doctor_checks_identity_without_credentials_or_redirects() {
+    let home = tempdir().unwrap();
+    let large = "x".repeat(4097);
+    for (headers, body, code) in [
+        ("200 OK\r\nX-Tether-Hub: ok", "ok\n", 0),
+        ("200 OK", "ok\n", 1),
+        ("200 OK\r\nx-tether-hub: ok\r\nx-tether-hub: ok", "ok\n", 1),
+        ("200 OK\r\nx-tether-hub: ok", "private-response", 1),
+        ("200 OK\r\nx-tether-hub: ok", large.as_str(), 1),
+        (
+            "302 Found\r\nLocation: https://private-response.invalid",
+            "",
+            1,
+        ),
+        ("503 Unavailable\r\nx-tether-hub: ok", "ok\n", 1),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let reply = format!(
+            "HTTP/1.1 {headers}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let server = thread::spawn(move || exchange(&listener, &reply));
+        let result = invoke(
+            cli(home.path())
+                .env("TETHER_HUB_LISTEN", "private-response")
+                .env("TETHER_HUB_URL", "https://private-response.invalid")
+                .args([
+                    "doctor",
+                    "hub",
+                    "--json",
+                    "--hub",
+                    &format!("http://{address}/"),
+                ]),
+            code,
+        );
+        let request = server.join().unwrap();
+        let headers = request.headers.to_ascii_lowercase();
+        assert!(headers.starts_with("get /healthz http/1.1\r\n"));
+        assert!(headers.contains(&format!("host: {address}\r\n")));
+        assert!(!headers.contains("authorization") && !headers.contains("cookie"));
+        assert!(request.body.is_empty());
+        let result: Value = serde_json::from_str(result.trim()).unwrap();
+        assert_eq!(result["ok"], code == 0);
+        assert_eq!(result["common"][0]["id"], "hub_health");
+        assert!(result["ios"].is_null() && result["android"].is_null());
+    }
+    for address in [
+        "http://192.0.2.1",
+        "https://private-response@localhost",
+        "https://localhost/path",
+        "https://localhost?private-response",
+        "https://localhost#frag",
+    ] {
+        invoke(
+            cli(home.path()).args(["doctor", "hub", "--hub", address]),
+            2,
+        );
+    }
+    for args in [
+        &[
+            "doctor",
+            "hub",
+            "--hub",
+            "https://localhost",
+            "--listen",
+            "42",
+        ][..],
+        &[
+            "doctor",
+            "hub",
+            "--hub=http://localhost",
+            "--hub=https://localhost",
+        ],
+        &["doctor", "android", "--hub=https://localhost"],
+    ] {
+        invoke(cli(home.path()).args(args), 2);
+    }
+}
+
+#[test]
 fn hub_doctor_checks_only_the_configured_loopback_endpoint_without_credentials() {
     let home = tempdir().unwrap();
     for (status, body, expected, code) in [

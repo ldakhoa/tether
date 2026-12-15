@@ -65,9 +65,56 @@ fn full(body: Bytes) -> Payload {
 }
 
 struct Reply {
+    hub_marker: bool,
     status: StatusCode,
     session: Option<HeaderValue>,
     body: Bytes,
+}
+
+/// Check only the explicitly selected origin. No profile, bearer, session,
+/// redirect handling or server-provided text enters the diagnostic.
+pub fn probe_hub_health(address: &tether_hub_link::HubAddress) -> Result<(), &'static str> {
+    let url = RemoteUrl::origin(&address.origin(), "--hub").map_err(|_| "Invalid hub origin.")?;
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot start the health check.")?;
+    let probe = async {
+        let request = Request::get("/healthz")
+            .header(HOST, url.authority())
+            .header(CONNECTION, "close")
+            .body(full(Bytes::new()))
+            .map_err(|_| "Invalid hub origin.")?;
+        let stream = TcpStream::connect((url.host(), url.port()))
+            .await
+            .map_err(|_| "Cannot reach the hub. Check DNS, port and network access.")?;
+        let reply = if address.is_secure() {
+            let name = ServerName::try_from(url.host().to_owned()).map_err(|_| "Invalid TLS name.")?;
+            let connector = tls_connector().map_err(|_| "Cannot initialize system TLS trust.")?;
+            let stream = connector.connect(name, stream).await
+                .map_err(|_| "TLS failed. Check the hostname, certificate chain, expiry and trust on this machine.")?;
+            exchange(stream, request, 4096).await
+        } else {
+            if !stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback()) {
+                return Err("Plain HTTP requires a loopback peer.");
+            }
+            exchange(stream, request, 4096).await
+        }.map_err(|_| "Invalid or oversized /healthz response.")?;
+        if reply.status.is_redirection() {
+            return Err(
+                "The hub redirected /healthz. Use the final origin and check proxy routing.",
+            );
+        }
+        if reply.status != StatusCode::OK || !reply.hub_marker || reply.body.as_ref() != b"ok\n" {
+            return Err("Expected Fleet's /healthz response. Check the hub and proxy routing.");
+        }
+        Ok(())
+    };
+    let result =
+        runtime.block_on(async { tokio::time::timeout(Duration::from_secs(8), probe).await });
+    // A platform DNS lookup may still be running on a blocking thread.
+    runtime.shutdown_background();
+    result.map_err(|_| "The hub health check timed out.")?
 }
 
 pub struct HttpClient {
@@ -405,11 +452,17 @@ async fn exchange(
     let status = response.status();
     if !status.is_success() {
         return Ok(Reply {
+            hub_marker: false,
             status,
             session: None,
             body: Bytes::new(),
         });
     }
+    let mut markers = response
+        .headers()
+        .get_all(tether_hub_link::health::HUB_HEADER)
+        .iter();
+    let hub_marker = markers.next().is_some_and(|value| value == "ok") && markers.next().is_none();
     let session = response.headers().get(SESSION_HEADER).cloned();
     let body = Limited::new(response.into_body(), limit)
         .collect()
@@ -417,6 +470,7 @@ async fn exchange(
         .map_err(io)?
         .to_bytes();
     Ok(Reply {
+        hub_marker,
         status,
         session,
         body,

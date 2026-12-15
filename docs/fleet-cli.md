@@ -36,6 +36,7 @@ leaving `build/fleet/bin/tether-fleet` native. To host devices instead, see the
 tether-fleet doctor ios --json       # Xcode and iOS tools, optional filter
 tether-fleet doctor android          # SDK, image and device checks
 tether-fleet doctor hub --listen 48641 --json  # only the local hub port
+tether-fleet doctor hub --hub https://fleet.example.com --json
 tether-fleet doctor net-filter       # require a working filter, skip the hub port check
 ```
 
@@ -61,6 +62,16 @@ On a busy loopback port, doctor requests `/healthz` with a one-second timeout, w
 credentials or redirects. A healthy reply without the Fleet marker warns, as older hubs
 may omit it. An unrelated or unresponsive service fails. Wildcard addresses are checked
 on loopback only; specific non-loopback addresses are skipped with a warning.
+
+To check access from a teammate’s machine, use `doctor hub --hub <origin>`.
+This explicit option replaces the port check. It ignores saved origins and
+`TETHER_HUB_LISTEN` and cannot be combined with `--listen`. It uses system TLS
+trust, accepts plain HTTP only on loopback and sends no credentials.
+It expects HTTP 200, a single `X-Tether-Hub: ok` header and the Fleet health
+body at `/healthz` within eight seconds. Redirects and missing markers fail.
+If an access gateway requires sign-in even for health checks, verify its
+routing with the operator. A passing health check still leaves login,
+WebSocket upgrades and device interaction to verify.
 
 The platform checks also look for Node.js in standard system and Homebrew locations on `PATH`.
 Node.js 22.18+ is only needed to build the web client from source, so this is advisory.
