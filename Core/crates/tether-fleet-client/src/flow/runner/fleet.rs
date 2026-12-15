@@ -12,14 +12,13 @@ use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
     ACTIVITY, ClaimError, Reply, Request, VIDEO_READ, VIDEO_START, VIDEO_STOP,
 };
-use tether_hub_link::dial::QueueMode;
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{Instant, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::{Case, Driver, Flow, Options, Problem, Recording, Runner, Step};
 use crate::devices::Row;
-use crate::fleet_mcp::devices::{Connection, valid_image};
+use crate::fleet_mcp::devices::{Connection, QueueWait, valid_image};
 use crate::flow::{
     fleet::{Fleet, Selection},
     live, replay,
@@ -79,13 +78,8 @@ impl Alternates {
                 .chain(&others)
                 .map(|s| Ok((s.row.id.as_str(), s.revision.as_deref().ok_or(REFUSED)?)))
                 .collect::<Result<Vec<_>, &'static str>>()?;
-            let remaining = expires.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(EXPIRED);
-            }
-            let seconds = remaining.as_secs_f64().ceil() as u64;
             let grant = Connection::open_any(
-                &fleet.dialer, &fleet.token, &choices, seconds, QueueMode::Automatic,
+                &fleet.dialer, &fleet.token, &choices, QueueWait::Automatic(expires),
             ).await.map_err(|error| match error {
                 ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
                 ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",

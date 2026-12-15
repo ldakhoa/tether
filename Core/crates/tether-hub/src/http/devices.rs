@@ -10,7 +10,7 @@ use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
 use tether_hub_link::device_filter::DeviceFilter;
-use tether_hub_link::dial::{AUTOMATIC_QUEUE_HEADER, QueueMode};
+use tether_hub_link::dial::{AUTOMATIC_QUEUE_HEADER, QUEUE_REMAINING_HEADER, QueueMode};
 use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -166,7 +166,29 @@ fn choices(
     (!seen.is_empty()).then_some((targets, wait))
 }
 
+// New runners send a finer remaining budget alongside the old whole-second
+// query. The extra header can only shorten an automatic queue request.
+fn remaining_wait(headers: &http::HeaderMap, mode: QueueMode, wait: Duration) -> Option<Duration> {
+    let mut values = headers.get_all(QUEUE_REMAINING_HEADER).iter();
+    let Some(value) = values.next() else {
+        return Some(wait);
+    };
+    let digits = value.as_bytes();
+    if mode != QueueMode::Automatic
+        || values.next().is_some()
+        || digits.len() > 6
+        || !digits.iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let ms = value.to_str().ok()?.parse::<u64>().ok()?;
+    (1..=300_000)
+        .contains(&ms)
+        .then(|| wait.min(Duration::from_millis(ms)))
+}
+
 pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
+    let received = tokio::time::Instant::now();
     let headers = request.headers();
     let Some(token) = bearer(headers).filter(|token| {
         !headers.contains_key(header::ORIGIN)
@@ -265,6 +287,10 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         (vec![target], wait, QueueMode::Explicit)
     };
+    let Some(wait) = remaining_wait(headers, mode, wait) else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue budget.");
+    };
+    let deadline = (!wait.is_zero()).then(|| received + wait);
     let Some(accept) = websocket_accept(headers) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
     };
@@ -284,7 +310,6 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         )
         .await;
         let mut client = Circuit::new(client);
-        let deadline = (!wait.is_zero()).then(|| tokio::time::Instant::now() + wait);
         let candidates = || {
             targets
                 .iter()
@@ -799,4 +824,23 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
     ] {
         assert!(pick(&invalid).is_none());
     }
+}
+
+#[test]
+fn remaining_wait_is_bounded_unambiguous_and_cannot_extend_the_queue() {
+    let mut headers = http::HeaderMap::new();
+    let budget = Duration::from_secs(1);
+    let check = |headers: &http::HeaderMap| remaining_wait(headers, QueueMode::Automatic, budget);
+    assert_eq!(check(&headers), Some(budget));
+    for invalid in ["", "0", "300001", "1.5", "+1", " 3", "1,2", "0000001"] {
+        headers.insert(QUEUE_REMAINING_HEADER, invalid.parse().unwrap());
+        assert_eq!(check(&headers), None);
+    }
+    headers.insert(QUEUE_REMAINING_HEADER, "300000".parse().unwrap());
+    assert_eq!(check(&headers), Some(budget));
+    headers.insert(QUEUE_REMAINING_HEADER, "1".parse().unwrap());
+    assert_eq!(check(&headers), Some(Duration::from_millis(1)));
+    assert_eq!(remaining_wait(&headers, QueueMode::Explicit, budget), None);
+    headers.append(QUEUE_REMAINING_HEADER, "2".parse().unwrap());
+    assert_eq!(check(&headers), None);
 }

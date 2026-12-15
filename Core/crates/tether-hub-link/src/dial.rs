@@ -11,6 +11,7 @@ use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
@@ -208,6 +209,9 @@ impl AsyncWrite for HubStream {
 /// Why opening a WebSocket to the hub failed.
 #[derive(Debug, thiserror::Error)]
 pub enum DialError {
+    /// An automatic ticket expired before any WebSocket request was sent.
+    #[error("Device queue wait expired.")]
+    QueueExpired,
     /// The hub refused the token (HTTP 401 or 403), with the hub's sentence when it gave one.
     #[error("{0}")]
     Rejected(String),
@@ -231,6 +235,7 @@ pub enum QueueMode {
     Automatic,
 }
 
+pub const QUEUE_REMAINING_HEADER: &str = "tether-queue-remaining-ms";
 pub const AUTOMATIC_QUEUE_HEADER: &str = "tether-automatic-queue";
 
 impl Dialer {
@@ -264,25 +269,22 @@ impl Dialer {
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, config, QueueMode::Explicit).await
+        self.connect(path, token, config, None).await
     }
 
-    pub async fn open_queue(
+    /// Automatic queues keep the whole-second query for older hubs. Measure
+    /// remaining time after DNS, TCP and TLS, immediately before the upgrade.
+    pub async fn open_automatic_queue(
         &self,
         path: &str,
         token: &str,
-        mode: QueueMode,
+        deadline: Instant,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, websocket_config(), mode).await
+        self.connect(path, token, websocket_config(), Some(deadline))
+            .await
     }
 
-    async fn connect(
-        &self,
-        path: &str,
-        token: &str,
-        config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
-        mode: QueueMode,
-    ) -> Result<WebSocketStream<HubStream>, DialError> {
+    async fn transport(&self) -> Result<HubStream, DialError> {
         let failed = |error: io::Error| {
             DialError::Failed(format!(
                 "Could not reach the hub at {}: {error}",
@@ -319,6 +321,24 @@ impl Dialer {
                 ))
             }
         };
+        Ok(stream)
+    }
+
+    async fn connect(
+        &self,
+        path: &str,
+        token: &str,
+        config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
+        deadline: Option<Instant>,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        // A late reply to a sent upgrade may still describe a live grant.
+        // Spend the queue budget on transport only until we send the upgrade.
+        let stream = match deadline {
+            Some(until) => tokio::time::timeout_at(until, self.transport())
+                .await
+                .map_err(|_| DialError::QueueExpired)??,
+            None => self.transport().await?,
+        };
         let uri = format!(
             "{}://{}{path}",
             if self.address.secure { "wss" } else { "ws" },
@@ -337,9 +357,17 @@ impl Dialer {
                 http::header::USER_AGENT,
                 concat!("tether-hub-link/", env!("CARGO_PKG_VERSION")),
             );
-        let request = match mode {
-            QueueMode::Automatic => request.header(AUTOMATIC_QUEUE_HEADER, "1"),
-            QueueMode::Explicit => request,
+        let request = match deadline {
+            Some(until) => {
+                let ms = until.saturating_duration_since(Instant::now()).as_millis();
+                if ms == 0 {
+                    return Err(DialError::QueueExpired);
+                }
+                request
+                    .header(AUTOMATIC_QUEUE_HEADER, "1")
+                    .header(QUEUE_REMAINING_HEADER, ms.to_string())
+            }
+            None => request,
         }
         .body(())
         .map_err(|error| DialError::Failed(error.to_string()))?;
@@ -384,6 +412,25 @@ fn tls_connector() -> Result<TlsConnector, rustls::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stalled_tls_cannot_consume_the_post_dispatch_grace_period() {
+        use std::time::Duration;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address =
+            HubAddress::parse(&format!("https://{}", listener.local_addr().unwrap())).unwrap();
+        let dialer = Dialer::new(address).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(300);
+        let request = dialer.open_automatic_queue("/api/v1/devices/any?wait=1", "test", deadline);
+        let (connection, reply) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(listener.accept(), request)
+        })
+        .await
+        .unwrap();
+        // Keep the peer open without answering the TLS handshake.
+        assert!(connection.is_ok());
+        assert!(matches!(reply, Err(DialError::QueueExpired)));
+    }
 
     #[test]
     fn reads_hub_addresses() {

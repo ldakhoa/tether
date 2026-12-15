@@ -428,9 +428,9 @@ impl Link {
         let mut socket = match self.dialer.open(CONTROL_PATH, &self.token).await {
             Ok(socket) => socket,
             Err(DialError::Rejected(reason)) => return Ended::Rejected(reason),
-            Err(DialError::Failed(reason)) => {
+            Err(error) => {
                 return Ended::Dropped {
-                    reason,
+                    reason: error.to_string(),
                     welcomed: false,
                 };
             }

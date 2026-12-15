@@ -7,10 +7,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{self, DeviceAgent, MAX_REPLY, MAX_REQUEST, Reply, Request};
-use tether_hub_link::dial::{Dialer, QueueMode};
+use tether_hub_link::dial::Dialer;
 use tether_hub_link::{DeviceSummary, HostActions, HubAddress, MemberRef, WsByteStream};
 use tokio::io::AsyncWriteExt;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
 
@@ -1482,7 +1482,7 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     // The excluded token gets no identity or claim, just as if every
     // revision disappeared. A WebSocket upgrade alone never grants access.
     let mut excluded = WsByteStream::new(
-        dial.open_queue(&choices, &other, QueueMode::Automatic)
+        dial.open_automatic_queue(&choices, &other, Instant::now() + Duration::from_secs(2))
             .await
             .unwrap(),
     );
@@ -1492,7 +1492,7 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     ));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
     let mut automatic = WsByteStream::new(
-        dial.open_queue(&choices, &allowed, QueueMode::Automatic)
+        dial.open_automatic_queue(&choices, &allowed, Instant::now() + Duration::from_secs(2))
             .await
             .unwrap(),
     );
@@ -1501,7 +1501,22 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
         Reply::Selected { session: selected, revision, .. } if selected == session && revision == rev
     ));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 2);
+    // Only a fraction of the last second remains. Releasing after that
+    // fraction must not dispatch a second claim during the rounded slack.
+    let wait = format!("/api/v1/devices/any?wait=1&candidate={session}.{rev}");
+    let mut late = WsByteStream::new(
+        dial.open_automatic_queue(&wait, &allowed, Instant::now() + Duration::from_millis(250))
+            .await
+            .unwrap(),
+    );
+    sleep(Duration::from_millis(450)).await;
     drop(automatic);
+    let result = agent::receive(&mut late, MAX_REPLY).await.unwrap();
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 2, "late dispatch");
+    assert!(matches!(
+        result,
+        Reply::Failed { message } if message == "Device queue wait expired."
+    ));
     eventually("automatic release", async || {
         !actions.held.load(Ordering::SeqCst)
     })
@@ -1725,7 +1740,7 @@ async fn lost_revision_after_dispatch_never_authorizes_automatic_rediscovery() {
     }
     let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
     let mut stream = WsByteStream::new(
-        dial.open_queue(&path, key, QueueMode::Automatic)
+        dial.open_automatic_queue(&path, key, Instant::now() + Duration::from_secs(2))
             .await
             .unwrap(),
     );

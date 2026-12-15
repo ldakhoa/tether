@@ -8,7 +8,7 @@ use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 use tether_core::tools::{Tool as LocalTool, call::ParsedCall};
 use tether_hub_link::agent::{ClaimError, MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send};
-use tether_hub_link::dial::{Dialer, HubStream, QueueMode};
+use tether_hub_link::dial::{DialError, Dialer, HubStream};
 use tether_hub_link::{HubAddress, WsByteStream};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout};
@@ -213,6 +213,12 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         if access.flow_files { &[] } else { &["yaml"] },
     );
     catalog
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum QueueWait {
+    Explicit(u64),
+    Automatic(Instant),
 }
 
 pub(crate) struct Connection {
@@ -572,8 +578,7 @@ impl Devices {
                     &self.dialer,
                     &self.token,
                     &choices,
-                    queue.ok_or("Missing wait.")?,
-                    QueueMode::Explicit,
+                    QueueWait::Explicit(queue.ok_or("Missing wait.")?),
                 )
                 .await
                 .and_then(|grant| {
@@ -719,9 +724,18 @@ impl Connection {
         dialer: &Dialer,
         token: &str,
         choices: &[(&str, &str)],
-        wait: u64,
-        mode: QueueMode,
+        budget: QueueWait,
     ) -> Result<Option<(Self, usize, bool)>, ClaimError> {
+        let wait = match budget {
+            QueueWait::Explicit(seconds) => seconds,
+            QueueWait::Automatic(expires) => {
+                let remaining = expires.saturating_duration_since(Instant::now());
+                if remaining.as_millis() == 0 {
+                    return Err("Device queue wait expired.".into());
+                }
+                remaining.as_secs_f64().ceil() as u64
+            }
+        };
         if !(1..=4).contains(&choices.len()) || !(1..=300).contains(&wait) {
             return Err("Invalid device queue.".into());
         }
@@ -732,10 +746,16 @@ impl Connection {
             }
             path.push_str(&format!("&candidate={id}.{revision}"));
         }
-        let socket = dialer
-            .open_queue(&path, token, mode)
-            .await
-            .map_err(|_| "Cannot queue devices. Check hub support, token and revisions.")?;
+        let socket = match budget {
+            QueueWait::Explicit(_) => dialer.open(&path, token).await,
+            QueueWait::Automatic(expires) => {
+                dialer.open_automatic_queue(&path, token, expires).await
+            }
+        }
+        .map_err(|error| match error {
+            DialError::QueueExpired => "Device queue wait expired.",
+            _ => "Cannot queue devices. Check hub support, token and revisions.",
+        })?;
         let mut stream = WsByteStream::new(socket);
         match receive(&mut stream, MAX_REPLY).await.map_err(|_| LOST)? {
             Reply::Selected {
@@ -759,7 +779,7 @@ impl Connection {
                     cold,
                 )))
             }
-            Reply::QueueInvalidated if mode == QueueMode::Automatic => Ok(None),
+            Reply::QueueInvalidated if matches!(budget, QueueWait::Automatic(_)) => Ok(None),
             Reply::Failed { message } => Err(ClaimError::Refused(message)),
             Reply::Waiting { reason } => Err(ClaimError::Waiting(reason)),
             _ => Err(LOST.into()),
