@@ -1239,6 +1239,14 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Admin/QA suites passed. [Counters and limits](WATCH-MEASUREMENTS.md#local-warm-pair-16-december-2026).
   Multi-Mac contention, browser latency and safe density remain open.
 
+- E110 · Hosted 7dbb903a, through E104. [Core and Linux](https://github.com/ldakhoa/tether/actions/runs/49581073209),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49581073248),
+  [Docker](https://github.com/ldakhoa/tether/actions/runs/49581073251)
+  and [iOS](https://github.com/ldakhoa/tether/actions/runs/49581073180/job/152672331775)
+  passed. Frame and cold suite each ran one test with zero skips.
+  Pinned contention, owner loss, retired Watch and successor release
+  were logged. No hosted Android or later worker admission evidence.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

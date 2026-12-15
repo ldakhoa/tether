@@ -62,6 +62,7 @@ E104 records hosted checks through E98 and macOS runner capacity.
 E105 repeats L1 ownership checks. E106–107 test L4 and L5 worker capacity.
 E108 covers two stopped Android workers on the same Mac.
 E109 adds paired warm Watch measurements under memory pressure.
+E110 records hosted checks for 7dbb903a only.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
