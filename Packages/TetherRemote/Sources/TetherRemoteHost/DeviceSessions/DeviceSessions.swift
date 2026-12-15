@@ -116,6 +116,8 @@ public actor DeviceSessions {
     public nonisolated let clock: any SessionClock
     let shutDown: @Sendable (String) async throws -> Void
     public nonisolated let fleetAgentsOnly: Bool
+    private let afterSingleUse: (@Sendable () -> Void)?
+    private var spent = false
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
@@ -163,6 +165,7 @@ public actor DeviceSessions {
         grace: TimeInterval = defaultGrace,
         clock: any SessionClock = SystemSessionClock(),
         fleetAgentsOnly: Bool = false,
+        afterSingleUse: (@Sendable () -> Void)? = nil,
         admission: SessionAdmission = SessionAdmission(),
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full },
         shutDown: @escaping @Sendable (String) async throws -> Void
@@ -172,7 +175,8 @@ public actor DeviceSessions {
         self.admission = admission
         self.deviceScope = deviceScope
         self.shutDown = shutDown
-        self.fleetAgentsOnly = fleetAgentsOnly
+        self.fleetAgentsOnly = fleetAgentsOnly || afterSingleUse != nil
+        self.afterSingleUse = afterSingleUse
     }
 
     // MARK: What everyone sees
@@ -252,7 +256,7 @@ public actor DeviceSessions {
     private var deleting: Set<String> = []
 
     private func acceptsDevice(_ deviceID: String) -> Bool {
-        deviceScope(deviceID) != .unavailable && !deleting.contains(deviceID)
+        !spent && deviceScope(deviceID) != .unavailable && !deleting.contains(deviceID)
     }
 
     func withFreeDevice<Result: Sendable>(
@@ -478,6 +482,7 @@ public actor DeviceSessions {
     /// An agent's tool call on a device: starts or extends the agent's session, or is refused when
     /// a person holds the device.
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
+        if afterSingleUse != nil, !holds.isEmpty, holds[deviceID] == nil { return .notHeld }
         if fleetAgentsOnly {
             guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID], !device.isReal else {
                 return .notHeld
@@ -619,6 +624,12 @@ public actor DeviceSessions {
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
     func end(_ deviceID: String, reason: SessionNotice.Reason?) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
+        // Seal admission before signalling teardown. A stale inventory or a second
+        // call from the same owner cannot acquire another lease on this host.
+        if let afterSingleUse {
+            spent = true
+            afterSingleUse()
+        }
         hold.accessGrant.revoke()
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))

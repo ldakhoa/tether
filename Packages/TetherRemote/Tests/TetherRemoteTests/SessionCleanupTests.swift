@@ -75,6 +75,27 @@ struct SessionCleanupTests {
         #expect(await sessions.agentCall("one") == .shutdownFailed)
     }
 
+    @Test func singleUseHostSealsBeforeTeardownEvenWithoutBoot() async throws {
+        let ends = Shared(0)
+        let sessions = DeviceSessions(afterSingleUse: { ends.withLock { $0 += 1 } }) { _ in
+            Issue.record("A stopped device should not require shutdown")
+        }
+        let devices = ["one", "two"].map { SessionDevice(id: $0, name: $0, isRunning: false, isReal: false) }
+        await sessions.update(devices: devices)
+        #expect(await sessions.agentCall("one") == .notHeld)
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        #expect(await sessions.claimAgent("two", owner: "second") != .granted)
+        #expect(await sessions.renewAgent("one", owner: "first") == nil)
+        #expect(await sessions.agentDone("one", agent: .agent(name: "other")) == false)
+        #expect(ends.withLock { $0 } == 0)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        await sessions.update(devices: devices)
+        #expect(await sessions.claimAgent("one", owner: "first") != .granted)
+        #expect(await sessions.claimAgent("one", owner: "second") != .granted)
+        await sessions.endAll()
+        #expect(ends.withLock { $0 } == 1)
+    }
+
     @Test func delayedShutdownExcludesNewClaims() async throws {
         let (gate, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
