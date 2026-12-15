@@ -80,6 +80,18 @@ enum AccessibilityFixtureApp {
 
     static let source = #"""
         import UIKit
+        import SwiftUI
+
+        struct BoundField: View {
+            @State private var value = ""
+
+            var body: some View {
+                TextField("Type here", text: $value)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier(value == "東京🙂" ? "bindingAccepted" : "boundField")
+            }
+        }
 
         @main
         final class AppDelegate: UIResponder, UIApplicationDelegate {}
@@ -105,10 +117,33 @@ enum AccessibilityFixtureApp {
                 field.borderStyle = .roundedRect
                 field.delegate = self
                 view.addSubview(field)
+                let secure = UITextField(frame: CGRect(x: 30, y: 180, width: 260, height: 48))
+                secure.isSecureTextEntry = true
+                secure.borderStyle = .roundedRect
+                secure.accessibilityIdentifier = "secureField"
+                secure.addTarget(self, action: #selector(validateFixtureText), for: .editingChanged)
+                view.addSubview(secure)
+                let notes = UITextView(frame: CGRect(x: 30, y: 240, width: 260, height: 96))
+                notes.accessibilityIdentifier = "notesField"
+                notes.autocorrectionType = .no
+                view.addSubview(notes)
+                let hosted = UIHostingController(rootView: BoundField())
+                addChild(hosted)
+                hosted.view.frame = CGRect(x: 30, y: 342, width: 260, height: 48)
+                view.addSubview(hosted.view)
+                hosted.didMove(toParent: self)
+            }
+
+            @objc func validateFixtureText(_ sender: UITextField) {
+                sender.accessibilityIdentifier = sender.text == "東京🙂" ? "secureAccepted" : "secureField"
             }
 
             func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-                !string.contains("0")
+                if string == "é!" {
+                    textField.text = "handled"
+                    return false
+                }
+                return !string.contains("0")
             }
         }
 

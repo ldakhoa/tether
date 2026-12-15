@@ -74,7 +74,37 @@ struct SimulatorReplayKeyboardLiveTests {
             }
             try await session.typeText("1234")
             try await Task.sleep(for: .milliseconds(500))
-            #expect(await session.pasteField()?.value == "1234")
+            let code = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
+            #expect(code?.value == "1234")
+            try #require(session.directTyping?.bundles == [AccessibilityFixtureApp.bundleID])
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+                try await session.typeText("é0")
+            }
+            try await session.typeText("Đặng 東京🙂")
+            try await Task.sleep(for: .milliseconds(500))
+            let actual = try await session.uiTree().flattened().first { $0.identifier == "codeField" }?.value
+            #expect(actual == "1234Đặng 東京🙂")
+            await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
+                try await session.typeText("é!")
+            }
+            let handled = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
+            #expect(handled?.value == "handled")
+            for name in ["secureField", "notesField", "boundField"] {
+                let tree = try await session.uiTree().flattened()
+                let target = try #require(tree.first { $0.identifier == name }).frame
+                try await session.tap(at: CGPoint(x: target.midX, y: target.midY))
+                try await Task.sleep(for: .milliseconds(500))
+                try await session.typeText("東京🙂")
+                try await Task.sleep(for: .milliseconds(500))
+                let result = try await session.uiTree().flattened()
+                if name == "secureField" {
+                    #expect(result.contains { $0.identifier == "secureAccepted" })
+                } else if name == "boundField" {
+                    #expect(result.contains { $0.identifier == "bindingAccepted" })
+                } else {
+                    #expect(result.contains { $0.identifier == name && $0.value == "東京🙂" })
+                }
+            }
             try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
         }
     }

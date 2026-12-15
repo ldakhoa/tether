@@ -47,6 +47,11 @@ case "$1" in
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
+if [[ $1 == keyboard ]]; then
+    Scripts/heavy.sh Scripts/build-view-probe.sh
+    export TETHER_SIMULATOR_TEXT_APPS=dev.tether.a11yfixture
+    export TETHER_VIEWPROBE_LIBRARY="$PWD/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"
+fi
 if [[ $1 != *-frame && $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then
     echo 'Run make bindings first.' >&2
     exit 66

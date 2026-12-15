@@ -38,8 +38,10 @@ checks fail if the selected tests don't run. See [CLI flow checks](Core/README.m
 the corresponding iPhone and Android tests through MCP.
 
 `make test-flow-keyboard FLOW_IOS=26-3` checks a UIKit field that refuses one code and accepts
-another, then verifies that resetting the last keyboard on the disposable iPhone simulator
-leaves its language list intact. Both codes are typed inside the simulator without a pasteboard.
+another. It also checks direct Unicode input in a native field, secure field, text view and
+SwiftUI binding, including a delegate that edits the field itself. The test
+then verifies that resetting the last keyboard on the disposable iPhone simulator leaves its
+language list intact. These tests use no pasteboard.
 
 `make test-android-network DEBUG=1 FLOW_ANDROID_API=35` uses the same Android prerequisites
 and requires that no other emulator is running. A paired WebSocket client takes the disposable
