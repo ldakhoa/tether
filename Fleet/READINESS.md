@@ -1550,6 +1550,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E159 · Hosted 64254f74. [Core](https://github.com/ldakhoa/tether/actions/runs/49617599936) passed with 2,201 macOS tests, 250 Linux hub and protocol tests and 134 Linux standalone tests. Counts overlap. The manual history benchmark was ignored on both platforms. Logs confirm both queue regressions in E152–153 passed on macOS and Linux. [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49617599904) and [hub image](https://github.com/ldakhoa/tether/actions/runs/49617599947) passed. These runs predate E154–158. Hosted iOS tracked separately.
 
+- E160 · Local P0-03, ed2983e7. Rebuilt both debug CLIs and the daemon and ran TETHER_TEST_IOS_LOGIN=1 bash Scripts/test-flow-live.sh ios-suite on a newly created iOS 26.3 test device. The shared daemon opened the test device set with the new shared lock. Cold native launch, signed markers, camera, reinstall, Watch, report and verified test device deletion passed. Suite 36.79 s. This does not exercise a dedicated simulator boot or hosted iOS 26.5.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
