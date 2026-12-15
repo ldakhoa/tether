@@ -89,6 +89,7 @@ struct SessionCleanupTests {
         #expect(await sessions.claimAgent("one", owner: "first") != .granted)
         await sessions.tick()
         #expect(await sessions.fleetInventory().retiring)
+        #expect(await !sessions.workerClaimed)
         await sessions.endAll()
         #expect(ends.withLock { $0 } == 1)
     }
@@ -133,6 +134,7 @@ struct SessionCleanupTests {
         await sessions.update(devices: devices)
         let snapshot = await sessions.fleetInventory()
         #expect(snapshot.retiring)
+        #expect(await sessions.workerClaimed)
         #expect(snapshot.held.isEmpty && snapshot.unavailable.isEmpty)
         #expect(await sessions.claimAgent("one", owner: "first") != .granted)
         #expect(await sessions.claimAgent("one", owner: "second") != .granted)

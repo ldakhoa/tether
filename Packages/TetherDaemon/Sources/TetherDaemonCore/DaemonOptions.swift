@@ -39,6 +39,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
     public private(set) var fleetAgentsOnly = false
+    public private(set) var fleetWorkerLimit: Int?
     public private(set) var fleetWorkerWarm = false
     public private(set) var fleetWorkerIdle: TimeInterval?
     public private(set) var fleetEmulator: (template: String, runtime: String)?
@@ -108,6 +109,8 @@ public struct DaemonOptions: Sendable {
           --fleet-emulator <profile>@<system-image>
                                With --fleet-agents-only, serve a new private Android emulator.
                                Retire it after the first lease and exit.
+          --fleet-worker-limit <count>
+                               Supply 1–16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.
           --fleet-worker-warm  Boot the disposable device before joining. Requires --fleet-worker-idle.
           --fleet-worker-idle <duration>
                                Retire a disposable worker if still unclaimed after 10s to 24h.
@@ -269,6 +272,13 @@ public struct DaemonOptions: Sendable {
             case "--device-sound": options.deviceSound = true
             case "--browser-microphone": options.browserMicrophone = true
             case "--no-device-sound": options.deviceSound = false
+            case "--fleet-worker-limit":
+                let text = try value()
+                guard options.fleetWorkerLimit == nil, let limit = Int(text), (1...16).contains(limit),
+                      String(limit) == text else {
+                    throw DaemonOptionError(message: "Specify --fleet-worker-limit once with a count from 1 to 16.")
+                }
+                options.fleetWorkerLimit = limit
             case "--fleet-worker-warm":
                 guard !options.fleetWorkerWarm else { throw DaemonOptionError(message: "Specify --fleet-worker-warm once.") }
                 options.fleetWorkerWarm = true
@@ -331,6 +341,9 @@ public struct DaemonOptions: Sendable {
         options.realDevices = realDevices ?? (options.hub == nil)
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
+        if options.fleetWorkerLimit != nil, !options.detached || !options.fleetWorkerWarm {
+            throw DaemonOptionError(message: "--fleet-worker-limit requires --detached and --fleet-worker-warm.")
         }
         if options.fleetWorkerWarm, options.fleetWorkerIdle == nil {
             throw DaemonOptionError(message: "--fleet-worker-warm requires --fleet-worker-idle.")

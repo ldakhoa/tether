@@ -118,6 +118,8 @@ public actor DeviceSessions {
     public nonisolated let fleetAgentsOnly: Bool
     public nonisolated var fleetSingleUse: Bool { afterSingleUse != nil }
     private nonisolated let afterSingleUse: (@Sendable () -> Void)?
+    /// Only a granted lease can justify replacing a retired single-use worker.
+    public private(set) var workerClaimed = false
     private var spent = false
     private var unusedDeadline: Date?
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
@@ -522,6 +524,7 @@ public actor DeviceSessions {
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
+            if fleetSingleUse { workerClaimed = true }
             unusedDeadline = nil
             holds[deviceID] = newHold(for: agent, on: deviceID)
         case var hold? where hold.holder.key == agent.key:
