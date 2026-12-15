@@ -657,6 +657,7 @@ async fn fleet(shared: &Arc<Shared>, headers: &HeaderMap) -> Response<Body> {
             // The id Macs know this member by, so the page tells the member's own devices.
             "member_id": member.id,
             "device_views": fleet.team.device_views(&member.key),
+            "max_build_bytes": library::build_limit(),
             "session_grace_seconds": fleet.team.disconnect_grace().unwrap_or(shared.session_grace.as_secs()),
             "default_grace_seconds": shared.session_grace.as_secs(),
             "hosts": hosts,

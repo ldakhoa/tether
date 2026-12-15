@@ -26,6 +26,10 @@ mod video;
 const MIB: u64 = 1024 * 1024;
 const FORM_BYTES: u64 = 64 * 1024;
 
+pub(super) fn build_limit() -> u64 {
+    setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)
+}
+
 pub(super) fn authenticate(
     shared: &Shared,
     method: &Method,
@@ -129,7 +133,7 @@ async fn execute(
             .collect(),
     );
     let limit = match (method.as_str(), route) {
-        ("POST", "builds") => Some(setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)),
+        ("POST", "builds") => Some(build_limit()),
         ("POST", "comments")
             if header_text(&headers, &header::CONTENT_TYPE)
                 .is_some_and(|kind| kind.starts_with("multipart/")) =>
