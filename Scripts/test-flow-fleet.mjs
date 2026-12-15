@@ -18,6 +18,19 @@ async function until(description, check, attempts = 120) {
 }
 
 async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, videoSettings = {}, liveName, suite = false } = {}) {
+    const started = Date.now()
+    function progress(stage) {
+        if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
+    }
+    // A newly booted simulator competes with setup and password hashing on hosted Macs.
+    // Bound each request and name the phase without logging credentials or device names.
+    async function request(stage, url, options) {
+        try {
+            return await fetch(url, { ...options, signal: AbortSignal.timeout(liveName ? 20_000 : 5000) })
+        } catch (cause) {
+            throw new Error(`Fleet ${stage} failed after ${Date.now() - started} ms`, { cause })
+        }
+    }
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const children = []
@@ -59,6 +72,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         return /the hub listens on (127\.0\.0\.1:\d+)\b/.exec(hub.errors)?.[1]
     })
     const origin = `http://${address}`
+    progress('Hub listening')
     let cookie = ''
     async function read(path) {
         const response = await fetch(`${origin}/api/v1/${path}`, {
@@ -68,9 +82,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         return response
     }
     async function account(body) {
-        const response = await fetch(`${origin}/api/account`, {
+        const response = await request(`account ${body.action}`, `${origin}/api/account`, {
             method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
-            body: JSON.stringify(body), signal: AbortSignal.timeout(5000), redirect: 'error',
+            body: JSON.stringify(body), redirect: 'error',
         })
         assert.ok(response.ok, `account setup: ${response.status}`)
         cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie
@@ -79,6 +93,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     const control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
+    progress('Test credentials issued')
     const deviceEnv = liveName ? Object.fromEntries(['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_AVD_HOME', 'TMPDIR']
         .filter(key => process.env[key]).map(key => [key, process.env[key]])) : {}
     // The SDK, local adb server and daemon need the same Android user and
@@ -121,9 +136,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     }
     async function devices() {
         assert.equal(daemon.exitCode, null, 'device host exited')
-        const response = await fetch(`${origin}/api/v1/devices`, {
+        const response = await request('device inventory', `${origin}/api/v1/devices`, {
             headers: { authorization: `Bearer ${control.token}` },
-            signal: AbortSignal.timeout(5000), redirect: 'error',
+            redirect: 'error',
         })
         assert.ok(response.ok, `listing: ${response.status}`)
         return (await response.json()).items
@@ -136,6 +151,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.ok(matches.length <= 1, 'duplicate test device')
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
+        progress('Test device ready')
         return { target, devices, watchFrame, captureAgent, externalSuite }
     }
     const cold = await until('stopped demo device', async () =>
@@ -208,6 +224,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             return reply.result
         }
         await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'demo', version: '1' } })
+        progress('MCP initialized')
         agent.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         async function call(sessionId, name, fields = {}, failure = false) {
             const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } })
