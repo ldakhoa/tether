@@ -89,6 +89,7 @@ E134 tracks the independent Linux hub CI job and local protocol test commands (7
 E135 Mac native Run mock and one-report assertions at b8dce89b.
 E136 Read-only worker diagnostics cfb38011 and Android crash probe db6c145a.
 E137 Stopped iOS worker diagnostics and process death at 03f4b470 and be1b78f0.
+E138 6c456bc5 dedicated worker state lock, cold collision and warm replacement.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
