@@ -1415,6 +1415,27 @@ test('offline snapshot restores build bytes and requires replaying post-backup r
     { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    test('browser cold boot retains a marker until the QA session ends', async context => {
+        const { checkBrowserBoot } = await import('./fixtures/fleet-browser.mjs')
+        const { account, cold, devices, directory, origin } = await fleet(context)
+        assert.equal(cold.name, 'Fake iPad')
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        const marker = join(directory, 'daemon', 'FleetShutdown', createHash('sha256').update('FAKE-IPAD').digest('hex'))
+        const current = async () => (await devices()).find(row => row.sessionId === cold.sessionId)
+        assert.ok(!existsSync(marker))
+        await checkBrowserBoot({
+            origin, invite: invitation.link.split('#')[1], until,
+            active: async () => {
+                const row = await current()
+                return row?.state === 'booted' && row.busy && existsSync(marker)
+            },
+            released: async () => {
+                const row = await current()
+                return row?.state === 'shutdown' && !row.busy && !existsSync(marker)
+            },
+        })
+    })
+
     test('two browser accounts, an MCP client and queued CI contend without reviving ended sessions', async context => {
         const { browserContention } = await fleet(context)
         await browserContention()

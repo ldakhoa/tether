@@ -32,6 +32,29 @@ function browser() {
     }
 }
 
+export async function checkBrowserBoot({ origin, invite, until, active, released }) {
+    const qa = browser()
+    try {
+        qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPad on Demo'])
+        await until('tablet controls', () => qa.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes("Fake iPad")'))
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Start', '--exact'])
+        const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+        await until('QA boot and picture', picture)
+        await until('active marker and hold', active)
+        const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
+        assert.ok(session)
+        qa.run(['reload'])
+        await until('resumed tablet picture', picture)
+        assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), session)
+        assert.ok(await active(), 'reloading lost the hold or shutdown marker')
+        qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
+        await until('released tablet with no marker', released)
+    } finally {
+        qa.run(['close'])
+    }
+}
+
 export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, query, stopAgent, queueCI }) {
     const qa = browser()
     const admin = browser()
