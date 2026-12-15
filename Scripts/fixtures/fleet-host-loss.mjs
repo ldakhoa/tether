@@ -31,7 +31,7 @@ export function gone(pid) {
 }
 
 export async function crashWorker({ daemon, target, directory, captureAgent, devices, inventoryRows,
-    assertWatchEnded, startDaemon, until, warm, watchFrame, progress }) {
+    assertWatchEnded, startDaemon, until, warm, retireLoss, watchFrame, progress }) {
     assert.equal(target.state, warm ? 'booted' : 'shutdown')
     assert.match(target.name, /^Fleet-CI-[a-f0-9-]{36}$/i)
     const home = join(directory, 'daemon', 'FleetAVDs')
@@ -54,10 +54,20 @@ export async function crashWorker({ daemon, target, directory, captureAgent, dev
     await until('worker lease', async () => (await devices()).some(row =>
         row.sessionId === target.sessionId && row.revision === target.revision && row.state === target.state && row.busy))
     const pid = warm ? guestPID(daemon.pid, target.name) : undefined
+    if (retireLoss) {
+        await call(target.sessionId, 'disconnect_device')
+        await until('spent worker withdrawn before daemon loss', async () => (await inventoryRows()).length === 0)
+        assert.ok(!gone(pid), 'missed guest shutdown window')
+        assert.deepEqual(identity(), before)
+    }
     const start = performance.now()
     assert.ok(daemon.kill('SIGKILL'))
     await daemon.done
     assert.equal(daemon.signalCode, 'SIGKILL')
+    if (retireLoss) {
+        assert.doesNotMatch(daemon.output, /"event"\s*:\s*"retired"/)
+        progress('Daemon interrupted after inventory withdrawal and before retirement confirmation')
+    }
     await until('failed host excluded', async () => (await inventoryRows()).length === 0)
     await assertWatchEnded(session.watchUrl)
     await call(target.sessionId, 'query_ui_tree', {}, true)

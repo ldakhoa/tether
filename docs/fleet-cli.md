@@ -546,6 +546,18 @@ The runner must exit 2, leave no Run or command marker, and allow the
 private worker to retire. The dedicated workflow runs this case before
 the two interruptions.
 
+To test graceful daemon shutdown while a cold job is booting, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_WORKER_STOP_BOOT=1 \
+  FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+The test sends SIGTERM to the private test daemon while the hub stays
+available. It expects the CLI to report an environment interruption
+with exit 2, the command to remain unstarted, and the daemon to
+confirm retirement before a replacement is provisioned.
+
 For hub loss during a warm single-use lease, run
 
 ```sh
@@ -622,6 +634,21 @@ It waits for the original process to disappear before moving the private
 test directory. If exit cannot be confirmed, leave the directory offline
 and inspect the process and storage. This case runs separately from hub
 loss, storage pressure and automatic replenishment.
+
+To interrupt the daemon during retirement, use
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 \
+TETHER_TEST_WORKER_RETIRE_LOSS=1 FLOW_ANDROID_API=35 \
+bash Scripts/test-flow-live.sh android-suite
+```
+
+This variant releases the lease and waits for the worker to disappear
+from inventory. It requires the original guest to still exist before
+killing the test daemon. The same restart refusal, process exit and
+storage identity checks apply. Only the test harness moves its own
+disposable directory after verifying the guest has exited. Operational
+workers remain blocked pending inspection.
 
 ### Publish a JUnit report
 

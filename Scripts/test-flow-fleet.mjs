@@ -46,14 +46,18 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     if (parallel) assert.ok(worker && !replenish, 'two workers require Android without replenishment')
     const storage = process.env.TETHER_TEST_WORKER_STORAGE === '1'
     if (storage) assert.ok(worker && !warm, 'storage test requires a cold Android worker')
-    const hostLoss = process.env.TETHER_TEST_WORKER_HOST_LOSS === '1'
+    const retireLoss = process.env.TETHER_TEST_WORKER_RETIRE_LOSS === '1'
+    if (retireLoss) assert.ok(warm && process.env.TETHER_TEST_WORKER_HOST_LOSS !== '1',
+        'retirement loss requires a warm worker without another host crash')
+    const hostLoss = retireLoss || process.env.TETHER_TEST_WORKER_HOST_LOSS === '1'
     if (hostLoss) assert.ok(worker && !replenish && !parallel && !storage, 'host loss requires one isolated worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
     if (offlineRetirement) assert.ok(warm && !replenish && !hostLoss, 'hub loss requires a single warm Android worker')
     const interruptedRuns = new Set()
     const deniedWriter = process.env.TETHER_TEST_WORKER_READ_ONLY === '1'
     const bootLoss = process.env.TETHER_TEST_WORKER_BOOT_LOSS === '1'
-    if (bootLoss || deniedWriter) assert.ok(worker && !warm && !hostLoss && !storage && !parallel,
+    const stopBoot = process.env.TETHER_TEST_WORKER_STOP_BOOT === '1'
+    if (bootLoss || deniedWriter || stopBoot) assert.ok(worker && !warm && !hostLoss && !storage && !parallel,
         'admission tests require one cold Android worker')
     const workerExpiry = process.env.TETHER_TEST_WORKER_LEASE_EXPIRY === '1'
     if (workerExpiry) assert.ok(warm && !parallel && !replenish && !hostLoss && !offlineRetirement,
@@ -406,7 +410,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 const { crashWorker } = await import('./fixtures/fleet-host-loss.mjs')
                 verifyReplacement = await crashWorker({
                     daemon, target: await liveTarget(), directory, captureAgent, devices, inventoryRows,
-                    assertWatchEnded, startDaemon, until, warm, watchFrame, progress,
+                    assertWatchEnded, startDaemon, until, warm, retireLoss, watchFrame, progress,
                 })
                 daemon = startDaemon()
             }
@@ -465,6 +469,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             if (deniedWriter) {
                 daemon = startDaemon()
                 await interruptBoot(await liveTarget(), 'read-only')
+            }
+            if (stopBoot) {
+                daemon = startDaemon()
+                await interruptBoot(await liveTarget(), 'stop')
             }
             if (bootLoss) {
                 for (const fault of ['cancel', 'restart']) {
@@ -866,6 +874,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             && row.state === 'booting' && row.busy), 'lost boot interruption window')
         if (fault === 'cancel') {
             assert.ok(child.kill('SIGINT'))
+        } else if (fault === 'stop') {
+            assert.ok(daemon.kill('SIGTERM'))
         } else {
             await crashHub()
             await restartHub()
@@ -890,6 +900,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.equal(final.failureKind, null)
         } else {
             assert.equal(final.failureKind, 'environment')
+            if (fault === 'stop') {
+                assert.equal(final.finishedBy, 'client')
+                assert.equal(final.exitCode, 2)
+            }
         }
         assert.match(final.errorMessage, /cleanup is unconfirmed/)
         assert.equal(final.flows[0].status, 'not-run')
