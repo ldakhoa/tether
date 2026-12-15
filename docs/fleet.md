@@ -674,8 +674,26 @@ capacity even if no job arrives. The daemon verifies that the private inventory
 contains only the expected booted device and reports `warmed` with `boot_ms`
 before starting the idle timer. This measures boot and inventory checks,
 excluding provisioning and hub connection. A failed warmup triggers retirement.
-The worker still exits after one lease or idle expiry. Leave the flag off to
-boot on demand.
+By default the daemon exits after one lease or idle expiry. Leave the flag
+off to boot on demand.
+
+**Bounded replenishment (experimental).** To serve a short sequence of CI jobs,
+append `--detached --fleet-worker-warm --fleet-worker-idle 15m --fleet-worker-limit 4`
+to a disposable worker command. Choose a total count from 1 to 16 including
+the first device. This operator limit bounds sequential provisioning in one
+daemon. At most one of its devices is offered at a time. After a claimed
+device retires successfully, the daemon disconnects between leases and
+provisions a fresh device with a new ID. Expect a gap while it boots.
+Wait for a new inventory entry and use its current revision. Never resubmit
+an action whose dispatch result is unknown.
+
+An idle expiry ends the entire sequence. Errors during provisioning or
+retirement also stop the sequence. Check for `retired` before each
+`replenishing` event and for successful exit after the last retirement.
+Never run a restart loop over unconfirmed cleanup. The host token and
+daemon state directory are shared across this sequence. Use a single
+trust domain and separate dedicated Mac accounts for unrelated teams.
+Host files and services remain outside the disposable device boundary.
 
 For `tether-fleet run` on the same Mac, set `TETHER_SIM_DEVICE_SET` **only in
 the runner environment** to the absolute path of `FleetDevices` in the daemon
@@ -698,8 +716,8 @@ again. Only after confirming the set is empty and no provisioning or cleanup
 is still in progress, run `rmdir "$STATE/FleetDevices/.tether-pending"` if
 present. Keep the worker offline if ownership is uncertain or the marker
 is unexpected or nonempty. Fleet never adopts an orphan
-from an earlier process. This preview has no automatic crash recovery, warm
-replenishment or guarantee of isolation from host services and other OS users.
+from an earlier process. This preview has no automatic crash recovery
+or guarantee of isolation from host services and other OS users.
 
 **Single-use Android emulator (experimental).** On a dedicated Mac account
 with a separate test hub, choose an installed native system image and a Tether

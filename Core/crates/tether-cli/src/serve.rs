@@ -51,6 +51,7 @@ pub struct Request {
     pub fleet_agents_only: bool,
     pub fleet_simulator: Option<String>,
     pub fleet_emulator: Option<String>,
+    pub fleet_worker_limit: Option<String>,
     pub fleet_worker_warm: bool,
     pub fleet_worker_idle: Option<String>,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
@@ -200,6 +201,9 @@ pub fn plan(
         }
         if let Some(spec) = &request.fleet_emulator {
             arguments.extend(["--fleet-emulator".into(), spec.clone()]);
+        }
+        if let Some(count) = &request.fleet_worker_limit {
+            arguments.extend(["--fleet-worker-limit".into(), count.clone()]);
         }
         if request.fleet_worker_warm {
             arguments.push("--fleet-worker-warm".into());
@@ -767,6 +771,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 allow_display_sleep: false,
@@ -827,6 +832,8 @@ mod tests {
                 fleet_agent_access: true,
                 fleet_agents_only: true,
                 fleet_simulator: Some("phone@runtime".into()),
+                detached: true,
+                fleet_worker_limit: Some("2".into()),
                 fleet_worker_warm: true,
                 fleet_worker_idle: Some("15m".into()),
                 ..Request::default()
@@ -836,12 +843,14 @@ mod tests {
             Some(daemon.clone()),
         )
         .unwrap();
-        assert!(
-            dedicated
-                .arguments
-                .windows(3)
-                .any(|w| w == ["--fleet-worker-warm", "--fleet-worker-idle", "15m"])
-        );
+        assert!(dedicated.arguments.windows(5).any(|w| w
+            == [
+                "--fleet-worker-limit",
+                "2",
+                "--fleet-worker-warm",
+                "--fleet-worker-idle",
+                "15m"
+            ]));
         assert!(
             dedicated
                 .arguments

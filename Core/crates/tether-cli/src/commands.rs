@@ -860,6 +860,17 @@ fn check_agents_only(p: &Parsed) -> Result<(), String> {
     if p.value("fleet-simulator").is_some() && p.value("fleet-emulator").is_some() {
         return Err("Specify only one Fleet device per worker.".into());
     }
+    if let Some(raw) = p.value("fleet-worker-limit") {
+        if !p.has("detached") || !p.has("fleet-worker-warm") {
+            return Err("--fleet-worker-limit requires --detached and --fleet-worker-warm".into());
+        }
+        if !raw
+            .parse::<u8>()
+            .is_ok_and(|n| (1..=16).contains(&n) && n.to_string() == raw)
+        {
+            return Err("--fleet-worker-limit must be a count from 1 to 16".into());
+        }
+    }
     if p.has("fleet-worker-warm") && p.value("fleet-worker-idle").is_none() {
         return Err("--fleet-worker-warm requires --fleet-worker-idle".into());
     }
@@ -1051,6 +1062,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agents_only: p.has("fleet-agents-only"),
         fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
         fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+        fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
         fleet_worker_warm: p.has("fleet-worker-warm"),
         fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
         allow_display_sleep: p.has("allow-display-sleep"),
@@ -1139,6 +1151,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agents_only: p.has("fleet-agents-only"),
             fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
             fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+            fleet_worker_limit: p.value("fleet-worker-limit").map(str::to_owned),
             fleet_worker_warm: p.has("fleet-worker-warm"),
             fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
             real_devices,
@@ -1181,6 +1194,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "allow-display-sleep",
     "fleet-agent-access",
     "fleet-agents-only",
+    "fleet-worker-limit",
     "fleet-worker-warm",
     "fleet-simulator",
     "fleet-emulator",
@@ -3801,6 +3815,11 @@ pub static COMMANDS: &[Cmd] = &[
                 "path",
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
+            Opt::value(
+                "fleet-worker-limit",
+                "count",
+                "Supply 1 to 16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.",
+            ),
             Opt::flag(
                 "fleet-worker-warm",
                 "Boot the disposable device before joining the hub. Requires --fleet-worker-idle.",
@@ -3972,6 +3991,11 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "allow-display-sleep",
                 "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::value(
+                "fleet-worker-limit",
+                "count",
+                "Supply 1 to 16 fresh devices in sequence. Requires --detached and --fleet-worker-warm.",
             ),
             Opt::flag(
                 "fleet-worker-warm",
@@ -5895,6 +5919,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 ..Default::default()
@@ -6451,6 +6476,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 allow_display_sleep: false,
@@ -6505,6 +6531,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_limit: None,
                 fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 allow_display_sleep: false,
@@ -6569,6 +6596,16 @@ mod tests {
             Action::Serve(request) if request.fleet_emulator.as_deref() == Some("phone@image")));
         let idle = ["--fleet-worker-idle", "15m"];
         let warm = ["--fleet-worker-warm"];
+        let pool = [&emulator[..], &idle, &warm, &["--fleet-worker-limit", "2"]].concat();
+        assert!(built("serve", &pool).is_err());
+        let mut detached = [pool.as_slice(), &["--detached"]].concat();
+        assert!(matches!(built("serve", &detached).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_limit.as_deref() == Some("2")));
+        for invalid in ["0", "02", "-1", "17", "all"] {
+            let index = detached.len() - 2;
+            detached[index] = invalid;
+            assert!(built("serve", &detached).is_err());
+        }
         assert!(built("serve", &[&emulator[..], &warm].concat()).is_err());
         assert!(
             matches!(built("serve", &[&emulator[..], &warm, &idle].concat()).unwrap().action,
