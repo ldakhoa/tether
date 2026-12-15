@@ -57,6 +57,7 @@ E97 and E98 cover L6 Android signed sessions and iOS sync monitoring.
 E99 records hosted checks through E93.
 E100 exercises local L1 and L3 ownership under process loss.
 E101–102 cover L6 hub restarts and offline Android worker retirement.
+E103 tests L3 delayed polling against the original deadline.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
