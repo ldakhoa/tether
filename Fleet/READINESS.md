@@ -1685,6 +1685,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E226 · df5da4ff addresses a deadline mismatch found investigating E225. CoreSimulator bootstatus alone permits 300 s. Only boot_device now allows 360 s total at the Mac, 375 s for the hub to receive a reply header and 400 s at Flow and MCP clients. Ownership checks, cancellation and no replay remain mandatory. Local fmt and strict Clippy passed, four Rust crates passed 408 with one ignored benchmark, then 79 hub-link tests passed including a new paused-clock test for completion after 301 s, revocation and stalled boot release. This does not establish the cause of either hosted failure. Recheck both suites, including native ownership proof and teardown.
 
+- E227 · 3cfbfdfa extends P1-02. Dropping the channel after boot dispatch reproduced a generic connection error and an aborted preparation with cleanup unconfirmed. The CLI now identifies the unknown boot outcome explicitly, and the hosted harness recognizes the exact redacted label. A second test withholds a proof reply during a live child command. The driver PID disappears, one start is recorded, no video is collected, the run is aborted as an environment failure and release remains unconfirmed. Seven external CLI tests and 35 Node fixture tests passed locally, plus fmt and strict Clippy. Fake hub and ADB only. The hosted fault source and real device retirement still require separate proof.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
