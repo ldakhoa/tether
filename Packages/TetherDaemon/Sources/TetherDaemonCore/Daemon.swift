@@ -50,7 +50,43 @@ public enum Daemon {
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
         let physical = options.demo || options.androidOnly || !options.realDevices
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
-        let registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
+        let privateSet: FleetDeviceSet?
+        let slot: FleetSimulatorSlot?
+        let registry: DeviceRegistry
+        let singleUse: (@Sendable () -> Void)?
+        if let spec = options.fleetSimulator {
+            guard !SimulatorPasteboardSync.isOn() else {
+                throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before starting a dedicated simulator.")
+            }
+            let isolated = try FleetDeviceSet(state: state)
+            privateSet = isolated
+            let source = SimulatorBackend(
+                deviceSetPath: isolated.directory, networkRouteDirectory: state.appending(path: "NetworkRouting")
+            )
+            guard try await source.devices().isEmpty else {
+                throw DaemonOptionError(message: "Inspect leftover simulators in \(isolated.directory.path) before restarting.")
+            }
+            let simulator = try await FleetSimulatorSlot.create(
+                on: source, templateID: spec.template, runtimeID: spec.runtime
+            )
+            slot = simulator
+            registry = DeviceRegistry(backends: [simulator])
+            // Seal admission synchronously, then allow the hub link to flush
+            // its release reply before disconnecting the single-use worker.
+            singleUse = {
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    stop.finish()
+                }
+            }
+            output.emit("provisioned", "Created \(simulator.created.name) (\(simulator.created.id)).")
+        } else {
+            slot = nil
+            privateSet = nil
+            registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
+            singleUse = nil
+        }
+        defer { withExtendedLifetime(privateSet) {} }
         if let physical { settings.attach(physical, registry: registry) }
         // The standalone host's own capture proxy. Its certificate and ports stay in the state
         // folder, so they are never the app's.
@@ -75,7 +111,7 @@ public enum Daemon {
         let rollingBuffer = RollingBufferStore(registry: registry)
         let recency = DeviceRecency(
             file: state.appending(path: "RecentDevices.json"),
-            simulatorDevices: options.demo ? nil : options.deviceSet
+            simulatorDevices: options.demo ? nil : privateSet?.directory ?? options.deviceSet
                 ?? URL.libraryDirectory.appending(path: "Developer/CoreSimulator/Devices")
         )
         // One person per device: always on a joined Mac, on another with --device-sessions. Such a
@@ -83,7 +119,7 @@ public enum Daemon {
         let load = options.deviceSessions ? MacLoad() : nil
         let sessions: DeviceSessions? = if let load {
             await DeviceSessions.serving(
-                registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly,
+                registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly, afterSingleUse: singleUse,
                 admission: SessionAdmission(
                     loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
                 )
@@ -128,7 +164,7 @@ public enum Daemon {
         await registry.start()
         _ = await registry.refresh()
         let avds = try await avdsToBoot(options.bootAVDs, in: registry)
-        await temporary.deleteLeftovers(using: registry)
+        if slot == nil { await temporary.deleteLeftovers(using: registry) }
         // Noted whether or not a browser is listening, so what the CLI boots counts too.
         let updates = registry.deviceUpdates()
         let noting = Task {
@@ -175,9 +211,12 @@ public enum Daemon {
         } catch {
             await browser.stop()
             await server.stop()
+            if let slot { try await slot.retire() }
             throw error
         }
-        if options.fleetAgentsOnly {
+        if slot != nil {
+            output.emit("started", "Fleet automation only. This Mac will disconnect after one simulator lease.")
+        } else if options.fleetAgentsOnly {
             output.emit("started", "Fleet automation only. Pairing and local MCP are disabled. Device data is retained.")
         } else {
             output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
@@ -259,7 +298,16 @@ public enum Daemon {
         await rollingBuffer.stopAll()
         await recorder.stopAll()
         await lookin.disconnectAll()
-        await temporary.deleteOwn(using: registry)
+        if let slot {
+            await registry.closeSession(for: slot.created.id)
+            guard let sessions, await sessions.fleetInventory().unavailable.isEmpty else {
+                throw DaemonOptionError(message: "Unconfirmed cleanup. Inspect \(slot.created.name) (\(slot.created.id)).")
+            }
+            try await slot.retire()
+            output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).")
+        } else {
+            await temporary.deleteOwn(using: registry)
+        }
         output.emit("stopped", "Tether daemon stopped.")
     }
 

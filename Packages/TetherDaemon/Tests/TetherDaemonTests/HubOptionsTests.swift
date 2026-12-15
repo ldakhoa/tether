@@ -14,6 +14,21 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func simulatorLeaseRequiresDedicatedHostAndOneExactPair() throws {
+        let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let slot = ["--fleet-simulator", "phone@runtime"]
+        let dedicated = hub + ["--fleet-agents-only"]
+        let options = try DaemonOptions.parse(dedicated + slot, environment: env)
+        #expect(options.fleetSimulator?.template == "phone")
+        #expect(options.fleetSimulator?.runtime == "runtime")
+        for invalid in [hub + slot, dedicated + slot + slot, dedicated + slot + ["--android-only"],
+                        dedicated + slot + ["--demo"], dedicated + slot + ["--boot-avd", "pixel"],
+                        dedicated + slot + ["--device-set", "/tmp"], dedicated + ["--fleet-simulator", "phone"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(invalid, environment: env) }
+        }
+    }
+
     @Test func automationOnlyRequiresExplicitAccessAndDisablesBrowserPairing() throws {
         let hub = ["--hub", "https://fleet.example.com", "--fleet-agents-only"]
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
