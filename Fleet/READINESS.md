@@ -111,7 +111,7 @@ No virtual device workflow result established at that SHA. Request independent r
 | P0-02 CI | Strict two-architecture camera build and hosted ios-frame and ios-suite complete | [Hosted compile failed](https://github.com/ldakhoa/tether/actions/runs/49481480914/job/152325785512) on deprecated orientation storage in TetherSimCamera.m with SDK 26.5. Both runtime steps skipped. a85d8cb6 preserves legacy accessors with NSInteger storage. Local SDK 27.2 strict arm64 and x86_64 build, signature verification and standalone-cli plus fleet-cli debug builds passed. [Hosted retry](https://github.com/ldakhoa/tether/actions/runs/49488773424/job/152350109290) passed camera compilation and failed later when Xcode 26 lipo parsed the binary path as an architecture. 146778bf puts the file first. All seven arm64 checks and three missing-slice negatives verified locally. [Hosted df3ad005](https://github.com/ldakhoa/tether/actions/runs/49491371998/job/152358609035) built successfully. iOS 26.5 frame test failed with an unlabelled TimeoutError after 120.2 s. Cold suite skipped. Local iOS 26.3 frame and cold suite passed in 5.25 s and 20.11 s on the rebuilt Mac CLI. These are test durations, not latency measurements. [Hosted 291cbd05](https://github.com/ldakhoa/tether/actions/runs/49494606293/job/152369364721) ran both tests. Both timed out during target discovery after successful credential setup, before watch or suite execution. [Hosted 91d01505](https://github.com/ldakhoa/tether/actions/runs/49498524131/job/152382711093) aligned the explicit set, Xcode and HOME. The Mac connected in both tests but the device API returned zero devices. Frame hit the test deadline and the suite timed out during discovery. E25 and E26 diagnose the SDK failures. Verified on hosted 0abd762e in E30. Recheck on the release candidate. |
 | P1-03 OPS | Build Docker image from clean checkout, start as nonroot, load both clients and authenticated watch | Static defect in Tools/tether-distribution/hub/Dockerfile and context. ed83f42c includes both clients, dependencies and shared code. Local git archive plus existing wasm built with Node 24 and five nonempty assets verified. actionlint passed. No local Docker daemon. [Hosted build](https://github.com/ldakhoa/tether/actions/runs/49488445292/job/152348887390) failed unpacking serde concurrently (.cargo-ok already exists). 595d44f4 locks shared registry mounts. [Hosted image](https://github.com/ldakhoa/tether/actions/runs/49488773397/job/152349951736) passed build, nonroot startup, health and browser asset checks at 5fc64450. eb90332f adds a fresh-volume check for the authenticated remote index and assets, denied anonymous subscription and authenticated publisher-to-viewer PNG delivery. Passed on a local standalone hub and [hosted Linux image](https://github.com/ldakhoa/tether/actions/runs/49491371874/job/152358603329) at df3ad005. No live device control in the container test. |
 | P0-04 L6 | Delay shutdown, deny browser and agent claims until completion. Expose failure and prevent unsafe reuse | Race reproduced locally on d28e9a94 using a gated shutdown in SessionCleanupTests. Agent claim, browser view and takeover succeeded during cleanup. 0af5b508 guards grants, starts and removal, quarantines failed stops for the actor lifetime and reports the reason. Local swift test --package-path Packages/TetherRemote passed 357 tests including delayed shutdown, failure, sibling access and reuse before inventory refresh. 4083591b reports cleanup as unavailable to the hub and refreshes observers at completion. Local filters passed 66 session and 14 HubLink tests. 85ce1c47 and E11 fence named Fleet starts during release. E38 covers an Android transport crash during retirement. E51 withdraws spent workers. Outstanding live delayed cleanup, restart persistence, operator recovery and native boot cancellation. |
-| P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Local 87e0dd14 and E10 reproduce byte retention after reinstall on both platforms. AndroidSession install -r and SimulatorSession install preserve developer state. capture/verify.rs resets one app only. E29 and E32 cover Android app data, one AppOps override and airplane mode across Admin and QA. E36 checks Simulator clipboard settings before access. E37 checks an Android runtime camera grant. E65 checks Android clipboard and HTTP proxy state. Login, keychain, other permissions, iOS clipboard and broader network state remain unverified against pinned docs/testing/qa-session.md and docs/automation/flows.md. |
+| P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Local 87e0dd14 and E10 reproduce byte retention after reinstall on both platforms. AndroidSession install -r and SimulatorSession install preserve developer state. capture/verify.rs resets one app only. E29 and E32 cover Android app data, one AppOps override and airplane mode across Admin and QA. E36 checks Simulator clipboard settings before access. E37 checks an Android runtime camera grant. E65 checks Android clipboard and HTTP proxy state. E97 checks Android synthetic login and Keystore. E98 monitors active iOS workers. External login, iOS keychain, other permissions, iOS clipboard and broader network state remain unverified against pinned docs/testing/qa-session.md and docs/automation/flows.md. |
 | P1-01 L1–4 | With A now busy, auto-select B before action. Honor pins and never replay uncertain dispatch | Partial. E4–E7 through b46b405d fence agent admission. E13 adds load preference and pinned MCP waits. E14 and E27 verify parallel fallback and one fresh listing against a stub hub. Live two-host races, stale inventory and capacity changes still need evidence. |
 | P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. E64 bounds negotiated reports and tests runner loss. Older reports still use 24-hour pruning. Other Drop paths log release trouble. Device recovery after hub restart or in-flight cleanup remains open. |
 | P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks local ports and explicit origins (E60), H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. E61 verifies local HTTPS sign-in, inventory and WSS. Cross-machine input and lifecycle proof missing. |
@@ -1111,6 +1111,36 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   had no additional PNGs. Check motion separately. The first iOS frame
   took 6597.58 ms under shared host load. Longer memory recovery,
   device density and interactive latency remain open.
+
+- E97 · Local P0-03 and L6, e2bd609f with 12b457fd binaries.
+  [Android worker checks](../docs/fleet-cli.md) on Android 15 arm64,
+  SDK 35 and Build Tools 35.0.0. TETHER_TEST_FLEET_LOGIN=1 with
+  TETHER_TEST_FLEET_WORKER=1 passed cold in 57.35 s and with
+  TETHER_TEST_FLEET_WARM=1 in 75.74 s. Warm boot readings in order
+  were 14417 ms (expired unused), 14315 ms (Admin) and 13827 ms (QA).
+  Both trials used one signed APK per pair. Admin could resume after
+  force-stop and the fresh-state probe detected the seeded login. QA
+  had neither the token nor the app's Android Keystore key. Both runs
+  verified previous token exclusion and retirement. No external identity
+  service, cloud restore, hardware-backed key or hosted Android evidence.
+
+- E98 · Local P0-03 and L6, bf30e3d1. Repeated E93 daemon tests with
+  warnings denied. 110 passed, five skipped (Android and physical device
+  cases). Fake preference changes finish the shutdown stream and prevent
+  another boot. Cancelling a monitor on normal retirement preserves the
+  next generation. Stopped iOS 26.3 provisioning and disposal passed.
+  No preference change or live iOS pasteboard access. Periodic checks
+  cannot exclude exposure before detection or short-lived changes.
+
+- E99 · Hosted PR checks for a59e8220, before E95–98.
+  [iOS](https://github.com/ldakhoa/tether/actions/runs/49572649303/job/152642080512)
+  passed both frame and cold suite tests with zero skips. One loopback
+  sample measured 86.25 ms to grant and 1586.09 ms to a 589×1280 PNG.
+  [Linux](https://github.com/ldakhoa/tether/actions/runs/49572649342/job/152642080354),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49572649239/job/152642078715)
+  and [image](https://github.com/ldakhoa/tether/actions/runs/49572649423/job/152642080335)
+  passed. [Core](https://github.com/ldakhoa/tether/actions/runs/49572649342/job/152642080896)
+  failed to acquire a hosted macOS ARM64 runner. Zero steps ran.
 
 ## Measurement and release protocol
 

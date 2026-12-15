@@ -53,6 +53,8 @@ E93 covers marker identity and permissions for L6 simulator cleanup.
 E94 records hosted checks through E86 only.
 E95 checks queue deadlines and boot state at dispatch.
 E96 covers local PERF process samples around Watch leases.
+E97 and E98 cover L6 Android signed sessions and iOS sync monitoring.
+E99 records hosted checks through E93.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
