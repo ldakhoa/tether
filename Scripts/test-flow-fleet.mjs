@@ -296,6 +296,26 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         } finally {
             retired.close()
         }
+        if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
+            const stopped = async () => {
+                const row = await held()
+                return row?.state === 'shutdown' && !row.busy
+            }
+            await until('first cold device shutdown', stopped, 1200)
+            const hung = start('tether-fleet', [...args, '--command-timeout', '1', '--junit', 'partial.xml', '--',
+                '/bin/sh', '-ec', 'echo partial > partial.xml; sleep 30'], env)
+            await until('external suite timeout', () => hung.exitCode !== null, 2200)
+            assert.equal(hung.exitCode, 2)
+            assert.equal(readFileSync(join(directory, 'partial.xml'), 'utf8'), 'partial\n')
+            const runs = (await (await read('runs')).json()).items
+            assert.equal(runs.length, 2)
+            const aborted = runs.find(run => run.id !== items[0].id)
+            assert.equal(aborted.status, 'aborted')
+            const detail = await (await read(`runs/${aborted.id}`)).json()
+            assert.equal(detail.flows.length, 1)
+            assert.equal(detail.flows[0].failureMessage, 'External command exceeded its time limit.')
+            await until('timed out device shutdown', stopped, 1200)
+        }
     }
     async function standalone() {
         const writer = await account({ action: 'token', name: 'Writer', host: false, write: true })
@@ -325,7 +345,8 @@ if (process.env.TETHER_LIVE_FRAME) {
     const suite = process.env.TETHER_FRAME_MODE === 'suite'
     const title = suite ? 'live device sends a watch frame during a cold external suite'
         : 'live device sends its first watch frame through the hub'
-    test(title, { timeout: suite ? 330_000 : 180_000 }, async context => {
+    const suiteTimeout = process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : 330_000
+    test(title, { timeout: suite ? suiteTimeout : 180_000 }, async context => {
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
