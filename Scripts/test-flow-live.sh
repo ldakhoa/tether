@@ -31,12 +31,15 @@ case "$1" in
             exit 64
         fi
         ;;
-    android|flutter-android|react-native-android|android-frame|android-suite|display|network|android-clipboard)
+    android|flutter-android|react-native-android|android-frame|android-suite|display|network|android-clipboard|android-idle)
         platform=android
         suite=AndroidScrollLiveTests
         if [[ $1 == flutter-android || $1 == react-native-android ]]; then
             package=Packages/TetherAndroid
             suite=AndroidFrameworkFieldTests
+        elif [[ $1 == android-idle ]]; then
+            package=Packages/TetherAndroid
+            suite=DedicatedEmulatorLiveTests
         elif [[ $1 == android-clipboard ]]; then
             package=Packages/TetherDaemon
             suite=FleetClipboardLiveTests
@@ -54,7 +57,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, ios-frame, android-frame, ios-suite or android-suite.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, android-idle, ios-frame, android-frame, ios-suite or android-suite.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -139,10 +142,13 @@ if [[ $platform == ios ]]; then
 else
     export ANDROID_AVD_HOME="$scratch/avd"
     mkdir "$ANDROID_AVD_HOME"
+    if [[ $1 == android-idle ]]; then name="TetherTest-Fleet-CI-$(uuidgen)"; fi
     Scripts/heavy.sh Packages/TetherAndroid/.build/debug/tether-android create "$name" phone "system-images/android-$version/google_apis/arm64-v8a/"
     if [[ $1 == android-suite ]]; then
         export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
         Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
+    elif [[ $1 == android-idle ]]; then
+        TETHER_TEST_OWNED_AVD=1 Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
     elif [[ $suite == AndroidFrameworkFieldTests ]]; then
         sed -i '' 's/^hw\.keyboard=yes$/hw.keyboard=no/' "$ANDROID_AVD_HOME/$name.avd/config.ini"
         Scripts/with-emulator.sh "$name" "${test_command[@]}"

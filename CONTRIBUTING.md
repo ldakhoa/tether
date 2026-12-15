@@ -93,7 +93,10 @@ only a dedicated, disposable Apple silicon Mac runner in the `tether-virtual-dev
 the build prerequisites, a working virtualization environment and no personal devices, accounts
 or signing keys. Restrict the runner group to this trusted workflow; don't expose it to pull
 requests. Set `TETHER_TEST_IOS` and `TETHER_TEST_ANDROID_API` to select installed runtimes
-(defaults `26-3` and `35`). Each check cleans up only the simulator or emulator it creates.
+(defaults `26-3` and `35`). Install Android Emulator with `-idle-grpc-timeout` support
+(tested on 37.3.10). Run `bash Scripts/test-flow-live.sh android-idle` locally to verify
+that a dedicated guest stays alive with worker heartbeats and exits when they stop.
+Each check cleans up only the simulator or emulator it creates.
 
 ## Sending a change
 

@@ -51,6 +51,8 @@ jobs:
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
         run: bash Scripts/test-flow-live.sh android-suite
+      - name: Check Android worker heartbeat and idle guest exit
+        run: bash Scripts/test-flow-live.sh android-idle
       - name: Verify clipboard isolation across fresh headless Android workers
         run: bash Scripts/test-flow-live.sh android-clipboard
       - name: Check stopped worker crash quarantine and disposable Android job isolation
