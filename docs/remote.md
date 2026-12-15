@@ -235,6 +235,19 @@ other apps, web views, or when it cannot identify the foreground app or active f
 If delivery is uncertain, check the field before retrying. Tether never resends the text
 automatically. US keyboard input and explicit clipboard actions are unchanged.
 
+Flutter text fields in the same trusted apps can also receive Unicode directly.
+The helper checks the active Flutter text client again after 200 ms. A formatter
+that removes the whole edit stops replay. If it keeps only some characters, the
+change counts as input. Use a separate assertion when the exact value matters.
+A focus change during this check can leave the edit unconfirmed even when
+the app received it. A later reset can go undetected.
+
+On Flutter 3.50.3 with semantics enabled and iOS 26.3, the accessibility tree
+reported field identifiers and the secure trait on the password field, but
+didn't report which field had focus. Flow Capture keeps typed values private
+when it can't verify focus and a nonsecure field. Direct typing doesn't grant
+permission to export those values.
+
 For apps that embed trusted pages, set `TETHER_SIMULATOR_WEB_TEXT_APPS=dev.example.web`
 and follow the same launch steps. This enables both native and WKWebView edits for those
 bundle IDs. The setting covers every page the app loads. Only enable it if you trust

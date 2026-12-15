@@ -26,6 +26,11 @@ thread. It compares values locally and returns only a status. A changed value gi
 otherwise gives `unchanged`. Other outcomes are `refused`, `unsupported`, `unavailable`
 and `unknown`. A lost reply after dispatch is treated as unknown and never retried.
 
+For a Flutter text input view, the helper uses the active Flutter client and
+`UITextInput` selection. It checks the client, focus and value after 200 ms to
+allow Dart input formatters to finish. Changing clients gives `unknown`.
+Neither the client identifier nor field contents leave the app.
+
 ## Loading
 
 The probe is a dynamic library for the iOS Simulator (`TetherViewProbe.dylib`, arm64 and x86_64),

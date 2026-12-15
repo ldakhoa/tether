@@ -258,6 +258,45 @@ static BOOL TVPAllowsEdit(id<UITextInput> input, UITextRange *selection, NSStrin
         [delegate textView:target shouldChangeTextInRange:range replacementText:text];
 }
 
+static NSNumber *TVPFlutterClient(UIView *view) {
+    if (![view respondsToSelector:NSSelectorFromString(@"textInputClient")]) return nil;
+    id client = [view valueForKey:@"textInputClient"];
+    return [client isKindOfClass:NSNumber.class] && [client integerValue] > 0 ? client : nil;
+}
+
+static NSString *TVPFlutterValue(id<UITextInput> input) {
+    UITextRange *range = [input textRangeFromPosition:input.beginningOfDocument toPosition:input.endOfDocument];
+    return range ? [[input textInRange:range] copy] : nil;
+}
+
+static NSString *TVPInsertFlutterText(UIView *view, NSString *text, void (^finish)(NSString *)) {
+    if (![view conformsToProtocol:@protocol(UITextInput)]) return @"unsupported";
+    id<UITextInput> input = (id<UITextInput>)view;
+    UIWindow *window = view.window;
+    NSNumber *client = TVPFlutterClient(view);
+    UITextRange *selection = input.selectedTextRange;
+    if (!client || !selection || input.markedTextRange || !window.isKeyWindow) return @"unavailable";
+    NSString *before = TVPFlutterValue(input);
+    if (!before) return @"unavailable";
+    BOOL same = [[input textInRange:selection] isEqualToString:text];
+    [input insertText:text];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        NSString *status = @"unknown";
+        @try {
+            if (view.isFirstResponder && view.window == window && window.isKeyWindow && !window.hidden &&
+                UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+                !input.markedTextRange && [client isEqual:TVPFlutterClient(view)]) {
+                NSString *after = TVPFlutterValue(input);
+                if (after) status = ![before isEqualToString:after] ? @"changed" : same ? @"identical" : @"unchanged";
+            }
+        } @catch (NSException *exception) {
+            status = @"unknown";
+        }
+        finish(status);
+    });
+    return nil;
+}
+
 static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString *)) {
     UIApplication *application = UIApplication.sharedApplication;
     if (application.applicationState != UIApplicationStateActive) return @"unavailable";
@@ -279,6 +318,9 @@ static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString
             continue;
         }
         if (web && TVPInsertWebText(view, text, finish)) return nil;
+        if ([view isKindOfClass:NSClassFromString(@"FlutterTextInputView")]) {
+            return TVPInsertFlutterText(view, text, finish);
+        }
         BOOL field = [view isKindOfClass:UITextField.class];
         if (!field && ![view isKindOfClass:UITextView.class]) return @"unsupported";
         if (field ? !((UITextField *)view).enabled : !((UITextView *)view).editable) return @"refused";
@@ -313,12 +355,12 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
         if (![text isKindOfClass:NSString.class] || !text.length || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 262144)
             return [TVPReply error:TVPMakeError(@"badRequest", @"Invalid text.")];
         __block NSString *status = @"unknown";
-        __block NSString *webResult = nil;
+        __block NSString *deferredResult = nil;
         dispatch_semaphore_t completed = dispatch_semaphore_create(0);
         if (!TVPRunOnMain(1, ^{
             @try {
                 status = TVPInsertText(text, TVPBool(params, @"web", NO), ^(NSString *result) {
-                    webResult = result;
+                    deferredResult = result;
                     dispatch_semaphore_signal(completed);
                 });
             } @catch (NSException *exception) {
@@ -327,7 +369,7 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
         })) return [TVPReply error:TVPBusyError()];
         if (!status) {
             long wait = dispatch_semaphore_wait(completed, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
-            status = wait == 0 ? webResult : @"unknown";
+            status = wait == 0 ? deferredResult : @"unknown";
         }
         return [TVPReply result:@{@"status": status} attachment:nil];
     }
