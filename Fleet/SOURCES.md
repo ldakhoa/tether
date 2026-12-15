@@ -22,7 +22,7 @@ No umbrella result closes an individual case automatically.
 
 The [L1 and VID checks](READINESS.md) include local stream admission and
 frame delivery after integrating Tether main a7c20280 in E45, queued input in E46 and dedicated host admission
-in E47. This does
+in E47. L4 covers pressure changes before allocation in E48. This does
 not change the upstream snapshot or close any individual Tapflow issue.
 
 ## Product documentation
