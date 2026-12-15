@@ -657,7 +657,10 @@ Keep it off when developers need to use Web Remote on this host.
 **Disposable worker capacity.** Before creating or booting an iOS or
 Android worker, the daemon checks for at least 4 GiB free on its state
 volume and refuses critical macOS memory pressure. Missing readings also
-stop the operation. Cleanup remains available. This is a local safety
+stop the operation. The Mac repeats this check at the first grant,
+including on prebooted workers and with load limits off. Refusal leaves
+the original idle deadline in effect. A later capacity drop alone does
+not revoke an active lease. Cleanup remains available. This is a local safety
 floor. Size storage for the actual image, installed apps and concurrent
 jobs. The check reserves no space and does not coordinate multiple daemons.
 

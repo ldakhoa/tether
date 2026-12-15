@@ -43,6 +43,10 @@ public struct SessionAdmission: Sendable {
     /// refused for load.
     public var readings: @Sendable () -> SessionLoad?
 
+    /// Check local worker storage and pressure at the first grant, even
+    /// when Fleet's load limit is disabled. Shared devices skip this check.
+    public var workerReady: @Sendable () -> Bool = { true }
+
     public init(
         loadLimit: Int? = defaultLoadLimit,
         agentDevices: Int? = nil,

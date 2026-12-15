@@ -147,15 +147,18 @@ public enum Daemon {
         // One person per device: always on a joined Mac, on another with --device-sessions. Such a
         // Mac also says no when it is full, by readings it shares with the hub link.
         let load = options.deviceSessions ? MacLoad() : nil
-        let sessions: DeviceSessions? = if let load {
-            await DeviceSessions.serving(
+        let sessions: DeviceSessions?
+        if let load {
+            var admission = SessionAdmission(
+                loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
+            )
+            admission.workerReady = { (try? FleetWorkerCapacity.check(at: state)) != nil }
+            sessions = await DeviceSessions.serving(
                 registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly, afterSingleUse: singleUse,
-                admission: SessionAdmission(
-                    loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
-                )
+                admission: admission
             )
         } else {
-            nil
+            sessions = nil
         }
         let browser = await DaemonBrowser(
             options: options, registry: registry, state: state, recency: recency, approvals: approvals, sessions: sessions

@@ -75,6 +75,46 @@ struct SessionCleanupTests {
         #expect(await sessions.agentCall("one") == .shutdownFailed)
     }
 
+    @Test(arguments: [false, true])
+    func workerCapacityIsCheckedAtGrantWithoutDisruptingAnOwner(warm: Bool) async throws {
+        let ready = Shared(false)
+        var admission = SessionAdmission(loadLimit: nil)
+        admission.workerReady = { ready.withLock { $0 } }
+        let worker = DeviceSessions(fleetAgentsOnly: true, afterSingleUse: {}, admission: admission) { _ in }
+        let shared = DeviceSessions(admission: admission) { _ in }
+        for host in [worker, shared] {
+            await host.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: warm, isReal: false)])
+        }
+        #expect(await shared.claimAgent("one", owner: "developer") == .granted)
+        #expect(await worker.claimAgent("one", owner: "first") != .granted)
+        #expect(await !worker.workerClaimed)
+        #expect(await worker.fleetInventory().held.isEmpty)
+        ready.withLock { $0 = true }
+        try #require(await worker.claimAgent("one", owner: "second") == .granted)
+        ready.withLock { $0 = false }
+        #expect(await worker.renewAgent("one", owner: "second") == nil)
+        #expect(await worker.agentDone("one", agent: .agent(name: "second")))
+        #expect(await worker.fleetInventory().retiring)
+        await worker.endAll()
+        await shared.endAll()
+    }
+
+    @Test func workerThatExpiresDuringTheCapacityCheckCannotBeGranted() async {
+        let clock = ManualSessionClock()
+        var admission = SessionAdmission()
+        admission.workerReady = {
+            clock.advance(by: 10)
+            return true
+        }
+        let worker = DeviceSessions(clock: clock, afterSingleUse: {}, admission: admission) { _ in }
+        await worker.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        await worker.expireUnusedWorker(after: 10)
+        #expect(await worker.claimAgent("one", owner: "first") != .granted)
+        #expect(await worker.fleetInventory().retiring)
+        #expect(await !worker.workerClaimed)
+        await worker.endAll()
+    }
+
     @Test func unusedWorkerExpiresOnceEvenWhenTheTimerAndFirstClaimRace() async {
         let clock = ManualSessionClock()
         let ends = Shared(0)

@@ -88,6 +88,7 @@ public struct SessionNotice: Hashable, Sendable {
 public enum SessionRefusal: Error, Hashable, Sendable {
     case shuttingDown
     case shutdownFailed
+    case workerUnavailable
     /// Someone else holds the device.
     case held(DeviceSessionState)
     /// An agent drives the device: it may be watched, and a person may take control.

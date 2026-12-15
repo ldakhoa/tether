@@ -574,7 +574,15 @@ public actor DeviceSessions {
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
-            if fleetSingleUse { workerClaimed = true }
+            if fleetSingleUse {
+                // A warm worker can sit idle for hours after the boot check.
+                // A refused claim leaves the original expiry in effect.
+                let ready = admission.workerReady()
+                checkUnusedWorker(at: clock.now)
+                guard !spent, !Task.isCancelled else { return .notHeld }
+                guard ready else { return .workerUnavailable }
+                workerClaimed = true
+            }
             unusedDeadline = nil
             holds[deviceID] = newHold(for: agent, on: deviceID)
         case var hold? where hold.holder.key == agent.key:
