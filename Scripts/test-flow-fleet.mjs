@@ -119,7 +119,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         cookie = header?.split(';')[0] ?? cookie
         return response.json()
     }
-    await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
+    const adminPassword = randomBytes(24).toString('hex')
+    await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: adminPassword })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const adminControl = control
@@ -634,7 +635,18 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         startDaemon(other, 'neighbor', join(directory, 'neighbor.sock'))
         return until('second demo Mac', async () => (await devices()).find(row => row.host === 'Neighbor' && row.state === 'booted'))
     }
-    return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    async function browserContention() {
+        const { checkMemberTabs } = await import('./fixtures/fleet-browser.mjs')
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        const phone = (await devices()).find(d => d.name === 'Fake iPhone' && d.state === 'booted')
+        assert.ok(phone)
+        const busy = async () => (await devices()).find(d => d.sessionId === phone.sessionId)?.busy
+        const inspect = () => request('admin inspection', origin + '/api/v1/sessions/' + phone.sessionId + '/screenshot', {
+            headers: { authorization: 'Bearer ' + adminControl.token }, redirect: 'error',
+        })
+        await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until })
+    }
+    return { browserContention, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -695,6 +707,13 @@ if (process.env.TETHER_LIVE_FRAME) {
                 grantToPngMs: +(sample.received - granted).toFixed(2),
             }))
         }
+    })
+}
+
+if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    test('two browser accounts contend for a demo device and an ended URL stays closed', async context => {
+        const { browserContention } = await fleet(context)
+        await browserContention()
     })
 }
 

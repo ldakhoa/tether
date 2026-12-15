@@ -1,0 +1,77 @@
+// Opt-in loopback test. Use unique browser sessions, never the operator's profile.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+
+function browser() {
+    const session = 'fleet-' + randomUUID()
+    const env = { AGENT_BROWSER_DEFAULT_TIMEOUT: '5000' }
+    for (const key of ['PATH', 'HOME', 'TMPDIR', 'AGENT_BROWSER_EXECUTABLE_PATH']) {
+        if (process.env[key]) env[key] = process.env[key]
+    }
+    function run(args, input) {
+        try {
+            return execFileSync('agent-browser', ['--session', session, ...args], {
+                encoding: 'utf8', input, timeout: 15000, stdio: 'pipe', env,
+            }).trim()
+        } catch {
+            // Avoid echoing credentials, pairing URLs or page content.
+            throw new Error('Fleet browser command failed during ' + args[0])
+        }
+    }
+    const evaluate = script => JSON.parse(run(['eval', '--stdin'], script))
+    return {
+        run, evaluate,
+        login(origin, body) {
+            run(['open', origin])
+            assert.equal(evaluate('location.origin'), origin)
+            const request = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
+            assert.equal(evaluate('(async()=> (await fetch("/api/account",' + JSON.stringify(request) + ')).status)()'), 200)
+            run(['open', origin])
+        },
+    }
+}
+
+export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until }) {
+    const qa = browser()
+    const admin = browser()
+    try {
+        qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
+        const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+        await until('QA picture', picture)
+        const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
+        assert.ok(session)
+        qa.run(['reload'])
+        await until('resumed picture', picture)
+        assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), session)
+        await until('busy phone', busy)
+        admin.login(origin, { action: 'sign_in', email: 'admin@example.com', password: adminPassword })
+        await until('other holder on admin dashboard', () => admin.evaluate('document.body.innerText.includes("QA")'))
+        const path = qa.evaluate('location.pathname + location.search')
+        assert.equal(new URL(path, origin).origin, origin)
+        admin.run(['open', origin + path])
+        await until('unpaired browser prompt', () => admin.evaluate('document.body.innerText.includes("Pair This Browser")'))
+        admin.run(['open', origin])
+        admin.run(['find', 'role', 'button', 'click', '--name', 'Open Mac'])
+        await until('paired admin Mac', () => admin.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes("Fake iPhone")'))
+        admin.run(['open', origin + path])
+        await until('wrong member refusal', () => admin.evaluate('document.body.innerText.includes("This session has ended or is not yours")'))
+        assert.ok(picture())
+        assert.equal(await busy(), true)
+        const denied = await inspect()
+        assert.equal(denied.status, 409)
+        await denied.body.cancel()
+        qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
+        await until('released phone', async () => (await busy()) === false)
+        const free = await inspect()
+        assert.equal(free.status, 200)
+        assert.equal(free.headers.get('content-type'), 'image/png')
+        assert.equal(Buffer.from(await free.arrayBuffer()).toString('hex', 0, 8), '89504e470d0a1a0a')
+        qa.run(['reload'])
+        await until('expired link refusal', () => qa.evaluate('document.body.innerText.includes("This session has ended or is not yours")'))
+        await until('no new hold', async () => (await busy()) === false)
+    } finally {
+        try { qa.run(['close']) } finally { admin.run(['close']) }
+    }
+}

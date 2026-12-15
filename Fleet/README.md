@@ -38,3 +38,21 @@ The combined build serves the dashboard at `/dashboard/` alongside Web Remote.
 It includes the lazy YAML comparison module, license notices and compressed assets.
 The hub supplies the page shell, so the dashboard distribution alone has no index page.
 Run `make test-web` to check both browser clients and the middleware together.
+
+### Check browser ownership on a demo Mac
+
+With `agent-browser` on PATH and its browser installed, build both CLIs and the
+web distribution. Set `AGENT_BROWSER_EXECUTABLE_PATH` to use a local Chrome
+executable. Run from the repository root.
+
+```sh
+make standalone-cli fleet-cli standalone-web DEBUG=1 JOBS=4
+TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test \
+  --test-name-pattern='^two browser accounts' Scripts/test-flow-fleet.mjs
+```
+
+The test starts a disposable loopback hub and demo daemon. QA opens and
+resumes a Fake iPhone. A separate admin browser tries the same URL before
+and after pairing. An admin device token checks screenshot refusal while
+QA has the phone and a PNG after release. The ended URL must stay closed.
+This check does not exercise native devices or public TLS.
