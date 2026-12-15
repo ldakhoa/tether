@@ -37,6 +37,14 @@ public final class DedicatedEmulator: Sendable {
     private let avd: AVD
     private let heartbeat: Task<Void, Never>
 
+    /// A negative filter for ordinary backends, never proof of ownership.
+    /// SDK discovery can include live guests from other AVD homes.
+    public static func isWorkerName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        let prefix = lower.hasPrefix("tethertest-") ? "tethertest-fleet-ci-" : "fleet-ci-"
+        return lower.hasPrefix(prefix) && UUID(uuidString: String(lower.dropFirst(prefix.count))) != nil
+    }
+
     public static func privateSDK(home: URL) throws -> AndroidSDK {
         let sdk = try AndroidBackend().sdkOrThrow()
         return AndroidSDK(root: sdk.root, avdHome: home)

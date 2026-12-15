@@ -90,10 +90,16 @@ public final class AndroidBackend: DeviceBackend {
         }
     }
 
+    static func sharedEmulators(_ running: [RunningEmulator]) -> [RunningEmulator] {
+        running.filter { !DedicatedEmulator.isWorkerName($0.avdName) }
+    }
+
     public func devices() async throws -> [DeviceDescriptor] {
         let sdk = try sdkOrThrow()
-        let avds = sdk.avds()
-        let running = AndroidSDK.runningEmulators()
+        let avds = sdk.avds().filter(\.isShared)
+        // Filter before even probing boot status. Only DedicatedEmulator
+        // may attach to a private guest, after verifying its process.
+        let running = Self.sharedEmulators(AndroidSDK.runningEmulators())
         let bootingNames = state.withLock { Set($0.booting.keys) }
 
         // Ask each running emulator that has not finished booting yet whether it has now.
@@ -197,7 +203,7 @@ public final class AndroidBackend: DeviceBackend {
     ///     Refused for an emulator that is already running.
     public func boot(_ id: DeviceID, consolePort: Int?, coldBoot: Bool = false, timeout: Duration = .seconds(300)) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Start it once the copy is done.")
         }
@@ -356,6 +362,7 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     public func shutdown(_ id: DeviceID) async throws {
+        guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
         guard let emulator = AndroidSDK.runningEmulators().first(where: { $0.avdName == id.rawValue }) else { return }
         // The console's "kill" lets the emulator save its state and exit; SIGTERM is the fallback.
         if let console = try? EmulatorConsole(port: emulator.consolePort) {
@@ -383,6 +390,7 @@ public final class AndroidBackend: DeviceBackend {
 
     /// Like `openSession(for:)`, typed for callers that want Android specifics.
     public func openAndroidSession(for id: DeviceID) async throws -> AndroidSession {
+        guard !DedicatedEmulator.isWorkerName(id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
         let backend = try AndroidSession.EmulatorBackend(setting: ProcessInfo.processInfo.environment["TETHER_ANDROID_BACKEND"])
         let descriptor = try await devices().first { $0.id == id }
         guard let descriptor else { throw DeviceError.deviceNotFound(id.rawValue) }
@@ -493,10 +501,24 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     public func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
+        try createAVD(name: name, templateID: templateID, runtimeID: runtimeID, worker: false)
+    }
+
+    /// Provision a fresh private guest without exposing it through the shared backend.
+    public func createWorker(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) throws -> DeviceDescriptor {
+        try createAVD(name: name, templateID: templateID, runtimeID: runtimeID, worker: true)
+    }
+
+    private func createAVD(
+        name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID, worker: Bool
+    ) throws -> DeviceDescriptor {
         let sdk = try sdkOrThrow()
         let displayName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let avdID = AndroidAVDFiles.avdID(from: displayName) else {
             throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
+        }
+        guard DedicatedEmulator.isWorkerName(avdID) == worker else {
+            throw DeviceError.operationFailed("Only dedicated workers can use Fleet worker IDs.")
         }
         guard let image = sdk.systemImages().first(where: { $0.path == runtimeID }) else {
             throw DeviceError.operationFailed("No installed system image \(runtimeID).")
@@ -533,7 +555,7 @@ public final class AndroidBackend: DeviceBackend {
     /// Removes the AVD's `<name>.ini` and the `.avd` folder it points to, and nothing else.
     public func deleteDevice(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if state.withLock({ $0.copying.contains(avd.name) }) {
             throw DeviceError.operationFailed("\(avd.displayName) is being duplicated. Delete it once the copy is done.")
         }
@@ -554,7 +576,7 @@ public final class AndroidBackend: DeviceBackend {
     /// folder and any SD card stay. Refused while the emulator runs.
     public func wipeDeviceData(_ id: DeviceID) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         if AndroidSDK.runningEmulators().contains(where: { $0.avdName == avd.name })
             || state.withLock({ $0.booting[avd.name] != nil })
         {
@@ -595,7 +617,7 @@ public final class AndroidBackend: DeviceBackend {
     /// The settings Edit… shows, read from the AVD's `config.ini`.
     public func emulatorConfiguration(_ id: DeviceID) async throws -> EmulatorConfiguration {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         return AndroidAVDFiles.configuration(from: avd.config, name: avd.displayName)
     }
 
@@ -606,7 +628,7 @@ public final class AndroidBackend: DeviceBackend {
     /// runs, and for another internal storage size (see `EmulatorConfiguration`).
     public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         try checkStopped(avd, before: "editing it")
         let current = AndroidAVDFiles.configuration(from: avd.config, name: avd.displayName)
         var wanted = configuration
@@ -637,13 +659,16 @@ public final class AndroidBackend: DeviceBackend {
         _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void
     ) async throws -> DeviceDescriptor {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         try checkStopped(avd, before: "duplicating it")
         let displayName = try AndroidAVDFiles.checkedDisplayName(name)
         guard let newID = AndroidAVDFiles.avdID(from: displayName) else {
             throw DeviceError.operationFailed("An Android emulator's name needs at least one letter or digit to make its AVD ID from.")
         }
         let fileManager = FileManager.default
+        guard !DedicatedEmulator.isWorkerName(newID) else {
+            throw DeviceError.operationFailed("Choose a name outside the reserved Fleet worker namespace.")
+        }
         let ini = sdk.avdHome.appending(path: "\(newID).ini")
         let folder = sdk.avdHome.appending(path: "\(newID).avd", directoryHint: .isDirectory)
         let taken = sdk.avds().contains { $0.name.caseInsensitiveCompare(newID) == .orderedSame }
@@ -717,7 +742,7 @@ public final class AndroidBackend: DeviceBackend {
 
     /// The AVD's `.avd` folder, where its disk images, snapshots and `config.ini` live.
     public func deviceFolder(_ id: DeviceID) async -> URL? {
-        guard case .success(let sdk) = sdk(), let avd = sdk.avd(named: id.rawValue) else { return nil }
+        guard case .success(let sdk) = sdk(), let avd = sdk.sharedAVD(id) else { return nil }
         return FileManager.default.fileExists(atPath: avd.folderURL.path) ? avd.folderURL : nil
     }
 
@@ -727,7 +752,7 @@ public final class AndroidBackend: DeviceBackend {
     /// running emulator keeps running; the list shows the new name straight away.
     public func renameDevice(_ id: DeviceID, to name: String) async throws {
         let sdk = try sdkOrThrow()
-        guard let avd = sdk.avd(named: id.rawValue) else { throw DeviceError.deviceNotFound(id.rawValue) }
+        guard let avd = sdk.sharedAVD(id) else { throw DeviceError.deviceNotFound(id.rawValue) }
         let name = try AndroidAVDFiles.checkedDisplayName(name)
         let config = avd.folderURL.appending(path: "config.ini")
         let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
@@ -1030,5 +1055,21 @@ enum AndroidAVDFiles {
             }
         }
         return lines.map { "\($0.0)=\($0.1)" }.joined(separator: "\n") + "\n"
+    }
+}
+
+private extension AVD {
+    var isShared: Bool {
+        !DedicatedEmulator.isWorkerName(name)
+            && !DedicatedEmulator.isWorkerName(folderURL.deletingPathExtension().lastPathComponent)
+            && !DedicatedEmulator.isWorkerName(folderURL.resolvingSymlinksInPath().deletingPathExtension().lastPathComponent)
+    }
+}
+
+private extension AndroidSDK {
+    func sharedAVD(_ id: DeviceID) -> AVD? {
+        guard !id.rawValue.contains("/"), !DedicatedEmulator.isWorkerName(id.rawValue),
+              let avd = avd(named: id.rawValue), avd.isShared else { return nil }
+        return avd
     }
 }

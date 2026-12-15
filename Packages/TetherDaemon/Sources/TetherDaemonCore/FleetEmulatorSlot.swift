@@ -61,7 +61,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         let home = try FleetAVDHome(state: state)
         let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
         let source = AndroidBackend(sdk: sdk)
-        let device = try await source.createDevice(name: home.name, templateID: template, runtimeID: runtime)
+        let device = try source.createWorker(name: home.name, templateID: template, runtimeID: runtime)
         guard device.id.rawValue == home.name, device.name == home.name,
               device.kind == .emulator, device.platform == .android, device.backendID == source.id,
               device.osVersion == image.version, device.state == .shutdown else {

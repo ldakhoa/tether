@@ -838,6 +838,15 @@ uses a headless child with snapshots disabled and requires authenticated gRPC.
 It checks the child process and listening ports before opening a session.
 Agent approvals still apply.
 
+Upgrade all Tether apps and daemons on the worker Mac. Older shared
+backends can discover running guests across AVD homes. Updated shared
+backends exclude `Fleet-CI-<UUID>` and `TetherTest-Fleet-CI-<UUID>` from
+device lists, direct control and AVD management. A developer AVD with one
+of these exact IDs will also be hidden. Use another ID for developer AVDs.
+Only the dedicated backend checks ownership of the worker process.
+These filters do not isolate the Android SDK, ADB or other software running
+under the same account. Keep unrelated users and jobs on separate accounts.
+
 Dedicated workers require an Android Emulator supporting
 `-idle-grpc-timeout` (tested with 37.3.10). The daemon requests a 120-second
 gRPC idle timeout and sends authenticated status requests every 30 seconds

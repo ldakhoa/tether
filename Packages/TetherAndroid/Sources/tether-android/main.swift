@@ -153,7 +153,7 @@ func run(_ arguments: [String]) async throws {
             if let reason = device.unavailabilityReason { line += "\t(\(reason))" }
             print(line)
         }
-        let running = AndroidSDK.runningEmulators()
+        let running = AndroidSDK.runningEmulators().filter { !DedicatedEmulator.isWorkerName($0.avdName) }
         if !running.isEmpty {
             print("running: " + running.map { "\($0.avdName) on \($0.serial)\($0.grpcPort.map { ", gRPC \($0)" } ?? "")" }.joined(separator: "; "))
         }
@@ -191,7 +191,13 @@ func run(_ arguments: [String]) async throws {
         guard let image = arguments.count > 3 ? arguments[3] : catalog.runtimes.first?.id else {
             fail("No installed system image runs on this Mac.")
         }
-        let device = try await backend.createDevice(name: try argument(1, arguments), templateID: profile, runtimeID: image)
+        let name = try argument(1, arguments)
+        let device: DeviceDescriptor
+        if name.hasPrefix("TetherTest-Fleet-CI-"), DedicatedEmulator.isWorkerName(name) {
+            device = try backend.createWorker(name: name, templateID: profile, runtimeID: image)
+        } else {
+            device = try await backend.createDevice(name: name, templateID: profile, runtimeID: image)
+        }
         print("created \(device.id) (\(device.modelName), Android \(device.osVersion), \(image))")
     case "config":
         let configuration = try await backend.emulatorConfiguration(DeviceID(try argument(1, arguments)))
