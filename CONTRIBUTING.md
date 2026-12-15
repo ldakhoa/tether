@@ -74,6 +74,14 @@ an already viewed device. Omit this flag for baseline performance runs.
 For distinct Admin and QA accounts, combine it with the
 [local Caddy check](Fleet/WATCH-MEASUREMENTS.md#optional-local-reverse-proxy-check).
 
+To exercise hub process loss instead, run the frame check with
+`TETHER_TEST_HUB_RESTART=1` alone or with `TETHER_TEST_FLEET_HTTPS=1`.
+This kills only the harness-owned hub after receiving a frame and starts
+it again on the same port with its original state. The same device must
+return with a new revision. A stale claim and the previous agent's read
+must fail. The previous Watch URL must report ended while another client
+holds the device. This case replaces the timed claims.
+
 The **Fleet simulator frame** workflow runs the iPhone frame check on GitHub-hosted
 macOS runners for pull requests into `main` that change Core, Packages, Scripts,
 the Makefile or the workflow. It selects the newest installed iOS runtime (26 or

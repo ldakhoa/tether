@@ -40,6 +40,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
     if (replenish) assert.ok(warm, 'replenishment needs a warm Android worker')
+    const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
+    if (offlineRetirement) assert.ok(warm && !replenish, 'hub loss requires a single warm Android worker')
     if (worker) {
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -246,13 +248,16 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.ok(response.ok, `listing: ${response.status}`)
         return (await response.json()).items
     }
-    async function confirmRetirement() {
+    async function confirmLocalRetirement() {
         await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
         await daemon.done
         assert.equal(daemon.signalCode, null, 'worker terminated by signal during retirement')
         assert.equal(daemon.exitCode, 0)
         assert.match(daemon.output, /"event"\s*:\s*"retired"/)
         assert.ok(!existsSync(privateAVDs))
+    }
+    async function confirmRetirement() {
+        await confirmLocalRetirement()
         await until('single-use device removed', async () => (await inventoryRows()).length === 0)
     }
     async function liveTarget(generation = 1) {
@@ -329,6 +334,22 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
             assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
             progress('Unclaimed worker retired')
+            if (offlineRetirement) {
+                daemon = startDaemon()
+                const interrupted = await liveTarget()
+                const { agent, call } = await captureAgent()
+                const original = await call(interrupted.sessionId, 'connect_device', { revision: interrupted.revision })
+                assert.ok(await watchFrame(original.watchUrl))
+                await crashHub()
+                // Keep the hub offline until the Mac independently confirms disposal.
+                await confirmLocalRetirement()
+                await restartHub()
+                assert.deepEqual(await inventoryRows(), [])
+                await assertWatchEnded(original.watchUrl)
+                await call(interrupted.sessionId, 'query_ui_tree', {}, true)
+                agent.stdin.end()
+                progress('Private worker retired while the hub was offline')
+            }
             if (replenish) {
                 daemon = startDaemon()
                 const interrupted = await liveTarget()
@@ -542,16 +563,22 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             retired.close()
         }
     }
+    async function crashHub() {
+        assert.ok(hub.kill('SIGKILL'))
+        await hub.done
+        assert.equal(hub.signalCode, 'SIGKILL')
+    }
+    async function restartHub() {
+        hub = serve(address)
+        assert.equal(await listening(hub), address)
+    }
     async function recoverHub({ sessionId, revision }) {
         const old = await captureAgent({ uploadBuild: false })
         const next = await captureAgent({ uploadBuild: false, newToken: true })
         const original = await old.call(sessionId, 'connect_device', { revision })
         assert.ok(await watchFrame(original.watchUrl))
-        assert.ok(hub.kill('SIGKILL'))
-        await hub.done
-        assert.equal(hub.signalCode, 'SIGKILL')
-        hub = serve(address)
-        assert.equal(await listening(hub), address)
+        await crashHub()
+        await restartHub()
         const fresh = await until('device after hub restart', async () =>
             (await devices()).find(row => row.sessionId === sessionId && !row.busy), 600)
         assert.notEqual(fresh.revision, revision)

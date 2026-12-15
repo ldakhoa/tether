@@ -466,6 +466,23 @@ neither the key nor the token. No external account is used. Cloud backup,
 system accounts, identity providers and hardware-backed keys need separate
 verification.
 
+For hub loss during a warm single-use lease, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 TETHER_TEST_WORKER_HUB_LOSS=1 \
+  FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+The harness takes an extra lease and kills its own hub after a Watch
+frame. It waits for the daemon's retirement event, clean process exit
+and removal of the private AVD directory before restarting the hub.
+The old Watch session must be ended, the original MCP client must lose
+access and no device may reappear until a new worker starts. Add
+`TETHER_TEST_FLEET_LOGIN=1` to exercise the signed login check on the
+following pair of jobs. This case requires a single worker without
+automatic replenishment. A crash of the daemon itself still requires
+inspection of its private storage.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run
