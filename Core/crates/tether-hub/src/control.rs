@@ -74,6 +74,8 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     transfer_session: lists(FEATURE_TRANSFER_SESSION),
                     manage_devices: lists(tether_hub_link::protocol::FEATURE_MANAGE_DEVICES),
                     device_agent: lists(FEATURE_DEVICE_AGENT),
+                    agents_only: lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY),
+                    single_use: lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
                 },
             )
         }

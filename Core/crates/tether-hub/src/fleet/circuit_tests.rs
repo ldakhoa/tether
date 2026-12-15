@@ -120,6 +120,20 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         shared.set_devices(id, connection, devices.into());
         (receiver, lock(&shared.hosts)[id].agent_revisions.clone())
     };
+    let (_private, _) = connect("private");
+    {
+        let mut hosts = lock(&shared.hosts);
+        let worker = hosts.get_mut("private").unwrap();
+        worker.single_use = true;
+        let one = worker.devices[..1].to_vec();
+        let many = worker.devices.clone();
+        worker.refresh_agent_revisions(&one);
+        let previous = worker.agent_revisions["a"].clone();
+        worker.refresh_agent_revisions(&many);
+        assert!(worker.agent_revisions.is_empty());
+        worker.refresh_agent_revisions(&one);
+        assert_ne!(worker.agent_revisions["a"], previous);
+    }
     let (mut receiver, one) = connect("one");
     let (_other, two) = connect("two");
     for id in ["missing", "physical"] {

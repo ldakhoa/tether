@@ -83,6 +83,8 @@ pub struct HostFeatures {
     pub runtimes: bool,
     pub rescan: bool,
     pub device_agent: bool,
+    pub agents_only: bool,
+    pub single_use: bool,
     /// It keeps one person per device and says who holds each one.
     pub sessions: bool,
     /// It takes the fleet's load limit and agents' cap, refuses a free device while over the
@@ -126,6 +128,8 @@ pub enum Rescan {
 pub struct LiveHost {
     disconnect_grace: bool,
     pub device_agent: bool,
+    pub agents_only: bool,
+    pub single_use: bool,
     /// Tells this connection from a later one of the same Mac.
     pub connection: u64,
     pub token_hash: String,
@@ -225,6 +229,12 @@ impl LiveHost {
     /// Ordinary load, session and boot reports must not invalidate a waiting client.
     fn refresh_agent_revisions(&mut self, devices: &[DeviceSummary]) {
         if !self.device_agent {
+            return;
+        }
+        // More than one row contradicts a disposable worker's contract.
+        // Revoke earlier revisions even if that same row returns alone later.
+        if self.single_use && devices.len() != 1 {
+            self.agent_revisions.clear();
             return;
         }
         let old: HashMap<_, _> = self.devices.iter().map(|row| (&row.id, row)).collect();
@@ -615,6 +625,8 @@ impl Shared {
         close: Arc<Mutex<Option<(u16, String)>>>,
     ) -> u64 {
         let connection = self.next_number();
+        let device_agent = features.sessions && features.admission && features.device_agent;
+        let agents_only = device_agent && features.agents_only && !features.manage_devices;
         let live = LiveHost {
             connection,
             token_hash: record.token_hash.clone(),
@@ -631,7 +643,9 @@ impl Shared {
             end_session: features.sessions && features.end_session,
             transfer_session: features.sessions && features.transfer_session,
             manage_devices: features.sessions && features.manage_devices,
-            device_agent: features.sessions && features.admission && features.device_agent,
+            device_agent,
+            agents_only,
+            single_use: agents_only && features.single_use,
             load: None,
             cancel,
             close,
@@ -877,6 +891,8 @@ impl Shared {
                     "devices": devices,
                 });
                 if for_agents && let Some(host) = live {
+                    row["agents_only"] = host.agents_only.into();
+                    row["single_use"] = (host.single_use && devices.len() == 1).into();
                     row["agent_load"] = level(fresh).into();
                     row["agent_starting"] = fresh.is_some_and(|report| report.starting_device).into();
                     for (index, device) in devices.iter().enumerate() {

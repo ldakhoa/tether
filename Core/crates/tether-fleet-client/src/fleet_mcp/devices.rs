@@ -34,7 +34,7 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
             "model":{"type":"string","description":"Exact reported model, not the display name."},
             "minOs":{"type":"string","description":"Inclusive numeric OS version, e.g. 18.5."},
             "maxOs":{"type":"string","description":"Inclusive numeric OS version. 18 means 18.0.0."},
-            "capabilities":{"type":"string","description":"Comma-separated required Mac features: manage_devices, end_session, transfer_session, disconnect_grace. These do not grant permission."}
+            "capabilities":{"type":"string","description":"Comma-separated required Mac features: agents_only, single_use, manage_devices, end_session, transfer_session, disconnect_grace. These do not grant permission."}
         }),
         &[],
     )];

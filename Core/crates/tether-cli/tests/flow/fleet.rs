@@ -26,7 +26,8 @@ fn row(letter: &str) -> Value {
 }
 
 struct Hub {
-    initial: Mutex<Option<Vec<Value>>>,
+    initial: Option<Vec<Value>>,
+    listed: std::sync::atomic::AtomicBool,
     devices: Vec<Value>,
     build: Value,
     refuse: &'static str,
@@ -43,7 +44,8 @@ struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
-            initial: Mutex::default(),
+            initial: None,
+            listed: false.into(),
             devices: vec![row("A")],
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
             refuse: "",
@@ -85,7 +87,18 @@ impl Hub {
     }
 
     async fn device(&self, socket: Socket, id: &str) {
-        assert!(self.devices.iter().any(|entry| entry["sessionId"] == id));
+        let (id, revision) = id
+            .split_once("?revision=")
+            .map_or((id, None), |(id, value)| (id, Some(value)));
+        // An already selected session must never be rebound to a later revision.
+        let selected = self
+            .initial
+            .iter()
+            .flatten()
+            .chain(&self.devices)
+            .find(|entry| entry["sessionId"] == id)
+            .unwrap();
+        assert_eq!(revision, selected["revision"].as_str());
         let letter = &id[..1];
         let mut stream = WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
         self.log(&format!("{letter}:hold"), Value::Null);
@@ -273,45 +286,47 @@ impl Hub {
             assert!(socket.read_u8().await.is_err());
             return;
         }
-        let (status, response) =
-            if self.refuse == "storage-full" && path.ends_with("/video/chunks/0") {
-                (507, json!({"error":PRIVATE}))
-            } else if path == self.refuse
-                || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
-            {
-                (403, json!({"error":PRIVATE}))
-            } else {
-                match path {
-                    "/api/v1/devices" => {
-                        let initial = self.initial.lock().unwrap().take();
-                        if initial.is_none() && self.refuse == "contested_pair" {
-                            // Both workers see the same two new targets before either claims one.
-                            self.gate.as_ref().unwrap().wait().await;
-                        }
-                        if initial.is_none() && self.close == "stall_refresh" {
-                            assert!(
-                                timeout(Duration::from_secs(3), socket.read_u8())
-                                    .await
-                                    .unwrap()
-                                    .is_err()
-                            );
-                            return;
-                        }
-                        (
-                            200,
-                            json!({"items":initial.as_ref().unwrap_or(&self.devices)}),
-                        )
+        let (status, response) = if self.refuse == "storage-full"
+            && path.ends_with("/video/chunks/0")
+        {
+            (507, json!({"error":PRIVATE}))
+        } else if path == self.refuse
+            || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
+        {
+            (403, json!({"error":PRIVATE}))
+        } else {
+            match path {
+                "/api/v1/devices" => {
+                    let initial = if self.listed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                        None
+                    } else {
+                        self.initial.as_ref()
+                    };
+                    if initial.is_none() && self.refuse == "contested_pair" {
+                        // Both workers see the same two new targets before either claims one.
+                        self.gate.as_ref().unwrap().wait().await;
                     }
-                    "/api/v1/builds/7" => (200, self.build.clone()),
-                    "/api/v1/runs" => (201, json!({"id":RUN})),
-                    _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
-                    _ if path.ends_with("/video/chunks/0") => (200, json!({"ok":true,"nextSeq":1})),
-                    _ => {
-                        assert!(path.starts_with(&format!("/api/v1/runs/{RUN}/")));
-                        (200, json!({"ok":true}))
+                    if initial.is_none() && self.close == "stall_refresh" {
+                        assert!(
+                            timeout(Duration::from_secs(3), socket.read_u8())
+                                .await
+                                .unwrap()
+                                .is_err()
+                        );
+                        return;
                     }
+                    (200, json!({"items":initial.unwrap_or(&self.devices)}))
                 }
-            };
+                "/api/v1/builds/7" => (200, self.build.clone()),
+                "/api/v1/runs" => (201, json!({"id":RUN})),
+                _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
+                _ if path.ends_with("/video/chunks/0") => (200, json!({"ok":true,"nextSeq":1})),
+                _ => {
+                    assert!(path.starts_with(&format!("/api/v1/runs/{RUN}/")));
+                    (200, json!({"ok":true}))
+                }
+            }
+        };
         let data = response.to_string();
         socket.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();
     }
@@ -970,6 +985,44 @@ fn never_takes_over_or_guesses_a_target() {
 }
 
 #[test]
+fn disposable_jobs_exclude_shared_reusable_and_unversioned_targets() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let mut reusable = row("B");
+    reusable["capabilities"] = json!(["agents_only"]);
+    reusable["revision"] = json!("B".repeat(43));
+    let mut unversioned = row("C");
+    unversioned["capabilities"] = json!(["agents_only", "single_use"]);
+    let mut private = row("D");
+    private["capabilities"] = unversioned["capabilities"].clone();
+    private["revision"] = json!("R".repeat(43));
+    let hub = || Hub {
+        devices: vec![
+            row("A"),
+            reusable.clone(),
+            unversioned.clone(),
+            private.clone(),
+        ],
+        ..Hub::default()
+    };
+    let flags = [
+        "run.yml",
+        "--capabilities",
+        "single_use",
+        "--platform",
+        "ios",
+    ];
+    let (ran, trace) = hub().run(&world, &[&flags[..], &["--parallel", "1"]].concat(), &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(trace.actions()[0], "D:hold");
+    for pin in ["Test A", "Test B", "Test C"] {
+        let (ran, trace) = hub().run(&world, &[&flags[..], &["--device", pin]].concat(), &[]);
+        assert_eq!(ran.code, 2);
+        assert!(trace.actions().is_empty());
+    }
+}
+
+#[test]
 fn parallel_refreshes_once_after_contention_without_reusing_sessions_or_moving_pins() {
     let world = allow();
     file(&world, "run.yml", "steps: [back]");
@@ -981,7 +1034,7 @@ fn parallel_refreshes_once_after_contention_without_reusing_sessions_or_moving_p
     let mut hidden = row("C");
     hidden["hidden"] = json!(true);
     let hub = || Hub {
-        initial: Mutex::new(Some(vec![row("A")])),
+        initial: Some(vec![row("A")]),
         devices: vec![changed.clone(), busy.clone(), hidden.clone(), row("D")],
         refuse: "first_hold",
         refusal: agent::RESERVED,
@@ -1040,7 +1093,7 @@ fn simultaneous_refreshes_cannot_assign_the_same_session_twice() {
     file(&world, "one.yml", "steps: [{type: One}]");
     file(&world, "two.yml", "steps: [{type: Two}]");
     let hub = Hub {
-        initial: Mutex::new(Some(vec![row("A"), row("B")])),
+        initial: Some(vec![row("A"), row("B")]),
         devices: vec![row("A"), row("B"), row("C"), row("D")],
         refuse: "contested_pair",
         refusal: agent::RESERVED,
@@ -1074,7 +1127,7 @@ fn stalled_refresh_closes_at_admission_deadline() {
     let world = allow();
     file(&world, "run.yml", "steps: [back]");
     let hub = Hub {
-        initial: Mutex::new(Some(vec![row("A")])),
+        initial: Some(vec![row("A")]),
         refuse: "first_hold",
         refusal: agent::RESERVED,
         close: "stall_refresh",

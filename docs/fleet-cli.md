@@ -243,9 +243,25 @@ tether-fleet devices list --platform android --capabilities end_session,disconne
 OS versions compare numerically with inclusive bounds and zero-filled missing
 components. For example, `18.10` is newer than `18.9` and `--max-os 18` means
 at most `18.0.0`. A device missing required data is excluded. The supported
-Mac features are `manage_devices`, `end_session`, `transfer_session` and
+Mac features are `agents_only`, `single_use`, `manage_devices`, `end_session`, `transfer_session` and
 `disconnect_grace`. Every requested feature must be present. A capability
 does not grant permission to use it. Use `--json` to see model and capabilities.
+
+Use `--capabilities agents_only` to restrict a job to automation hosts that
+disable browser pairing and local MCP. These hosts can keep device state.
+Use `--capabilities single_use` for a disposable worker that retires after
+one lease. For example, to exclude developer devices from a parallel run, use
+
+```sh
+tether-fleet flow run flows/*.yaml --parallel 2 --platform android --capabilities single_use
+```
+
+Both filters require an updated Mac and hub that advertise the policy and
+a device revision. A Mac switching modes must reconnect, invalidating the
+old revision. These are operator-reported policies. They do not attest to
+the Mac's integrity or restrict who can claim a worker. Without a filter,
+compatible shared and dedicated targets remain eligible. A single lease
+can run several files. Use separate invocations for isolation between files.
 
 Both `tether-fleet flow run` and `tether-fleet run` accept `--kind`, `--model`,
 `--min-os`, `--max-os` and `--capabilities` as additional constraints on the

@@ -43,6 +43,8 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
     for host in hosts.iter().filter(|host| host["device_agent"] == true) {
         let id = host["id"].as_str()?;
         let capabilities: Vec<_> = [
+            ("agents_only", "agents_only"),
+            ("single_use", "single_use"),
             ("manages_devices", "manage_devices"),
             ("ends_sessions", "end_session"),
             ("transfers_sessions", "transfer_session"),

@@ -51,7 +51,9 @@ impl DeviceFilter {
                     for name in text.split(',') {
                         if !matches!(
                             name,
-                            "manage_devices"
+                            "agents_only"
+                                | "single_use"
+                                | "manage_devices"
                                 | "end_session"
                                 | "transfer_session"
                                 | "disconnect_grace"
@@ -71,7 +73,16 @@ impl DeviceFilter {
         Ok(filter)
     }
 
+    pub fn requires_worker_revision(&self) -> bool {
+        self.capabilities
+            .iter()
+            .any(|c| matches!(c.as_str(), "agents_only" | "single_use"))
+    }
+
     pub fn matches(&self, item: &Value) -> bool {
+        if self.requires_worker_revision() && item["revision"].as_str().is_none_or(str::is_empty) {
+            return false;
+        }
         self.matches_metadata(
             item["platform"].as_str(),
             item["kind"].as_str(),
@@ -128,6 +139,20 @@ impl DeviceFilter {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn worker_filters_require_a_current_host_and_all_requested_features() {
+        let fields = json!({"capabilities":"agents_only,single_use"});
+        let filter = DeviceFilter::parse(fields.as_object().unwrap()).unwrap();
+        let mut item = json!({"capabilities":["agents_only","single_use"]});
+        assert!(!filter.matches(&item));
+        item["revision"] = json!("R".repeat(43));
+        assert!(filter.matches(&item));
+        item["capabilities"] = json!(["agents_only"]);
+        assert!(!filter.matches(&item));
+        item["capabilities"] = json!([]);
+        assert!(!filter.matches(&item));
+    }
 
     #[test]
     fn requirements_intersect_and_missing_information_never_matches() {
