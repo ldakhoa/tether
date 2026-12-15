@@ -32,7 +32,7 @@ function browser() {
     }
 }
 
-export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, query, stopAgent }) {
+export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, query, stopAgent, queueCI }) {
     const qa = browser()
     const admin = browser()
     try {
@@ -88,6 +88,24 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         qa.run(['reload'])
         await until('retained browser ownership after agent exit', picture)
         assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), takeover)
+        assert.equal(await busy(), true)
+        const ci = await queueCI()
+        assert.equal(await ci.driving(), false)
+        assert.ok(picture())
+        qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
+        await until('queued CI gains control', ci.driving)
+        qa.run(['open', origin])
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
+        await until('spectating CI', () => qa.evaluate('document.body.innerText.includes("An agent is driving Fake iPhone")'))
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control…', '--exact'])
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control', '--exact'])
+        await until('QA takes over CI', picture)
+        const fromCI = qa.evaluate('new URL(location.href).searchParams.get("session")')
+        assert.ok(fromCI && fromCI !== takeover && fromCI !== session)
+        await ci.confirmExit()
+        qa.run(['reload'])
+        await until('QA still owns device after CI exits', picture)
+        assert.equal(qa.evaluate('new URL(location.href).searchParams.get("session")'), fromCI)
         assert.equal(await busy(), true)
         qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
         await until('released takeover', async () => (await busy()) === false)

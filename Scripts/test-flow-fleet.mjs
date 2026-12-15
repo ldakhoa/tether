@@ -889,7 +889,38 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             agent.stdin.end()
             await until('displaced MCP process exit', () => agent.exitCode !== null)
         }
-        await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until, claim, query, stopAgent })
+        async function queueCI() {
+            assert.ok(phone.model)
+            const args = ['hold.yml', '--parallel', '1', '--platform', 'ios', '--model', phone.model, '--queue-seconds']
+            const denied = run(...args, '1')
+            await until('CI deadline behind QA', () => denied.exitCode !== null)
+            await denied.done
+            assert.equal(denied.exitCode, 2)
+            assert.match(denied.output + denied.errors, /admission timed out/)
+            const job = run(...args, '20')
+            await delay(350)
+            assert.equal(job.exitCode, null)
+            const driving = async () => {
+                assert.equal(job.exitCode, null)
+                const response = await request('CI holder', origin + '/api/fleet', { headers: { cookie } })
+                assert.ok(response.ok)
+                const { hosts } = await response.json()
+                return hosts.flatMap(host => host.devices).some(device =>
+                    device.name === phone.name && device.session?.holder === 'agent')
+            }
+            const confirmExit = async () => {
+                await until('CI exits after QA takeover', () => job.exitCode !== null)
+                await job.done
+                assert.equal(job.exitCode, 2)
+                const report = JSON.parse(job.output)
+                assert.equal(report.flows.length, 1)
+                assert.equal(report.flows[0].problem.kind, 'environment')
+                assert.doesNotMatch(job.output + job.errors, /admission timed out/)
+            }
+            return { driving, confirmExit }
+        }
+        await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
+            busy, inspect, until, claim, query, stopAgent, queueCI })
     }
     return { browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
@@ -1007,7 +1038,7 @@ if (process.env.TETHER_LIVE_FRAME) {
 }
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
-    test('two browser accounts contend for a demo device and an ended URL stays closed', async context => {
+    test('two browser accounts, an MCP client and queued CI contend without reviving ended sessions', async context => {
         const { browserContention } = await fleet(context)
         await browserContention()
     })
