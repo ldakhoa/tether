@@ -1566,6 +1566,39 @@ test('parallel flow queue respects model, competing claims and pinned targets', 
     await first.call(left.sessionId, 'disconnect_device')
 })
 
+test('automatic flow queue rediscovers after losing every ticket before dispatch', async context => {
+    const { devices, captureAgent, stopDemoMac, run, finish } = await fleet(context)
+    const target = (await devices()).find(row => row.state === 'booted')
+    assert.ok(target.model)
+    const owner = await captureAgent({ uploadBuild: false })
+    await owner.call(target.sessionId, 'connect_device', { revision: target.revision })
+    const queue = seconds => run('smoke.yml', '--platform', 'ios', '--parallel', '1',
+        '--model', target.model, '--queue-seconds', String(seconds))
+    const job = queue(10)
+    const cancelled = queue(10)
+    const expired = queue(3)
+    await delay(500)
+    const restart = await stopDemoMac()
+    for (const child of [job, cancelled, expired]) {
+        await until('hub confirmation of lost tickets', () =>
+            child.exitCode !== null || child.errors.includes('queue targets changed'))
+        assert.equal(child.exitCode, null, child.errors)
+    }
+    assert.ok(cancelled.kill('SIGINT'))
+    await cancelled.done
+    assert.equal(cancelled.exitCode, 130)
+    await expired.done
+    assert.equal(expired.exitCode, 2)
+    assert.match(expired.errors, /admission timed out/)
+    assert.equal(job.exitCode, null)
+    const fresh = await restart()
+    assert.equal(fresh.sessionId, target.sessionId)
+    assert.notEqual(fresh.revision, target.revision)
+    const flows = await finish(job, 0, fresh, 'booted')
+    assert.equal(flows[0].status, 'passed')
+    assert.equal(job.errors.match(/queue targets changed/g)?.length, 1)
+})
+
 test('queued flow waits through an empty inventory before claiming a fresh worker', async context => {
     const { stopDemoMac, run, finish } = await fleet(context)
     const restart = await stopDemoMac()

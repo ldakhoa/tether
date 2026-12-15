@@ -1,6 +1,6 @@
 mod external;
 pub use external::external;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -58,11 +58,91 @@ struct Alternates {
     release_unconfirmed: Arc<AtomicBool>,
     queued_at: Option<Instant>,
     initial: Mutex<VecDeque<Selection>>,
-    // Never offer an earlier target again, even if a newer revision appears.
+    // Keep sibling workers disjoint, including all of their alternatives.
+    // Immediate admission never reuses an ID. An invalidated queued group
+    // can rediscover its own IDs only at a new revision.
     assigned: Mutex<HashSet<String>>,
 }
 
 impl Alternates {
+    async fn queue(
+        &self,
+        fleet: &Fleet,
+        selection: &mut Selection,
+        expires: Instant,
+        label: &str,
+    ) -> Result<Connection, &'static str> {
+        let mut retired = HashMap::<String, HashSet<String>>::new();
+        loop {
+            let mut others = std::mem::take(&mut selection.alternatives);
+            let choices = std::iter::once(&*selection)
+                .chain(&others)
+                .map(|s| Ok((s.row.id.as_str(), s.revision.as_deref().ok_or(REFUSED)?)))
+                .collect::<Result<Vec<_>, &'static str>>()?;
+            let remaining = expires.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(EXPIRED);
+            }
+            let seconds = remaining.as_secs_f64().ceil() as u64;
+            let grant = Connection::open_any(
+                &fleet.dialer, &fleet.token, &choices, seconds, QueueMode::Automatic,
+            ).await.map_err(|error| match error {
+                ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
+                ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",
+                _ => "Fleet grant unconfirmed. Check device state, revisions and hub support before retrying.",
+            })?;
+            if let Some((connection, index, cold)) = grant {
+                if index > 0 {
+                    *selection = others.swap_remove(index - 1);
+                }
+                selection.row.state = if cold { "shutdown" } else { "booted" }.into();
+                return Ok(connection);
+            }
+            // The hub explicitly retired every ticket before dispatch.
+            // Refresh at most once per second, using the original constraints.
+            for (id, revision) in choices {
+                retired
+                    .entry(id.into())
+                    .or_default()
+                    .insert(revision.into());
+            }
+            diagnostic!(
+                "{label}: queue targets changed before dispatch, looking for a fresh match"
+            );
+            *selection = tokio::time::timeout_at(expires, self.replacement(fleet, &retired))
+                .await
+                .map_err(|_| EXPIRED)??;
+        }
+    }
+
+    async fn replacement(
+        &self,
+        fleet: &Fleet,
+        retired: &HashMap<String, HashSet<String>>,
+    ) -> Result<Selection, &'static str> {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let mut excluded = self.assigned.lock().unwrap().clone();
+            excluded.retain(|id| !retired.contains_key(id));
+            let rows = fleet
+                .refresh(1, &excluded)
+                .await
+                .map_err(|_| "Cannot refresh the Fleet inventory.")?;
+            // A sibling may have selected a new arrival during the request.
+            let mut assigned = self.assigned.lock().unwrap();
+            let mut available = rows
+                .into_iter()
+                .filter(|row| match retired.get(&row.row.id) {
+                    Some(old) => row.revision.as_ref().is_some_and(|rev| !old.contains(rev)),
+                    None => assigned.insert(row.row.id.clone()),
+                });
+            if let Some(mut first) = available.next() {
+                first.alternatives = available.collect();
+                return Ok(first);
+            }
+        }
+    }
+
     fn next(
         &self,
         fleet: &Fleet,
@@ -134,40 +214,22 @@ impl Device {
         let deadline = started + fleet.admission_timeout;
         let mut queued = None;
         if let Some(seconds) = fleet.queue_seconds {
-            let mut others = std::mem::take(&mut selection.alternatives);
-            let choices = std::iter::once(&*selection)
-                .chain(&others)
-                .map(|s| Ok((s.row.id.as_str(), s.revision.as_deref().ok_or(REFUSED)?)))
-                .collect::<Result<Vec<_>, &'static str>>()?;
             let expires = started + Duration::from_secs(seconds);
-            let remaining = expires.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(EXPIRED);
-            }
-            // The wire protocol uses whole seconds. The original admission
-            // deadline still bounds the claim and transport handshake.
-            let seconds = remaining.as_secs_f64().ceil() as u64;
-            let queue_deadline = deadline.min(expires + Duration::from_secs(25));
-            let Some((connection, index, cold)) = device.runtime.block_on(async {
+            let pool = alternates.ok_or(REFUSED)?;
+            queued = device.runtime.block_on(async {
                 tokio::select! {
                     biased;
                     _ = fleet.stop.cancelled() => Err(CANCELLED),
                     _ = drained.cancelled() => Ok(None),
-                    _ = sleep_until(queue_deadline) => Err(EXPIRED),
-                    result = Connection::open_any(&fleet.dialer, &fleet.token, &choices, seconds, QueueMode::Automatic) => {
-                        result.map(Some).map_err(|error| match error {
-                            ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
-                            ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",
-                            _ => "Fleet grant unconfirmed. Check device state, revisions and hub support before retrying.",
-                        })
-                    }
+                    // A request dispatched before queue expiry can still be
+                    // awaiting the Mac. Discovery never uses this extra time.
+                    _ = sleep_until(deadline.min(expires + Duration::from_secs(25))) => Err(EXPIRED),
+                    result = pool.queue(fleet, selection, expires, label) => result.map(Some),
                 }
-            })? else { return Ok(None); };
-            if index > 0 {
-                *selection = others.swap_remove(index - 1);
+            })?;
+            if queued.is_none() {
+                return Ok(None);
             }
-            selection.row.state = if cold { "shutdown" } else { "booted" }.into();
-            queued = Some(connection);
         }
         let mut last = None;
         let mut switched = queued.is_some();
@@ -489,8 +551,8 @@ impl Driver for Device {
 }
 
 /// A disposable host can disappear between retirement and the next boot.
-/// Poll only before the first ticket. Once submitted, keep its place and
-/// never issue a second claim, even if the connection outcome is unknown.
+/// Poll for initial inventory. Once tickets are submitted, only a definitive
+/// pre-dispatch invalidation can authorize another discovery.
 fn discover(
     fleet: &Fleet,
     count: usize,
@@ -564,6 +626,7 @@ pub(in crate::flow) fn run_fleet(
         .unwrap_or(1)
         .min(devices.len())
         .min(pending.len());
+    let assigned = devices.iter().map(|d| d.row.id.clone()).collect();
     if fleet.queue_seconds.is_some() {
         // One candidate belongs to exactly one worker, including when the
         // discovery list is shorter than the requested parallelism.
@@ -575,7 +638,7 @@ pub(in crate::flow) fn run_fleet(
     let alternates = Alternates {
         release_unconfirmed: Arc::default(),
         queued_at,
-        assigned: Mutex::new(devices.iter().map(|d| d.row.id.clone()).collect()),
+        assigned: Mutex::new(assigned),
         initial: Mutex::new(devices.split_off(workers).into()),
     };
     let ci = recording.ci;

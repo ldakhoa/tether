@@ -368,7 +368,9 @@ to wait for matching devices even when all are busy. Each parallel worker
 queues on up to four distinct devices within its admission budget. The hub
 checks the latest CPU and memory report at allocation and again before
 requesting the Mac connection. An over-limit candidate can wait while
-another eligible candidate wins. A pinned target stays pinned. During
+another eligible candidate wins. If all tickets disappear and the hub
+confirms it never dispatched the claim, an automatic worker can discover
+new matches within the original wait budget. A pinned target stays pinned. During
 boot only the CPU threshold is suspended. A stale report stops blocking
 the queue, and the Mac still checks ownership and local capacity.
 `--build` installs the build unless

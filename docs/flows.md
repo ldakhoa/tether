@@ -176,8 +176,8 @@ up to four distinct matching devices from one discovery, preferring free targets
 The groups do not overlap. The runner sends `Tether-Automatic-Queue: 1`
 on the admission WebSocket. Before issuing tickets the hub discards candidates
 whose exact session and revision are no longer visible to the token. The
-remaining matches keep their original order. An empty group fails, as do
-malformed, duplicate or oversized lists. An older hub or a proxy that strips
+remaining matches keep their original order. The hub rejects empty requests,
+malformed entries, duplicate sessions and lists over four entries. An older hub or a proxy that strips
 the header requires every candidate to remain valid. Explicit MCP lists
 always require every revision at submission.
 
@@ -186,10 +186,20 @@ and Mac queue limits. Idle devices without earlier tickets remain available
 when another device has filled the queue. One reservation wins per worker. The hub cancels sibling tickets and
 checks the winner's boot state again before requesting the Mac circuit.
 The runner checks the returned session and revision against that worker's list.
-After submission it does not follow new devices, move to another group or retry an uncertain grant.
-A device that disappears can leave fewer choices. A single-use worker consumed
-by another job will require fresh discovery. Explicit pins and external native
-suites do not accept this option.
+
+While any ticket remains valid, the worker keeps its place and waits on that
+group. If every submitted revision becomes unavailable before dispatch, the
+hub can return `queue_invalidated`. Only this reply lets the worker look for
+fresh matches. It polls once per second within the original queue budget,
+reapplies the same constraints and joins the back of each new queue. It skips
+other workers' targets and only considers a previous session ID at a new
+revision. If nothing matches, the job times out.
+
+A full queue, transport loss or uncertain grant ends the attempt. Once the
+hub has sent a request to a Mac it cannot authorize rediscovery, even if
+the device disappears before the Mac replies. Older hubs may end the job
+when the group disappears. Explicit pins and external native suites do not
+accept this option.
 
 **Waiting for the Mac.** `--admission-timeout` gives each worker its own wait budget
 in seconds (default 600; 0 for one attempt, otherwise 0.001–86400). A Mac can report high CPU

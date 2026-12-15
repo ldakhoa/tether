@@ -576,7 +576,11 @@ impl Devices {
                     QueueMode::Explicit,
                 )
                 .await
-                .map(|(connection, _, _)| connection)
+                .and_then(|grant| {
+                    grant
+                        .map(|(connection, _, _)| connection)
+                        .ok_or_else(|| LOST.into())
+                })
             } else {
                 Connection::open_queued(&self.dialer, &self.token, &id, revision, queue).await
             };
@@ -710,13 +714,14 @@ impl Connection {
         Self::open_queued(dialer, token, id, revision, None).await
     }
 
+    /// None requires a hub proof that no candidate reached dispatch.
     pub(crate) async fn open_any(
         dialer: &Dialer,
         token: &str,
         choices: &[(&str, &str)],
         wait: u64,
         mode: QueueMode,
-    ) -> Result<(Self, usize, bool), ClaimError> {
+    ) -> Result<Option<(Self, usize, bool)>, ClaimError> {
         if !(1..=4).contains(&choices.len()) || !(1..=300).contains(&wait) {
             return Err("Invalid device queue.".into());
         }
@@ -742,7 +747,7 @@ impl Connection {
                     .iter()
                     .position(|&pair| pair == (session.as_str(), revision.as_str()))
                     .ok_or(LOST)?;
-                Ok((
+                Ok(Some((
                     Self {
                         id: session,
                         revision: Some(revision),
@@ -752,8 +757,9 @@ impl Connection {
                     },
                     index,
                     cold,
-                ))
+                )))
             }
+            Reply::QueueInvalidated if mode == QueueMode::Automatic => Ok(None),
             Reply::Failed { message } => Err(ClaimError::Refused(message)),
             Reply::Waiting { reason } => Err(ClaimError::Waiting(reason)),
             _ => Err(LOST.into()),
