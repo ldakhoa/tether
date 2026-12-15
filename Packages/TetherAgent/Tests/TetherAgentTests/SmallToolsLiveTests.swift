@@ -250,12 +250,19 @@ private func replayOnTestDevice(
 }
 
 private func checkAppReset(
-    server: TetherAgentServer, registry: DeviceRegistry, device: String, app: String, path: String,
+    server: TetherAgentServer, registry: DeviceRegistry, device: String, app: String, path: String, installer: URL,
     folder: URL, approvals: GuardedApprovals, executable: String, socket: URL
 ) async throws {
     let session = try #require(try await registry.session(for: DeviceID(device)) as? any AppFilesSession)
     let marker = folder.appending(path: "marker")
     try Data("persist".utf8).write(to: marker)
+    // A shared developer install must preserve app data. This is also the negative
+    // control for clean CI. Only the explicit approved reset below removes the marker.
+    try await session.pushAppFile(of: app, group: nil, path: path, from: marker)
+    try await session.installApp(at: installer)
+    let recovered = folder.appending(path: "after-reinstall")
+    _ = try await session.pullAppFile(of: app, group: nil, path: path, to: recovered, limit: 64)
+    try #require(try Data(contentsOf: recovered) == Data("persist".utf8))
     let step: JSON = ["clear_state": .string(app)]
     for mode in ["cli", "import", "match", "verify"] {
         try await session.pushAppFile(of: app, group: nil, path: path, from: marker)
@@ -412,7 +419,7 @@ struct AndroidScrollLiveTests {
             }
             try await session.installApp(at: apk)
             try await checkAppReset(
-                server: server, registry: registry, device: device, app: package, path: "files/marker",
+                server: server, registry: registry, device: device, app: package, path: "files/marker", installer: apk,
                 folder: folder, approvals: approvals, executable: executable, socket: socket)
         } catch {
             await server.stop()
@@ -609,7 +616,7 @@ struct TouchReachLiveTests {
                     }
                 }
                 try await checkAppReset(
-                    server: server, registry: registry, device: udid, app: ProbeApp.bundleID, path: "Documents/marker",
+                    server: server, registry: registry, device: udid, app: ProbeApp.bundleID, path: "Documents/marker", installer: app,
                     folder: folder, approvals: approvals, executable: executable, socket: socket)
                 _ = try await call("launch_app", ["bundle_id": .string(ProbeApp.bundleID)])
                 _ = try await call("wait_for", ["label": "PROBE=unset", "timeout_ms": 15000])
