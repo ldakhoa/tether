@@ -531,9 +531,6 @@ impl Link {
                 refresh_runtimes.clone(),
             )))
         });
-        // The hub's member lists, applied one at a time and in order; a list that arrives while
-        // the one before is still being applied replaces any that waited.
-        let (members_tx, members_rx) = watch::channel(None);
         let (grace_tx, mut grace_rx) = watch::channel(None::<Duration>);
         let _grace = (updates_grace
             && shares_sessions
@@ -550,13 +547,6 @@ impl Link {
                     }
                 }
             }))
-        });
-        let _members = self.sessions.then(|| {
-            AbortOnDrop(tokio::spawn(apply_members(
-                self.actions.clone(),
-                members_rx,
-                session.clone(),
-            )))
         });
         // A hub from before load reports closes the link on a message it does not know, so load
         // goes only to a hub that says it takes it.
@@ -662,7 +652,17 @@ impl Link {
                             }
                             Ok(HubMessage::Members { members, administrators }) => {
                                 if self.sessions {
-                                    members_tx.send_replace(Some((members, administrators)));
+                                    // A roster is an authorization barrier. Do not let later
+                                    // pairing, circuit or takeover requests overtake revocation.
+                                    let apply = self.actions.members(members, administrators);
+                                    tokio::select! {
+                                        () = session.cancelled() => return Ended::Stopped,
+                                        result = timeout(ACTION_TIMEOUT, apply) => {
+                                            if result.is_err() {
+                                                return dropped("The Mac could not apply fleet membership in time.".into(), true);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Ok(HubMessage::TransferSession { request, administrator, device, session, replacement })
@@ -781,28 +781,6 @@ async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
     )
     .await;
     circuit.close().await;
-}
-
-/// Hands each member list the hub sends to [`HostActions::members`], in order.
-async fn apply_members(
-    actions: Arc<dyn HostActions>,
-    mut lists: watch::Receiver<Option<(Vec<String>, Vec<String>)>>,
-    cancel: CancellationToken,
-) {
-    loop {
-        tokio::select! {
-            () = cancel.cancelled() => return,
-            changed = lists.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-            }
-        }
-        let Some((members, administrators)) = lists.borrow_and_update().clone() else {
-            continue;
-        };
-        let _ = timeout(ACTION_TIMEOUT, actions.members(members, administrators)).await;
-    }
 }
 
 /// What a device report tells the hub beyond the base protocol.
@@ -1402,6 +1380,7 @@ mod tests {
         pairings: std::sync::Mutex<Vec<Option<MemberRef>>>,
         graces: std::sync::Mutex<Vec<Duration>>,
         member_lists: std::sync::Mutex<Vec<Vec<String>>>,
+        at_pairing: std::sync::Mutex<Vec<Vec<String>>>,
         admissions: std::sync::Mutex<Vec<FleetAdmission>>,
     }
 
@@ -1412,6 +1391,7 @@ mod tests {
             _: &str,
             member: Option<MemberRef>,
         ) -> Result<String, String> {
+            *self.at_pairing.lock().unwrap() = self.member_lists.lock().unwrap().clone();
             self.pairings.lock().unwrap().push(member);
             Ok("123456".into())
         }
@@ -1449,6 +1429,8 @@ mod tests {
         }
         async fn members(&self, members: Vec<String>, administrators: Vec<String>) {
             assert!(administrators.is_empty());
+            // Model a suspended host actor while the next hub frame arrives.
+            tokio::time::sleep(Duration::from_millis(50)).await;
             self.member_lists.lock().unwrap().push(members);
         }
         async fn admission(&self, settings: FleetAdmission) {
@@ -1552,10 +1534,6 @@ mod tests {
                     break;
                 }
             }
-            // The member list goes to its own task: let it run.
-            for _ in 0..10 {
-                tokio::task::yield_now().await;
-            }
             connector.stop().await;
             (sent, actions)
         })
@@ -1649,6 +1627,23 @@ mod tests {
         assert!(actions.graces.lock().unwrap().is_empty());
         // Given no member, the Mac treats the pairing as a person of its own.
         assert_eq!(*actions.pairings.lock().unwrap(), [None]);
+    }
+
+    #[test]
+    fn pairing_waits_for_all_preceding_membership_changes() {
+        let (_, actions) = link_with(
+            true,
+            serde_json::json!({ "features": ["sessions"] }),
+            vec![
+                serde_json::json!({ "type": "members", "members": ["removed"] }),
+                serde_json::json!({ "type": "members", "members": ["member-1"] }),
+                pairing_request(true),
+            ],
+        );
+        assert_eq!(
+            *actions.at_pairing.lock().unwrap(),
+            [vec!["removed"], vec!["member-1"]]
+        );
     }
 
     #[test]
