@@ -45,7 +45,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 
 | ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
 |---|---|---|---|
-| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. E81–82 cover Mac owner changes and reconnects. E85–86 cover stale tabs and hub acknowledgements. E87–88 cover Mac enforcement and demo browser contention. Test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. E81–82 cover Mac owner changes and reconnects. E85–86 cover stale tabs and hub acknowledgements. E87–88 cover Mac enforcement and demo browser contention. E90–91 check two browser accounts and pending expiry. E92 checks demo MCP takeover. Race simultaneous claims on real virtual devices, add explicit renew/expiry and crash recovery. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. E44 queues parallel CI files. E54 isolates saturated queues from idle siblings. E56 waits for initial supply and E57 covers circuit limits and E58 tests 1,024 grants. Open changes after ticket submission, long-term starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | E48 rechecks fresh pressure at reservation and dispatch. E57 tests circuit saturation. E58 checks late load changes. E74–75 cover dispatch and stale preselection. H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. E36 adds disposable host capacity gates. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
@@ -1042,6 +1042,30 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   measured 32.14 ms and 4184.16 ms on iOS (589 × 1280), 7.46 ms and
   444.15 ms on Android (591 × 1280). One sample each. MCP used loopback
   HTTP. No hosted result or browser input measurement in these checks.
+
+- E90 · Local L1, a04062a5. The opt-in [Chrome test](README.md#check-browser-ownership-on-a-demo-mac)
+  passed three consecutive times and in a 20-test demo run with zero skips.
+  An initial test expected a wrong-member refusal on an unpaired admin
+  browser. Observed the pairing prompt instead. Now the test checks that
+  prompt, pairs via Open Mac and checks the refusal again. The QA tab
+  retains its session, only a released phone permits admin inspection and
+  the ended URL stays closed. These checks use a demo daemon on loopback.
+- E91 · Local L1, b6fe644a. Reproduced a reconnect extending a provisional
+  hold beyond ten seconds. Disconnect at second eight and rejoin at nine
+  blocked agent access at second ten. The original deadline now survives
+  reconnect. The unconfirmed phone expires while a confirmed tablet keeps
+  its ordinary grace window. TetherRemote passed 382 tests with warnings
+  denied and no skips, using a manual clock for this regression.
+
+- E92 · Local L1, 0e32e681 against rebuilt b6fe644a binaries. Extended
+  the E90 test with a separate tether-fleet MCP subprocess. QA watched a
+  held phone, opened Take Control and confirmed. The agent read the tree
+  before and during the dialog. After confirmation it was refused. Closing
+  its stdin and waiting for process exit preserved the exact new QA session
+  through reload. End Session freed the phone. The focused test and all
+  20 demos with TETHER_TEST_FLEET_BROWSER=1 passed with no skips. This is
+  explicit takeover on a shared demo Mac. Simultaneous initial access on
+  separate native hosts, process crashes and partition recovery remain open.
 
 ## Measurement and release protocol
 

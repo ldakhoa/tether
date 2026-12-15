@@ -47,6 +47,8 @@ E83 repeats local virtual device checks. E84 records hosted checks and runner ca
 E85 and E86 cover L1 stale browser access and the hub side of session confirmation.
 E87 and E88 cover negotiated Mac admission and Chrome on a demo Fleet.
 E89 repeats local HTTPS and WSS checks on iOS and Android virtual devices.
+E90 and E91 cover a separate admin browser and the initial hold deadline.
+E92 exercises explicit agent takeover and browser ownership after MCP exit.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

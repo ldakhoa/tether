@@ -1030,7 +1030,7 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
 - **Hub confirmation.** On a shared Mac with a current hub, opening a device reserves it locally
   while the hub confirms the member, device and session on the Mac's control connection. The
   Mac waits for that confirmation before sending the holder a picture or accepting input.
-  If the device stays open without confirmation for ten seconds, the hold expires. Check the
+  An unconfirmed hold expires after ten seconds, even across a browser reconnect. Check the
   Mac's connection and reopen the device from Fleet. A link to an ended session cannot claim
   its replacement. Older peers without `confirm_sessions_v1` use Mac-only admission.
   Direct Mac pairings and watching an agent without taking control do not need this exchange.
