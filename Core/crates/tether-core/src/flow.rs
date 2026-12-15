@@ -58,6 +58,8 @@ impl Problem {
 
 #[derive(Default, Serialize)]
 pub struct Evidence {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub expectations: Vec<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reach: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,6 +200,9 @@ impl<Control: Driver> Runner<'_, Control> {
                     if let Some(condition) = &step.expect {
                         match condition.check(&snapshot) {
                             Ok(()) => {
+                                if !self.private {
+                                    evidence.expectations = condition.failure_positions(None);
+                                }
                                 evidence.effect = Some("failed");
                                 evidence.message =
                                     Some("The expected change was already true before the touch.");
@@ -231,6 +236,10 @@ impl<Control: Driver> Runner<'_, Control> {
                 if let Some(condition) = &step.expect {
                     if let Err(problem) = self.wait(condition) {
                         if problem.kind == "product" {
+                            if !self.private {
+                                evidence.expectations =
+                                    condition.failure_positions(Some(&problem.unmet_indices));
+                            }
                             evidence.effect = Some("failed");
                             evidence.message =
                                 Some("The expected screen change did not occur in time.");

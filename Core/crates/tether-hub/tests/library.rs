@@ -1024,6 +1024,60 @@ async fn run_timeline_tracks_steps_separates_failures_and_cascades_with_builds()
 }
 
 #[tokio::test]
+async fn failed_expectations_keep_only_bounded_positions_on_the_failed_product_touch() {
+    let fleet = Fleet::start("library-expectations").await;
+    let admin = admin(&fleet).await;
+    let item = json!({"group":"gone","entry":2,"before":false,"numeric":true});
+    let cases = [
+        (
+            "tap",
+            "product",
+            json!([{ "group":"gone","entry":2,"before":false,"numeric":true,"text":"hidden"}]),
+        ),
+        ("tap", "environment", json!([item])),
+        ("visible", "product", json!([item])),
+        ("tap", "product", json!([item, item])),
+        (
+            "tap",
+            "product",
+            json!([{"group":"gone","entry":65,"before":false,"numeric":true}]),
+        ),
+        (
+            "tap",
+            "product",
+            json!([{"group":"$(bad)","entry":2,"before":false,"numeric":true}]),
+        ),
+    ];
+    let body = json!({"client":"test","flows":vec![json!({"name":"review"}); cases.len()]});
+    let created = ok(send(&fleet, &admin, "POST", "/api/v1/runs", body).await);
+    let run = format!("/api/v1/runs/{}", created["id"].as_str().unwrap());
+    for (index, (name, kind, checks)) in cases.iter().enumerate() {
+        let body = json!({"status":"failed","durationMs":2,"failureKind":kind,"steps":[
+            {"index":0,"name":"tap","status":"passed","durationMs":1,"expectations":[item]},
+            {"index":1,"name":name,"status":"failed","durationMs":1,"effect":"failed","expectations":checks}
+        ]});
+        ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            &format!("{run}/flows/{index}"),
+            body,
+        )
+        .await);
+    }
+    let report = ok(fleet.get(&run, &admin).await);
+    for index in 0..cases.len() {
+        let steps = &report["flows"][index]["steps"];
+        assert!(steps[0].get("expectations").is_none());
+        if index == 0 {
+            assert_eq!(steps[1]["expectations"], json!([item]));
+        } else {
+            assert!(steps[1].get("expectations").is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn selector_patches_are_scoped_to_the_failed_touch_and_built_from_safe_mappings() {
     let fleet = Fleet::start("library-patches").await;
     let admin = admin(&fleet).await;

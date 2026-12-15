@@ -202,6 +202,27 @@ impl Changes {
 }
 
 impl Condition {
+    pub(super) fn failure_positions(&self, unmet: Option<&[usize]>) -> Vec<Value> {
+        let Self::Changes(changes) = self else {
+            return Vec::new();
+        };
+        let mut positions = Vec::new();
+        let mut offset = 0;
+        for (group, items) in [("appear", &changes.appear), ("gone", &changes.gone)] {
+            for (index, item) in items.iter().enumerate() {
+                if unmet.is_some_and(|indices| !indices.contains(&(offset + index))) {
+                    continue;
+                }
+                positions.push(serde_json::json!({
+                    "group":group, "entry":index + 1, "before":unmet.is_none(),
+                    "numeric":!item.ignore_numbers && item.text.as_ref().is_some_and(|text| text.chars().any(char::is_numeric))
+                }));
+            }
+            offset += items.len();
+        }
+        positions
+    }
+
     pub fn selector(name: &str, value: Value) -> Result<Self, String> {
         Ok(Self::Selector {
             selector: Selector::parse(value)?,
@@ -247,6 +268,34 @@ impl Condition {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn failed_checks_report_only_group_positions_and_edit_options() {
+        let checks = Condition::expect(json!({
+            "appear":[{"id":"hidden1"},{"text":"Page ٥"}],
+            "gone":[{"text":"Page 23","ignore_numbers":true,"role":"button"},{"text":"Private"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            checks.failure_positions(Some(&[1, 2])),
+            vec![
+                json!({"group":"appear","entry":2,"before":false,"numeric":true}),
+                json!({"group":"gone","entry":1,"before":false,"numeric":false})
+            ]
+        );
+        let before = checks.failure_positions(None);
+        assert_eq!(before.len(), 4);
+        assert!(before.iter().all(|item| item["before"] == true));
+        assert_eq!(before[0]["numeric"], false);
+        assert_eq!(before[3]["numeric"], false);
+        assert!(checks.failure_positions(Some(&[])).is_empty());
+        assert!(
+            Condition::expect(json!({"visible":"Next"}))
+                .unwrap()
+                .failure_positions(None)
+                .is_empty()
+        );
+    }
 
     #[test]
     fn numeric_runs_are_required_and_the_remaining_label_is_literal() {

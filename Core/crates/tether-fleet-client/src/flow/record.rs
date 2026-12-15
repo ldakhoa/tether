@@ -458,6 +458,9 @@ impl Recording {
             if let Some(message) = step.evidence.message {
                 entry["message"] = json!(message);
             }
+            if !run.private && !step.evidence.expectations.is_empty() {
+                entry["expectations"] = json!(step.evidence.expectations);
+            }
             entry
         }).collect();
         let mut body = json!({"status":case.status, "durationMs":case.duration_ms, "steps":steps});

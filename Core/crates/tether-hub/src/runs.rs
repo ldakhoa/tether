@@ -184,6 +184,38 @@ fn selector_patch(step: &Value, index: usize, yaml: &str) -> Option<Value> {
     Some(json!([{"op":"replace","path":path,"value":value}]))
 }
 
+fn failed_checks(step: &Value, index: usize) -> Option<Value> {
+    let items = step["expectations"]
+        .as_array()
+        .filter(|items| (1..=64).contains(&items.len()))?;
+    if step["index"] != index
+        || step["status"] != "failed"
+        || step["effect"] != "failed"
+        || !matches!(
+            step["name"].as_str()?,
+            "tap" | "double_tap" | "long_press" | "pinch"
+        )
+    {
+        return None;
+    }
+    let before = items[0]["before"].as_bool()?;
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        let group = item["group"]
+            .as_str()
+            .filter(|value| matches!(*value, "appear" | "gone"))?;
+        let entry = item["entry"]
+            .as_u64()
+            .filter(|value| (1..=64).contains(value))?;
+        if !seen.insert((group, entry)) || item["before"] != before {
+            return None;
+        }
+        result.push(json!({"group":group,"entry":entry,"before":before,"numeric":item["numeric"].as_bool()?}));
+    }
+    Some(Value::Array(result))
+}
+
 fn steps(fields: &Value) -> Result<Vec<Value>> {
     let rows = fields["steps"]
         .as_array()
@@ -210,9 +242,17 @@ fn steps(fields: &Value) -> Result<Vec<Value>> {
                 Some(suggestion)
             })
             .collect::<Vec<_>>();
-        results.push(json!({"index":step["index"].as_u64().unwrap_or(index as u64),"name":required(step,"name",500)?,"status":outcome(step)?,
+        let mut row = json!({"index":step["index"].as_u64().unwrap_or(index as u64),"name":required(step,"name",500)?,"status":outcome(step)?,
             "durationMs":duration(step)?,"message":text(step,"message",4000),"reach":text(step,"reach",50),"reachNote":text(step,"reachNote",500),
-            "effect":text(step,"effect",50),"suggestions":suggestions}));
+            "effect":text(step,"effect",50),"suggestions":suggestions});
+        if index + 1 == rows.len()
+            && fields["status"] == "failed"
+            && fields["failureKind"] == "product"
+            && let Some(checks) = failed_checks(step, index)
+        {
+            row["expectations"] = checks;
+        }
+        results.push(row);
     }
     Ok(results)
 }

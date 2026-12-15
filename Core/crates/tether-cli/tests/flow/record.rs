@@ -509,7 +509,7 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
             UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 30.0)).label("Open"),
         ]),
     );
-    for (name, expected) in [("before", "Open"), ("after", "Private screen title")] {
+    for (name, expected) in [("before", "Open"), ("after", "Private screen title 12")] {
         std::fs::write(
             world.folder().join(format!("{name}.yml")),
             format!("steps:\n  - tap: Open\n    expect: {{appear: [{{text: {expected}, selected: false}}], gone: [{{id: hidden}}]}}"),
@@ -530,12 +530,46 @@ fn shared_effects_distinguish_an_unsent_touch_from_a_missing_change() {
     assert_eq!(after["reach"], "unchecked");
     assert_eq!(after["effect"], "failed");
     assert_ne!(before["message"], after["message"]);
+    assert_eq!(
+        before["expectations"],
+        json!([
+            {"group":"appear","entry":1,"before":true,"numeric":false},
+            {"group":"gone","entry":1,"before":true,"numeric":false}
+        ])
+    );
+    assert_eq!(
+        after["expectations"],
+        json!([
+            {"group":"appear","entry":1,"before":false,"numeric":true}
+        ])
+    );
     assert!(
         !serde_json::to_string(&posts)
             .unwrap()
             .contains("Private screen title")
     );
     assert_eq!(phone.touches().len(), 2);
+    std::fs::write(
+        world.folder().join("skipped.yml"),
+        "tags: [skip]\nsteps: [{type: {secret: EXAMPLE_INPUT}}]",
+    )
+    .unwrap();
+    let (ran, posts) = record(
+        &world,
+        &[
+            "before.yml",
+            "skipped.yml",
+            "--exclude-tags",
+            "skip",
+            "--within",
+            "0.001",
+        ],
+        &[],
+        |_| None,
+    );
+    assert_eq!(ran.code, 1);
+    assert_eq!(posts[2].1["steps"][0]["effect"], "failed");
+    assert!(posts[2].1["steps"][0].get("expectations").is_none());
 }
 
 #[test]
