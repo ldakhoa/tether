@@ -592,6 +592,11 @@ pub enum Action {
         device: String,
         enabled: bool,
     },
+    SetFavorites {
+        member: String,
+        devices: BTreeMap<String, Vec<String>>,
+        enabled: bool,
+    },
     Device {
         host: String,
         device: String,
@@ -846,6 +851,31 @@ fn change(
                 .position(|saved| saved.id == id)
                 .ok_or(Error::Invalid("This view changed. Refresh and try again."))?;
             views.remove(index);
+        }
+        Action::SetFavorites {
+            member,
+            devices,
+            enabled,
+        } => {
+            if member != secrets::member_id(actor) {
+                return Err(Error::Forbidden);
+            }
+            if devices.is_empty() || devices.values().any(Vec::is_empty) {
+                return Err(Error::Invalid("Select at least one device per Mac."));
+            }
+            for (host, ids) in devices {
+                for id in ids {
+                    let key = device_key(&host, &id)?;
+                    if enabled {
+                        person.favorites.insert(key);
+                    } else {
+                        person.favorites.remove(&key);
+                    }
+                }
+            }
+            if person.favorites.len() > 512 {
+                return Err(Error::Invalid("You can save up to 512 favorites."));
+            }
         }
         Action::Favorite {
             host,
