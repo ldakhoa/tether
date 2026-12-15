@@ -172,19 +172,26 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
             );
             let create = http(&listener, &format!("/api/v1/runs/{ID}/cases"), "200 OK", OK);
             let body: Value = serde_json::from_slice(&create).unwrap();
-            assert_eq!(body["flows"], json!([{"name":"before"},{"name":"login"}]));
+            assert_eq!(
+                body["flows"],
+                json!([{"name":"before"},{"name":"ready"},{"name":"login"}])
+            );
             let base = format!("/api/v1/runs/{ID}");
             let item = |suffix: &str| -> Value {
                 serde_json::from_slice(&http(&listener, &format!("{base}/{suffix}"), "200 OK", OK))
                     .unwrap()
             };
             assert_eq!(item("flows/0")["status"], "skipped");
-            let result = item("flows/1");
+            let passed = item("flows/1");
+            assert_eq!(passed["status"], "passed");
+            assert!(passed.get("videoPending").is_none());
+            let result = item("flows/2");
             assert_eq!(result["status"], "failed");
             assert_eq!(result["deviceName"], "Test Phone");
             assert_eq!(result["platform"], "android");
             assert_eq!(result["videoPending"], true);
-            let video = format!("{base}/flows/1/video");
+            assert_eq!(result["suiteRecording"], true);
+            let video = format!("{base}/flows/2/video");
             http(
                 &listener,
                 &format!("{video}/open"),
@@ -198,7 +205,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
                 r#"{"ok":true,"nextSeq":1}"#,
             );
             assert_eq!(bytes, b"\0\0\0\x0cftypisom");
-            assert_eq!(item("flows/1/video/end")["reason"], "done");
+            assert_eq!(item("flows/2/video/end")["reason"], "done");
             assert_eq!(item("finish"), json!({"status":"failed","exitCode":17}));
         });
         let output=invoke(cli(root.path()).env("ANDROID_HOME",root.path()).args(["run","--hub",&origin,"--mac","Lab","--platform","android","--share-live","--share-video","--junit","output.xml","--","/bin/sh","-ec",r#"
@@ -208,7 +215,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
             test "$ANDROID_SERIAL" = "$TETHER_DEVICE_ID"
             test "$TETHER_PLATFORM" = android
             test -z "$TETHER_HUB_API_TOKEN$TETHER_HUB_RUN_TOKEN$TETHER_AUTH_TOKEN$TETHER_DEVICE"
-            echo '<testsuite><testcase name="before"><skipped/></testcase><testcase name="login"><failure message="private-response"/></testcase></testsuite>' >output.xml
+            echo '<testsuite><testcase name="before"><skipped/></testcase><testcase name="ready"/><testcase name="login"><failure message="private-response"/></testcase></testsuite>' >output.xml
             exit 17
         "#,"suite","private command"]),if mismatch{2}else{17});
         assert_eq!(root.path().join("began").exists(), !mismatch);

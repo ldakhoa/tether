@@ -867,6 +867,19 @@ test('review jumps to the first failed step, preserving sparse flow IDs and mixe
   ]);
 });
 
+test('suite playback stays available when the recorded case is outside the failure filter', () => {
+  const movie = { play: () => {} };
+  const recorded = { idx: 0, name: 'Passed', status: 'passed', suiteRecording: true, movie };
+  const failed = { idx: 1, name: 'Failed', status: 'failed', failureKind: 'product' };
+  for (const filter of [null, '', 'product']) {
+    const review = failureReview([recorded, failed], filter);
+    assert.equal(review.suite?.movie, movie);
+    assert.equal(review.visible.includes(recorded), filter === null);
+  }
+  assert.equal(failureReview([{ ...recorded, suiteRecording: false }, failed], '').suite, undefined);
+  assert.equal(failureReview([{ ...recorded, steps: [{ name: 'Tap', durationMs: 1, status: 'passed' }] }], null).suite, undefined);
+});
+
 test('failure review keeps navigation and counts scoped to the selected cause across retries and missing steps', () => {
   const flows = [
     { idx: 0, name: 'Retry', status: 'failed', failureKind: 'product', flaky: true },

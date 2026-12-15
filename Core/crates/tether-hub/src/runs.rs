@@ -355,6 +355,10 @@ fn result(database: &Connection, run: &str, index: i64, fields: &Value) -> Resul
     retries(fields, &mut result)?;
     if status != "skipped" && fields["videoPending"] == true {
         result["videoPending"] = json!(true);
+        if fields["suiteRecording"] == true && result["steps"].as_array().is_some_and(Vec::is_empty)
+        {
+            result["suiteRecording"] = json!(true);
+        }
     }
     let result = result.to_string();
     let existing: i64 = database.query_row("SELECT COALESCE(sum(length(CAST(result AS BLOB))),0) FROM flow_cases WHERE run_id=?1 AND idx<>?2",params![run,index], |row|row.get(0))?;

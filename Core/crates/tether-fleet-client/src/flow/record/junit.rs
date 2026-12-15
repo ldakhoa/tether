@@ -307,9 +307,15 @@ fn publish(
     tests: Vec<Test>,
     mut command: Option<CommandResult<'_>>,
 ) -> Result<Value, String> {
+    // Retention is based on the owning case. Keep a failing suite under failure retention.
     let clip_index = tests
         .iter()
-        .position(|test| test.result["status"] != "skipped");
+        .position(|test| test.result["status"] == "failed")
+        .or_else(|| {
+            tests
+                .iter()
+                .position(|test| test.result["status"] == "passed")
+        });
     let mut failed = 0;
     let mut skipped = 0usize;
     for (index, test) in tests.iter().enumerate() {
@@ -328,6 +334,7 @@ fn publish(
             run.device(&mut result, cmd.row);
             if clip_index == Some(index) && cmd.video.is_some() {
                 result["videoPending"] = json!(true);
+                result["suiteRecording"] = json!(true);
             }
         }
         if let Err(error) = run.result(index, result) {

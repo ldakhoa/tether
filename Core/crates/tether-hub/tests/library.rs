@@ -1681,4 +1681,9 @@ async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
         assert_eq!(flow["status"], "pending");
         assert_eq!(flow["device"]["deviceName"], "Phone");
     }
+    let body = json!({"status":"passed","durationMs":200,"steps":[],"videoPending":true,"suiteRecording":true});
+    ok(send(&fleet, &admin, "POST", &format!("{path}/flows/0"), body).await);
+    let report = ok(fleet.get(&path, &admin).await);
+    assert_eq!(report["flows"][0]["suiteRecording"], true);
+    assert!(report["flows"][1]["suiteRecording"].is_null());
 }

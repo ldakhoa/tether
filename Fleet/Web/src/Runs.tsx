@@ -345,7 +345,8 @@ function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
     if (target) jumpToFailure(target);
     else if (returning) document.getElementById('all-runs')?.focus();
   }, [run, returning]);
-  const { causes, cause, failures, positions, visible } = failureReview(run.flows, filter);
+  const { causes, cause, failures, positions, visible, suite } = failureReview(run.flows, filter);
+  const movie = suite?.movie;
   const navigate = useEffectEvent((event: KeyboardEvent) => {
     if (event.repeat || !listMove(event, false, shortcuts)) return;
     const target = event.target;
@@ -403,15 +404,19 @@ function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
       <h2 className="mr-auto text-base font-semibold">Flows <span role="status" className="text-xs font-normal text-secondary tabular-nums">
         {filter !== null && failures.length > 0 && `${visible.length} of ${run.flows.length}`}
       </span></h2>
+      {movie?.play && <Button variant="outline" size="sm" onClick={() => movie.play?.(undefined, shortcuts)}>
+        <Play size={12} aria-hidden />Play suite video
+      </Button>}
       {failures.length > 0 && <div className="flex items-center gap-2 text-xs">Failures only
         <Switch aria-label="Failures only" checked={filter !== null} onCheckedChange={checked => setFilter(checked ? '' : null)} />
       </div>}
       {filter !== null && causes.length > 1 && <Choice className="w-full sm:w-auto" ariaLabel="Filter failed flows by cause" value={cause}
         options={[{ value: '', label: 'All causes' }, ...causes]} onValueChange={setFilter} />}
     </div>
+    {movie?.note && <p role="status" className="text-xs text-secondary">{movie.note}</p>}
     {visible.map(flow => {
       const position = positions.get(flow.idx);
-      return <Timeline key={flow.idx} flow={flow}
+      return <Timeline key={flow.idx} flow={flow === suite ? { ...flow, movie: null } : flow}
         failure={position === undefined ? undefined : runLink(run.id, flow.idx, firstFailedStep(flow))}
         previous={position === undefined ? undefined : failures[position - 1]?.target}
         next={position === undefined ? undefined : failures[position + 1]?.target} />;

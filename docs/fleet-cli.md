@@ -310,8 +310,8 @@ A setup or reporting failure after an otherwise successful command returns 2. In
 return 130 or 143. Check Runs for test failures even when the test command exits zero.
 
 Only use `--share-live` or `--share-video` when teammates may see the entire screen.
-The live view is read-only. The silent recording covers the command and appears on the first
-non-skipped test. Treat test names as public to the team.
+The live view is read-only. The silent recording covers the command. Choose **Play suite video**
+above the flows, even when filtering to failures. A report with only skipped tests has no clip. Treat test names as public to the team.
 
 ### Publish a JUnit report
 

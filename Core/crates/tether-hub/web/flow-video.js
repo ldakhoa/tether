@@ -228,7 +228,8 @@ const flowPlayer = (() => {
     const controller = new AbortController();
     const { signal } = controller;
     const header = element('div', 'toolbar');
-    const title = element('h2', '', flow.name);
+    const name = flow.suiteRecording === true ? 'Test suite' : flow.name;
+    const title = element('h2', '', name);
     title.id = 'movie-title';
     header.append(title, button('Close', true, close));
     const message = element('p', 'detail', 'Loading video…');
@@ -236,7 +237,7 @@ const flowPlayer = (() => {
     const video = element('video');
     video.muted = true;
     video.playsInline = true;
-    video.setAttribute('aria-label', `${flow.name} recording`);
+    video.setAttribute('aria-label', `${name} recording`);
     const frame = element('div', 'movie-frame');
     const overlay = svg('svg', { 'aria-hidden': true });
     frame.append(video, overlay);

@@ -63,6 +63,14 @@ upload fails, the CLI warns once and keeps the test result. After sending the fi
 the CLI gives queued uploads the rest of its ten-second finish window. Cancellation can drop
 unfinished clips. To replay a shared clip, open **Runs → Play Video** on the hub.
 
+### External suites
+
+With [`tether-fleet run`](fleet-cli.md#run-an-external-test-suite-on-a-fleet-device),
+`--share-video` captures one silent video for the entire command. Open **Play suite video**
+above the flows. Filtering the list leaves this button available. The first failed test owns
+the recording for storage and retention. If there are no failures, the first passed test owns
+it. No clip is uploaded when all cases were skipped.
+
 ## Review a failure
 
 Choose **View in video** on a failed step to open the recording paused at that step.

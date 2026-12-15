@@ -270,6 +270,7 @@ export interface RunFlow extends Outcome {
   skipReason?: string;
   failureMessage?: string;
   preview?: { src: string; label: string } | { note: string } | null;
+  suiteRecording?: boolean;
   movie?: { note?: string; play?: (target?: { attempt: number; step: number }, shortcuts?: boolean) => void } | null;
   steps?: Array<Outcome & {
     name: string; durationMs: number; evidence?: string; reachNote?: string;
@@ -380,7 +381,8 @@ export function failureReview(flows: RunFlow[], filter: string | null) {
   const failures = cause ? all.filter(item => item.cause === cause) : all;
   const positions = new Map(failures.map((failure, index) => [failure.flow, index]));
   const visible = filter !== null && failures.length ? flows.filter(flow => positions.has(flow.idx)) : flows;
-  return { causes, cause, failures, positions, visible };
+  const suite = flows.find(flow => flow.suiteRecording === true && flow.movie && !flow.steps?.length);
+  return { causes, cause, failures, positions, visible, suite };
 }
 
 export function previewGroups(flows: RunFlow[]) {
