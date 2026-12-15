@@ -229,6 +229,146 @@ struct SessionCleanupTests {
         #expect(stops.withLock { $0 } == 2)
     }
 
+    @Test func processDeathDuringShutdownLeavesTheDeviceUnavailable() async throws {
+        let result = try await #require(processExitsWith: .signal(SIGKILL), observing: [\.standardOutputContent]) {
+            let id = UUID().uuidString
+            let root = FileManager.default.temporaryDirectory.appending(path: "FleetShutdown-" + id)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            let sessions = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in
+                FileHandle.standardOutput.write(Data(id.utf8))
+                guard kill(getpid(), SIGKILL) == 0 else { _exit(EXIT_FAILURE) }
+                try await Task.sleep(for: .seconds(2))
+                _exit(EXIT_FAILURE)
+            }
+            try await SessionCleanupTests().releaseStartedDevice(sessions)
+            await sessions.finishShutdowns()
+        }
+        let id = try #require(UUID(uuidString: String(decoding: result.standardOutputContent, as: UTF8.self)))
+        let root = FileManager.default.temporaryDirectory.appending(path: "FleetShutdown-" + id.uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sessions = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in
+            Issue.record("Restart cannot replay shutdown")
+        }
+        #expect(await sessions.agentCall("one") == .shutdownFailed)
+        #expect(await sessions.agentCall("two") == nil)
+    }
+
+    @Test func restartDuringShutdownCannotTakeTheReleasedDevice() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let sessions = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in
+            for await _ in gate {}
+        }
+        try await releaseStartedDevice(sessions)
+        let replacement = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in
+            Issue.record("A new manager must not repeat the shutdown")
+        }
+        #expect(await replacement.agentCall("one") == .shutdownFailed)
+        let phone = SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)
+        await replacement.update(devices: [phone])
+        #expect(await replacement.fleetInventory().unavailable["one"] != nil)
+        #expect(await replacement.agentCall("two") == nil)
+        release.finish()
+        await sessions.finishShutdowns()
+        let next = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
+        await next.update(devices: [phone])
+        #expect(await next.agentCall("one") == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func releasedStartMarkerSurvivesUntilTheRightOwnerFinishes(alreadyRunning: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let stops = Shared(0)
+        let sessions = DeviceSessions(shutdownStore: store) { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: alreadyRunning, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first", restart: alreadyRunning) == .granted)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        await sessions.endStart("one", owner: "other")
+        #expect(store.pending("one"))
+        let replacement = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
+        #expect(await replacement.agentCall("one") == .shutdownFailed)
+        await sessions.endStart("one", owner: "first")
+        await sessions.finishShutdowns()
+        #expect(!store.pending("one"))
+        #expect(stops.withLock { $0 } == (alreadyRunning ? 0 : 1))
+    }
+
+    @Test(arguments: [false, true])
+    func expiredBootCannotBeAdoptedAfterRestart(released: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(clock: clock, shutdownStore: try SessionShutdownStore(state: root)) { _ in
+            Issue.record("Unexpected shutdown after a missing callback")
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        if released { try #require(await sessions.agentDone("one", agent: .agent(name: "first"))) }
+        clock.advance(by: SessionAdmission.startLapsesAfter)
+        if released {
+            await sessions.finishShutdowns()
+        } else {
+            #expect(await sessions.beginFlowStart("one", owner: "first") != .granted)
+        }
+        await sessions.endStart("one", owner: "first")
+        let replacement = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
+        #expect(await replacement.agentCall("one") == .shutdownFailed)
+    }
+
+    @Test func failedShutdownRemainsQuarantinedAcrossRestart() async throws {
+        struct Failure: Error {}
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in throw Failure() }
+        try await releaseStartedDevice(original)
+        await original.finishShutdowns()
+        let replacement = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
+        await replacement.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        #expect(await replacement.agentCall("one", agent: .agent(name: "other")) == .shutdownFailed)
+        let browser = UUID()
+        await replacement.connect(browser, person: .member(id: "second", name: "Ben"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        await replacement.show(browser, devices: ["one"])
+        #expect(await replacement.open(browser, "one", for: .view) != nil)
+        #expect(await replacement.takeOver(browser, "one") != nil)
+        #expect(await replacement.state(of: "one") == nil)
+        #expect(await replacement.agentCall("two") == nil)
+    }
+
+    @Test func shutdownMarkersRefuseLinksAndNeverRemoveSubstitutedDirectories() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let journal = root.appending(path: "FleetShutdown")
+        try manager.createSymbolicLink(at: journal, withDestinationURL: root)
+        #expect(throws: (any Error).self) { try SessionShutdownStore(state: root) }
+        try manager.removeItem(at: journal)
+        let store = try SessionShutdownStore(state: root)
+        let id = "../private-device"
+        let marker = try store.begin(id)
+        #expect(throws: (any Error).self) { try store.begin(id) }
+        let entries = try manager.contentsOfDirectory(atPath: journal.path)
+        try #require(entries.count == 1 && entries[0].count == 64)
+        let path = journal.appending(path: entries[0])
+        try manager.moveItem(at: path, to: root.appending(path: "original"))
+        try manager.createDirectory(at: path, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { try marker.finish() }
+        #expect(store.pending(id))
+        #expect(!store.pending("other"))
+    }
+
     @Test func failedShutdownQuarantinesOnlyThatDevice() async throws {
         struct Failure: Error {}
         let sessions = DeviceSessions { _ in throw Failure() }

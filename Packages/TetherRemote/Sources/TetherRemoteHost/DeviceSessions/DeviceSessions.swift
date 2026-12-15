@@ -161,14 +161,18 @@ public actor DeviceSessions {
     private var timer: Task<Void, Never>?
     private var timerDeadline: Date?
     private var shutdowns: [String: Task<Void, Never>] = [:]
+    private let shutdownStore: SessionShutdownStore?
     private var failedShutdowns: Set<String> = []
     // Whether this session took the device cold. A restart of a developer's
     // already-running simulator must leave it powered on.
-    private var releasedStarts: [String: Bool] = [:]
+    private var releasedStarts: [String: (cold: Bool, marker: SessionShutdownStore.Marker?)] = [:]
 
     func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
         if shutdowns[deviceID] != nil { return .shuttingDown }
         if failedShutdowns.contains(deviceID) { return .shutdownFailed }
+        if holds[deviceID] == nil, devices[deviceID]?.isReal != true, shutdownStore?.pending(deviceID) == true {
+            return .shutdownFailed
+        }
         return nil
     }
 
@@ -184,6 +188,7 @@ public actor DeviceSessions {
         fleetAgentsOnly: Bool = false,
         afterSingleUse: (@Sendable () -> Void)? = nil,
         admission: SessionAdmission = SessionAdmission(),
+        shutdownStore: SessionShutdownStore? = nil,
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full },
         shutDown: @escaping @Sendable (String) async throws -> Void
     ) {
@@ -192,6 +197,7 @@ public actor DeviceSessions {
         self.admission = admission
         self.deviceScope = deviceScope
         self.shutDown = shutDown
+        self.shutdownStore = shutdownStore
         self.fleetAgentsOnly = fleetAgentsOnly || afterSingleUse != nil
         self.afterSingleUse = afterSingleUse
     }
@@ -309,6 +315,9 @@ public actor DeviceSessions {
     /// The devices the Mac serves, after every change: whether each runs, and its name for notices.
     public func update(devices list: [SessionDevice]) {
         for device in list where acceptsDevice(device.id) {
+            if devices[device.id] == nil, !device.isReal, shutdownStore?.pending(device.id) == true {
+                failedShutdowns.insert(device.id)
+            }
             if var hold = holds[device.id], hold.offWhenTaken, device.isRunning, devices[device.id]?.isRunning == false {
                 hold.startedDevice = true
                 holds[device.id] = hold
@@ -777,25 +786,41 @@ public actor DeviceSessions {
         // A named Fleet start can outlive its owner. Keep the barrier until the
         // matching callback arrives, even if boot has yet to appear in inventory.
         guard !failedShutdowns.contains(deviceID) else { return }
-        if let start = activeStarts[deviceID], start.owner != nil {
+        let active = activeStarts[deviceID]
+        guard active?.owner != nil || (hold.startedDevice && device.isRunning) else { return }
+        let marker: SessionShutdownStore.Marker?
+        do {
+            marker = try shutdownStore?.begin(deviceID)
+        } catch {
+            failedShutdowns.insert(deviceID)
+            publishCleanup()
+            return
+        }
+        if let start = active, start.owner != nil {
             let deadline = start.since.addingTimeInterval(SessionAdmission.startLapsesAfter)
-            releasedStarts[deviceID] = hold.offWhenTaken
+            releasedStarts[deviceID] = (hold.offWhenTaken, marker)
             shutdowns[deviceID] = Task {
                 try? await clock.sleep(until: deadline)
                 guard !Task.isCancelled else { return }
                 expireFleetStart(deviceID)
             }
-        } else if hold.startedDevice, device.isRunning {
-            stopReleasedDevice(device)
+        } else {
+            stopReleasedDevice(device, marker: marker)
         }
     }
 
     func finishReleasedStart(_ deviceID: String) {
-        guard let cold = releasedStarts.removeValue(forKey: deviceID) else { return }
+        guard let (cold, marker) = releasedStarts.removeValue(forKey: deviceID) else { return }
         shutdowns.removeValue(forKey: deviceID)?.cancel()
-        if cold, let device = devices[deviceID], !device.isReal {
-            stopReleasedDevice(device)
+        if cold {
+            guard let device = devices[deviceID], !device.isReal else {
+                failedShutdowns.insert(deviceID)
+                publishCleanup()
+                return
+            }
+            stopReleasedDevice(device, marker: marker)
         } else {
+            do { try marker?.finish() } catch { failedShutdowns.insert(deviceID) }
             publishCleanup()
         }
     }
@@ -804,6 +829,9 @@ public actor DeviceSessions {
         activeStarts[deviceID] = nil
         if releasedStarts.removeValue(forKey: deviceID) != nil {
             shutdowns.removeValue(forKey: deviceID)?.cancel()
+        } else if devices[deviceID]?.isReal == false {
+            // A lost callback can also time out before the owner releases.
+            _ = try? shutdownStore?.begin(deviceID)
         }
         failedShutdowns.insert(deviceID)
         publishCleanup()
@@ -814,7 +842,7 @@ public actor DeviceSessions {
         for observer in observers.values { observer.yield(snapshot) }
     }
 
-    private func stopReleasedDevice(_ device: SessionDevice) {
+    private func stopReleasedDevice(_ device: SessionDevice, marker: SessionShutdownStore.Marker?) {
         let deviceID = device.id
         let shutDown = self.shutDown
         // Install the barrier in the same actor turn that removed the hold. Inventory
@@ -822,6 +850,7 @@ public actor DeviceSessions {
         shutdowns[deviceID] = Task {
             do {
                 try await shutDown(deviceID)
+                try marker?.finish()
                 // The registry stream can lag the backend. The next grant must know
                 // it is starting a stopped device even before the next inventory event.
                 if devices[deviceID] == device {
