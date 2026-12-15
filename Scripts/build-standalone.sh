@@ -58,7 +58,7 @@ if [[ "$mode" != --web-only ]]; then
        Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib \
        Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher "$staging/bin/"
     for helper in tether tether-mcp tether-daemon tether-recording-inspect TetherSimCamera.dylib TetherViewProbe.dylib TetherDuoAngleWatcher; do
-        lipo -verify_arch "$MAC_ARCH" "$staging/bin/$helper" || {
+        lipo "$staging/bin/$helper" -verify_arch "$MAC_ARCH" || {
             echo "Missing $MAC_ARCH slice in $helper." >&2
             exit 1
         }
