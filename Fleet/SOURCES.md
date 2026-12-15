@@ -55,6 +55,7 @@ E95 checks queue deadlines and boot state at dispatch.
 E96 covers local PERF process samples around Watch leases.
 E97 and E98 cover L6 Android signed sessions and iOS sync monitoring.
 E99 records hosted checks through E93.
+E100 exercises local L1 and L3 ownership under process loss.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
