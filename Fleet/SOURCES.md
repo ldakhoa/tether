@@ -177,6 +177,7 @@ E222 Hosted CI at 6b0bc288. Core 49664953075, Dashboard 49664953033 and hub imag
 E223 PERF · c3fb37cf, bdf0a7f0 and 8ad4c59d. Local WSS input trials with controlled daemon delay. See Fleet/WATCH-MEASUREMENTS.md.
 E224 PERF · 39de345e and 8fdbce80. Fleet/watch-delay-2026-12-16.jsonl and Fleet/WATCH-MEASUREMENTS.md include short and long local results.
 E225 Hosted iOS 26.5 at 6b0bc288, Actions run 49664953048, job 152973390658. Both suite failures remain open.
+E226 df5da4ff cold boot budgets, agent transport tests and local four-crate regression.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

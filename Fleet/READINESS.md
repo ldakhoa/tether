@@ -1683,6 +1683,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E225 · Hosted [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49664953048/job/152973390658) at 6b0bc288 failed. 31 fixture tests, authenticated Watch with contention and successor, and 15 slot + 9 pool + 1 live stopped provisioning tests passed. One loopback sample measured 158.58 ms request to grant and 700.51 ms grant to 589×1280 PNG. Shared cold launch took 139.678 s. At terminate seed the CLI reported ownership proof timeout at 346.025 s and unconfirmed release. Private suite lost its connection at 205.926 s before checking the assigned device. No evidence yet of the specific layer responsible or of private cross-account isolation. Require both suites through teardown.
 
+- E226 · df5da4ff addresses a deadline mismatch found investigating E225. CoreSimulator bootstatus alone permits 300 s. Only boot_device now allows 360 s total at the Mac, 375 s for the hub to receive a reply header and 400 s at Flow and MCP clients. Ownership checks, cancellation and no replay remain mandatory. Local fmt and strict Clippy passed, four Rust crates passed 408 with one ignored benchmark, then 79 hub-link tests passed including a new paused-clock test for completion after 301 s, revocation and stalled boot release. This does not establish the cause of either hosted failure. Recheck both suites, including native ownership proof and teardown.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
