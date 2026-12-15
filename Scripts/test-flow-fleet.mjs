@@ -182,7 +182,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
-    async function watchFrame(link, sample) {
+    async function watchFrame(link, sample, duringWatch) {
         const url = new URL(link)
         assert.equal(url.origin, publicOrigin ?? origin)
         assert.equal(url.pathname, '/watch')
@@ -192,8 +192,11 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             { headers: { origin: viewer, cookie } })
         socket.binaryType = 'arraybuffer'
         let frame
+        let frames = 0
         socket.onmessage = event => {
-            if (frame || !(event.data instanceof ArrayBuffer)) return
+            if (!(event.data instanceof ArrayBuffer)) return
+            frames++
+            if (frame) return
             if (sample) sample.received = performance.now()
             frame = Buffer.from(event.data)
         }
@@ -210,6 +213,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             if (sample) {
                 sample.width = frame.readUInt32BE(16)
                 sample.height = frame.readUInt32BE(20)
+            }
+            if (duringWatch) {
+                const before = frames
+                await duringWatch(() => assert.equal(socket.readyState, WebSocket.OPEN))
+                sample.additionalFrames = frames - before
+                assert.ok(sample.additionalFrames > 0, 'no more frames during Watch sampling')
             }
             return Math.max(frame.readUInt32BE(16), frame.readUInt32BE(20))
         } finally {
@@ -422,7 +431,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { target, devices, watchFrame, captureAgent, checkInspection, externalSuite: checkSuite }
+        return { target, devices, watchFrame, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -688,18 +697,29 @@ if (process.env.TETHER_LIVE_FRAME) {
             deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite } = await fleet(context, { android, liveName, deviceSet, suite })
+        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon } = await fleet(context, { android, liveName, deviceSet, suite })
         if (suite) return externalSuite()
-        const { call } = await captureAgent()
+        const { call, agent } = await captureAgent()
         const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)
         assert.ok(Number.isInteger(count) && count >= 1 && count <= 20)
+        let measure
+        if (process.env.TETHER_WATCH_RESOURCES === '1') {
+            assert.ok(count <= 3, 'resource sampling supports at most three sequential leases')
+            assert.notEqual(process.env.TETHER_TEST_FLEET_HTTPS, '1', 'resource sampling needs the initial loopback hub')
+            const { sampleWindow } = await import('./fixtures/fleet-resources.mjs')
+            measure = async (phase, attempt, check) => {
+                const result = await sampleWindow({ hub, daemon, agent }, check)
+                context.diagnostic('Fleet resources ' + JSON.stringify({ platform, phase, attempt, ...result }))
+            }
+            await measure('idle', 0)
+        }
         for (let attempt = 1; attempt <= count; attempt++) {
             const sample = {}
             const start = performance.now()
             const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
             const granted = performance.now()
             try {
-                assert.ok(await watchFrame(session.watchUrl, sample) > 0)
+                assert.ok(await watchFrame(session.watchUrl, sample, measure && (check => measure('watch', attempt, check))) > 0)
                 await checkInspection(true)
             } finally {
                 await call(target.sessionId, 'disconnect_device')
@@ -707,9 +727,10 @@ if (process.env.TETHER_LIVE_FRAME) {
             await until('device release', async () => (await devices()).some(device =>
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             await checkInspection(false)
+            if (measure) await measure('released', attempt)
             context.diagnostic('Fleet Watch ' + JSON.stringify({
                 transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
-                platform, attempt, width: sample.width, height: sample.height,
+                platform, attempt, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),
             }))
