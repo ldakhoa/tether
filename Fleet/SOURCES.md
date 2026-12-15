@@ -150,6 +150,7 @@ E195 Scripts/fixtures/fleet-https.mjs at 72a30d54, sequential live ios-frame and
 E196 fd702511 Android instrumentation and Scripts/fixtures/fleet-driver.mjs. Local Android 15 cold pair and warm replenish invocations from docs/fleet-cli.md with signed session fixture.
 E197 Hosted iOS 49642513791 at cae2af1e and local 7eabfa08 signed probe budget tests.
 E198 FleetWorkerPool.swift and movedOccupancyStillFencesItsStateAfterProcessLoss at 3be27f10. CLI doctor worker sibling scan and Swift cross-check at 6de9e260.
+E199 271c96c6 Swift Testing exit fixture with real SIGKILL before guest creation. Separate Scripts/test-flow-live.sh android-clipboard and network invocations on the local Mac.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
