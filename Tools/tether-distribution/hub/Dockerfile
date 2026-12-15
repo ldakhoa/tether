@@ -25,10 +25,12 @@ WORKDIR /src
 
 FROM node:${NODE_VERSION}-slim AS node
 
+# Each build stage has a separate Cargo package lock outside the mounted registry.
+# Serialize registry writers so two stages cannot unpack the same crate concurrently.
 # The hub, and its state folder for the user the image runs as (distroless's `nonroot`).
 FROM rust AS hub
 COPY Core Core
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/Core/target,id=tether-hub-target \
     CARGO_PROFILE_RELEASE_STRIP=symbols \
     cargo build --manifest-path Core/Cargo.toml --locked --release -p tether-hub --bin tether-hub \
@@ -40,7 +42,7 @@ FROM rust AS notices
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY Core Core
 COPY Tools/tether-distribution/rust-notices.mjs /tmp/rust-notices.mjs
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     mkdir /out \
  && node /tmp/rust-notices.mjs Core/Cargo.toml hub > /out/RUST-NOTICES.txt
 
@@ -48,11 +50,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # tether-remote-wasm crate pins (as Scripts/build-remote-core.sh does).
 FROM rust AS wasm
 COPY Core/crates/tether-remote-wasm/Cargo.toml /tmp/tether-remote-wasm.toml
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cargo install wasm-bindgen-cli --locked \
       --version "$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' /tmp/tether-remote-wasm.toml)"
 COPY Core Core
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/Core/target,id=tether-wasm-target \
     cargo build --manifest-path Core/Cargo.toml --locked --target wasm32-unknown-unknown \
       --profile wasm-release -p tether-remote-wasm -p tether-h264-wasm \
