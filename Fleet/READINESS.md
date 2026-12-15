@@ -1316,6 +1316,15 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   in the same 63.86 s cold run. No Mac preference changes, no live
   iOS grant and no guarantee against changes after the checks.
 
+- E118 · Local L5–6 and P0-03. Warm repeat on 527dd576 debug
+  binaries and c9f0f8b4 harness with TETHER_TEST_FLEET_WARM=1,
+  TETHER_TEST_FLEET_WORKER=1 and TETHER_TEST_FLEET_LOGIN=1.
+  Android 15 API 35 passed in 74.83 s without skips. Boot durations
+  14290, 14385 and 14377 ms. Unused retirement, login survival after
+  force-stop within the first job, denial of the previous token and
+  absence of login and key in the next job passed. Single local Mac
+  and synthetic accounts only. External services remain untested.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

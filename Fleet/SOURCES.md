@@ -69,6 +69,7 @@ E113 tests SDK idle expiry and the dedicated worker heartbeat.
 E114 covers SIGKILL after a warm Android Watch frame and observed guest exit.
 E115 repeats idle expiry via the device harness. E116 distinguishes macOS runner capacity from test execution.
 E117 covers worker identity checks at grant and storage refusal on a disposable APFS image.
+E118 repeats login and Keystore isolation with warm grant checks enabled.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
