@@ -5,7 +5,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Input } from './components/ui/input.tsx';
 import { Choice } from './Filters.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import type { DeviceFilters, DeviceViews, FleetView } from './dashboard.ts';
+import { hasDeviceFilters, type DeviceFilters, type DeviceViews, type FleetView } from './dashboard.ts';
 
 type Draft = { filters: DeviceFilters; original?: DeviceViews['items'][number] };
 
@@ -109,7 +109,7 @@ export function ViewMenu({ fleet, views }: { fleet: FleetView; views: DeviceView
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
-    {(active || filters.words || filters.group || filters.availability || filters.version) &&
+    {(active || filters.group || hasDeviceFilters(filters)) &&
       <CopyLink key={views.link} url={views.link} name={active?.name ?? 'device filters'} kind="view" />}
     {draft && <Editor draft={draft} views={views} close={() => setDraft(null)} />}
   </>;

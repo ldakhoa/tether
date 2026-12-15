@@ -215,10 +215,11 @@ Each account can keep 20 views. **Edit view** renames or deletes the current
 view. To replace its filters, change them and select the existing name under
 **Save as**. These preferences have no effect on CLI device selection.
 
-The link button beside **Views** copies the search text, system, status and
-grouping. Review the search text before sharing. The link omits your private
-view name and **Show hidden**. Each recipient sees current devices, with
-**Mine** evaluated for their own account.
+The link button beside **Views** copies the search text, system, status, form
+factor, **Favorites only** setting and grouping. Review the search text before
+sharing. The link omits your private view name, favorite device IDs and
+**Show hidden**. Each recipient sees current devices, with **Mine** and
+**Favorites only** evaluated for their own account.
 
 For CI, `--summary <path>` appends a numbered Markdown report without the hub address. Add
 `--dashboard-origin <https-origin>` only to publish links to the run and its failed steps

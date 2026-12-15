@@ -30,8 +30,11 @@ A [fleet hub](fleet.md) serves the page for many Macs from one address for a tea
 ### Finding a Fleet device
 
 In **Devices**, group by system version, form factor or Mac. Select a group heading to
-collapse it. Favorites appear once, above the groups. Search and filter by version or status;
-the address remembers these choices, but not **Show hidden**. **Free** means a Mac reports
+collapse it. Favorites appear once, above the groups. Filter by version, status and form factor
+independently of grouping. Select the star next to the filters for **Favorites only**. This
+groups your favorites by the same setting as the full list. On a phone, open **Filters** to
+adjust these choices. The address remembers them and the search text. **Show hidden** stays
+local to this page. **Free** means a Mac reports
 no holder or known load block for that device. Macs without session reporting don't claim
 their devices are free. The Mac still checks availability when you open a device.
 

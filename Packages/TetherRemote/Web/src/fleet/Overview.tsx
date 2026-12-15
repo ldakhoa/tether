@@ -3,9 +3,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { Choice, SearchField } from './Filters.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { BookOpen, ChevronRight, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
-import type { ReactNode } from 'react';
-import type { DeviceRow, FleetView, MacRow } from './dashboard.ts';
+import { BookOpen, ChevronRight, Ellipsis, Glasses, Laptop, Monitor, RefreshCw, SlidersHorizontal, Smartphone, Star, Tablet, Tv, Watch } from 'lucide-react';
+import { useRef, useState, type ReactNode } from 'react';
+import { hasDeviceFilters, toggleFavoritesOnly, type DeviceRow, type FleetView, type MacRow } from './dashboard.ts';
 import { SessionList } from './Sessions.tsx';
 import { ViewMenu } from './DeviceViews.tsx';
 
@@ -116,7 +116,16 @@ export function MacCard({ mac, children }: { mac: Omit<MacRow, 'open'>; children
 
 export function Overview({ fleet }: { fleet: FleetView }) {
   const { finding, hidden, find } = fleet;
-  const filtered = !!(finding.words || finding.version || finding.availability);
+  const [expanded, setExpanded] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const summary = [
+    finding.version && (fleet.versions.find(option => option.value === finding.version)?.label || finding.version),
+    finding.availability && fleet.availability?.find(option => option.value === finding.availability)?.label,
+    finding.factor && fleet.factors?.find(option => option.value === finding.factor)?.label,
+    finding.favorites && 'Favorites only',
+    hidden && 'Including hidden',
+  ].filter(Boolean).join(' · ');
+  const filtered = hasDeviceFilters(finding);
   const clear = () => find({ words: '', version: '', group: finding.group }, hidden);
   const connected = fleet.hosts.filter(host => host.connected).length;
   const available = fleet.hosts.filter(host => host.create);
@@ -151,14 +160,35 @@ export function Overview({ fleet }: { fleet: FleetView }) {
       <div role="search" aria-label="Devices" className="flex flex-wrap items-center gap-2">
         <SearchField ariaLabel="Find devices" placeholder="Name, model, system or Mac" value={finding.words}
           className="basis-44" onChange={words => find({ ...finding, words }, hidden)} />
-        <Choice ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
-          className="max-w-52 max-sm:flex-1 max-sm:basis-32" onValueChange={version => find({ ...finding, version }, hidden)} />
-        {fleet.availability && <Choice ariaLabel="Device status" value={finding.availability ?? ''} options={fleet.availability}
-          className="max-sm:flex-1 max-sm:basis-32" onValueChange={availability => find({ ...finding, availability }, hidden)} />}
+        <Button ref={trigger} variant="outline" className="sm:hidden" aria-expanded={expanded} aria-controls="device-filters"
+          onClick={() => setExpanded(!expanded)}>
+          <SlidersHorizontal size={14} aria-hidden />Filters
+        </Button>
+        <div id="device-filters" className={expanded ? 'flex basis-full flex-wrap items-center gap-2 sm:contents' : 'hidden sm:contents'}
+          onKeyDown={event => {
+            if (event.key !== 'Escape' || event.defaultPrevented || !trigger.current?.getClientRects().length) return;
+            event.preventDefault();
+            setExpanded(false);
+            trigger.current.focus();
+          }}>
+          <Choice ariaLabel="System" value={finding.version} options={[{ value: '', label: 'Any version' }, ...fleet.versions]}
+            className="max-w-52 max-sm:flex-1 max-sm:basis-32" onValueChange={version => find({ ...finding, version }, hidden)} />
+          {fleet.availability && <Choice ariaLabel="Device status" value={finding.availability ?? ''} options={fleet.availability}
+            className="max-sm:flex-1 max-sm:basis-32" onValueChange={availability => find({ ...finding, availability }, hidden)} />}
+          {fleet.factors && <Choice ariaLabel="Form factor" value={finding.factor ?? ''} options={fleet.factors}
+            className="max-sm:flex-1 max-sm:basis-32" onValueChange={factor => find({ ...finding, factor: factor || undefined }, hidden)} />}
+          {(fleet.accounts || finding.favorites) && <Tooltip label={finding.favorites ? 'Turn off Favorites only' : 'Show favorite devices only'}>
+            <Button variant="outline" size="icon" aria-label="Favorites only" aria-pressed={!!finding.favorites}
+              className="aria-pressed:bg-accent aria-pressed:text-warning" onClick={() => toggleFavoritesOnly(fleet)}>
+              <Star size={15} fill={finding.favorites ? 'currentColor' : 'none'} aria-hidden />
+            </Button>
+          </Tooltip>}
+          {fleet.role === 'admin' && <div className="flex items-center gap-2 pl-1 text-xs">
+            <span>Show hidden</span><Switch checked={hidden} aria-label="Show hidden devices" onCheckedChange={next => find(finding, next)} />
+          </div>}
+        </div>
         {fleet.deviceViews && <ViewMenu key={fleet.memberId} fleet={fleet} views={fleet.deviceViews} />}
-        {fleet.role === 'admin' && <div className="flex items-center gap-2 pl-1 text-xs">
-          <span>Show hidden</span><Switch checked={hidden} aria-label="Show hidden devices" onCheckedChange={next => find(finding, next)} />
-        </div>}
+        {!expanded && summary && <p className="basis-full text-xs wrap-anywhere text-secondary sm:hidden">{summary}</p>}
       </div>
       {fleet.groups.map(group => (
         <details open key={group.key} className="group">

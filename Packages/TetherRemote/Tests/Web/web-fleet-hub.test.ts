@@ -2477,14 +2477,80 @@ test('device status filters distinguish unavailable, overloaded, unknown and hel
   assert.deepEqual(page.posted, []);
 });
 
-test('unknown grouping and status parameters fall back to the full version list', async () => {
-  const page = fleetPage(undefined, '?group=__proto__&availability=constructor');
+test('favorite-only links group matching devices by Mac and follow the current account and visibility', async () => {
+  const page = fleetPage(undefined, '?factor=phone&favorites=1&group=mac');
+  await settle();
+  const fleet = mixedFleet({ accounts: true, role: 'admin' });
+  Object.assign(fleet.hosts[0].devices[0], { favorite: true });
+  Object.assign(fleet.hosts[0].devices[1], { favorite: true, hidden: true });
+  Object.assign(fleet.hosts[0].devices[2], { favorite: true, form_factor: 'tablet' });
+  Object.assign(fleet.hosts[1].devices[0], { favorite: true });
+  page.render(fleet);
+  assert.deepEqual(groupsOf(page), [['Lab Mac', ['Lab iPhone']], ['Studio Mac', ['Test iPhone']]]);
+  assert.equal(page.found(), '2 devices of 5');
+  const factor = page.element('device-factor');
+  const favorites = page.element('favorites-only');
+  assert.equal(factor.value, 'phone');
+  assert.equal(favorites.checked, true);
+  const visibility = page.element('show-hidden');
+  Object.assign(visibility, { checked: true });
+  visibility.listeners.get('change')!({});
+  assert.equal(page.found(), '3 devices of 6');
+  page.render(mixedFleet({ accounts: true, role: 'viewer', member_id: 'other' }));
+  assert.equal(visibility.checked, false);
+  assert.deepEqual(groupsOf(page), []);
+  assert.match(page.found(), /No favorites match/);
+  Object.assign(favorites, { checked: false });
+  favorites.listeners.get('change')!({});
+  assert.equal(page.location.search, '?factor=phone&group=mac');
+  assert.equal(page.found(), '4 devices of 6');
+  factor.value = 'tablet';
+  factor.listeners.get('change')!({});
+  assert.deepEqual(groupsOf(page), [['Lab Mac', ['Lab iPad']]]);
+  factor.value = '';
+  factor.listeners.get('change')!({});
+  assert.equal(page.location.search, '?group=mac');
+  assert.deepEqual(page.posted, []);
+});
+
+test('saved form and favorite filters combine with availability and clear without changing grouping', async () => {
+  const page = fleetPage();
+  await settle();
+  page.context.location.origin = 'https://fleet.example.com';
+  const filters = { words: '', version: '', availability: 'free', group: 'form', factor: 'tablet', favorites: true };
+  const fleet = mixedFleet({ accounts: true, role: 'admin', device_views: [{ id: 'private', name: 'QA lab', filters }] });
+  Object.assign(fleet.hosts[0].devices[2], { favorite: true, form_factor: 'tablet', name: 'Phone' });
+  Object.assign(fleet.hosts[1].devices[1], { favorite: true, state: 'unavailable' });
+  page.render(fleet);
+  const view = dashboard(page);
+  commands(view.workspace(), 'saved tablet favorites')[0].run();
+  assert.equal(view.workspace().deviceViews!.items[0].active, true);
+  assert.equal(view.workspace().deviceViews!.link, 'https://fleet.example.com/?availability=free&factor=tablet&favorites=1&group=form#macs');
+  assert.equal(view.workspace().groups[0].label, 'Tablet');
+  assert.deepEqual(Array.from(view.workspace().groups[0].entries, item => item.name), ['Phone']);
+  commands(view.workspace(), 'starred')[0].run();
+  assert.equal(view.workspace().deviceViews!.items[0].active, false);
+  assert.equal(page.location.search, '?availability=free&factor=tablet&group=form');
+  assert.equal(view.workspace().groups[0].label, 'Favorites');
+  commands(view.workspace(), 'starred')[0].run();
+  assert.equal(view.workspace().deviceViews!.items[0].active, true);
+  commands(view.workspace(), 'clear filters')[0].run();
+  assert.equal(page.location.search, '?group=form');
+  assert.equal(view.workspace().found, '6 devices');
+  assert.deepEqual(page.posted, []);
+});
+
+test('unknown grouping, factor, favorites and status parameters fall back to the full version list', async () => {
+  const page = fleetPage(undefined, '?group=__proto__&availability=constructor&factor=toString&favorites=false');
   await settle();
   page.render(mixedFleet());
   assert.equal(page.found(), '6 devices');
   assert.equal(groupsOf(page)[0][0], 'iOS 26.2');
   assert.equal(page.element('group-by').value, '');
   assert.equal(page.element('availability').value, '');
+  assert.equal(page.element('device-factor').value, '');
+  assert.equal(page.element('favorites-only').checked, false);
+  assert.equal(page.element('favorite-filter').hidden, true);
 });
 
 test('favorites move to the top once; only administrators can reveal hidden devices', async () => {

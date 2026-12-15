@@ -1,7 +1,7 @@
 import './style.css';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, Keyboard, KeyRound, ListChecks, LogOut, Radio,
-  MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, UserRound, UsersRound, Webhook,
+  MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, Star, UserRound, UsersRound, Webhook,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -35,7 +35,7 @@ declare function connectSettingsDashboard(draw: Draw, features: { profile: boole
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
-  refresh: RefreshCw, clear: SlidersHorizontal, keyboard: Keyboard,
+  refresh: RefreshCw, clear: SlidersHorizontal, keyboard: Keyboard, star: Star,
   '#sessions': Radio,
   '/': ArrowLeft, '#macs': MonitorSmartphone, '/#builds': Boxes, '/#runs': ListChecks, '#resources': Activity, '/account': Settings,
   '#profile': UserRound, '#team': UsersRound, '#defaults': SlidersHorizontal, '#tokens': KeyRound, '#hooks': Webhook,

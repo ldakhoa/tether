@@ -19,6 +19,8 @@ const foundView = document.getElementById('found');
 const searchField = document.getElementById('search');
 const versionField = document.getElementById('version');
 const availabilityField = document.getElementById('availability');
+const factorField = document.getElementById('device-factor');
+const favoritesField = document.getElementById('favorites-only');
 const groupingField = document.getElementById('group-by');
 const showHidden = document.getElementById('show-hidden');
 const waitingView = document.getElementById('waiting');
@@ -399,6 +401,7 @@ function compareVersions(a, b) {
 
 const FORM_FACTORS = { phone: 'Phone', tablet: 'Tablet', foldable: 'Foldable', watch: 'Watch', tv: 'TV', headset: 'Headset', other: 'Other' };
 const GROUPINGS = { '': 'System version', form: 'Form factor', mac: 'Mac' };
+const FACTOR_OPTIONS = { '': 'All form factors', ...FORM_FACTORS };
 const AVAILABILITY = { '': 'All statuses', free: 'Free', mine: 'Mine', held: 'In use by others', off: 'Unavailable' };
 
 function inferredFactor(device) {
@@ -436,6 +439,9 @@ function readFinding() {
   finding = { words: query.get('find') || '', version: query.get('version') || '' };
   const group = query.get('group');
   const availability = query.get('availability');
+  const factor = query.get('factor');
+  if (factor && Object.hasOwn(FORM_FACTORS, factor)) finding.factor = factor;
+  if (query.get('favorites') === '1') finding.favorites = true;
   if (group && Object.hasOwn(GROUPINGS, group)) finding.group = group;
   if (availability && Object.hasOwn(AVAILABILITY, availability)) finding.availability = availability;
   searchField.value = finding.words;
@@ -446,6 +452,8 @@ function findingSearch(filters) {
   if (filters.words.trim()) query.set('find', filters.words.trim());
   if (filters.version) query.set('version', filters.version);
   if (filters.availability) query.set('availability', filters.availability);
+  if (filters.factor) query.set('factor', filters.factor);
+  if (filters.favorites) query.set('favorites', '1');
   if (filters.group) query.set('group', filters.group);
   const search = query.toString();
   return search ? `?${search}` : '';
@@ -520,10 +528,12 @@ function findDevices(fleet, wanted, accept) {
       const version = versionKey(device);
       versions.add(version);
       if ((wanted.version && version !== wanted.version) || !matches(device, host, terms)) continue;
+      if (wanted.factor && formFactor(device) !== wanted.factor) continue;
+      if (wanted.favorites && !device.favorite) continue;
       if (wanted.availability && deviceStatus(device, host, fleet.member_id, fleet.now).tone !== wanted.availability) continue;
       count++;
       const entry = { host, device, key: version };
-      if (!accept && device.favorite) {
+      if (!accept && device.favorite && !wanted.favorites) {
         favorites.push(entry);
         continue;
       }
@@ -549,10 +559,12 @@ function findDevices(fleet, wanted, accept) {
 
 /** The line that says how many devices are shown, read out when it changes. */
 function foundText(result, wanted) {
-  const asked = Boolean(wanted.words.trim() || wanted.version || wanted.availability);
+  const asked = Boolean(wanted.words.trim() || wanted.version || wanted.availability || wanted.factor || wanted.favorites);
   const plural = (count) => (count === 1 ? '1 device' : `${count} devices`);
   if (result.total === 0) return 'No connected Mac has a device to offer.';
   if (!asked) return plural(result.total);
+  if (!result.count && wanted.favorites) return 'No favorites match. Turn off Favorites only to see other devices.';
+  if (!result.count && wanted.factor) return 'No device matches. Try another form factor or clear filters.';
   if (!result.count && wanted.availability) return 'No device matches. Try another status.';
   if (result.count === 0) return 'No device matches. Try other words, or any version.';
   return `${plural(result.count)} of ${result.total}`;
@@ -649,6 +661,9 @@ function renderDevices(fleet, canOpen, now) {
   versionField.value = finding.version;
   setChoices(groupingField, GROUPINGS, finding.group);
   setChoices(availabilityField, AVAILABILITY, finding.availability);
+  setChoices(factorField, FACTOR_OPTIONS, finding.factor);
+  favoritesField.checked = !!finding.favorites;
+  document.getElementById('favorite-filter').hidden = !fleet.accounts && !finding.favorites;
   devicesView.replaceChildren();
   for (const group of result.groups) {
     const section = element('section', 'group');
@@ -981,7 +996,7 @@ function publishDashboard() {
     role: fleet.role, accounts: !!fleet.accounts, canOpen: fleet.page !== false,
     sessions,
     finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
-    groupings: choices(GROUPINGS), availability: choices(AVAILABILITY), deviceViews: deviceViews(fleet),
+    groupings: choices(GROUPINGS), availability: choices(AVAILABILITY), factors: choices(FACTOR_OPTIONS), deviceViews: deviceViews(fleet),
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
     searchDevices: words => {
       if (fleet !== lastFleet || fleet.page === false) return [];
@@ -1405,6 +1420,14 @@ versionField.addEventListener('change', () => {
   refind();
 });
 showHidden.addEventListener('change', () => { if (lastFleet) render(lastFleet); });
+favoritesField.addEventListener('change', () => {
+  finding = { ...finding, favorites: favoritesField.checked || undefined };
+  refind();
+});
+factorField.addEventListener('change', () => {
+  finding = { ...finding, factor: factorField.value || undefined };
+  refind();
+});
 for (const [field, key] of [[groupingField, 'group'], [availabilityField, 'availability']]) {
   field.addEventListener('change', () => {
     finding = { ...finding, [key]: field.value };

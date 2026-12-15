@@ -80,8 +80,18 @@ export type BuildPicker = {
 export interface DeviceFilters {
   words: string;
   version: string;
+  factor?: string;
+  favorites?: boolean;
   group?: string;
   availability?: string;
+}
+
+export function hasDeviceFilters(filters: DeviceFilters) {
+  return !!(filters.words || filters.version || filters.availability || filters.factor || filters.favorites);
+}
+
+export function toggleFavoritesOnly({ finding, find, hidden }: FleetView) {
+  find({ ...finding, favorites: finding.favorites ? undefined : true }, hidden);
 }
 
 export interface DeviceViews {
@@ -106,6 +116,7 @@ export interface FleetView {
   finding: DeviceFilters;
   deviceViews?: DeviceViews;
   groupings?: SelectOption[];
+  factors?: SelectOption[];
   availability?: SelectOption[];
   found: string;
   total: number;
@@ -401,14 +412,19 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
   if (model.view === 'settings') return results;
   add({ key: 'refresh', group: 'Actions', label: 'Refresh fleet', icon: 'refresh', run: model.refresh });
   const { finding } = model;
-  if (model.view === 'macs' && (finding.words || finding.version || finding.availability)) {
+  if (model.view === 'macs' && hasDeviceFilters(finding)) {
     add({ key: 'clear', group: 'Actions', label: 'Clear device filters', icon: 'clear',
       run: () => model.find({ words: '', version: '', group: finding.group }, model.hidden) });
   }
   if (!words) return results;
+  if (model.view === 'macs' && (model.accounts || finding.favorites)) {
+    add({ key: 'favorites', group: 'Actions', label: finding.favorites ? 'Turn off Favorites only' : 'Show favorite devices only',
+      icon: 'star', run: () => toggleFavoritesOnly(model) }, 'starred favorites');
+  }
   for (const view of model.deviceViews?.items ?? []) {
     add({ key: `view:${view.id}`, group: 'Device views', label: view.name, icon: '#macs', run: view.open,
-      detail: [view.filters.words, view.filters.version].filter(Boolean).join(' · ') }, 'saved device views');
+      detail: [view.filters.words, view.filters.version, model.factors?.find(option => option.value && option.value === view.filters.factor)?.label,
+        view.filters.favorites && 'Favorites'].filter(Boolean).join(' · ') }, 'saved device views');
   }
   if (model.view === 'macs' && model.role === 'admin') {
     for (const host of model.hosts) {
