@@ -1247,6 +1247,16 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Pinned contention, owner loss, retired Watch and successor release
   were logged. No hosted Android or later worker admission evidence.
 
+- E111 · Local input timing, b28be1c1 on 618105ae binaries.
+  [All 40 taps](WATCH-MEASUREMENTS.md#tap-to-watch-png-16-december-2026)
+  returned the expected PNG color across iOS and Android WS and Caddy WSS.
+  Android WS preceded a first-frame timestamp correction. Tap timing was
+  unaffected. Both HTTPS runs rejected Admin inspection while QA held
+  the device and allowed it after release. Five Node timing tests,
+  four manual decoder cases (red, blue, mixed, corrupt) and all 22
+  demo integrations with Chrome passed. No WAN, Web Remote display,
+  hosted input timing or production latency target verified.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

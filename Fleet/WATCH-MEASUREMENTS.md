@@ -213,3 +213,42 @@ normal-pressure precondition. Do not size a pool from this observation.
 CPU is 100 × process CPU milliseconds / window milliseconds. A zero
 delta at counter resolution can hide brief activity. RSS samples can
 share pages and exclude the emulators. No aggregate memory estimate.
+
+## Tap to Watch PNG, 16 December 2026
+
+Harness b28be1c1, debug binaries 618105ae on the same M5 Pro and
+runtimes as above. Node 26.8.1, Xcode 27.2, JDK and Android SDK with
+platform 35 and build-tools 35.0.0. Caddy on PATH for WSS. Run each
+command separately, then repeat with TETHER_TEST_FLEET_HTTPS=1.
+Use a shell with ANDROID_HOME set to the SDK and JAVA_HOME set to the JDK.
+
+```sh
+node --test Scripts/fixtures/fleet-input/timing.test.mjs
+TETHER_TEST_FLEET_INPUT=1 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+TETHER_TEST_FLEET_INPUT=1 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+```
+
+Each run builds a temporary app and verifies the generated device name
+and serial or UDID before installing. An initial blue PNG must arrive.
+After a 350 ms gap the client taps (120, 240) on the pinned target.
+Measure from just before the MCP call to the first matching Watch binary
+message in Node, before decoding. Require a successful reply and alternate
+red and blue for ten taps. The decoder checks all 16 central samples in an
+8 × 8 sRGB image. A lost response or missing color stops the sequence.
+The harness verifies the same revision is busy and then free on disconnect.
+
+Loopback WS uses the initial account. WSS uses a QA account behind a
+local Caddy proxy with a temporary test certificate. MCP stays on loopback.
+Each cell uses one lease on a new booted virtual device, audio off.
+Shared host load varied. This measures the PNG Watch update cadence
+and transport together with input execution. It excludes browser paint,
+Web Remote H.264, WAN effects and human perception. The fixed gap can
+align with periodic capture. These runs cannot isolate TLS overhead.
+Nearest rank on ten taps selects the maximum for both p95 and p99.
+
+| Device | Watch | Dimensions | p50 ms | p95 ms | p99 ms | Samples in order (ms) |
+|---|---|---|---:|---:|---:|---|
+| Pixel 5 Android 15 | WS | 591 × 1280 | 233.5 | 239.03 | 239.03 | 230.88, 233.38, 234.45, 236.44, 226.3, 239.03, 229.67, 237.3, 234.06, 233.5 |
+| Pixel 5 Android 15 | WSS | 591 × 1280 | 235.06 | 300.09 | 300.09 | 300.09, 235.37, 235.9, 229.26, 235.41, 230.79, 238.68, 230.89, 235.06, 230.22 |
+| iPhone 17 iOS 26.3 | WS | 589 × 1280 | 160.84 | 354.99 | 354.99 | 142.86, 242.02, 354.99, 89.84, 166.3, 90.08, 177.36, 89.41, 160.84, 241.67 |
+| iPhone 17 iOS 26.3 | WSS | 589 × 1280 | 150.24 | 246.95 | 246.95 | 130.29, 231.25, 215.27, 246.95, 203.85, 98.27, 150.24, 88.55, 177.7, 84.67 |
