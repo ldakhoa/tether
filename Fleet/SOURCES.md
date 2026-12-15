@@ -26,7 +26,7 @@ in E47. L4 covers pressure changes before allocation in E48. E49 and E55 cover h
 E50–53 cover L5–6 private worker provisioning, retirement and local
 Android turnover. E54 tests L3 saturation on a single simulated host.
 E56 covers L3 and FLOW during real Android replenishment. E57 covers
-L4 transport capacity with synthetic Macs. The frozen reference and
+L4 transport capacity with synthetic Macs. E58 checks late changes and L3 rotation. The frozen reference and
 individual upstream issue statuses remain unchanged.
 
 ## Product documentation
