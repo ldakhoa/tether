@@ -1576,6 +1576,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E172 · Hosted a49b56f5 · [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49628918914) built and ran 144 tests on Node 24 with zero skips. GitHub warned that setup-node v4 still targets the deprecated Node 20 action runtime. [Image](https://github.com/ldakhoa/tether/actions/runs/49628918936) passed fresh-volume setup, Web Remote and authenticated Watch. These precede E171.
 
+- E173 · dad82760, CI configuration following E172. Verified the pinned action declares node24, accepts the existing npm lockfile option and supports disabling automatic caching. Preserved Node 24 and 26 test matrices, with explicit npm caching only on dashboard. Local actionlint passed on all four workflows. Hosted migration pending, self-hosted devices still gated.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
