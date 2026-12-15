@@ -96,6 +96,8 @@ E141 257d8df6 iOS login probe readiness and private diagnostics.
 E142 Offline rollback simulation and token reconciliation at 9888ed25.
 E143 Local loopback Caddy rotation and Watch at dae55ec4.
 E144 CI fixture cleanup at c14f6588 and 683130ff.
+E145 Hosted db592813 Rust, Docker and dashboard checks.
+E146 Shared developer and CI state directory exclusion at 5b27338f.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
