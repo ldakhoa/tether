@@ -630,6 +630,29 @@ following pair of jobs. This case requires a single worker without
 automatic replenishment. A crash of the daemon itself still requires
 inspection of its private storage.
 
+To verify reuse of one local capacity slot across three generations, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 \
+TETHER_TEST_FLEET_REPLENISH=1 TETHER_TEST_FLEET_LOGIN=1 FLOW_ANDROID_API=35 \
+bash Scripts/test-flow-live.sh android-suite
+```
+
+The two native jobs use the same control account here. The first creates a
+signed session and the second must start without its token or key. A third
+job joins the queue while the host is offline and runs on the next device.
+The harness checks distinct generation IDs, matching retirement events and
+an empty slot after the last job. Use the separate two-account test above
+to check access revocation.
+
+To test contention between two warm workers on one Mac, replace
+`TETHER_TEST_FLEET_REPLENISH=1` with `TETHER_TEST_TWO_WORKERS=1`.
+Allow at least 12 GiB free and enough memory to boot both guests. The
+test requires normal memory pressure before starting the pair. It checks
+that a pinned claim fails on a busy device, an alternate claim succeeds,
+and the other Watch feed remains usable after the first worker retires.
+A stop due to memory pressure leaves this check unverified.
+
 To exercise a pool deadline during a native command, run
 
 ```sh

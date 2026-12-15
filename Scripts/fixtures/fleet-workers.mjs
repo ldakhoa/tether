@@ -2,7 +2,7 @@
 // two, with an independent private home and host credential for each.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, statfsSync } from 'node:fs'
+import { existsSync, readdirSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gone, guestPID } from './fleet-host-loss.mjs'
@@ -97,6 +97,7 @@ export async function parallelWorkers({ directory, workerPool, warm, account, st
     assert.match(secondHost.output, /"event"\s*:\s*"retired"/)
     assert.ok(!existsSync(home))
     assert.ok(!existsSync(firstMarker) && !existsSync(secondMarker))
+    assert.deepEqual(readdirSync(join(workerPool, '16')), [], 'unexpected neighbor pool residue')
     const lifecycle = secondHost.output.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.worker_generation)
     for (const event of lifecycle) assert.equal(event.pool_slot, '16')
     assert.deepEqual(lifecycle.map(row => row.event),

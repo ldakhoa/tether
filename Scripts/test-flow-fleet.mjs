@@ -3,7 +3,7 @@ import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -352,6 +352,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.deepEqual(ids('pool_reserved'), generations)
             for (const row of events.filter(row => row.worker_generation)) assert.equal(row.pool_slot, '1')
             assert.equal(existsSync(poolMarker), terminal !== 'retired')
+            if (terminal === 'retired') assert.deepEqual(readdirSync(dirname(poolMarker)), [], 'unexpected pool residue')
         }
         for (const id of generations) assert.match(id, /^[a-f0-9-]{36}$/i)
         assert.equal(new Set(generations).size, generations.length)
