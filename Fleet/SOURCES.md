@@ -18,6 +18,12 @@ For a bug reproduce the stated trigger and confirm the undesired effect is absen
 For a platform-specific mechanism document the equivalent safety property and proof.
 No umbrella result closes an individual case automatically.
 
+## Fleet integration evidence
+
+The [L1 and VID checks](READINESS.md) include local stream admission and
+frame delivery after integrating Tether main a7c20280 in E45. This does
+not change the upstream snapshot or close any individual Tapflow issue.
+
 ## Product documentation
 
 | Source | Gates | Sections to check |
