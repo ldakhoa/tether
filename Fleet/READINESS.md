@@ -1661,6 +1661,10 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E214 · P0-03 · At 5dec62f5 four fake-provider assertions reproduced admission, boot and session open despite extra unlisted UUID storage. c6627c89 requires exactly the expected directory owned by this user, checks without following symlinks, and keeps shutdown and retirement available. Extra storage blocks final release. Local iOS 26.3 checked stopped provisioning, storage validation and retirement. Workflow verifier required and found 14 ownership, 9 pool and 1 live simulator passes. Five verifier tests passed. Extra directory and symlink cases are fake tests. Same-UUID directory replacement and private boot remain unverified.
 
+- E215 · Local 208823ab · After creation the daemon pins the simulator directory with an open descriptor. A fake same-UUID replacement was hidden, denied a warm claim and could not be rebound or deleted. The cleanup marker remained. Workflow XML confirmed 15 ownership, 9 pool and 1 stopped iOS 26.3 lifecycle pass including binding and deletion. Python verifier passed 5. Full local warnings-as-errors daemon run had 124 passes and 7 skipped tests of 131, including the separate stopped case. Boundary checks cannot prevent concurrent changes inside a provider operation. No private guest boot or developer settings change.
+
+- E216 · [Hosted Core](https://github.com/ldakhoa/tether/actions/runs/49658888983) at 82c268aa succeeded. Rust test logs by job show 2213 passed and 1 ignored for Format, Clippy and tests, 257 passed and 1 ignored for Linux hub and protocol, 136 passed for Linux standalone client. Linux Action loopback passed 7 before the new policy inputs. No inference about subsequent local commits.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
