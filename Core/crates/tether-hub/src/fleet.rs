@@ -200,6 +200,18 @@ impl Drop for AgentLease<'_> {
 }
 
 impl LiveHost {
+    // A session or boot update does not change the identity revision. Check
+    // both under the same host lock before reserving or requesting a circuit.
+    // Once dispatched, the Mac may report this very agent as the new holder.
+    fn available_for_agent(&self, device: &str) -> bool {
+        self.devices.iter().any(|row| {
+            row.id == device
+                && row.session.is_none()
+                && row.start.is_none()
+                && matches!(row.state.as_str(), "booted" | "shutdown")
+        })
+    }
+
     fn matches_agent(&self, device: &str, revision: &str) -> bool {
         !self.cancel.is_cancelled()
             && self
@@ -1079,7 +1091,10 @@ impl Shared {
         if !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
-        if host.queue.pending(device) || !host.agent_leases.insert(device.to_owned()) {
+        if !host.available_for_agent(device)
+            || host.queue.pending(device)
+            || !host.agent_leases.insert(device.to_owned())
+        {
             return Err(CircuitError::Busy);
         }
         Ok(AgentLease {
@@ -1102,10 +1117,13 @@ impl Shared {
         let (sender, connection) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-            if let Some((device, revision)) = agent
-                && !host.matches_agent(device, revision)
-            {
-                return Err(CircuitError::NotConnected);
+            if let Some((device, revision)) = agent {
+                if !host.matches_agent(device, revision) {
+                    return Err(CircuitError::NotConnected);
+                }
+                if !host.available_for_agent(device) {
+                    return Err(CircuitError::Busy);
+                }
             }
             if host.pending_circuits >= MAX_PENDING_CIRCUITS {
                 return Err(CircuitError::Busy);

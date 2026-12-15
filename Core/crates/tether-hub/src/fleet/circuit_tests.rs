@@ -128,6 +128,53 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             Err(CircuitError::NotConnected)
         ));
     }
+    // A Mac update can arrive after discovery without changing the revision.
+    let connection = lock(&shared.hosts)["one"].connection;
+    let original = lock(&shared.hosts)["one"].devices.clone();
+    for (holder, state) in [("member", "held"), ("local", "waiting"), ("agent", "held")] {
+        shared.set_devices("one", connection, original.clone());
+        let provisional = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        let mut rows = original.clone();
+        rows[0].session = Some(tether_hub_link::protocol::SessionSummary {
+            installation: None,
+            id: None,
+            holder: holder.into(),
+            state: state.into(),
+            member: None,
+            since: now(),
+            until: None,
+        });
+        shared.set_devices("one", connection, rows);
+        assert!(matches!(provisional.open().await, Err(CircuitError::Busy)));
+        assert!(receiver.try_recv().is_err());
+        drop(provisional);
+        assert!(matches!(
+            shared.reserve_agent("one", "a", &one["a"]),
+            Err(CircuitError::Busy)
+        ));
+        drop(shared.reserve_agent("one", "b", &one["b"]).unwrap());
+    }
+    for state in ["booting", "shuttingDown", "unavailable", "unknown"] {
+        let mut rows = original.clone();
+        rows[0].state = state.into();
+        shared.set_devices("one", connection, rows);
+        assert!(matches!(
+            shared.reserve_agent("one", "a", &one["a"]),
+            Err(CircuitError::Busy)
+        ));
+    }
+    let mut starting = original.clone();
+    starting[0].state = "shutdown".into();
+    starting[0].start = Some(tether_hub_link::protocol::StartSummary {
+        reason: "another_starting".into(),
+        until: now() + 60,
+    });
+    shared.set_devices("one", connection, starting);
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &one["a"]),
+        Err(CircuitError::Busy)
+    ));
+    shared.set_devices("one", connection, original);
     // Poll the waiter again only after BOTH release and expiry. The order
     // in which the executor notices these events must not revive the ticket.
     let held = shared.reserve_agent("one", "b", &one["b"]).unwrap();

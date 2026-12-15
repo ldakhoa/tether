@@ -68,7 +68,7 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
                 "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
                 "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
-                "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || entry["reserved"] == true,
+                "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || !entry["start"].is_null() || entry["reserved"] == true,
                 "hostLoad": host["agent_load"], "hostStarting": host["agent_starting"],
                 "hostOverLimit": !host["overload"].is_null(),
                 "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
@@ -246,15 +246,31 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             }
             Err(_) => return,
         };
-        let Ok(circuit) = (tokio::select! {
+        let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
             _ = lease.disconnected.cancelled() => return,
             _ = revoked(&shared, &hash) => return,
             _ = client.read_u8() => return,
             result = lease.open() => result,
-        }) else {
-            return;
+        };
+        let circuit = match opened {
+            Ok(circuit) => circuit,
+            // Busy is returned only before the Mac request has been sent.
+            // Never signal a retry after a timeout or ambiguous disconnect.
+            Err(crate::fleet::CircuitError::Busy) => {
+                drop(lease);
+                let reply = Reply::Failed {
+                    message: agent::RESERVED.into(),
+                };
+                let _ = timeout(
+                    Duration::from_secs(5),
+                    send(&mut client, &reply, MAX_REQUEST),
+                )
+                .await;
+                return;
+            }
+            Err(_) => return,
         };
         let _host_permit = circuit.permit;
         let platform = if target.summary["kind"] == "simulator" {

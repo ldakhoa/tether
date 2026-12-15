@@ -60,11 +60,7 @@ impl LiveHost {
                 .iter()
                 .find(|e| e.device == device)
                 .is_some_and(|e| Arc::ptr_eq(&e.ready, ready))
-            && self.devices.iter().any(|row| {
-                row.id == device
-                    && row.session.is_none()
-                    && matches!(row.state.as_str(), "booted" | "shutdown")
-            })
+            && self.available_for_agent(device)
     }
 }
 
