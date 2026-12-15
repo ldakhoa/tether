@@ -1439,6 +1439,14 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   No skipped cases. Does not cover daemon death during cleanup,
   stalled shared shutdown or a second physical Mac.
 
+- E129 · Hosted 1841abdf only. [Linux CLI](https://github.com/ldakhoa/tether/actions/runs/49597642574/job/152731873794),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49597642803)
+  and [image](https://github.com/ldakhoa/tether/actions/runs/49597642559)
+  passed. [Core](https://github.com/ldakhoa/tether/actions/runs/49597642574/job/152731873464)
+  and [iOS](https://github.com/ldakhoa/tether/actions/runs/49597642815/job/152731875490)
+  were cancelled with zero steps. Both annotations cite unavailable
+  hosted macOS ARM64 capacity. No simulator or Core result at this SHA.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
