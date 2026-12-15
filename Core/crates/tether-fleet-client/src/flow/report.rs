@@ -188,10 +188,20 @@ fn escape(text: &str) -> String {
         .collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-fn junit(cases: &[Case], failures: usize, errors: usize, skipped: usize) -> String {
+pub(super) const RELEASE_WARNING: &str =
+    "Fleet device release was not confirmed. Check the Mac before reusing the device.";
+
+fn junit(
+    cases: &[Case],
+    failures: usize,
+    errors: usize,
+    skipped: usize,
+    unconfirmed: bool,
+) -> String {
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-    if cases.iter().any(|case| case.device.is_some()) {
-        xml.push_str(&format!("<testsuites tests=\"{}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"{skipped}\">\n", cases.len()));
+    if unconfirmed || cases.iter().any(|case| case.device.is_some()) {
+        let errors = errors + usize::from(unconfirmed);
+        xml.push_str(&format!("<testsuites tests=\"{}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"{skipped}\">\n", cases.len() + usize::from(unconfirmed)));
         let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
         for case in cases {
             groups
@@ -201,6 +211,11 @@ fn junit(cases: &[Case], failures: usize, errors: usize, skipped: usize) -> Stri
         }
         for (name, group) in groups {
             suite(&mut xml, name, &group);
+        }
+        if unconfirmed {
+            let mut release = Case::skipped("Fleet device release");
+            release.fail(Problem::environment(RELEASE_WARNING));
+            suite(&mut xml, "Fleet cleanup", &[&release]);
         }
         xml.push_str("</testsuites>\n");
     } else {
@@ -391,15 +406,19 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
     let failures = count("product");
     let errors = count("environment");
     let skipped = cases.iter().filter(|case| case.status == "skipped").count();
+    let unconfirmed = recording.release_unconfirmed;
+    if unconfirmed {
+        diagnostic!("{RELEASE_WARNING}");
+    }
     let mut code = if failures > 0 {
         exit::FAILED
-    } else if errors > 0 || cases.len() == skipped {
+    } else if unconfirmed || errors > 0 || cases.len() == skipped {
         exit::USAGE
     } else {
         exit::OK
     };
     if let Some(path) = parsed.value("junit")
-        && let Err(error) = fs::write(path, junit(cases, failures, errors, skipped))
+        && let Err(error) = fs::write(path, junit(cases, failures, errors, skipped, unconfirmed))
     {
         diagnostic!("could not write {path}: {error}");
         if code == exit::OK {
@@ -414,7 +433,10 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
         .zip(id.as_deref())
         .map(|(origin, id)| format!("{origin}/?run={id}"));
     if let Some(path) = parsed.value("summary") {
-        let text = markdown(cases, code, id.as_deref(), run.as_deref());
+        let mut text = markdown(cases, code, id.as_deref(), run.as_deref());
+        if unconfirmed {
+            text.push_str(&format!("{RELEASE_WARNING}\n\n"));
+        }
         if let Err(error) = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -430,6 +452,9 @@ pub fn finish(cases: &[Case], as_json: bool, parsed: &Parsed, recording: Recordi
     }
     if as_json {
         let mut report = json!({"flows":cases, "exit_code":code});
+        if unconfirmed {
+            report["release_unconfirmed"] = json!(true);
+        }
         if let Some(id) = id {
             report["run_id"] = json!(id);
         }

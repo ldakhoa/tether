@@ -26,6 +26,7 @@ const CI_FIELDS: [(&str, &str, usize); 3] = [
 
 #[derive(Default)]
 pub struct Recording {
+    pub(super) release_unconfirmed: bool,
     pub(super) signals: Option<super::fleet::Signals>,
     pub live: Option<super::live::Config>,
     pub ci: bool,
@@ -599,7 +600,7 @@ impl Recording {
             }
         };
         if let Some(run) = &self.run {
-            let body = match exit_code(self.failed) {
+            let mut body = match exit_code(self.failed) {
                 exit::OK => json!({"status":"passed", "exitCode":exit::OK}),
                 exit::FAILED => {
                     json!({"status":"failed", "exitCode":exit::FAILED, "failureKind":"product"})
@@ -609,6 +610,13 @@ impl Recording {
                 }
                 code => json!({"status":"aborted", "exitCode":code, "failureKind":"environment"}),
             };
+            if self.release_unconfirmed {
+                let message = super::report::RELEASE_WARNING;
+                body["errorMessage"] = match body["errorMessage"].as_str() {
+                    Some(prior) => json!(format!("{prior} {message}")),
+                    None => json!(message),
+                };
+            }
             if let Err(message) = run.post("finish", body) {
                 self.error("finish run", message);
             }

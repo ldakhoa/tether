@@ -486,7 +486,9 @@ fn cancellation_during_setup_or_input_closes_all_holds_and_aborts_the_record() {
             assert_eq!(ran.json()["exit_code"], ran.code);
             assert!(ran.stderr.contains("cancelling fleet run"));
             let xml = std::fs::read_to_string(world.folder().join("cancelled.xml")).unwrap();
-            assert_eq!(xml.matches("<testcase ").count(), 3);
+            assert_eq!(ran.json()["release_unconfirmed"], true);
+            assert!(xml.contains("Fleet device release"));
+            assert_eq!(xml.matches("<testcase ").count(), 4);
         }
     }
 }
@@ -1659,8 +1661,14 @@ fn parallel_workers_pull_files_once_keep_order_and_retire_on_disconnect() {
     );
     assert_eq!(trace.payload("/finish")["status"], "aborted");
     let xml = std::fs::read_to_string(world.folder().join("results.xml")).unwrap();
-    assert_eq!(xml.matches("<testsuite ").count(), 3);
-    assert_eq!(xml.matches("<testcase ").count(), 8);
+    assert_eq!(ran.json()["release_unconfirmed"], true);
+    assert_eq!(xml.matches("<testsuite ").count(), 4);
+    assert_eq!(xml.matches("<testcase ").count(), 9);
+    assert_eq!(
+        xml.matches("<testcase name=\"Fleet device release\"")
+            .count(),
+        1
+    );
     assert!(xml.contains("Test &lt;B&gt; &amp; Other"));
     assert!(xml.contains("<error type=\"environment\""));
 }
@@ -1783,12 +1791,14 @@ fn fleet_disconnect_preserves_only_completed_checks_and_never_repeats_input() {
             usize::from(close != "query_ui_tree")
         );
         assert!(case.get("attempts").is_none());
+        assert_eq!(report["release_unconfirmed"], true);
+        assert_eq!(ran.code, 2);
+        assert_eq!(trace.payload("/finish")["status"], "aborted");
         if close == "screenshot" {
-            assert_eq!(ran.code, 0);
+            // The action succeeded but the release acknowledgement was lost.
             assert_eq!(case["status"], "passed");
             assert_eq!(upload["screenshotMissed"], "connection-lost");
         } else {
-            assert_eq!(ran.code, 2);
             assert_eq!(case["problem"]["kind"], "environment");
             assert_eq!(upload["failureKind"], "environment");
             assert!(
@@ -2296,4 +2306,44 @@ fn live_activity_has_only_metadata_and_ci_does_not_print_links() {
         &json!({"flow":1,"step":3,"status":"passed","action":"type","characters":7})
     );
     assert!(!json!(events).to_string().contains("example"));
+}
+
+#[test]
+fn unconfirmed_final_release_is_a_run_error_without_replaying_or_rewriting_flows() {
+    let world = allow();
+    file(&world, "pass.yml", "steps: [back]");
+    file(&world, "missing.yml", "steps: [{visible: Missing}]");
+    for (name, close, refuse, code, kind) in [
+        ("pass.yml", "disconnect_device", "", 2, "environment"),
+        ("pass.yml", "", "disconnect_device", 2, "environment"),
+        ("missing.yml", "disconnect_device", "", 1, "product"),
+    ] {
+        let hub = Hub {
+            close,
+            refuse,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(
+            &world,
+            &[name, "--timeout", "0.001", "--junit", "release.xml"],
+            &[("TETHER_HUB_RUN_TOKEN", REPORT)],
+        );
+        assert_eq!(ran.code, code, "{trace:?}");
+        assert_eq!(ran.json()["release_unconfirmed"], true);
+        let finish = trace.payload("/finish");
+        assert_eq!(finish["failureKind"], kind);
+        assert_eq!(finish["exitCode"], code);
+        assert!(finish["errorMessage"].as_str().unwrap().contains("release"));
+        let xml = std::fs::read_to_string(world.folder().join("release.xml")).unwrap();
+        assert!(xml.contains("Fleet device release"));
+        assert!(xml.contains("errors=\"1\""));
+        if code == 2 {
+            assert_eq!(ran.json()["flows"][0]["status"], "passed");
+            assert_eq!(finish["status"], "aborted");
+            assert_eq!(
+                trace.actions(),
+                ["A:hold", "A:check_flow", "A:go_back", "A:disconnect_device"]
+            );
+        }
+    }
 }

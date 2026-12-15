@@ -2,7 +2,8 @@ mod external;
 pub use external::external;
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -52,6 +53,7 @@ fn request(tool: &str, arguments: Value) -> Request {
 }
 
 struct Alternates {
+    release_unconfirmed: Arc<AtomicBool>,
     queued_at: Option<Instant>,
     initial: Mutex<VecDeque<Selection>>,
     // Never offer an earlier target again, even if a newer revision appears.
@@ -91,6 +93,7 @@ impl Alternates {
 }
 
 struct Device {
+    release_unconfirmed: Arc<AtomicBool>,
     runtime: Runtime,
     stop: CancellationToken,
     connection: Option<Connection>,
@@ -113,6 +116,9 @@ impl Device {
             .build()
             .map_err(|_| "Cannot start the fleet worker.")?;
         let mut device = Self {
+            release_unconfirmed: alternates
+                .map(|pool| pool.release_unconfirmed.clone())
+                .unwrap_or_default(),
             runtime,
             stop: fleet.stop.clone(),
             connection: None,
@@ -306,6 +312,7 @@ impl Device {
             }),
         );
         if result.is_err() {
+            self.release_unconfirmed.store(true, Ordering::Relaxed);
             self.connection = None;
         }
         result
@@ -377,6 +384,7 @@ impl Device {
             connection.share(&fleet.dialer),
         )
         .map_err(|_| {
+            self.release_unconfirmed.store(true, Ordering::Relaxed);
             self.connection = None;
             "Live sharing failed. Check the hub and Mac watch limits."
         })?;
@@ -396,6 +404,7 @@ impl Device {
                 ),
                 Ok(Reply::Released)
             ) {
+                self.release_unconfirmed.store(true, Ordering::Relaxed);
                 return Err("The Mac did not confirm device release; closing the connection.");
             }
         }
@@ -559,6 +568,7 @@ pub(in crate::flow) fn run_fleet(
         }
     }
     let alternates = Alternates {
+        release_unconfirmed: Arc::default(),
         queued_at,
         assigned: Mutex::new(devices.iter().map(|d| d.row.id.clone()).collect()),
         initial: Mutex::new(devices.split_off(workers).into()),
@@ -699,7 +709,11 @@ pub(in crate::flow) fn run_fleet(
             });
         }
     });
+    // Joining all workers also waits for drops during setup, cancellation
+    // and normal completion. A lost final acknowledgement cannot turn green
+    // just because another worker completed every remaining flow.
     let recording = recording.into_inner().unwrap();
+    recording.release_unconfirmed = alternates.release_unconfirmed.load(Ordering::Relaxed);
     let reason = if fleet.stop.is_cancelled() {
         CANCELLED
     } else {

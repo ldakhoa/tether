@@ -201,6 +201,15 @@ step. A Mac ownership denial, a lost connection or an unconfirmed release
 stops that worker without retrying. Update the hub and Mac together: a Mac that doesn't support
 the start check can refuse to boot. If the wait expires, a single-device run exits 2. With
 `--parallel`, other workers can still finish the suite; waiters stop when the last file is taken.
+
+If a Fleet flow worker loses its connection after a grant or the Mac does not
+confirm release, the overall run exits 2 even when every flow passed. A product
+failure keeps exit 1 and cancellation keeps its signal exit code. The CLI keeps
+each flow result, sets `release_unconfirmed: true` in JSON and adds one
+**Fleet device release** error to JUnit. The summary and hub finish message
+also flag the uncertainty when available. This includes a disconnect while
+collecting an optional screenshot after the last step. Check the Mac before
+reuse. A release acknowledgement alone does not prove shutdown or disposal.
 Only unassigned files count as errors from a timed-out worker.
 
 **Reporting is separate from control.** Set `TETHER_HUB_RUN_TOKEN` to a different token with
