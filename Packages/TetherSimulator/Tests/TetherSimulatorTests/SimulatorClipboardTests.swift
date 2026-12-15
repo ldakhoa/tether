@@ -94,7 +94,19 @@ struct SimulatorClipboardTests {
         #expect(SimulatorPasteboardSync.isOn(preference: kCFBooleanTrue))
         #expect(SimulatorPasteboardSync.isOn(preference: 1 as CFNumber))
         #expect(!SimulatorPasteboardSync.isOn(preference: kCFBooleanFalse))
-        #expect(!SimulatorPasteboardSync.isOn(preference: "NO" as CFString))
+        #expect(!SimulatorPasteboardSync.isOn(preference: 0 as CFNumber))
+        for value in ["NO", "False", "0"] {
+            #expect(!SimulatorPasteboardSync.isOn(preference: value as CFString))
+        }
+    }
+
+    @Test(arguments: ["", " ", "unknown", "disabled?", "0yes", "NOPE", "false true", "1", "YES"])
+    func ambiguousPreferenceCannotAuthorizeWorkerClipboardAccess(_ value: String) {
+        let syncs = SimulatorPasteboardSync.isOn(preference: value as CFString)
+        #expect(syncs)
+        let access = SimulatorClipboardAccess(platform: .iOS) { syncs }
+        #expect(access.writeRefusal != nil)
+        #expect(access.typingRefusal(of: "é") != nil)
     }
 
     @Test func writesOnlyWhileTheMacIsNotSyncing() {

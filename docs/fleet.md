@@ -773,6 +773,8 @@ In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
 launch. Keep this setting off for the worker's entire lifetime. The daemon
 checks at startup, before boot, before advertising and when opening a session.
 While serving a dedicated simulator it also polls about once per second.
+A missing, unreadable or unrecognized preference is treated as sync enabled.
+Use Simulator's menu or set the preference as a boolean on the dedicated account.
 If it detects sync, the daemon disconnects, attempts retirement and exits
 with an error without replenishing the worker. Check for confirmed retirement
 before restarting. It leaves the Mac preference unchanged. Polling cannot

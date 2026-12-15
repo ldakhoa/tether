@@ -223,7 +223,6 @@ struct SimulatorPasteboard: Sendable {
 /// Simulator's "Automatically Sync Pasteboard" preference. While it is on, what is put on a
 /// simulator's pasteboard reaches the Mac's clipboard, so Tether writes none. Tether reads the
 /// preference each time and never changes it.
-/// Simulator's "Automatically Sync Pasteboard" preference, which Tether reads and never changes.
 public enum SimulatorPasteboardSync {
     /// How to turn the sync off, as a clause without a final full stop.
     public static let turnOff = "Turn off Edit ▸ Automatically Sync Pasteboard in Simulator, or run "
@@ -231,15 +230,17 @@ public enum SimulatorPasteboardSync {
 
     public static func isOn() -> Bool {
         let domain = "com.apple.iphonesimulator" as CFString
-        CFPreferencesAppSynchronize(domain)
+        guard CFPreferencesAppSynchronize(domain) else { return true }
         return isOn(preference: CFPreferencesCopyAppValue("PasteboardAutomaticSync" as CFString, domain))
     }
 
     /// Simulator syncs unless the preference says otherwise.
     static func isOn(preference: CFPropertyList?) -> Bool {
         switch preference {
-        case let number as NSNumber: number.boolValue
-        case let text as NSString: text.boolValue
+        case let number as NSNumber: number.doubleValue != 0
+        // NSString.boolValue also returns false for empty or malformed text.
+        // Only explicit off values permit writes or a dedicated worker.
+        case let text as NSString: !["0", "no", "false"].contains(text.lowercased)
         default: true
         }
     }
