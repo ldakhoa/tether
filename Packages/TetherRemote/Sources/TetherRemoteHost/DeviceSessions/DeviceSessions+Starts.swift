@@ -30,6 +30,7 @@ public enum StartAnswer: Sendable, Hashable {
 }
 
 struct ActiveStart {
+    let requiresCleanup: Bool
     let since: Date
     let owner: String?
 }
@@ -99,7 +100,16 @@ extension DeviceSessions {
         return answer
     }
 
-    private func turnToStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
+    func beginBrowserStart(_ deviceID: String, connection: UUID, grant: SessionAccessGrant?) async -> StartAnswer {
+        guard !fleetAgentsOnly, let grant, grant.isValid, currentAccess(connection, deviceID) === grant else {
+            return .refused("The session changed before the start.")
+        }
+        return await turnToStart(deviceID, by: .person, browser: (connection, grant))
+    }
+
+    private func turnToStart(
+        _ deviceID: String, by requester: StartRequester, browser: (connection: UUID, grant: SessionAccessGrant)? = nil
+    ) async -> StartAnswer {
         let sessionID = holds[deviceID]?.sessionID
         if let refusal = cleanupRefusal(deviceID) {
             return .refused(SessionWording.refusal(refusal, deviceName: name(of: deviceID), canTakeOver: false, now: clock.now))
@@ -142,13 +152,17 @@ extension DeviceSessions {
         }
         waitingStarts[id] = nil
         // A person may bypass the wait for a different device, but must never
-        // replace a named boot whose callback still owns cleanup on this one.
-        guard cleanupRefusal(deviceID) == nil, activeStarts[deviceID]?.owner == nil,
+        // replace a boot whose callback still owns cleanup on this one.
+        guard !Task.isCancelled, cleanupRefusal(deviceID) == nil, activeStarts[deviceID]?.requiresCleanup != true,
               holds[deviceID]?.sessionID == sessionID else {
             publishWaits()
             return .refused("The session changed while waiting to start this device.")
         }
-        guard recordStart(deviceID, owner: owner) else {
+        if let browser, !browser.grant.isValid || currentAccess(browser.connection, deviceID) !== browser.grant {
+            publishWaits()
+            return .refused("The session changed while waiting to start this device.")
+        }
+        guard recordStart(deviceID, owner: owner, browser: browser != nil) else {
             publishWaits()
             return .refused(Self.storageFailure)
         }
@@ -219,7 +233,7 @@ extension DeviceSessions {
         let now = clock.now
         let lapsed = activeStarts.filter { now.timeIntervalSince($0.value.since) >= SessionAdmission.startLapsesAfter }
         for (deviceID, start) in lapsed {
-            if start.owner != nil {
+            if start.requiresCleanup {
                 expireFleetStart(deviceID)
             } else {
                 activeStarts[deviceID] = nil

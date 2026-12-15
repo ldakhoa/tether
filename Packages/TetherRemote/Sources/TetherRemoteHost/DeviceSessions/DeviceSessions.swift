@@ -770,11 +770,12 @@ public actor DeviceSessions {
         )
     }
 
-    /// Persist before granting a named start. A cold hold retains its marker across
+    /// Persist before granting a Fleet start. A cold hold retains its marker across
     /// restarts and handoffs, including when inventory lags the boot callback.
-    func recordStart(_ deviceID: String, owner: String?) -> Bool {
-        if let owner, let shutdownStore {
-            guard var hold = holds[deviceID], hold.holder == .agent(name: owner),
+    func recordStart(_ deviceID: String, owner: String?, browser: Bool = false) -> Bool {
+        let persist = shutdownStore != nil && (browser || owner != nil)
+        if persist, let shutdownStore {
+            guard var hold = holds[deviceID], browser ? hold.holder.person != nil : hold.holder == .agent(name: owner),
                   devices[deviceID]?.isReal == false else { return false }
             if hold.bootMarker == nil {
                 do {
@@ -787,7 +788,7 @@ public actor DeviceSessions {
                 }
             }
         }
-        activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
+        activeStarts[deviceID] = ActiveStart(requiresCleanup: persist || owner != nil, since: clock.now, owner: owner)
         return true
     }
 
@@ -806,11 +807,11 @@ public actor DeviceSessions {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
         }
         guard let device = devices[deviceID], !device.isReal else { return }
-        // A named Fleet start can outlive its owner. Keep the barrier until the
+        // A Fleet start can outlive its owner. Keep the barrier until the
         // matching callback arrives, even if boot has yet to appear in inventory.
         guard !failedShutdowns.contains(deviceID) else { return }
         let active = activeStarts[deviceID]
-        guard active?.owner != nil || (hold.offWhenTaken && hold.bootMarker != nil)
+        guard active?.requiresCleanup == true || (hold.offWhenTaken && hold.bootMarker != nil)
                 || (hold.startedDevice && device.isRunning) else { return }
         let marker: SessionShutdownStore.Marker?
         do {
@@ -820,7 +821,7 @@ public actor DeviceSessions {
             publishCleanup()
             return
         }
-        if let start = active, start.owner != nil {
+        if let start = active, start.requiresCleanup {
             let deadline = start.since.addingTimeInterval(SessionAdmission.startLapsesAfter)
             releasedStarts[deviceID] = (hold.offWhenTaken, marker)
             shutdowns[deviceID] = Task {

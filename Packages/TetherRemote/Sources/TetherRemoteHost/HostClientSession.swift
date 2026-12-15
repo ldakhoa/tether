@@ -215,7 +215,7 @@ actor HostClientSession {
                 let recovery = isBrowser ? await EmulatorNetworkRecovery.prepare(call, connection: id, server: server, registry: registry) : nil
                 // On a Mac that keeps sessions, a start waits for its turn: one device starts at a
                 // time. The device list shows the device starting, with why it waits.
-                if let sessions, case .refused(let sentence) = await sessions.beginStart(deviceID, by: .person) {
+                if let sessions, case .refused(let sentence) = await sessions.beginBrowserStart(deviceID, connection: id, grant: grant) {
                     link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .busy, message: sentence))))
                     return
                 }
@@ -285,7 +285,7 @@ actor HostClientSession {
         case .listTools(let requestID):
             listTools(requestID: requestID)
         case .callTool(let requestID, let deviceID, let tool, let argumentsJSON):
-            callTool(requestID: requestID, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON)
+            callTool(requestID: requestID, deviceID: deviceID, tool: tool, argumentsJSON: argumentsJSON, grant: grant)
         case .mediaUploadChunk(let requestID, let deviceID, let fileExtension, let offset, let totalBytes, let data):
             receiveMediaChunk(requestID: requestID, deviceID: deviceID, fileExtension: fileExtension,
                               offset: Int(offset), totalBytes: Int(totalBytes), data: data)
@@ -497,7 +497,9 @@ actor HostClientSession {
         }
     }
 
-    private func callTool(requestID: UInt32, deviceID: String, tool requested: String, argumentsJSON: String) {
+    private func callTool(
+        requestID: UInt32, deviceID: String, tool requested: String, argumentsJSON: String, grant: SessionAccessGrant?
+    ) {
         let deletingFree = requested == DeviceSessions.deleteFree
         let tool = deletingFree ? "delete_simulator" : requested
         let link = self.link
@@ -679,7 +681,7 @@ actor HostClientSession {
                 let recovery = sessions == nil ? nil : await EmulatorNetworkRecovery.prepare(
                     call, connection: sessionID, server: server, registry: registry
                 )
-                if let sessions, case .refused(let sentence) = await sessions.beginStart(deviceID, by: .person) {
+                if let sessions, case .refused(let sentence) = await sessions.beginBrowserStart(deviceID, connection: sessionID, grant: grant) {
                     throw RemoteToolRefusal(sentence)
                 }
                 let output: RemoteToolOutput

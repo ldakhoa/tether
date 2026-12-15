@@ -229,6 +229,37 @@ struct SessionCleanupTests {
         #expect(stops.withLock { $0 } == 2)
     }
 
+    @Test(arguments: [false, true])
+    func browserReleaseDuringBootPreservesTheBarrier(alreadyRunning: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let stops = Shared(0)
+        let sessions = DeviceSessions(shutdownStore: store) { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: alreadyRunning, isReal: false)])
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "browser", name: "Ana"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        let admission = await sessions.admit(tab, "one", for: .control)
+        let grant = try #require(admission.grant)
+        try #require(await sessions.beginBrowserStart("one", connection: tab, grant: grant) == .go(note: nil))
+        #expect(store.pending("one"))
+        try #require(await sessions.endSession(tab, "one") == nil)
+        #expect(await sessions.agentCall("one") == .shuttingDown)
+        let replacement = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
+        #expect(await replacement.agentCall("one") == .shutdownFailed)
+        await sessions.endStart("one")
+        await sessions.finishShutdowns()
+        #expect(!store.pending("one"))
+        #expect(stops.withLock { $0 } == (alreadyRunning ? 0 : 1))
+        let next = await sessions.admit(tab, "one", for: .control)
+        try #require(next.grant != nil)
+        #expect(await sessions.beginBrowserStart("one", connection: tab, grant: grant) != .go(note: nil))
+        #expect(!store.pending("one"))
+    }
+
     @Test func processDeathDuringFleetBootFencesOnlyTheStartingDevice() async throws {
         let result = try await #require(processExitsWith: .signal(SIGKILL), observing: [\.standardOutputContent]) {
             let id = UUID().uuidString

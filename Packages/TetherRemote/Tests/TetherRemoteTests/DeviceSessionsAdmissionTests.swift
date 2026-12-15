@@ -95,6 +95,27 @@ struct DeviceSessionsAdmissionTests {
         }
     }
 
+    @Test func revokedBrowserGrantCannotStartAfterWaitingEvenIfSessionIDSurvives() async throws {
+        let f = Fixture()
+        await f.devices(running: [])
+        let tab = await f.connect(Self.ana)
+        let admission = await f.sessions.admit(tab, Self.tablet, for: .control)
+        let grant = try #require(admission.grant)
+        let original = try #require(await f.sessions.state(of: Self.tablet))
+        try #require(await f.sessions.beginStart(Self.phone, by: .person) == .go(note: nil))
+        let waiting = Task { await f.sessions.beginBrowserStart(Self.tablet, connection: tab, grant: grant) }
+        try await f.untilSleeping(1)
+        grant.revoke()
+        await f.sessions.endStart(Self.phone)
+        f.clock.advance(by: DeviceSessions.startRecheck)
+        guard case .refused = await waiting.value else {
+            Issue.record("Started with a revoked grant")
+            return
+        }
+        #expect(await f.sessions.state(of: Self.tablet)?.sessionID == original.sessionID)
+        #expect(await f.sessions.startWaits().isEmpty)
+    }
+
     // MARK: The load limit
 
     @Test func overTheLimitAFreeDeviceIsRefusedAndItsHolderGoesOn() async throws {
