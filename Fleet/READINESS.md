@@ -936,7 +936,14 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Passed 168 hub tests, one ignored benchmark and Clippy. Seven device
   integrations passed again with delayed inspection and agent release.
   Debug standalone builds passed. a9c6b10b distinguishes release errors
-  without emitting driver output. Verify real worker replenishment again.
+  without emitting driver output.
+- E78 · Local L5 and L6 with 7079bf8f binaries. Android 15 private warm
+  replenishment passed in 129.30 s without skips. Two native jobs and one
+  queued flow retired three distinct workers. Boot times for the first
+  two jobs were 14,437 and 14,331 ms. The run also checked pre-admission
+  termination, idle expiry and termination during an active agent lease.
+  This does not establish the cause of the earlier Android exit or verify
+  hosted Android, multi-Mac behavior or warm iOS.
 
 ## Measurement and release protocol
 
