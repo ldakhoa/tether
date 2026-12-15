@@ -1185,6 +1185,15 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   and reran all 22 demo integrations including Chrome without skips.
   The wait budget starts after upgrade. Mac response time is separate.
 
+- E104 · Hosted PR checks on 84c1eb8a, before E100–103.
+  [Core](https://github.com/ldakhoa/tether/actions/runs/49577598801/job/152659824070),
+  [Linux](https://github.com/ldakhoa/tether/actions/runs/49577598801/job/152659823500),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49577598737/job/152659822062)
+  and [image](https://github.com/ldakhoa/tether/actions/runs/49577598734/job/152659821993)
+  passed. The [iOS job](https://github.com/ldakhoa/tether/actions/runs/49577598688/job/152659831877)
+  failed to acquire a hosted macOS ARM64 runner after 15 minutes.
+  No iOS step ran. E99 covers a different revision.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
