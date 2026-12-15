@@ -744,7 +744,11 @@ loopback HTTP MCP bridge), `--device-set <path>`, `--state-dir <path>`, `--allow
 with the Mac without anyone at the Mac approving, and the Mac and its display stay awake while it is
 joined, or only the Mac with `--allow-display-sleep`). Only with explicit consent, `--fleet-agent-access`
 lets device tokens control this Mac's virtual devices. On dedicated hosts add
-`--fleet-agents-only` to disable pairing and local MCP. It preserves device data. Use `--device-sessions` with `--session-grace
+`--fleet-agents-only` to disable pairing and local MCP. It preserves device data.
+On a dedicated test hub, add `--fleet-simulator type-id@runtime-id` for one new iOS
+simulator and one lease. Disable Simulator pasteboard sync first. The daemon
+exits after teardown. Check the retirement message and exit status.
+Use `--device-sessions` with `--session-grace
 <duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is
 one holder, and `release_device` gives a device back), `--load-limit <percent|off>` (no free device
 past this processor or memory use, 80 by default) and `--agent-devices <count|auto>` (how many
