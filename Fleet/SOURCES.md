@@ -38,6 +38,7 @@ E70 covers AUTH and L1 roster ordering and administrator authority.
 E71 repeats the local Android worker check and tracks loopback failures.
 E72 covers L1 and L2 for a replacement on the same Mac connection.
 E73 extends L1 and AUTH over HTTPS. E74 checks L4 dispatch under contention.
+E75 covers L3 and L4 on identity loss before dispatch.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
