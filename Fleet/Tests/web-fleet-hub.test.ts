@@ -632,7 +632,7 @@ test('the page shows the Macs or the Resources view by its address', async () =>
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 function loadLibrary(page: ReturnType<typeof fleetPage>) {
-  Object.assign(page.context, { FormData, clearTimeout, setTimeout, addEventListener() {} });
+  Object.assign(page.context, { FormData, AbortController, clearTimeout, setTimeout, addEventListener() {} });
   Object.assign(page.element('comment-form'), { reset() {} });
   Object.assign(page.element('library-dialog'), { showModal() {}, close() {} });
   const script = new URL('../../Core/crates/tether-hub/web/library.js', import.meta.url);
@@ -1539,6 +1539,150 @@ test('flow videos ignore supplied URLs and callbacks, load on demand and stop on
   assert.equal(requests.length, 1);
 });
 
+async function liveRunPage() {
+  const timers = new Map<number, () => void>();
+  const items: { id: string; status: string }[] = [];
+  let status = 200;
+  const page = fleetPage(address => address.startsWith('/api/v1/runs?')
+    ? { status, body: status === 200 ? { items: structuredClone(items) } : { error: 'Offline' } }
+    : { status: 401, body: {} }, '?ci=1&flow=Search');
+  await settle();
+  loadLibrary(page);
+  const events = new EventTarget();
+  const viewport = { scrollY: 0 };
+  Object.assign(page.context.document, { hidden: false, addEventListener: events.addEventListener.bind(events), querySelector: () => null });
+  Object.assign(page.element('run-results'), { contains: () => false });
+  Object.assign(page.context, { window: viewport,
+    setTimeout: (task: () => void, delay: number) => { timers.set(delay, task); return delay; },
+    clearTimeout: (delay: number) => timers.delete(delay),
+  });
+  const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  const view = dashboard(page);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const list = () => {
+    const result = view.workspace().runs;
+    assert.ok(result && 'items' in result);
+    return result;
+  };
+  const tick = async (delay: number) => {
+    assert.deepEqual([...timers.keys()], [delay]);
+    timers.get(delay)!();
+    await settle();
+  };
+  const hide = (hidden: boolean) => {
+    page.context.document.hidden = hidden;
+    events.dispatchEvent(new Event('visibilitychange'));
+  };
+  return { items, page, list, timers, tick, view, hide, viewport, respond: (code: number) => { status = code; } };
+}
+
+test('live history discovers new CI runs after idle periods, pauses in hidden tabs and respects manual pause', async () => {
+  const { items, page, list, timers, tick, hide } = await liveRunPage();
+  assert.equal(list().live, true);
+  items.push({ id: 'first', status: 'running' });
+  await tick(15000);
+  assert.equal(list().items[0].status, 'running');
+  items[0].status = 'passed';
+  await tick(5000);
+  assert.equal(list().items[0].status, 'passed');
+  hide(true);
+  assert.equal(timers.size, 0);
+  items.unshift({ id: 'second', status: 'failed' });
+  hide(false);
+  await settle();
+  assert.equal(list().items[0].id, 'second');
+  list().toggle!(false);
+  assert.equal(list().live, false);
+  assert.equal(timers.size, 0);
+  hide(true);
+  hide(false);
+  await settle();
+  assert.equal(timers.size, 0);
+  items.length = 0;
+  list().toggle!(true);
+  await settle();
+  assert.equal(list().items.length, 0);
+  assert.ok(page.asked.filter(url => url.startsWith('/api/v1/runs?')).every(url => url.includes('ci=1&flow=Search')));
+  page.location.hash = '#macs';
+  page.showView();
+  assert.equal(timers.size, 0);
+});
+
+test('hiding or pausing cancels an automatic request and late replies cannot restore an old result', async () => {
+  const { page, timers, tick, hide, list } = await liveRunPage();
+  const requests: AbortSignal[] = [];
+  const replies: Array<() => void> = [];
+  page.context.fetch = (_url: string, options: RequestInit) => new Promise(resolve => {
+    requests.push(options.signal!);
+    const id = String(requests.length);
+    replies.push(() => resolve({ ok: true, json: async () => ({ items: [{ id, status: 'running' }] }) }));
+  });
+  await tick(15000);
+  assert.equal(timers.size, 0);
+  hide(true);
+  assert.equal(requests[0].aborted, true);
+  hide(false);
+  assert.equal(requests.length, 2);
+  replies[1]();
+  await settle();
+  replies[0]();
+  await settle();
+  assert.equal(list().items[0].id, '2');
+  await tick(5000);
+  list().toggle!(false);
+  assert.equal(requests[2].aborted, true);
+  replies[2]();
+  await settle();
+  assert.equal(list().items[0].id, '2');
+  assert.equal(timers.size, 0);
+});
+
+test('rows stay put while reading and old update actions cannot replace a newer page', async () => {
+  const { items, list, viewport, tick, page, view } = await liveRunPage();
+  items.push({ id: 'first', status: 'passed' });
+  await tick(15000);
+  viewport.scrollY = 420;
+  items.unshift({ id: 'next', status: 'running' });
+  await tick(15000);
+  const stale = list().updates!;
+  assert.equal(list().items[0].id, 'first');
+  items.unshift({ id: 'latest', status: 'running' });
+  await tick(5000);
+  stale();
+  assert.equal(list().items[0].id, 'first');
+  list().updates!();
+  assert.equal(list().items[0].id, 'latest');
+  assert.ok(!list().updates);
+  items.unshift({ id: 'more', status: 'passed' });
+  await tick(5000);
+  const departed = list().updates!;
+  page.location.hash = '#macs';
+  page.showView();
+  departed();
+  assert.equal(view.workspace().runs, null);
+});
+
+test('live history backs off after temporary errors, resets on success and stops on revoked access', async () => {
+  const { timers, tick, respond, page, view } = await liveRunPage();
+  respond(503);
+  await tick(15000);
+  assert.match(page.element('runs-message').textContent, /Retrying/);
+  for (const delay of [5000, 10000, 20000, 40000, 60000]) await tick(delay);
+  respond(200);
+  await tick(60000);
+  assert.equal(page.element('runs-message').textContent, '');
+  respond(429);
+  await tick(15000);
+  respond(403);
+  await tick(5000);
+  assert.equal(timers.size, 0);
+  assert.equal(view.workspace().runs, null);
+  assert.doesNotMatch(page.element('runs-message').textContent, /Retrying/);
+});
+
 test('run preview stays on the current page and refuses stale, cancelled and mismatched results', async () => {
   const id = '00000000-0000-4000-8000-00000000a001';
   const other = '00000000-0000-4000-8000-00000000a002';
@@ -1548,6 +1692,7 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
   } } : { status: 401, body: {} }, query);
   await settle();
   loadLibrary(page);
+  page.context.setTimeout = () => 0;
   const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), page.context);
   const view = dashboard(page);
@@ -1596,6 +1741,7 @@ test('run navigation remembers the list only in the current account history and 
     '?build=3&context=qa%2Fmain&before=4&extra=omit');
   await settle();
   loadLibrary(page);
+  page.context.setTimeout = () => 0;
   const history = page.context.history;
   const replace = history.replaceState;
   let previous: unknown;
@@ -1636,6 +1782,7 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
   } } : { status: 401, body: {} }, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&before=21');
   await settle();
   loadLibrary(page);
+  page.context.setTimeout = () => 0;
   const script = new URL('../../Core/crates/tether-hub/web/runs.js', import.meta.url);
   vm.runInContext(readFileSync(script, 'utf8'), page.context);
   const view = dashboard(page);
@@ -1651,7 +1798,6 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
   assert.equal(page.element('run-cause').value, 'product');
   assert.equal(page.element('flow-name').value, 'Search');
   assert.equal(page.element('run-context').value, 'fix/QA');
-  page.context.setTimeout = () => 0;
   const context = page.element('run-context') as FakeNode & { oninput(): void };
   context.value = '  hotfix & #runs  ';
   context.oninput();

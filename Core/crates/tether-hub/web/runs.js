@@ -22,6 +22,41 @@ runHistory = (() => {
   let snapshot = null;
   let address = '';
   let closeVideo;
+  let active = false;
+  let live = true;
+  let polling = false;
+  let retry = 0;
+  let request;
+
+  function cancel() {
+    generation++;
+    clearTimeout(timer);
+    request?.abort();
+    request = null;
+  }
+
+  function schedule(delay, report) {
+    clearTimeout(timer);
+    polling = !!delay && (live || !!report) && active;
+    if (polling && !document.hidden) timer = setTimeout(() => load(true), delay);
+  }
+
+  document.addEventListener?.('visibilitychange', () => {
+    if (!polling) return;
+    if (document.hidden) cancel();
+    else load(true);
+  });
+
+  function toggle(enabled) {
+    if (!active || !snapshot?.items || live === enabled) return;
+    live = enabled;
+    if (polling) cancel();
+    polling = false;
+    if (!live && retry) message.textContent = 'Live updates paused. Refresh to try again.';
+    snapshot = { ...snapshot, live, updates: null };
+    publishDashboard();
+    if (live) load();
+  }
 
   function validRun(run) {
     return typeof run === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(run);
@@ -284,7 +319,7 @@ runHistory = (() => {
       return true;
     }
     const restore = history.state?.owner === member && validRun(history.state?.focusRun) ? history.state.focusRun : null;
-    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor), preview, open, restore };
+    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor), preview, open, restore, live, toggle };
   }
 
   function drawList(result) {
@@ -300,6 +335,7 @@ runHistory = (() => {
     if (address !== location.search) {
       closeVideo?.();
       address = location.search;
+      retry = 0;
       previous = '';
       snapshot = null;
       expanded.clear();
@@ -309,9 +345,10 @@ runHistory = (() => {
     }
   }
 
-  async function load() {
-    clearTimeout(timer);
-    const serial = ++generation;
+  async function load(automatic = false) {
+    cancel();
+    polling = automatic;
+    const serial = generation;
     const query = new URLSearchParams(location.search);
     const run = query.get('run');
     const build = query.get('build');
@@ -331,11 +368,28 @@ runHistory = (() => {
     get('runs-title').textContent = run ? 'Run Details' : build ? `Runs for Build ${build}` : 'Flow Runs';
     query.set('limit', '25');
     try {
-      const result = await buildLibrary.api(run ? `runs/${encodeURIComponent(run)}` : `runs?${query}`);
+      request = new AbortController();
+      const result = await buildLibrary.api(run ? `runs/${encodeURIComponent(run)}` : `runs?${query}`, 'GET', undefined, request.signal);
       if (serial !== generation) return;
+      request = null;
+      retry = 0;
       message.textContent = '';
       const signature = JSON.stringify(result);
-      if (previous !== signature) {
+      const updating = run ? result.status === 'running' || result.flows.some(flow => flow.video?.ended === false)
+        : result.items.some(item => item.status === 'running');
+      schedule(updating ? 5000 : run ? 0 : 15000, run);
+      if (previous !== signature && !run && automatic && dashboard && snapshot?.items?.length && result.items.length &&
+          !snapshot.items.some(item => item.id === result.items[0].id) &&
+          (window.scrollY > 0 || get('run-results').contains(document.activeElement) || document.querySelector('dialog[open]'))) {
+        const apply = () => {
+          if (snapshot?.updates !== apply) return;
+          snapshot = listing(result, query);
+          previous = signature;
+          publishDashboard();
+        };
+        snapshot = { ...snapshot, updates: apply };
+        publishDashboard();
+      } else if (previous !== signature) {
         if (run) {
           result.live = liveDevices(result);
           for (const flow of result.flows) prepareFlow(result.id, flow);
@@ -347,18 +401,29 @@ runHistory = (() => {
           content.replaceChildren(overview(result, true), ...result.flows.map(timeline));
         } else drawList(snapshot);
         previous = signature;
+      } else if (snapshot?.updates) {
+        snapshot = { ...snapshot, updates: null };
+        publishDashboard();
       }
-      const updating = run ? result.status === 'running' || result.flows.some(flow => flow.video?.ended === false)
-        : result.items.some(item => item.status === 'running');
-      if (updating) timer = setTimeout(load, 5000);
     } catch (error) {
-      if (serial === generation) message.textContent = error.message;
+      if (serial !== generation) return;
+      request = null;
+      const transient = error instanceof TypeError || error.status === 429 || error.status >= 500;
+      schedule(transient ? Math.min(60000, 5000 * 2 ** retry++) : 0, run);
+      if (!transient) {
+        snapshot = null;
+        previous = '';
+        content.replaceChildren();
+        pages.replaceChildren();
+        publishDashboard();
+      }
+      message.textContent = error.message + (polling ? ' Retrying automatically.' : '');
     }
   }
 
   function filter() {
-    generation++;
-    clearTimeout(timer);
+    cancel();
+    polling = false;
     const query = new URLSearchParams(location.search);
     for (const key of ['after', 'before']) query.delete(key);
     for (const [key, control] of Object.entries(filters)) {
@@ -374,12 +439,15 @@ runHistory = (() => {
     if (key === 'flow' || key === 'context') control.oninput = filter;
     else control.onchange = filter;
   }
-  get('refresh-runs').onclick = load;
+  get('refresh-runs').onclick = () => load();
 
   function show(visible, fleet) {
-    clearTimeout(timer);
-    generation++;
+    cancel();
+    active = !!visible;
+    polling = false;
     if (!visible || member !== fleet?.member_id) {
+      live = true;
+      retry = 0;
       closeVideo?.();
       member = fleet?.member_id;
       expanded.clear();

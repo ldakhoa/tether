@@ -50,7 +50,11 @@ buildLibrary = (() => {
       await signedOut(response);
       throw new Error('Sign in to open the library.');
     }
-    if (!response.ok) throw new Error(await errorText(response, 'The library didn’t respond. Try again.'));
+    if (!response.ok) {
+      const error = new Error(await errorText(response, 'The library didn’t respond. Try again.'));
+      error.status = response.status;
+      throw error;
+    }
     return response.json();
   }
 
