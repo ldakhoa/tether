@@ -599,6 +599,14 @@ agent, but agents cannot take over a person's or another agent's device. Normal 
 and cleanup rules apply: a device started during the session may shut down on release. After
 a dropped connection, reconnect explicitly and inspect the screen before retrying any input.
 
+The hub reserves a virtual device while an agent connects and throughout its
+connection. One-off HTTP inspections use the same reservation. A second agent,
+even with the same token, must wait for release and try again. The device list
+reports `busy: true` during this interval, including while the Mac is deciding
+whether to grant control. The Mac still checks ownership, permissions and load.
+If the Mac reconnects, start a fresh request. Reservations belong to a single
+connection and do not survive a hub restart.
+
 #### Read a virtual device over HTTP
 
 For a one-off check without an MCP client, use a **device control token** and a Mac that

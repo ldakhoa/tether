@@ -1,6 +1,6 @@
 # Fleet production readiness
 
-**Release blocked.** Baseline assessment on 2026-12-15 against Fleet `149ea404`.
+**Release blocked.** Baseline assessment on 2026-12-15 against Fleet `149ea404`. Follow-up evidence below.
 This file is the persistent checklist. Update it and the [source register](SOURCES.md)
 at each milestone, including when work resumes in a new context. Keep later upstream
 work in a separate section. No release percentage until all underlying cases have evidence.
@@ -37,12 +37,14 @@ source entry. A matching screen, endpoint or tool name alone cannot close a case
 Humans, MCP and CI can contend for one device. H/src/http/devices.rs currently builds
 a permission-filtered snapshot with a stable target ID derived from host and device.
 C/src/flow/fleet.rs filters and truncates candidates on the client. The worker in
-C/src/flow/runner/fleet.rs waits by retrying the same target. A Mac can reject a
-conflict, but a snapshot and a stable device ID do not confer an exclusive lease.
+C/src/flow/runner/fleet.rs waits by retrying the same target. The hub now reserves a
+virtual target before contacting the Mac for agent control or an HTTP inspection.
+The reservation ends with that request. Browser control and final ownership remain
+with the Mac. A snapshot and a stable device ID do not confer an exclusive lease.
 
 | ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
 |---|---|---|---|
-| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Open · H/src/fleet.rs registry, http/devices/live.rs, Mac holds | H/tests/sessions.rs covers member sessions. Add atomic reservation, authenticated claim, revocation and concurrent race tests. Mac remains final authority. |
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. Unify browser admission, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, C/src/flow/fleet.rs | Existing client filters platform/name/state. Publish trustworthy model and capabilities, test missing values, aliases, duplicate names, numeric OS ordering and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Open · worker polls a fixed device | No hub queue evidence. Test noisy clients, starvation, simultaneous cancellation and wakeup, quotas and bounded memory. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2. Test stale telemetry, failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
@@ -110,6 +112,15 @@ Show the primary next action first. Keep less common controls discoverable on de
 - E3 · Prior local regression record at f922ee21 reported 757 Web Remote and
   12 FramePacer tests passing. Re-run on release candidate. No hosted result recorded.
 
+- E4 · Local f927af9a, 2026-12-15. In Core, `cargo test -p tether-hub`
+  passed 149 tests with one ignored. `cargo clippy -p tether-hub --all-targets -- -D warnings`
+  and `cargo fmt -p tether-hub --check` passed. Eight concurrent reservations produced
+  one winner. Other devices and Macs progressed independently. Old-generation
+  cleanup left the new owner intact. A loopback Mac double accepting all claims
+  received no duplicate claim during agent control or a stalled HTTP tree read.
+  Verified listing busy status, permission revocation and cancellation of pending
+  circuits. No live host, browser-agent race, fairness or hosted CI evidence here.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
@@ -131,9 +142,8 @@ rollback, residual risks and unresolved blockers. No release while a required ca
 
 - 2026-12-15 · Source register and checklist first published with c34f399c.
   Reviewed H/src/http/devices.rs, H/src/fleet.rs and C/src/flow/{fleet,runner/fleet}.rs
-  against L1–L4. Next increment must test competing requests to the same host and
-  device, separate devices, cancellation and stale cleanup. Keep all current Mac
-  checks. Inventory and source checks below are documentation evidence only.
+  against L1–L4. The original race and cancellation checks are tracked in E4.
+  Inventory and source checks below are documentation evidence only.
 - Scope check against the pinned tree and dated issue inventory. Enumerated 75 API
   headings, 19 CLI commands, every changelog bullet from v0.34.0 through the pin,
   14 numbered ROADMAP references, 66 open issues and 10 contextual PRs. The seven
