@@ -218,7 +218,7 @@ test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
 
 test-web: remote-core ## Build and test the browser client
 	$(HEAVY) node --test Packages/TetherRemote/Tests/Web/
-	$(HEAVY) node --test Fleet/Tests/
+	$(HEAVY) npm --prefix Fleet/Web test
 	$(HEAVY) node --test Tools/tether-middleware/test/
 
 .PHONY: bench-web
