@@ -24,6 +24,25 @@ many clients behind a shared network gateway. Keep the hub port private and rest
 proxy. Set up the first administrator with `tether-hub admin init`: a trusted proxy connection can
 never use local `/setup`, even over loopback with no forwarding headers.
 
+## Browser video transport
+
+Keep WebSocket upgrades enabled even if your public proxy offers HTTP/3. Fleet carries
+control messages and video on the same ordered, encrypted session. The browser speaks
+WebSocket to the hub. No UDP listener is required for this traffic.
+
+WebTransport datagrams can arrive out of order or go missing. The hub cannot identify
+which encrypted messages are safe to skip. The Noise session advances its message counter
+for each chunk, so a missing chunk also prevents authentication of the next one.
+The `encrypted_video_requires_ordered_reliable_delivery` test in `tether-remote` checks
+this with a multi-chunk video frame. Splitting ordered bytes into 1,200-byte reads
+succeeds. Removing, repeating or swapping encrypted chunks closes the session before
+the client emits a frame.
+
+A single reliable WebTransport stream would still wait for lost bytes and require
+HTTPS with HTTP/3 support at the edge. Independent delivery would require a separately
+authenticated media channel with loss recovery at the Mac and browser. Fleet currently
+[adapts the video rate and resolution](remote.md#browsers-and-the-stream) at the endpoints.
+
 ## What to send
 
 1. Serve HTTPS at the public origin, accept only its host and port, and pass WebSocket upgrades

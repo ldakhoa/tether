@@ -1905,6 +1905,55 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_video_requires_ordered_reliable_delivery() {
+        for disruption in ["none", "missing", "duplicate", "reordered"] {
+            let gate = Arc::new(PairingGate::new());
+            let mut session = pair(
+                &gate.open().code,
+                &gate,
+                &generate_keypair(),
+                &generate_keypair(),
+            );
+            let frame = HostMessage::VideoFrame(VideoFrame {
+                stream_id: 1,
+                sequence: 1,
+                capture_time_us: 42,
+                keyframe: true,
+                parameter_sets: vec![],
+                data: vec![42; framing::MAX_CHUNK * 3],
+            });
+            session.host.send(frame.clone()).unwrap();
+            let wire = session.host.take_outgoing();
+            let chunk = framing::HEADER_LEN + framing::NOISE_MAX_MESSAGE;
+            let mut parts = wire.chunks(chunk).collect::<Vec<_>>();
+            assert_eq!(parts.len(), 4);
+            match disruption {
+                "missing" => {
+                    parts.remove(1);
+                }
+                "duplicate" => parts.insert(2, parts[1]),
+                "reordered" => parts.swap(1, 2),
+                _ => {}
+            }
+            let mut events = Vec::new();
+            let result = parts.concat().chunks(1200).try_for_each(|packet| {
+                session
+                    .client
+                    .receive(packet)
+                    .map(|received| events.extend(received))
+            });
+            if disruption == "none" {
+                result.unwrap();
+                assert_eq!(events, vec![ClientEvent::Message(frame)]);
+            } else {
+                assert!(matches!(result, Err(ProtocolError::Crypto(_))));
+                assert!(events.is_empty());
+                assert!(session.client.is_closed());
+            }
+        }
+    }
+
+    #[test]
     fn tampered_session_data_is_refused() {
         let (host_key, client_key, paired, trusted) = paired_once();
         let mut client = ClientConnection::connect(client_config(&client_key), paired).unwrap();
