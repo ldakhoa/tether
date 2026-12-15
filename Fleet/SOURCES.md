@@ -99,6 +99,7 @@ E144 CI fixture cleanup at c14f6588 and 683130ff.
 E145 Hosted db592813 Rust, Docker and dashboard checks.
 E146 Shared developer and CI state directory exclusion at 5b27338f.
 E147 Transport timeouts under stalled output and exact idle deadline at 13f70c86.
+E148 Warm pair with emulator CPU and RSS at 947d1403 on binaries 13f70c86.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

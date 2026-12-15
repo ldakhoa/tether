@@ -1526,6 +1526,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E147 · Local SAFE, L6 and P1-02, 13f70c86. Reproduced stuck Ready and Watch output beyond idle in a paused-clock duplex with a one-byte buffer. Added five-second control and fifteen-second frame write deadlines, capped Watch output at idle and bounded the hub greeting. Verified six stalled response paths with exactly one provider release and rejected a buffered command at the exact idle boundary. Locked hub and link tests passed 250 with one manual benchmark ignored. Workspace format, strict scoped Clippy and both CLI builds passed. In-memory transport results do not measure actual network stalls.
 
+- E148 · Local PERF, L1, L4 and L6, 947d1403 with 13f70c86 debug binaries. Eight fixture tests passed. [Two warm workers](WATCH-MEASUREMENTS.md#including-emulator-cpu-and-rss-16-december-2026) passed in 127.28 s including signed Android 15 login checks, pinned refusal, permitted alternative, two Watch connections and independent guest exit with both private homes removed. Both emulator processes averaged 9.5 logical CPUs combined during a single 10.569 s post-boot window on one M5 Pro. Eleven RSS samples per process with parent PID checks. No steady-state density or multi-Mac inference.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

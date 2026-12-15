@@ -186,10 +186,45 @@ remain busy and both sockets stay open. After one worker retires,
 the other must still deliver a new Watch connection's first image.
 Each daemon must exit successfully and remove its private AVD home.
 
-The resource log excludes emulator processes, guest RAM and browser
-rendering. Two daemons on one Mac exercise scheduling and isolation
+Since 947d1403 the resource log includes each emulator process, with
+parent PID validation on every sample. It omits in-guest accounting and
+browser rendering. Two daemons on one Mac exercise scheduling and isolation
 within that host. Separate Macs, real network conditions and more
 sessions require independent checks.
+
+### Including emulator CPU and RSS, 16 December 2026
+
+[Raw counters](watch-pair-guests-2026-12-16.json) from 947d1403 with
+13f70c86 debug binaries. Repeat the warm command above with
+`TETHER_TEST_FLEET_LOGIN=1`. M5 Pro, 18 logical CPUs, 24 GiB,
+macOS 27.2.1, AC power, no thermal warning reported at setup. Android 15
+API 35, Emulator 37.3.10, Pixel 5, audio off, two private headless
+workers on one shared development Mac. The hub and viewers used loopback
+WS. An unrelated emulator was present and excluded from the counters.
+
+Both Watch connections delivered a 591 × 1280 PNG before sampling.
+Over the next 10569 ms the viewers received 0 and 15 additional frames.
+The fixture took 11 samples at about one-second intervals. Memory pressure
+was normal throughout those samples. CPU is cumulative process time
+divided by wall time, with 100% equal to one logical CPU. Zero is subject
+to the centisecond resolution of Darwin `ps`.
+
+| Process | CPU ms | CPU % | Observed RSS range (MiB) |
+|---|---:|---:|---:|
+| Hub | 40 | 0.4 | 15.0–18.7 |
+| First daemon | 2200 | 20.8 | 108.8–155.4 |
+| Second daemon | 2390 | 22.6 | 197.6–274.5 |
+| First MCP | 0 | 0.0 | 11.9–11.9 |
+| Second MCP | 0 | 0.0 | 11.9–12.6 |
+| First emulator | 43030 | 407.1 | 3178.7–3616.7 |
+| Second emulator | 57710 | 546.0 | 2923.6–4128.7 |
+
+The two emulator processes alone averaged about 9.5 logical CPUs in
+this short window soon after boot. RSS can include shared pages. These
+figures neither measure steady state nor establish safe host capacity.
+The first guest exited while its neighbor retained its original process
+and served another Watch frame. The second guest then exited and both
+private homes were removed. One successful trial, no cancellations.
 
 ### Local warm pair, 16 December 2026
 
