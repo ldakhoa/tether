@@ -275,6 +275,26 @@ at zero; use `nextCursor` with `runs list --before` and `prevCursor` with `--aft
 Flow exit codes are 0 for success, 1 for product failures or import gaps, 2 for setup or
 environment failures, and 130 or 143 for cancellation by SIGINT or SIGTERM during a fleet run.
 
+### Publish a JUnit report
+
+After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run
+`tether-fleet runs import report.xml --build 42 --json`. Omit `--build` for an unlinked run.
+Each invocation creates a new run. This command reads a finished file and has no device access.
+
+Review test names and class names before publishing. Fleet shares both, along with durations
+and outcomes. Add `--share-messages` only if the team may read the first 4,000 characters of
+failure and error message attributes. Stack traces in element bodies, console output and
+properties stay local. A message attribute can itself contain a stack trace or credentials.
+
+Use a regular UTF-8 XML file up to 16 MiB with 1–500 named test cases across nested suites.
+The combined class and test name must fit 500 UTF-8 bytes. Use standard `failure`, `error`
+and `skipped` child elements. Fleet maps failures to product issues and errors to environment
+issues. Inconsistent totals and unsupported retry elements stop the import before publication.
+
+The command exits 0 for a passing run, 1 for test failures or errors, and 2 for an invalid
+report, publication error or a run where every test was skipped. An interrupted upload can
+leave a partial run. Check **Runs** before importing again.
+
 ## Agent access
 
 Set the MCP client's command to `tether-fleet` with arguments `mcp --hub https://fleet.example.com`.

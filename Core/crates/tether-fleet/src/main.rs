@@ -26,6 +26,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
   builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
+  runs import <report.xml> Publish JUnit test names and outcomes [--build ID] [--share-messages]
   runs list                [--limit 1..100] [--build ID] [--status STATUS] [--flow NAME]
   flow check <paths>…      Validate files or directories offline
   flow run <paths>…        Use --device NAME, --session ID, or --parallel N with --build ID or --platform ios|android
@@ -77,6 +78,10 @@ const BUILDS: &[Opt] = &[
     Opt::value("comment", "text", "First comment on the uploaded build."),
 ];
 const RUNS: &[Opt] = &[
+    Opt::flag(
+        "share-messages",
+        "Import only. Share failure and error message attributes with the team.",
+    ),
     Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
     Opt::value("build", "id", "Build ID."),
     Opt::value("before", "cursor", "Next page cursor."),
@@ -196,6 +201,41 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
+    if name == "runs" {
+        if let ["import", path] = words.as_slice() {
+            for option in RUNS {
+                if option.long != "build" && parsed.value(option.long).is_some() {
+                    return Err(format!("--{} only applies to runs list", option.long));
+                }
+            }
+            let origin = profile::origin(hub)?;
+            let writer = writer
+                .filter(|v| !v.trim().is_empty())
+                .ok_or("Set TETHER_HUB_RUN_TOKEN for runs import")?;
+            let client = HttpClient::hub(&origin, "--hub", Some(writer))
+                .map_err(|error| error.replace("TETHER_HUB_API_TOKEN", "TETHER_HUB_RUN_TOKEN"))?;
+            let report = flow::import_junit(client, &parsed, path)?;
+            if json {
+                print_json(&report);
+            } else {
+                println!(
+                    "Run {} · {} tests, {} failed, {} skipped",
+                    report["id"].as_str().unwrap_or_default(),
+                    report["total"],
+                    report["failed"],
+                    report["skipped"]
+                );
+            }
+            return Ok(match report["status"].as_str() {
+                Some("passed") => exit::OK,
+                Some("failed") => exit::FAILED,
+                _ => exit::USAGE,
+            });
+        }
+        if parsed.has("share-messages") {
+            return Err("--share-messages requires runs import".into());
+        }
+    }
     if name == "flow" {
         flow::validate(&parsed)?;
         if words[0] == "run" {

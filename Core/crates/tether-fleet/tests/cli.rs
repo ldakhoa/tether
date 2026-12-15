@@ -182,24 +182,8 @@ fn server(status: &str, body: &str, authorized: bool) -> (String, thread::JoinHa
         body.len()
     );
     let handle = thread::spawn(move || {
-        let start = Instant::now();
-        let mut socket = loop {
-            if let Ok((stream, _)) = listener.accept() {
-                break stream;
-            }
-            assert!(start.elapsed() < Duration::from_secs(10), "no request");
-            thread::sleep(Duration::from_millis(5));
-        };
-        socket.set_nonblocking(false).unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut input = BufReader::new(&socket);
-        let mut headers = String::new();
-        while !headers.ends_with("\r\n\r\n") {
-            assert!(input.read_line(&mut headers).unwrap() > 0);
-            assert!(headers.len() < 16 * 1024);
-        }
+        let request = exchange(&listener, &reply);
+        let headers = request.headers.as_str();
         if authorized {
             assert!(headers.contains(&format!("authorization: Bearer {TOKEN}\r\n")));
         } else {
@@ -209,18 +193,40 @@ fn server(status: &str, body: &str, authorized: bool) -> (String, thread::JoinHa
             );
         }
         assert!(!headers.contains(WRITER) && !headers.contains("unrelated-local-token"));
-        let length = headers
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length: "))
-            .map(|size| size.parse::<usize>().unwrap())
-            .unwrap_or_default();
-        assert!(length < 512 * 1024);
-        let mut body = vec![0; length];
-        input.read_exact(&mut body).unwrap();
-        let _ = socket.write_all(reply.as_bytes());
-        Request { headers, body }
+        request
     });
     (origin, handle)
+}
+
+fn exchange(listener: &TcpListener, reply: &str) -> Request {
+    let start = Instant::now();
+    let mut socket = loop {
+        if let Ok((stream, _)) = listener.accept() {
+            break stream;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no request");
+        thread::sleep(Duration::from_millis(5));
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut input = BufReader::new(&socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(input.read_line(&mut headers).unwrap() > 0);
+        assert!(headers.len() < 16 * 1024);
+    }
+    let length = headers
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .map(|size| size.parse::<usize>().unwrap())
+        .unwrap_or_default();
+    assert!(length < 512 * 1024);
+    let mut body = vec![0; length];
+    input.read_exact(&mut body).unwrap();
+    let _ = socket.write_all(reply.as_bytes());
+    Request { headers, body }
 }
 
 #[test]
@@ -854,4 +860,63 @@ fn check_is_offline_sorted_and_bounded_and_run_has_no_local_fallback() {
         2,
     );
     assert!(result.contains("separate device control"));
+}
+
+#[test]
+fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
+    let home = tempdir().unwrap();
+    fs::write(home.path().join("report.xml"),"<testsuite><testcase name='login'><failure message='private-response'>private-response</failure></testcase></testsuite>").unwrap();
+    for abort in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let id = "00000000-0000-4000-8000-00000000a001";
+            let request = |suffix: &str, status: &str, body: &str| {
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let req = exchange(&listener, &reply);
+                assert!(
+                    req.headers
+                        .starts_with(&format!("POST /api/v1/runs{suffix} "))
+                );
+                assert!(
+                    req.headers
+                        .contains(&format!("authorization: Bearer {WRITER}\r\n"))
+                );
+                assert!(!req.headers.contains(TOKEN));
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                assert!(!body.to_string().contains("private-response"));
+                body
+            };
+            let create = request("", "201 Created", &format!(r#"{{"id":"{id}"}}"#));
+            assert_eq!(create["buildId"], 42);
+            assert_eq!(create["flows"][0]["name"], "login");
+            let result = request(
+                &format!("/{id}/flows/0"),
+                "200 OK",
+                if abort { "{}" } else { r#"{"ok":true}"# },
+            );
+            assert_eq!(result["status"], "failed");
+            let finish = request(&format!("/{id}/finish"), "200 OK", r#"{"ok":true}"#);
+            assert_eq!(finish["status"], if abort { "aborted" } else { "failed" });
+        });
+        let output = invoke(
+            cli(home.path()).args([
+                "runs",
+                "import",
+                "report.xml",
+                "--hub",
+                &origin,
+                "--build",
+                "42",
+                "--json",
+            ]),
+            if abort { 2 } else { 1 },
+        );
+        server.join().unwrap();
+        assert!(output.contains(if abort { "aborted" } else { "failed" }));
+    }
 }

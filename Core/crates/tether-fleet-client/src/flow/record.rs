@@ -1,3 +1,6 @@
+mod junit;
+pub use junit::import_junit;
+
 use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
