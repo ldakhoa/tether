@@ -201,8 +201,10 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         device: DeviceDescriptor,
         emulator: RunningEmulator,
         backend: EmulatorBackend,
-        foldableSpec: AndroidFoldableSpec? = nil
+        foldableSpec: AndroidFoldableSpec? = nil,
+        owner: OwnedEmulator? = nil
     ) async throws -> AndroidSession {
+        try owner?.verify(emulator)
         if backend == .grpc, emulator.grpcPort == nil {
             throw DeviceError.backendUnavailable("This emulator reports no gRPC port. Start it from Tether or set TETHER_ANDROID_BACKEND to auto.")
         }
@@ -217,8 +219,17 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             }
         }
         let reconnect: @Sendable () async throws -> any AdbTransport = {
-            try await AdbConnection.connect(port: adbPort, key: try AdbKey.load())
+            try owner?.verify(emulator)
+            let socket = try await AdbConnection.connect(port: adbPort, key: try AdbKey.load())
+            do {
+                try owner?.verify(emulator)
+                return socket
+            } catch {
+                socket.close()
+                throw error
+            }
         }
+        try owner?.verify(emulator)
 
         let probe = try await adb.shell(
             "wm size; wm density; dumpsys window displays | grep -m1 mCurrentRotation; echo api=$(getprop ro.build.version.sdk); cmd device_state print-states 2>/dev/null; cmd device_state print-state 2>/dev/null",
@@ -247,6 +258,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
 
         var version = ""
         var injectedKeys: AndroidInjectedKeys?
+        try owner?.verify(emulator)
         if backend != .agent, EmulatorTransport.selected() != .adb, let port = emulator.grpcPort,
            let client = try? GRPCClient(port: port, bearerToken: emulator.grpcToken)
         {
@@ -263,6 +275,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         if backend == .grpc, controller == nil {
             throw DeviceError.backendUnavailable("The emulator's gRPC service did not answer. Restart it or set TETHER_ANDROID_BACKEND to auto.")
         }
+        try owner?.verify(emulator)
         let console = try? EmulatorConsole(port: emulator.consolePort)
 
         // Initial posture and active display for foldable emulators.

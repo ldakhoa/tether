@@ -24,7 +24,7 @@ struct EmulatorListener {
         return listeners
     }
 
-    private static func listeningPorts(of pid: Int32) -> Set<Int> {
+    static func listeningPorts(of pid: Int32) -> Set<Int> {
         let size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         guard size > 0 else { return [] }
         var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(size) / MemoryLayout<proc_fdinfo>.stride + 16)
