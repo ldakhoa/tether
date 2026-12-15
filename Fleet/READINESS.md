@@ -1699,6 +1699,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E233 · 35cf5998 · Local slot test with an acknowledged delete, empty inventory and a moved directory kept the cleanup marker through the full ten-second timeout. Cancellation and timeout both permitted confirmation only after the original directory disappeared. The fake rejects a second delete. Both variants passed in 10.092 s. XML verifier required 17 ownership, 9 pool and 1 live stopped simulator test, all passed. Five verifier tests passed. Earlier warnings-as-errors daemon regression on d9a78479 passed with stopped Android API 35 and iOS 26.3 provisioning. Physical browser control, Android clipboard and Android network replay skipped in that run.
 
+- E234 · bd6256e1 · Seven malformed string preferences reproduced unsafe write permission in fake SimulatorClipboardTests. Missing, unrecognized or unsynchronized preferences now block dedicated simulator use and clipboard writes. Explicit false, zero and NO remain supported. No Mac preference changed. d3c94aaf adds required Swift XML results to fleet-frame.yml. Local iOS 26.3 run passed 32 daemon tests (including stopped provisioning) and 10 simulator clipboard tests. Verifier matched all 35 required cases across the two reports, including five daemon shutdown cases and three clipboard cases. Six verifier tests and actionlint passed. The current hosted run at ede6938f predates this change. No proof yet for booted worker clipboard isolation or the race between preference polls.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

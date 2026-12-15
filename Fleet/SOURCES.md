@@ -185,6 +185,7 @@ E230 9edc7f1b resolves Node 26.15.0 half-close failure in the local delay fixtur
 E231 14811b2e NET/L6 replay checks after loss of local filter state. Real process identity and simulated filter replies tested separately.
 E232 fa277116 L5/L6, original simulator directory removal via NOTE_DELETE, slot retirement and hosted XML coverage.
 E233 35cf5998 tests timeout and cancellation through the slot, plus prior strict daemon regression on d9a78479.
+E234 bd6256e1 and d3c94aaf P0-03 Simulator pasteboard preference parsing and CI receipts.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
