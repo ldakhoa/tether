@@ -62,6 +62,26 @@ extension DeviceSessionsTests {
         #expect(await sessions.agentCall(Self.phone) == nil)
     }
 
+    @Test func aMissingAcknowledgementCannotBeExtendedByReconnecting() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        await sessions.endSessions(ofMembersNotIn: ["member-a"], requiresConfirmation: true)
+        let tab = await fixture.connect(Self.ana)
+        await sessions.show(tab, devices: [Self.phone, Self.tablet])
+        let tablet = try #require(await sessions.state(of: Self.tablet)?.sessionID.uuidString)
+        await sessions.confirmMemberSessions([.init(device: Self.tablet, member: "member-a", session: tablet)], current: { true })
+        await fixture.advance(8)
+        await sessions.disconnect(tab)
+        await fixture.advance(1)
+        let replacement = await fixture.connect(Self.ana)
+        await sessions.show(replacement, devices: [Self.phone])
+        await fixture.advance(1)
+        #expect(await sessions.state(of: Self.phone) == nil)
+        #expect(await sessions.state(of: Self.tablet)?.waitingUntil != nil)
+        #expect(await sessions.agentCall(Self.phone) == nil)
+    }
+
     private func waitForAdmissions(_ count: Int, _ sessions: DeviceSessions) async throws {
         let limit = ContinuousClock.now + .seconds(2)
         while await sessions.confirmationWaiters.count != count {

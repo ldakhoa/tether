@@ -855,10 +855,13 @@ public actor DeviceSessions {
             let shown = connections.values.contains {
                 $0.person.key == person.key && $0.shows(deviceID) && $0.accepts(deviceID, hold: hold, now: now)
             }
-            if shown && needsConfirmation(hold) {
-                if hold.confirmationDeadline == nil { hold.confirmationDeadline = now.addingTimeInterval(10) }
-            } else {
+            // A tab can leave and return before the hub replies. Its pending
+            // hold keeps the original deadline through the disconnect grace.
+            let pending = hold.confirmationDeadline
+            if !needsConfirmation(hold) {
                 hold.confirmationDeadline = nil
+            } else if shown, pending == nil {
+                hold.confirmationDeadline = now.addingTimeInterval(10)
             }
             if shown, hold.waitingUntil != nil {
                 // A waiting hold may have outlived its original hub link.
@@ -870,6 +873,8 @@ public actor DeviceSessions {
                 hold.accessGrant = accessGrant(for: person)
                 let interval = person.memberID == nil ? grace : disconnectGrace ?? grace
                 hold.waitingUntil = now.addingTimeInterval(interval)
+            } else if pending == hold.confirmationDeadline {
+                continue
             }
             holds[deviceID] = hold
         }
@@ -883,7 +888,10 @@ public actor DeviceSessions {
     }
 
     private func schedule() {
-        let next = unusedDeadline ?? holds.values.compactMap { $0.confirmationDeadline ?? $0.waitingUntil ?? $0.agentDeadline }.min()
+        let next = unusedDeadline ?? holds.values.lazy.compactMap { hold -> Date? in
+            guard let pending = hold.confirmationDeadline else { return hold.waitingUntil ?? hold.agentDeadline }
+            return min(pending, hold.waitingUntil ?? pending)
+        }.min()
         guard next != timerDeadline else { return }
         timer?.cancel()
         timerDeadline = next
