@@ -14,6 +14,12 @@ checks the simulator UDID, process ID, bundle ID, protocol version and `typingOn
 in `hello` before sending text. In this mode the only other method is `insertText`,
 with a `text` string of up to 256 KiB in UTF-8. The inspector rejects this method.
 
+An optional boolean `web` defaults to false. When true and the first responder belongs
+to a WKWebView, a fixed script in an isolated content world receives text as an argument.
+It checks the top document URL, focus and editability, dispatches a cancelable
+`beforeinput` and checks the resulting value after insertion. The socket worker waits
+up to 1.5 seconds for the callback. A timeout gives `unknown` and cannot undo an edit.
+
 The app checks the active window, first responder and UIKit edit permission on the main
 thread. It compares values locally and returns only a status. A changed value gives
 `changed`, replacing an identical selection gives `identical`, and no visible change

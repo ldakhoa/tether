@@ -46,7 +46,7 @@ echo "==> TetherViewProbe.dylib (iOS Simulator, arm64 and x86_64)"
         -arch arm64 -arch x86_64 \
         -mios-simulator-version-min="$MINIMUM_IOS" \
         -install_name "@rpath/TetherViewProbe.dylib" \
-        -framework Foundation -framework UIKit -framework QuartzCore -framework ImageIO \
+        -framework Foundation -framework UIKit -framework QuartzCore -framework ImageIO -framework WebKit \
         "${sources[@]##*/}" \
         -o "$OUTPUT.tmp"
 )

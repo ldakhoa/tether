@@ -22,11 +22,12 @@ public enum SimulatorTextInput {
         return result
     }
 
-    public static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32) async -> Outcome {
-        await insert(text, simulator: simulator, bundleID: bundleID, processID: processID, folder: folder)
+    public static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32, web: Bool = false) async -> Outcome {
+        await insert(text, simulator: simulator, bundleID: bundleID, processID: processID, folder: folder, web: web)
     }
 
-    static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32, folder: ViewProbeSocketFolder) async -> Outcome {
+    static func insert(_ text: String, simulator: String, bundleID: String, processID: Int32,
+                       folder: ViewProbeSocketFolder, web: Bool = false) async -> Outcome {
         guard !Task.isCancelled, processID > 0, !text.isEmpty, text.utf8.count <= 262144 else { return .unavailable }
         let path = folder.socketPath(for: .simulator(simulator), processID: processID)
         guard let connection = try? await ProbeConnection.open(
@@ -41,7 +42,7 @@ public enum SimulatorTextInput {
             hello.simulatorUDID?.caseInsensitiveCompare(simulator) == .orderedSame,
             hello.bundleIdentifier == bundleID, !Task.isCancelled else { return .unavailable }
         guard let response = try? await connection.request(
-            "insertText", params: ["text": .string(text)], timeout: .seconds(3), operation: "typing"),
+            "insertText", params: ["text": .string(text), "web": .bool(web)], timeout: .seconds(3), operation: "typing"),
             let reply = try? response.result(Reply.self) else { return .unknown }
         return reply.status
     }

@@ -289,6 +289,7 @@ let project = Project(
                         "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPProbe.h",
                         "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPServer.m",
                         "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPSupport.m",
+                        "$(SRCROOT)/Packages/TetherViewProbe/Probe/Sources/TVPWebText.m",
                         "$(SRCROOT)/Scripts/build-view-probe.sh",
                     ],
                     outputPaths: ["$(SRCROOT)/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"]

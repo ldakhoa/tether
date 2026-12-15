@@ -258,7 +258,7 @@ static BOOL TVPAllowsEdit(id<UITextInput> input, UITextRange *selection, NSStrin
         [delegate textView:target shouldChangeTextInRange:range replacementText:text];
 }
 
-static NSString *TVPInsertText(NSString *text) {
+static NSString *TVPInsertText(NSString *text, BOOL web, void (^finish)(NSString *)) {
     UIApplication *application = UIApplication.sharedApplication;
     if (application.applicationState != UIApplicationStateActive) return @"unavailable";
     UIWindow *window = nil;
@@ -278,6 +278,7 @@ static NSString *TVPInsertText(NSString *text) {
             [stack addObjectsFromArray:view.subviews];
             continue;
         }
+        if (web && TVPInsertWebText(view, text, finish)) return nil;
         BOOL field = [view isKindOfClass:UITextField.class];
         if (!field && ![view isKindOfClass:UITextView.class]) return @"unsupported";
         if (field ? !((UITextField *)view).enabled : !((UITextView *)view).editable) return @"refused";
@@ -312,13 +313,22 @@ static TVPReply *TVPHandle(NSString *method, NSDictionary *params, NSInteger *ag
         if (![text isKindOfClass:NSString.class] || !text.length || [text lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 262144)
             return [TVPReply error:TVPMakeError(@"badRequest", @"Invalid text.")];
         __block NSString *status = @"unknown";
+        __block NSString *webResult = nil;
+        dispatch_semaphore_t completed = dispatch_semaphore_create(0);
         if (!TVPRunOnMain(1, ^{
             @try {
-                status = TVPInsertText(text);
+                status = TVPInsertText(text, TVPBool(params, @"web", NO), ^(NSString *result) {
+                    webResult = result;
+                    dispatch_semaphore_signal(completed);
+                });
             } @catch (NSException *exception) {
                 status = @"unknown";
             }
         })) return [TVPReply error:TVPBusyError()];
+        if (!status) {
+            long wait = dispatch_semaphore_wait(completed, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+            status = wait == 0 ? webResult : @"unknown";
+        }
         return [TVPReply result:@{@"status": status} attachment:nil];
     }
     if ([method isEqualToString:@"hierarchy"]) {

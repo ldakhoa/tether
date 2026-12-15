@@ -4,7 +4,7 @@ import Testing
 @testable import TetherViewProbe
 
 struct SimulatorTextInputTests {
-    @Test(arguments: ["bundle", "pid", "peer", "device", "inspector", "version", "closed", "success"])
+    @Test(arguments: ["bundle", "pid", "peer", "device", "inspector", "version", "closed", "success", "web"])
     func verifiesDestinationBeforeSendingOnce(scenario: String) async throws {
         let folder = try TemporaryFolder()
         defer { folder.remove() }
@@ -23,13 +23,15 @@ struct SimulatorTextInputTests {
         }
         defer { probe.stop() }
         let outcome = await SimulatorTextInput.insert("é🙂", simulator: testDevice.id,
-            bundleID: scenario == "bundle" ? "other" : "dev.tether.fixture", processID: peer, folder: folder.socketFolder)
+            bundleID: scenario == "bundle" ? "other" : "dev.tether.fixture", processID: peer, folder: folder.socketFolder,
+            web: scenario == "web")
         let methods = probe.requests.map(\.method)
         switch scenario {
-        case "success", "closed":
+        case "success", "closed", "web":
             #expect(methods == ["hello", "insertText"])
             #expect(probe.requests.last?.params["text"] as? String == "é🙂")
-            #expect(outcome == (scenario == "success" ? .changed : .unknown))
+            #expect(probe.requests.last?.params["web"] as? Bool == (scenario == "web"))
+            #expect(outcome == (scenario == "closed" ? .unknown : .changed))
         default:
             #expect(methods == (scenario == "peer" ? [] : ["hello"]))
             #expect(outcome == .unavailable)
