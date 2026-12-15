@@ -751,7 +751,9 @@ impl Connection {
         let socket = match budget {
             QueueWait::Explicit(_) => dialer.open(&path, token).await,
             QueueWait::Automatic(expires) => {
-                dialer.open_refreshable_queue(&path, token, expires).await
+                dialer
+                    .open_queue_with_idle_probes(&path, token, expires)
+                    .await
             }
         }
         .map_err(|error| match error {
@@ -769,7 +771,7 @@ impl Connection {
             let QueueWait::Automatic(expires) = budget else {
                 return Err(LOST.into());
             };
-            if choices.len() + added.len() >= 4
+            if choices.len() + added.len() >= 4 + tether_hub_link::dial::MAX_IDLE_PROBES
                 || last_refresh.is_some_and(|last: Instant| last.elapsed() < Duration::from_secs(1))
                 || Instant::now() >= expires
             {

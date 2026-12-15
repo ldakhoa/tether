@@ -369,7 +369,7 @@ impl Fleet {
             .client
             .get_hub("/api/v1/devices", "application/json", 4 * 1024 * 1024)
             .map_err(|error| format!("cannot list fleet devices: {error}"))?;
-        self.select_devices(&bytes, count, &HashSet::new())
+        self.select_devices(&bytes, count, &HashSet::new(), false)
     }
 
     pub async fn refresh(
@@ -377,11 +377,20 @@ impl Fleet {
         count: usize,
         excluded: &HashSet<String>,
     ) -> Result<Vec<Selection>, String> {
+        self.refresh_candidates(count, excluded, false).await
+    }
+
+    pub async fn refresh_candidates(
+        &self,
+        count: usize,
+        excluded: &HashSet<String>,
+        idle_only: bool,
+    ) -> Result<Vec<Selection>, String> {
         let bytes = self
             .client
             .get_hub_async("/api/v1/devices", "application/json", 4 * 1024 * 1024)
             .await?;
-        self.select_devices(&bytes, count, excluded)
+        self.select_devices(&bytes, count, excluded, idle_only)
     }
 
     fn select_devices(
@@ -389,6 +398,7 @@ impl Fleet {
         bytes: &[u8],
         count: usize,
         excluded: &HashSet<String>,
+        idle_only: bool,
     ) -> Result<Vec<Selection>, String> {
         let listing: Listing =
             serde_json::from_slice(bytes).map_err(|_| "invalid fleet device list")?;
@@ -458,7 +468,8 @@ impl Fleet {
                 ("emulator", "android" | "Android") => "android",
                 _ => continue,
             };
-            if platform.is_some_and(|expected| expected != family)
+            if (idle_only && (entry.busy || entry.host_over_limit))
+                || platform.is_some_and(|expected| expected != family)
                 || !matches!(entry.state.as_str(), "booted" | "shutdown")
                 || (self.queue_seconds.is_none()
                     && (self.parallel.is_some() || self.local)

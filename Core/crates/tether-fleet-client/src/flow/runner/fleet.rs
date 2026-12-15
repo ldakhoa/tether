@@ -83,7 +83,8 @@ impl Alternates {
                 &fleet.dialer, &fleet.token, &choices, QueueWait::Automatic(expires),
                 async || {
                     let excluded = self.assigned.lock().unwrap().clone();
-                    let rows = fleet.refresh(1, &excluded).await.ok()?;
+                    let idle_only = choices.len() + additions.len() >= 4;
+                    let rows = fleet.refresh_candidates(1, &excluded, idle_only).await.ok()?;
                     let mut assigned = self.assigned.lock().unwrap();
                     let fresh = rows.into_iter().find(|s| assigned.insert(s.row.id.clone()))?;
                     let pair = (fresh.row.id.clone(), fresh.revision.clone()?);

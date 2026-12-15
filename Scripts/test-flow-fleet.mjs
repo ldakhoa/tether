@@ -1280,11 +1280,13 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             return until('fresh demo host', async () => (await devices()).find(row => row.host === 'Demo' && row.state === 'booted'))
         }
     }
-    async function addDemoMac() {
+    async function addDemoMac(number = 0) {
         assert.ok(!liveName)
-        const other = await account({ action: 'token', name: 'Neighbor', host: true, write: false })
-        startDaemon(other, 'neighbor', join(directory, 'neighbor.sock'))
-        return until('second demo Mac', async () => (await devices()).find(row => row.host === 'Neighbor' && row.state === 'booted'))
+        const name = 'Neighbor' + (number || '')
+        const state = name.toLowerCase()
+        const other = await account({ action: 'token', name, host: true, write: false })
+        startDaemon(other, state, join(directory, state + '.sock'))
+        return until('additional demo Mac', async () => (await devices()).find(row => row.host === name && row.state === 'booted'))
     }
     async function browserContention() {
         const { checkMemberTabs } = await import('./fixtures/fleet-browser.mjs')
@@ -1783,6 +1785,43 @@ test('automatic queue adds a new Mac while the original owner stays connected', 
     assert.ok((await devices()).find(row => row.sessionId === left.sessionId).busy)
     await owner.call(left.sessionId, 'disconnect_device')
 })
+
+for (const busy of [false, true]) {
+    test(`a full automatic queue can use a fifth Mac ${busy ? 'after release' : 'on arrival'} without displacing four owners`, async context => {
+        const { devices, captureAgent, addDemoMac, run, finish } = await fleet(context)
+        const original = (await devices()).find(row => row.state === 'booted')
+        assert.ok(original.model)
+        const owners = []
+        for (let i = 0; i < 4; i++) {
+            const row = i ? await addDemoMac(i) : original
+            assert.equal(row.model, original.model)
+            const owner = await captureAgent({ uploadBuild: false })
+            await owner.call(row.sessionId, 'connect_device', { revision: row.revision })
+            owners.push({ owner, row })
+        }
+        const job = run('smoke.yml', '--parallel', '1', '--platform', 'ios',
+            '--model', original.model, '--queue-seconds', '10')
+        await delay(600)
+        assert.equal(job.exitCode, null)
+        const fifth = await addDemoMac(4)
+        if (busy) {
+            const owner = await captureAgent({ uploadBuild: false })
+            await owner.call(fifth.sessionId, 'connect_device', { revision: fifth.revision })
+            await delay(2600)
+            assert.equal(job.exitCode, null)
+            assert.doesNotMatch(job.errors, /added a queue candidate/)
+            await owner.call(fifth.sessionId, 'disconnect_device')
+        }
+        const flows = await finish(job, 0, fifth, 'booted')
+        assert.equal(flows[0].status, 'passed')
+        assert.match(job.errors, /added a queue candidate/)
+        assert.doesNotMatch(job.errors, /queue targets changed/)
+        for (const { owner, row } of owners) {
+            assert.ok((await devices()).find(item => item.sessionId === row.sessionId).busy)
+            await owner.call(row.sessionId, 'disconnect_device')
+        }
+    })
+}
 
 test('standalone queue retains its original ticket through an empty refresh', async context => {
     const { devices, captureAgent, standalone, origin, finish } = await fleet(context)
