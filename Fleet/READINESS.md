@@ -1681,6 +1681,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E224 · PERF · Local M5 Pro, 24 GiB, Caddy WSS. After Android focus and animation readiness checks, 100 taps per configuration completed on Pixel 5 API 35 and iPhone 17 simulator 26.3. Tap to Watch PNG p50/p95/p99 ms direct daemon link vs 50 ms injected delay per direction. Android 208.33/301.35/308.79 vs 281.88/362.90/395.48. iOS 119.24/238.76/277.04 vs 313.29/412.46/429.40. Eight complete leases including short trials, two failed long trials reported separately at E223. 35 Node fixtures passed. This is one loopback host and one active user at a time. Browser paint, streaming H.264, density and physical WAN remain open.
 
+- E225 · Hosted [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49664953048/job/152973390658) at 6b0bc288 failed. 31 fixture tests, authenticated Watch with contention and successor, and 15 slot + 9 pool + 1 live stopped provisioning tests passed. One loopback sample measured 158.58 ms request to grant and 700.51 ms grant to 589×1280 PNG. Shared cold launch took 139.678 s. At terminate seed the CLI reported ownership proof timeout at 346.025 s and unconfirmed release. Private suite lost its connection at 205.926 s before checking the assigned device. No evidence yet of the specific layer responsible or of private cross-account isolation. Require both suites through teardown.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
