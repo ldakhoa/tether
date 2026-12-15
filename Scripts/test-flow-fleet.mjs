@@ -674,6 +674,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     writeFileSync(join(directory, 'turn.yml'), 'steps: [{rotate: landscape_left}, {rotate: right}, {absent: MissingExample}]\n')
     writeFileSync(join(directory, 'video.yml'), 'steps: [{tap: [0.5, 0.4]}, {absent: MissingExample}]\n')
     writeFileSync(join(directory, 'hold.yml'), 'steps: [{visible: {label: MissingExample, within: 45}}]\n')
+    const reportTokens = []
+    async function recordedFlow(...args) {
+        const writer = await account({ action: 'token', name: 'Report', host: false, write: true })
+        reportTokens.push(writer.token)
+        return start('tether', ['flow', 'run', '--hub', origin, '--json', ...args], {
+            TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token,
+        })
+    }
     function run(...args) {
         return start('tether', [
             'flow', 'run', '--hub', origin, '--json', '--no-record', ...args,
@@ -682,7 +690,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     async function finish(child, expected, released = cold, state = 'shutdown') {
         await until('flow completion', () => child.exitCode !== null || child.signalCode !== null)
         await child.done
-        for (const secret of [host.token, control.token]) {
+        for (const secret of [host.token, control.token, ...reportTokens]) {
             assert.ok(!child.output.includes(secret) && !child.errors.includes(secret), 'credential in CLI output')
         }
         assert.equal(child.exitCode, expected, child.errors)
@@ -1173,7 +1181,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, query, stopAgent, queueCI })
     }
-    return { qaAccess, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { qaAccess, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1419,14 +1427,22 @@ test('pool lifetime ends a live Watch and fences the expired agent from its succ
 })
 
 test('pool lifetime interrupts an active flow as an environment failure', async context => {
-    const { devices, run, finish } = await fleet(context, { leaseLimit: 3 })
+    const { devices, recordedFlow, finish, read, report } = await fleet(context, { leaseLimit: 3 })
     const row = (await devices()).find(device => device.state === 'booted')
-    const child = run('hold.yml', '--session', row.sessionId)
+    const child = await recordedFlow('hold.yml', '--session', row.sessionId, '--junit', 'report.xml')
     await until('live flow hold', async () => (await devices()).some(device =>
         device.sessionId === row.sessionId && device.busy))
     const flows = await finish(child, 2, row, 'booted')
     assert.equal(flows.length, 1)
     assert.equal(flows[0].problem.kind, 'environment')
+    const result = JSON.parse(child.output)
+    assert.equal(result.release_unconfirmed, true)
+    assert.match(report(), /<testcase name="Fleet device release"/)
+    const run = await (await read('runs/' + result.run_id)).json()
+    assert.equal(run.status, 'aborted')
+    assert.equal(run.failureKind, 'environment')
+    assert.equal(run.finishedBy, 'client')
+    assert.match(run.errorMessage, /release was not confirmed/)
 })
 
 test('hub process loss fences the prior owner and generation on the surviving Mac', async context => {
