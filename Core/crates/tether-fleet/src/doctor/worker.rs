@@ -112,18 +112,17 @@ fn guest_checks(state: &OwnedFd) -> Vec<Check> {
     ]
 }
 
-/// Inspect only the numbered slot from the generation log. Other workers
-/// may legitimately hold adjacent slots. An absent marker cannot prove
-/// that the daemon has exited or that its advisory lock has been released.
+/// A free logged slot does not rule out the same state being fenced
+/// elsewhere in the pool. Other states can legitimately hold adjacent slots.
 fn pool_slot(path: &Path, state: Option<&OwnedFd>) -> Option<Check> {
     let name = path.file_name()?.to_str()?;
     if !(1..=16).any(|index| index.to_string() == name) {
         return None;
     }
     let id = "pool_slot_cleanup";
-    let slot = private_dir(rustix::fs::CWD, path.parent()?)
-        .and_then(|pool| private_dir(pool, Path::new(name)));
-    let Ok(slot) = slot else {
+    let pair = private_dir(rustix::fs::CWD, path.parent()?)
+        .and_then(|pool| private_dir(&pool, Path::new(name)).map(|slot| (pool, slot)));
+    let Ok((pool, slot)) = pair else {
         return Some(Check::new(
             id,
             Status::Fail,
@@ -131,11 +130,23 @@ fn pool_slot(path: &Path, state: Option<&OwnedFd>) -> Option<Check> {
         ));
     };
     Some(match private_dir(&slot, Path::new(".tether-occupied")) {
-        Err(Errno::NOENT) => Check::new(
-            id,
-            Status::Ok,
-            "No occupancy marker found. Confirm the generation and process exit separately.",
-        ),
+        Err(Errno::NOENT) => match state.map(|fd| reserved_elsewhere(fd, &pool, name)) {
+            Some(Ok(false)) => Check::new(
+                id,
+                Status::Ok,
+                "No matching occupancy marker found. Confirm the generation and process exit separately.",
+            ),
+            Some(Ok(true)) => Check::new(
+                id,
+                Status::Fail,
+                "Another numbered slot holds a marker for this state. Keep it quarantined and check the original pool layout.",
+            ),
+            _ => Check::new(
+                id,
+                Status::Fail,
+                "Cannot verify worker state against the private pool. Check ownership and permissions.",
+            ),
+        },
         Ok(marker) => {
             if let Some(generation) =
                 state.and_then(|state| generation(state, &slot, &marker, name))
@@ -165,22 +176,50 @@ fn pool_slot(path: &Path, state: Option<&OwnedFd>) -> Option<Check> {
     })
 }
 
-// Match FleetWorkerPool.swift. Never print arbitrary xattr bytes or paths.
-// Even a matching record is diagnostic only. A daemon or guest may still be live.
-fn generation(state: &OwnedFd, slot: &OwnedFd, marker: &OwnedFd, name: &str) -> Option<String> {
+fn reserved_elsewhere(state: &OwnedFd, pool: &OwnedFd, selected: &str) -> rustix::io::Result<bool> {
+    for index in 1..=16 {
+        let name = index.to_string();
+        if name == selected {
+            continue;
+        }
+        let marker = match private_dir(pool, Path::new(&name))
+            .and_then(|slot| private_dir(slot, Path::new(".tether-occupied")))
+        {
+            Ok(fd) => fd,
+            Err(Errno::NOENT) => continue,
+            Err(error) => return Err(error),
+        };
+        if state_record(state, &marker).is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn identity(fd: &OwnedFd) -> Option<String> {
+    let info = fstat(fd).ok()?;
+    Some(format!("{}:{}", info.st_dev, info.st_ino))
+}
+
+// Match FleetWorkerPool.checkPriorReservation even when a slot was
+// renumbered. Never print untrusted xattr bytes or paths.
+fn state_record(state: &OwnedFd, marker: &OwnedFd) -> Option<String> {
     let mut buffer = [0u8; 192];
     let count =
         rustix::fs::fgetxattr(marker, "dev.tether.fleet.worker.v1", &mut buffer[..]).ok()?;
-    let (id, record) = std::str::from_utf8(&buffer[..count])
-        .ok()?
-        .split_once(':')?;
-    if !uuid_name(id.as_bytes()) {
-        return None;
-    }
-    let identity = |fd: &OwnedFd| {
-        let info = fstat(fd).ok()?;
-        Some(format!("{}:{}", info.st_dev, info.st_ino))
-    };
+    let record = std::str::from_utf8(&buffer[..count]).ok()?;
+    let parts: Vec<_> = record.split(':').collect();
+    (parts.len() == 8
+        && uuid_name(parts[0].as_bytes())
+        && parts[2..4].join(":") == identity(state)?
+        && parts[6..8].join(":") == identity(marker)?)
+    .then(|| record.to_owned())
+}
+
+// Only a complete match may identify the generation in diagnostic output.
+fn generation(state: &OwnedFd, slot: &OwnedFd, marker: &OwnedFd, name: &str) -> Option<String> {
+    let bytes = state_record(state, marker)?;
+    let (id, record) = bytes.split_once(':')?;
     let expected = format!(
         "{name}:{}:{}:{}",
         identity(state)?,

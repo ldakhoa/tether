@@ -65,8 +65,13 @@ tether-fleet doctor worker --state-dir "$STATE" --pool-slot "$pool/1" --json
 
 With this option, `pool_slot_cleanup` fails if the selected slot has an
 occupancy marker or the private pool or slot cannot be verified. This
-can catch an interrupted startup even before guest creation. Other
-slots are ignored. A slot can be reused by a later generation, so check
+can catch an interrupted startup even before guest creation. If the selected
+slot is empty, doctor also checks the other numbered slots in that pool.
+A marker matching the original state and marker directories blocks the
+check even after a slot was renumbered. Unrelated workers can occupy
+other slots. Linked or inaccessible slot directories prevent verification.
+Missing or damaged metadata may hide a relationship to a different slot.
+A slot can be reused by a later generation, so check
 the current logs and verify the state directory belongs to that worker.
 When the marker metadata matches the state directory, slot number and
 original slot and marker directories, `pool_slot_cleanup.worker_generation`

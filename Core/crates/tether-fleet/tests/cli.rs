@@ -1212,6 +1212,16 @@ fn worker_doctor_checks_the_logged_slot_even_before_guest_creation() {
         fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
     }
     check(0);
+    let sibling = pool.join("2");
+    symlink(&slot, &sibling).unwrap();
+    check(1);
+    fs::remove_file(&sibling).unwrap();
+    fs::create_dir(&sibling).unwrap();
+    fs::set_permissions(&sibling, Permissions::from_mode(0o700)).unwrap();
+    symlink("missing", sibling.join(".tether-occupied")).unwrap();
+    check(1);
+    fs::remove_file(sibling.join(".tether-occupied")).unwrap();
+    check(0);
     fs::create_dir(&marker).unwrap();
     check(1);
     fs::remove_dir(&marker).unwrap();
@@ -1310,6 +1320,28 @@ fn doctor_correlates_only_a_complete_record_on_the_original_directories() {
         assert_eq!(inspect(), None);
     }
     set(record.as_bytes());
+    assert_eq!(inspect(), Some(serde_json::json!(generation)));
+    // Recreate the logged slot empty while the same state and original
+    // occupancy still exist in a renumbered directory.
+    let moved = home.path().join("16");
+    fs::rename(&slot, &moved).unwrap();
+    fs::create_dir(&slot).unwrap();
+    fs::set_permissions(&slot, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(inspect(), None);
+    // A different state can use the free slot.
+    let other = home.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::set_permissions(&other, Permissions::from_mode(0o700)).unwrap();
+    invoke(
+        cli(home.path())
+            .args(["doctor", "worker", "--json", "--state-dir"])
+            .arg(&other)
+            .arg("--pool-slot")
+            .arg(&slot),
+        0,
+    );
+    fs::remove_dir(&slot).unwrap();
+    fs::rename(&moved, &slot).unwrap();
     assert_eq!(inspect(), Some(serde_json::json!(generation)));
     fs::rename(&marker, slot.join("previous")).unwrap();
     fs::create_dir(&marker).unwrap();

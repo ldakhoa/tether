@@ -114,12 +114,16 @@ struct FleetWorkerPoolTests {
         // Renumbering a slot after a crash is not a release.
         #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: state) }
         try #require(manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        checkWorkerDoctor(state: state, slot: spare, occupied: true)
+        checkWorkerDoctor(state: state, slot: renamed, occupied: true)
         // Nor is moving just its occupied directory into another numbered slot.
         try create(original)
         let marker = original.appending(path: FleetWorkerPool.marker)
         try manager.moveItem(at: renamed.appending(path: FleetWorkerPool.marker), to: marker)
         #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: state) }
         try #require(manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        checkWorkerDoctor(state: state, slot: spare, occupied: true)
+        checkWorkerDoctor(state: independent, slot: spare, occupied: false)
         let other = try FleetWorkerPool(root, state: independent)
         #expect(other.number == 1)
         try other.release()
