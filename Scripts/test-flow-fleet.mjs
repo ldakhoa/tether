@@ -217,6 +217,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }, 1200)
         if (worker) {
             assert.equal((await devices()).length, 1)
+            assert.ok(target.capabilities.includes('single_use'))
+            assert.ok(target.capabilities.includes('agents_only'))
+            assert.ok(target.revision)
             assert.ok(!existsSync(socket))
             assert.ok(existsSync(join(privateAVDs, target.name + '.ini')))
         }
@@ -337,6 +340,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     async function externalSuite(target, previousRun) {
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
         const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
+        if (worker) args.push('--capabilities', 'single_use')
         const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
         if (worker) env.ANDROID_AVD_HOME = privateAVDs
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
@@ -638,7 +642,9 @@ test('MCP captures only successful device actions and a headless Mac never silen
 
 test('automation-only host denies browser pairing and local MCP but accepts a Fleet flow', async context => {
     const { run, finish, cold } = await fleet(context, { dedicated: true })
-    const flows = await finish(run('smoke.yml', '--session', cold.sessionId), 0)
+    assert.ok(cold.capabilities.includes('agents_only'))
+    assert.ok(!cold.capabilities.includes('single_use'))
+    const flows = await finish(run('smoke.yml', '--session', cold.sessionId, '--capabilities', 'agents_only'), 0)
     assert.equal(flows[0].status, 'passed')
 })
 
@@ -651,6 +657,8 @@ test('absolute and relative turn confirmations survive the Mac connector and hub
 
 test('a stopped simulator can boot, run and release twice with no wait budget', async context => {
     const { run, finish, cold } = await fleet(context)
+    assert.ok(!cold.capabilities.includes('agents_only'))
+    assert.ok(!cold.capabilities.includes('single_use'))
     for (const selector of [['--device', cold.name], ['--session', cold.sessionId]]) {
         const flows = await finish(run('smoke.yml', ...selector, '--admission-timeout', '0'), 0)
         assert.equal(flows[0].status, 'passed')
