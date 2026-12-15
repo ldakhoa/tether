@@ -357,8 +357,25 @@ impl Fleet {
             .client
             .get_hub("/api/v1/devices", "application/json", 4 * 1024 * 1024)
             .map_err(|error| format!("cannot list fleet devices: {error}"))?;
+        self.select_devices(&bytes, count, &HashSet::new())
+    }
+
+    pub async fn refresh(&self, excluded: &HashSet<String>) -> Result<Vec<Selection>, String> {
+        let bytes = self
+            .client
+            .get_hub_async("/api/v1/devices", "application/json", 4 * 1024 * 1024)
+            .await?;
+        self.select_devices(&bytes, 1, excluded)
+    }
+
+    fn select_devices(
+        &self,
+        bytes: &[u8],
+        count: usize,
+        excluded: &HashSet<String>,
+    ) -> Result<Vec<Selection>, String> {
         let listing: Listing =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid fleet device list")?;
+            serde_json::from_slice(bytes).map_err(|_| "invalid fleet device list")?;
         let platform = self
             .build
             .as_ref()
@@ -378,6 +395,9 @@ impl Fleet {
                 || !safe_name(&entry.display_name)
             {
                 return Err("invalid or duplicate fleet device identity".into());
+            }
+            if excluded.contains(&entry.session_id) {
+                continue;
             }
             if self.local && self.mac.as_ref().is_some_and(|mac| entry.host != *mac) {
                 continue;

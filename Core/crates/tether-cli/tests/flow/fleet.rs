@@ -26,6 +26,7 @@ fn row(letter: &str) -> Value {
 }
 
 struct Hub {
+    initial: Mutex<Option<Vec<Value>>>,
     devices: Vec<Value>,
     build: Value,
     refuse: &'static str,
@@ -42,6 +43,7 @@ struct Hub {
 impl Default for Hub {
     fn default() -> Self {
         Self {
+            initial: Mutex::default(),
             devices: vec![row("A")],
             build: json!({"id":7,"platform":"ios","bundle_id":"com.example.Notes","bytes":512,"status_label":null}),
             refuse: "",
@@ -92,7 +94,10 @@ impl Hub {
         };
         let first = if let Some(wait) = self.pressure(letter, "hold") {
             wait
-        } else if self.refuse == "hold" || (self.refuse == "first_hold" && letter == "A") {
+        } else if self.refuse == "hold"
+            || (self.refuse == "first_hold" && letter == "A")
+            || (self.refuse == "contested_pair" && matches!(letter, "A" | "B"))
+        {
             denial()
         } else {
             Reply::Ready
@@ -277,7 +282,26 @@ impl Hub {
                 (403, json!({"error":PRIVATE}))
             } else {
                 match path {
-                    "/api/v1/devices" => (200, json!({"items":self.devices})),
+                    "/api/v1/devices" => {
+                        let initial = self.initial.lock().unwrap().take();
+                        if initial.is_none() && self.refuse == "contested_pair" {
+                            // Both workers see the same two new targets before either claims one.
+                            self.gate.as_ref().unwrap().wait().await;
+                        }
+                        if initial.is_none() && self.close == "stall_refresh" {
+                            assert!(
+                                timeout(Duration::from_secs(3), socket.read_u8())
+                                    .await
+                                    .unwrap()
+                                    .is_err()
+                            );
+                            return;
+                        }
+                        (
+                            200,
+                            json!({"items":initial.as_ref().unwrap_or(&self.devices)}),
+                        )
+                    }
                     "/api/v1/builds/7" => (200, self.build.clone()),
                     "/api/v1/runs" => (201, json!({"id":RUN})),
                     _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
@@ -943,6 +967,143 @@ fn never_takes_over_or_guesses_a_target() {
     assert_eq!(ran.code, 0);
     assert_eq!(trace.payload("/device")["platform"], "android");
     assert_eq!(trace.actions()[0], "D:hold");
+}
+
+#[test]
+fn parallel_refreshes_once_after_contention_without_reusing_sessions_or_moving_pins() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let parallel = ["run.yml", "--parallel", "1", "--platform", "ios"];
+    let mut changed = row("A");
+    changed["revision"] = json!("R".repeat(43));
+    let mut busy = row("B");
+    busy["busy"] = json!(true);
+    let mut hidden = row("C");
+    hidden["hidden"] = json!(true);
+    let hub = || Hub {
+        initial: Mutex::new(Some(vec![row("A")])),
+        devices: vec![changed.clone(), busy.clone(), hidden.clone(), row("D")],
+        refuse: "first_hold",
+        refusal: agent::RESERVED,
+        ..Hub::default()
+    };
+    let listings = |trace: &Trace| {
+        trace
+            .paths()
+            .into_iter()
+            .filter(|path| *path == "/api/v1/devices")
+            .count()
+    };
+    let (ran, trace) = hub().run(&world, &parallel, &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(listings(&trace), 2);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "D:hold",
+            "D:check_flow",
+            "D:go_back",
+            "D:disconnect_device"
+        ]
+    );
+
+    for flags in [
+        &["run.yml", "--device", "Test A"][..],
+        &[
+            "run.yml",
+            "--parallel",
+            "1",
+            "--platform",
+            "ios",
+            "--admission-timeout",
+            "0",
+        ][..],
+    ] {
+        let (ran, trace) = hub().run(&world, flags, &[]);
+        assert_eq!(ran.code, 2);
+        assert_eq!(listings(&trace), 1);
+        assert_eq!(trace.actions(), ["A:hold"]);
+    }
+
+    let mut invalid = hub();
+    invalid.devices.push(row("A"));
+    let (ran, trace) = invalid.run(&world, &parallel, &[]);
+    assert_eq!(ran.code, 2);
+    assert_eq!(listings(&trace), 2);
+    assert_eq!(trace.actions(), ["A:hold"]);
+}
+
+#[test]
+fn simultaneous_refreshes_cannot_assign_the_same_session_twice() {
+    let world = allow();
+    file(&world, "one.yml", "steps: [{type: One}]");
+    file(&world, "two.yml", "steps: [{type: Two}]");
+    let hub = Hub {
+        initial: Mutex::new(Some(vec![row("A"), row("B")])),
+        devices: vec![row("A"), row("B"), row("C"), row("D")],
+        refuse: "contested_pair",
+        refusal: agent::RESERVED,
+        gate: Some(Barrier::new(2)),
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &["one.yml", "two.yml", "--parallel", "2", "--platform", "ios"],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    let mut holds: Vec<_> = trace
+        .actions()
+        .into_iter()
+        .filter(|action| action.ends_with(":hold"))
+        .collect();
+    holds.sort();
+    assert_eq!(holds, ["A:hold", "B:hold", "C:hold", "D:hold"]);
+    let mut inputs: Vec<_> = trace
+        .actions()
+        .into_iter()
+        .filter(|action| action.ends_with(":type_text"))
+        .collect();
+    inputs.sort();
+    assert_eq!(inputs, ["C:type_text", "D:type_text"]);
+}
+
+#[test]
+fn stalled_refresh_closes_at_admission_deadline() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = Hub {
+        initial: Mutex::new(Some(vec![row("A")])),
+        refuse: "first_hold",
+        refusal: agent::RESERVED,
+        close: "stall_refresh",
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(
+        &world,
+        &[
+            "run.yml",
+            "--parallel",
+            "1",
+            "--platform",
+            "ios",
+            "--admission-timeout",
+            "0.5",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2);
+    assert!(ran.stderr.contains("admission timed out"), "{}", ran.stderr);
+    assert_eq!(trace.actions(), ["A:hold"]);
+    assert_eq!(
+        trace
+            .paths()
+            .iter()
+            .filter(|path| **path == "/api/v1/devices")
+            .count(),
+        2
+    );
 }
 
 #[test]

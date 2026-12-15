@@ -163,7 +163,10 @@ or memory use, critically low memory, another start ahead of this one, or no roo
 [agent device limit](fleet.md#when-a-mac-is-full). Before the first grant, a parallel
 worker can switch to an unused match if admission must wait or the hub reports an
 existing reservation. Workers share up to one spare per worker from the initial list.
-They keep the same deadline. Explicit device and session pins always stay on target.
+When those spares run out, each parallel worker can refresh the inventory once
+within its original deadline. It applies the same filters and excludes sessions
+already selected by any worker, even if their revision changed. A failed refresh
+adds no new targets. Explicit device and session pins always stay on target.
 After a grant, an explicit wait response before boot releases the hold and retries
 the same target after two seconds if time remains. People waiting to start go first.
 

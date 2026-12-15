@@ -1,6 +1,6 @@
 mod external;
 pub use external::external;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -51,6 +51,44 @@ fn request(tool: &str, arguments: Value) -> Request {
     }
 }
 
+struct Alternates {
+    initial: Mutex<VecDeque<Selection>>,
+    // Never offer an earlier target again, even if a newer revision appears.
+    assigned: Mutex<HashSet<String>>,
+}
+
+impl Alternates {
+    fn next(
+        &self,
+        fleet: &Fleet,
+        runtime: &Runtime,
+        deadline: Instant,
+        drained: &CancellationToken,
+        refreshed: &mut bool,
+    ) -> Option<Selection> {
+        if let Some(next) = self.initial.lock().unwrap().pop_front() {
+            return Some(next);
+        }
+        if fleet.parallel.is_none() || std::mem::replace(refreshed, true) {
+            return None;
+        }
+        // No locks across network I/O. Two workers can see the same new Mac.
+        let excluded = self.assigned.lock().unwrap().clone();
+        let rows = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = fleet.stop.cancelled() => None,
+                _ = drained.cancelled() => None,
+                _ = sleep_until(deadline) => None,
+                result = fleet.refresh(&excluded) => result.ok(),
+            }
+        })?;
+        let mut assigned = self.assigned.lock().unwrap();
+        rows.into_iter()
+            .find(|row| assigned.insert(row.row.id.clone()))
+    }
+}
+
 struct Device {
     runtime: Runtime,
     stop: CancellationToken,
@@ -64,7 +102,7 @@ impl Device {
     fn hold(
         fleet: &Fleet,
         selection: &mut Selection,
-        mut alternate: impl FnMut() -> Option<Selection>,
+        alternates: Option<&Alternates>,
         label: &str,
         drained: &CancellationToken,
         mut before_boot: impl FnMut(&mut Self) -> Result<(), &'static str>,
@@ -84,6 +122,7 @@ impl Device {
         let deadline = Instant::now() + fleet.admission_timeout;
         let mut last = None;
         let mut switched = false;
+        let mut refreshed = false;
         let mut granted = false;
         loop {
             let row = &selection.row;
@@ -126,12 +165,24 @@ impl Device {
             if !granted
                 && available_elsewhere
                 && Instant::now() < deadline
-                && let Some(next) = alternate()
+                && let Some(pool) = alternates
             {
-                *selection = next;
-                switched = true;
-                diagnostic!("{label}: trying another matching device before dispatch.");
-                continue;
+                let next = pool.next(fleet, &device.runtime, deadline, drained, &mut refreshed);
+                if fleet.stop.is_cancelled() {
+                    return Err(CANCELLED);
+                }
+                if drained.is_cancelled() {
+                    return Ok(None);
+                }
+                if Instant::now() >= deadline {
+                    return Err(EXPIRED);
+                }
+                if let Some(next) = next {
+                    *selection = next;
+                    switched = true;
+                    diagnostic!("{label}: trying another matching device before dispatch.");
+                    continue;
+                }
             }
             let reason = match claim {
                 None => return Ok(None),
@@ -411,7 +462,10 @@ pub(in crate::flow) fn run_fleet(
         .unwrap_or(1)
         .min(devices.len())
         .min(pending.len());
-    let alternates = Mutex::new(VecDeque::from(devices.split_off(workers)));
+    let alternates = Alternates {
+        assigned: Mutex::new(devices.iter().map(|d| d.row.id.clone()).collect()),
+        initial: Mutex::new(devices.split_off(workers).into()),
+    };
     let ci = recording.ci;
     let recording = Mutex::new(recording);
     let queue = Mutex::new(pending);
@@ -428,7 +482,7 @@ pub(in crate::flow) fn run_fleet(
                     let held = Device::hold(
                         fleet,
                         &mut selection,
-                        || alternates.lock().unwrap().pop_front(),
+                        Some(alternates),
                         &label,
                         drained,
                         |_| Ok(()),

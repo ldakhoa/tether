@@ -227,7 +227,7 @@ pub fn external(
         let mut device = Device::hold(
             &fleet,
             &mut selection,
-            || None,
+            None,
             "External suite",
             &drained,
             |device| {

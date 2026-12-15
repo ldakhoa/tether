@@ -208,7 +208,17 @@ impl HttpClient {
     }
 
     pub fn get_hub(&self, path: &str, accept: &'static str, limit: usize) -> Result<Bytes, String> {
-        self.request_hub(
+        self.runtime
+            .block_on(self.get_hub_async(path, accept, limit))
+    }
+
+    pub(crate) async fn get_hub_async(
+        &self,
+        path: &str,
+        accept: &'static str,
+        limit: usize,
+    ) -> Result<Bytes, String> {
+        self.request_hub_async(
             Method::GET,
             full(Bytes::new()),
             StatusCode::OK,
@@ -221,6 +231,7 @@ impl HttpClient {
                 video_chunk: None,
             },
         )
+        .await
     }
 
     pub(crate) fn upload_build(
@@ -258,13 +269,25 @@ impl HttpClient {
         expected: StatusCode,
         request: HubRequest<'_>,
     ) -> Result<Bytes, String> {
+        self.runtime
+            .block_on(self.request_hub_async(method, body, expected, request))
+    }
+
+    async fn request_hub_async(
+        &self,
+        method: Method,
+        body: Payload,
+        expected: StatusCode,
+        request: HubRequest<'_>,
+    ) -> Result<Bytes, String> {
         let timeout = if request.upload_length.is_some() {
             600
         } else {
             10
         };
         let reply = self
-            .send(method, body, Duration::from_secs(timeout), Some(request))
+            .send_async(method, body, Duration::from_secs(timeout), Some(request))
+            .await
             .map_err(|error| match error {
                 RpcError::TimedOut => "request timed out",
                 _ => "connection, TLS verification or response failed",
@@ -280,6 +303,17 @@ impl HttpClient {
     }
 
     fn send(
+        &self,
+        method: Method,
+        body: Payload,
+        timeout: Duration,
+        hub: Option<HubRequest<'_>>,
+    ) -> Result<Reply, RpcError> {
+        self.runtime
+            .block_on(self.send_async(method, body, timeout, hub))
+    }
+
+    async fn send_async(
         &self,
         method: Method,
         body: Payload,
@@ -338,11 +372,9 @@ impl HttpClient {
                 exchange(stream, request, limit).await
             }
         };
-        self.runtime.block_on(async {
-            tokio::time::timeout(timeout, request)
-                .await
-                .unwrap_or(Err(RpcError::TimedOut))
-        })
+        tokio::time::timeout(timeout, request)
+            .await
+            .unwrap_or(Err(RpcError::TimedOut))
     }
 }
 
