@@ -39,30 +39,6 @@ public enum Daemon {
         // Nothing the daemon starts (simctl, adb, a build) needs the hub token.
         if options.hub != nil { unsetenv(DaemonOptions.hubTokenVariable) }
 
-        // Keep the signal handler installed across generations. Only a completed
-        // retirement of a claimed worker can request another generation.
-        let limit = options.fleetWorkerLimit ?? 1
-        for index in 0..<limit {
-            guard !shutdown.requested, !Task.isCancelled else { break }
-            if index > 0 {
-                output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
-            }
-            guard try await serve(
-                options, output: output, stops: stops, stop: stop, shutdown: shutdown
-            ) else { break }
-        }
-        output.emit("stopped", "Tether daemon stopped.")
-    }
-
-    private static func serve(
-        _ options: DaemonOptions, output: DaemonOutput, stops: AsyncStream<Void>,
-        stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
-    ) async throws -> Bool {
-        let interactive = !options.detached && isatty(STDIN_FILENO) == 1
-        let approvals = DaemonApprovals(
-            policy: .init(allowAll: options.allowAll, allowed: options.allowed),
-            interactive: interactive, output: output
-        )
         let scratch = options.demo && options.stateDirectory == nil
         let state = options.stateDirectory ?? (scratch
             ? FileManager.default.temporaryDirectory.appending(path: "tether-daemon-\(UUID().uuidString)")
@@ -70,6 +46,35 @@ public enum Daemon {
         try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { if scratch { try? FileManager.default.removeItem(at: state) } }
 
+        let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
+        let workerRoot = dedicated ? try FleetWorkerRoot(state) : nil
+        defer { withExtendedLifetime(workerRoot) {} }
+
+        // Keep the signal handler installed across generations. Only a completed
+        // retirement of a claimed worker can request another generation.
+        let limit = options.fleetWorkerLimit ?? 1
+        for index in 0..<limit {
+            guard !shutdown.requested, !Task.isCancelled else { break }
+            try workerRoot?.verify(simulator: options.fleetSimulator != nil)
+            if index > 0 {
+                output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
+            }
+            guard try await serve(
+                options, state: state, output: output, stops: stops, stop: stop, shutdown: shutdown
+            ) else { break }
+        }
+        output.emit("stopped", "Tether daemon stopped.")
+    }
+
+    private static func serve(
+        _ options: DaemonOptions, state: URL, output: DaemonOutput, stops: AsyncStream<Void>,
+        stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
+    ) async throws -> Bool {
+        let interactive = !options.detached && isatty(STDIN_FILENO) == 1
+        let approvals = DaemonApprovals(
+            policy: .init(allowAll: options.allowAll, allowed: options.allowed),
+            interactive: interactive, output: output
+        )
         // The few of Tether's settings that mean something without the app (`DaemonAppControl`).
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
         let physical = options.demo || options.androidOnly || !options.realDevices

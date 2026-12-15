@@ -54,6 +54,13 @@ export async function crashWorker({ daemon, target, directory, captureAgent, dev
     await until('worker lease', async () => (await devices()).some(row =>
         row.sessionId === target.sessionId && row.revision === target.revision && row.state === target.state && row.busy))
     const pid = warm ? guestPID(daemon.pid, target.name) : undefined
+    const competitor = startDaemon()
+    await until('same worker root locked', () => competitor.exitCode !== null)
+    await competitor.done
+    assert.notEqual(competitor.exitCode, 0)
+    assert.match(competitor.output + competitor.errors, /Cannot lock the worker state directory/)
+    assert.doesNotMatch(competitor.output, /"event"\s*:\s*"(provisioned|started|warmed|retired)"/)
+    assert.deepEqual(identity(), before)
     if (retireLoss) {
         await call(target.sessionId, 'disconnect_device')
         await until('spent worker withdrawn before daemon loss', async () => (await inventoryRows()).length === 0)

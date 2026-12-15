@@ -706,6 +706,14 @@ tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-o
   --fleet-simulator com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-26-3
 ```
 
+Use a separate private state directory (mode `0700`, owned by the daemon
+user) for each dedicated worker. The daemon locks this directory across
+all generations and verifies its identity before provisioning each device.
+Both dedicated providers use this lock. Existing `FleetAVDs` blocks iOS,
+and an existing `FleetDevices` directory, even empty, blocks Android.
+Use a fresh directory when changing platforms. Keep developer and
+dedicated state separate. Shared developer daemons do not take this lock.
+
 The daemon locks the private `FleetDevices` directory under its state directory,
 requires an empty simulator set and exposes only the newly created simulator.
 Existing tool approvals still apply. A single device lease covers one connected
