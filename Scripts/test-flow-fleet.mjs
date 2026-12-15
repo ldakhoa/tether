@@ -42,6 +42,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
     if (replenish) assert.ok(warm, 'replenishment needs a warm Android worker')
+    const workerPool = join(directory, 'worker-pool')
+    const poolMarker = join(workerPool, '1', '.tether-occupied')
+    if (replenish) mkdirSync(join(workerPool, '1'), { recursive: true, mode: 0o700 })
     const parallel = process.env.TETHER_TEST_TWO_WORKERS === '1'
     if (parallel) assert.ok(worker && !replenish, 'two workers require Android without replenishment')
     const storage = process.env.TETHER_TEST_WORKER_STORAGE === '1'
@@ -273,7 +276,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
-        ...(replenish ? ['--fleet-worker-limit', '3'] : []),
+        ...(replenish ? ['--fleet-worker-limit', '3', '--fleet-worker-pool', workerPool] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
@@ -341,6 +344,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const ids = kind => events.filter(row => row.event === kind).map(row => row.worker_generation)
         const generations = ids('provisioned')
         assert.ok(generations.length)
+        if (replenish) {
+            assert.deepEqual(ids('pool_reserved'), generations)
+            for (const row of events.filter(row => row.worker_generation)) assert.equal(row.pool_slot, '1')
+            assert.equal(existsSync(poolMarker), terminal !== 'retired')
+        }
         for (const id of generations) assert.match(id, /^[a-f0-9-]{36}$/i)
         assert.equal(new Set(generations).size, generations.length)
         assert.deepEqual(ids(terminal), generations)
@@ -404,6 +412,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             previous = status
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
+        if (replenish) assert.ok(existsSync(poolMarker), 'ready worker lacks a pool reservation')
         if (worker) {
             assert.equal((await devices()).length, 1)
             if (warm) {
