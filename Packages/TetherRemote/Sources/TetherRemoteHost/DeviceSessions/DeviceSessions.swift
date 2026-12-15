@@ -118,6 +118,7 @@ public actor DeviceSessions {
     public nonisolated let fleetAgentsOnly: Bool
     private let afterSingleUse: (@Sendable () -> Void)?
     private var spent = false
+    private var unusedDeadline: Date?
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
@@ -477,11 +478,29 @@ public actor DeviceSessions {
         return nil
     }
 
+    /// Arm once before the single-use host connects. A refused claim cannot
+    /// extend the wait, and a successful one switches to normal lease expiry.
+    public func expireUnusedWorker(after interval: TimeInterval) {
+        guard afterSingleUse != nil, !spent, holds.isEmpty, unusedDeadline == nil,
+              interval.isFinite, interval > 0 else { return }
+        unusedDeadline = clock.now.addingTimeInterval(interval)
+        schedule()
+    }
+
+    private func checkUnusedWorker(at now: Date) {
+        guard let unusedDeadline, now >= unusedDeadline else { return }
+        self.unusedDeadline = nil
+        spent = true
+        afterSingleUse?()
+    }
+
     // MARK: Agents
 
     /// An agent's tool call on a device: starts or extends the agent's session, or is refused when
     /// a person holds the device.
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
+        // A late timer must not let a claim through after the deadline.
+        if unusedDeadline != nil { checkUnusedWorker(at: clock.now) }
         if afterSingleUse != nil, !holds.isEmpty, holds[deviceID] == nil { return .notHeld }
         if fleetAgentsOnly {
             guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID], !device.isReal else {
@@ -493,6 +512,7 @@ public actor DeviceSessions {
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
+            unusedDeadline = nil
             holds[deviceID] = newHold(for: agent, on: deviceID)
         case var hold? where hold.holder.key == agent.key:
             hold.agentDeadline = clock.now.addingTimeInterval(grace)
@@ -574,6 +594,8 @@ public actor DeviceSessions {
     /// Ends every session, as Tether stopping does, and waits for the devices those sessions
     /// started to shut down.
     public func endAll(reason: SessionNotice.Reason = .stopped) async {
+        unusedDeadline = nil
+        if afterSingleUse != nil { spent = true }
         await endSessions(where: { _ in true }, reason: reason)
         following?.cancel()
         timer?.cancel()
@@ -591,6 +613,7 @@ public actor DeviceSessions {
     /// Ends what is due: sessions whose grace period ran out, agents that stopped calling.
     public func tick() {
         let now = clock.now
+        checkUnusedWorker(at: now)
         for (deviceID, hold) in holds {
             if let until = hold.waitingUntil, until <= now {
                 end(deviceID, reason: .expired)
@@ -746,7 +769,7 @@ public actor DeviceSessions {
     }
 
     private func schedule() {
-        let next = holds.values.compactMap { $0.waitingUntil ?? $0.agentDeadline }.min()
+        let next = unusedDeadline ?? holds.values.compactMap { $0.waitingUntil ?? $0.agentDeadline }.min()
         guard next != timerDeadline else { return }
         timer?.cancel()
         timerDeadline = next

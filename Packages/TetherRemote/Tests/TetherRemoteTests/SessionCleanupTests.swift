@@ -75,6 +75,44 @@ struct SessionCleanupTests {
         #expect(await sessions.agentCall("one") == .shutdownFailed)
     }
 
+    @Test func unusedWorkerExpiresOnceEvenWhenTheTimerAndFirstClaimRace() async {
+        let clock = ManualSessionClock()
+        let ends = Shared(0)
+        let sessions = DeviceSessions(clock: clock, afterSingleUse: { ends.withLock { $0 += 1 } }) { _ in }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        await sessions.expireUnusedWorker(after: 10)
+        clock.advance(by: 9)
+        await sessions.expireUnusedWorker(after: 60)
+        #expect(await sessions.claimAgent("unknown", owner: "first") != .granted)
+        #expect(ends.withLock { $0 } == 0)
+        clock.advance(by: 1)
+        #expect(await sessions.claimAgent("one", owner: "first") != .granted)
+        await sessions.tick()
+        await sessions.endAll()
+        #expect(ends.withLock { $0 } == 1)
+    }
+
+    @Test func firstGrantCancelsWorkerExpiryAndSharedHostsIgnoreIt() async throws {
+        let clock = ManualSessionClock()
+        let ends = Shared(0)
+        let sessions = DeviceSessions(grace: 90, clock: clock, afterSingleUse: { ends.withLock { $0 += 1 } }) { _ in }
+        let shared = DeviceSessions(clock: clock) { _ in }
+        for host in [sessions, shared] {
+            await host.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+            await host.expireUnusedWorker(after: 10)
+        }
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        await sessions.expireUnusedWorker(after: 5)
+        clock.advance(by: 11)
+        await sessions.tick()
+        #expect(await sessions.renewAgent("one", owner: "first") == nil)
+        #expect(await shared.claimAgent("one", owner: "other") == .granted)
+        #expect(ends.withLock { $0 } == 0)
+        await sessions.endAll()
+        await shared.endAll()
+        #expect(ends.withLock { $0 } == 1)
+    }
+
     @Test func singleUseHostSealsBeforeTeardownEvenWithoutBoot() async throws {
         let ends = Shared(0)
         let sessions = DeviceSessions(afterSingleUse: { ends.withLock { $0 += 1 } }) { _ in
