@@ -893,6 +893,22 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Cancellation cannot undo a dispatched operation. E71 also passed 377
   Remote tests without instrumentation at 013ce2f9. Root cause still open.
 
+- E73 · Local L1, AUTH and P1-04. Debug binaries built from b3979c27
+  with 7f436f8e harness. Two accounts behind loopback Caddy on one Mac.
+  During a QA agent lease an admin device token received HTTP 409 for
+  screenshot. After disconnect the identical request returned HTTP 200,
+  PNG signature and content type. The inspection released its reservation.
+  One Watch sample each, request to grant and grant to first PNG in ms.
+  Android 15 Pixel 5 (591×1280) 5.43 and 797.48. iOS 26.3 (589×1280)
+  9.12 and 1717.56 following a memory pressure wait. See
+  [reproduction](WATCH-MEASUREMENTS.md#optional-local-reverse-proxy-check).
+  Direct local MCP and host, HTTPS inspections, WSS Watch. No browser
+  control, cross-machine or hosted result here.
+- E74 · Local L4, 525f4373. Code review found a gap between the final
+  admission checks and enqueue. Both now use one host lock. A full control
+  channel leaves no pending slot or circuit. Passed 166 hub tests and
+  Clippy, one benchmark ignored. No live saturation measurement.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
