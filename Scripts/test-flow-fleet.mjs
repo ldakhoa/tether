@@ -138,7 +138,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
-    async function watchFrame(link) {
+    async function watchFrame(link, sample) {
         const url = new URL(link)
         assert.equal(url.origin, origin)
         assert.match(url.hash, /^#[a-f0-9-]{36}$/)
@@ -146,7 +146,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         socket.binaryType = 'arraybuffer'
         let frame
         socket.onmessage = event => {
-            if (event.data instanceof ArrayBuffer) frame = Buffer.from(event.data)
+            if (frame || !(event.data instanceof ArrayBuffer)) return
+            if (sample) sample.received = performance.now()
+            frame = Buffer.from(event.data)
         }
         try {
             await until('a live watch frame', () => {
@@ -158,6 +160,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.equal(frame.toString('ascii', 12, 16), 'IHDR')
             assert.ok(frame.readUInt32BE(16) > 0 && frame.readUInt32BE(20) > 0)
             assert.equal(frame.subarray(-12).toString('hex'), '0000000049454e44ae426082')
+            if (sample) {
+                sample.width = frame.readUInt32BE(16)
+                sample.height = frame.readUInt32BE(20)
+            }
             return Math.max(frame.readUInt32BE(16), frame.readUInt32BE(20))
         } finally {
             socket.close()
@@ -359,10 +365,16 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         async function ask(method, params) {
             const id = ++sequence
             agent.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
-            const reply = await until(method, () => {
+            // Read on the data event so a 100 ms polling interval cannot
+            // dominate short grant times. The output collector runs first.
+            const signal = AbortSignal.timeout(12000)
+            let reply
+            while (!reply) {
                 assert.equal(agent.exitCode, null, agent.errors)
-                return agent.output.split('\n').slice(0, -1).map(line => JSON.parse(line)).find(line => line.id === id)
-            })
+                assert.equal(agent.signalCode, null)
+                reply = agent.output.split('\n').slice(0, -1).map(line => JSON.parse(line)).find(line => line.id === id)
+                if (!reply) await once(agent.stdout, 'data', { signal })
+            }
             assert.equal(reply.error, undefined)
             return reply.result
         }
@@ -506,14 +518,26 @@ if (process.env.TETHER_LIVE_FRAME) {
         const { target, devices, captureAgent, watchFrame, externalSuite } = await fleet(context, { android, liveName, deviceSet, suite })
         if (suite) return externalSuite()
         const { call } = await captureAgent()
-        const session = await call(target.sessionId, 'connect_device')
-        try {
-            assert.ok(await watchFrame(session.watchUrl) > 0)
-        } finally {
-            await call(target.sessionId, 'disconnect_device')
+        const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)
+        assert.ok(Number.isInteger(count) && count >= 1 && count <= 20)
+        for (let attempt = 1; attempt <= count; attempt++) {
+            const sample = {}
+            const start = performance.now()
+            const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
+            const granted = performance.now()
+            try {
+                assert.ok(await watchFrame(session.watchUrl, sample) > 0)
+            } finally {
+                await call(target.sessionId, 'disconnect_device')
+            }
+            await until('device release', async () => (await devices()).some(device =>
+                device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
+            context.diagnostic('Fleet Watch ' + JSON.stringify({
+                platform, attempt, width: sample.width, height: sample.height,
+                requestToGrantMs: +(granted - start).toFixed(2),
+                grantToPngMs: +(sample.received - granted).toFixed(2),
+            }))
         }
-        await until('device release', async () => (await devices()).some(device =>
-            device.sessionId === target.sessionId && !device.busy))
     })
 }
 
