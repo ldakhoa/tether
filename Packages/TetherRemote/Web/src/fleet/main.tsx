@@ -19,7 +19,7 @@ import { pageKey } from './shortcuts.ts';
 import { commands, destinations, roleName } from './dashboard.ts';
 import type { Dashboard, Destination, FleetView, SettingsView } from './dashboard.ts';
 import { Overview, WaitingSessions } from './Overview.tsx';
-import { Sessions } from './Sessions.tsx';
+import { SessionReminder, Sessions } from './Sessions.tsx';
 import { TestBuild } from './TestBuild.tsx';
 import { Runs } from './Runs.tsx';
 import { Builds } from './Builds.tsx';
@@ -179,6 +179,7 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
         {links.map(link => <NavigationItem key={link.href} {...link} />)}
       </div>
+      {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
       <div className="mt-auto hidden min-w-0 border-t border-border pt-2 md:flex">
         {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}
       </div>

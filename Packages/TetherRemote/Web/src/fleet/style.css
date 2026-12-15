@@ -232,6 +232,8 @@ main #entry button { width: 100%; margin-top: 4px; }
   #fleet-shell [data-compact="true"] :is(.fleet-brand, .fleet-link span, .fleet-member, .fleet-account > svg) { display: none; }
   #fleet-shell [data-compact="true"] .fleet-link { justify-content: center; padding: 10px; }
   #fleet-shell [data-compact="true"] .fleet-account { padding: 3px; }
+  #fleet-shell [data-compact="true"] .fleet-reminder { justify-content: center; }
+  #fleet-shell [data-compact="true"] .fleet-reminder span { display: none; }
 }
 
 @media (max-width: 767px) {
@@ -245,6 +247,9 @@ main #entry button { width: 100%; margin-top: 4px; }
   }
   body[data-dashboard] > main { padding: 18px 12px 32px; }
   .fleet-nav { flex-direction: row; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+  .fleet-reminder { background: var(--highlight); }
+  .fleet-reminder > span:first-of-type { display: flex; gap: 8px; }
+  .fleet-reminder > span:first-of-type > :first-child { flex-shrink: 0; }
   .fleet-link { gap: 6px; padding: 6px 9px; font-size: 12px; }
   main section { padding: 13px; }
   main .toolbar > h2 { font-size: 19px; }

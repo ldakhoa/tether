@@ -5,7 +5,7 @@ import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { recoverListFocus } from './listKeys.ts';
-import { shareSessionURL, type ActiveSession, type FleetView } from './dashboard.ts';
+import { shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
 
 const filters = [
   { value: '', label: 'All sessions' }, { value: 'mine', label: 'My sessions' },
@@ -96,7 +96,7 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
   </div>;
 }
 
-export function SessionList({ rows, context }: { rows: ActiveSession[]; context: SessionContext }) {
+function useSessionTime(rows: ActiveSession[]) {
   const [time, setTime] = useState(Date.now);
   const ticking = rows.some(row => row.expires !== null && row.expires > time);
   useEffect(() => {
@@ -104,7 +104,42 @@ export function SessionList({ rows, context }: { rows: ActiveSession[]; context:
     const clock = window.setInterval(() => setTime(Date.now()), 1000);
     return () => window.clearInterval(clock);
   }, [ticking]);
-  const now = Math.max(time, Date.now());
+  return Math.max(time, Date.now());
+}
+
+export function SessionReminder({ sessions }: { sessions: FleetView['sessions'] }) {
+  const now = useSessionTime(sessions.rows);
+  const waiting = waitingForYou(sessions.rows, now);
+  if (!waiting.length) return null;
+  return <ReminderLink waiting={waiting} now={now} current={sessions.selected === '#sessions/waiting'} />;
+}
+
+function ReminderLink({ waiting, now, current }: { waiting: ActiveSession[]; now: number; current: boolean }) {
+  const link = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    const element = link.current;
+    return () => {
+      if (element && document.activeElement === element) document.querySelector<HTMLElement>('.fleet-link[href="#sessions"]')?.focus();
+    };
+  }, []);
+  const first = waiting[0];
+  const seconds = first.expires === null ? null : Math.ceil((first.expires - now) / 1000);
+  const countdown = seconds === null ? null : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const label = waiting.length === 1 ? `${first.name} is waiting for you` : `${waiting.length} sessions waiting for you`;
+  return <a ref={link} href="#sessions/waiting" aria-label={label} title={label}
+    aria-current={current ? 'page' : undefined}
+    className="fleet-reminder flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-xs hover:bg-muted aria-current:bg-muted">
+    <Clock3 size={15} aria-hidden className="shrink-0 text-warning" />
+    <span className="min-w-0 flex-1">
+      <span className="block font-medium">Waiting for you</span>
+      <span className="block truncate text-secondary">{waiting.length === 1 ? first.name : `${waiting.length} sessions`}</span>
+    </span>
+    {countdown && <span className="tabular-nums text-warning" title={`${first.name} · ${countdown} left`}>{countdown}</span>}
+  </a>;
+}
+
+export function SessionList({ rows, context }: { rows: ActiveSession[]; context: SessionContext }) {
+  const now = useSessionTime(rows);
   return <div role="list" className="fleet-card divide-y divide-separator">
     {rows.map(row => <Session key={`${row.key}:${row.waiting}:${row.expires !== null && now >= row.expires}`} row={row} context={context} now={now} />)}
   </div>;
@@ -112,10 +147,19 @@ export function SessionList({ rows, context }: { rows: ActiveSession[]; context:
 
 export function Sessions({ fleet }: { fleet: FleetView }) {
   const { rows, selected, grace } = fleet.sessions;
+  const recovery = selected === '#sessions/waiting';
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (recovery && document.activeElement?.matches('.fleet-reminder')) {
+      heading.current?.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
+  }, [recovery]);
+  const now = useSessionTime(recovery ? rows : []);
   const [words, setWords] = useState('');
   const [filter, setFilter] = useState('');
   const terms = words.trim().toLowerCase().split(/\s+/);
-  const visible = rows.filter(row => {
+  const visible = recovery ? waitingForYou(rows, now) : rows.filter(row => {
     if (selected) return selected === row.href;
     if (filter === 'mine' && !row.mine || filter === 'waiting' && !row.waiting || filter === 'held' && row.waiting) return false;
     const text = [row.name, row.detail, row.holder, row.build?.label, row.build?.bundle].join(' ').toLowerCase();
@@ -125,7 +169,7 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
     {selected && <a href="#sessions" className="flex w-fit items-center gap-1 text-xs text-accent-text hover:underline"><ArrowLeft size={14} aria-hidden />All sessions</a>}
     <div className="flex items-center justify-between gap-2">
       <div>
-        <h1 className="text-lg font-semibold tracking-tight">Sessions</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
         <p className="text-xs text-secondary" role="status">
           {visible.length} {visible.length === 1 ? 'session' : 'sessions'}{grace && ` · Disconnect grace period: ${grace}`}
         </p>
@@ -138,8 +182,8 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={setWords} />
       <Choice value={filter} options={filters} ariaLabel="Filter sessions" onValueChange={setFilter} />
     </div>}
-    {visible.length ? <SessionList rows={visible} context={selected ? 'detail' : 'list'} /> : <div className="fleet-card px-4 py-6 text-center text-secondary">
-      {selected ? 'Session no longer available.' : !rows.length ? 'No active sessions.' : 'No matching sessions.'}
+    {visible.length ? <SessionList rows={visible} context={selected && !recovery ? 'detail' : 'list'} /> : <div className="fleet-card px-4 py-6 text-center text-secondary">
+      {recovery ? 'No sessions waiting for you.' : selected ? 'Session no longer available.' : !rows.length ? 'No active sessions.' : 'No matching sessions.'}
       {!selected && (filter || words) && <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setWords(''); }}>Clear filters</Button>}
     </div>}
   </div>;
