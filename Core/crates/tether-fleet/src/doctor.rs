@@ -14,7 +14,7 @@ mod worker;
 const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]
        tether-fleet doctor hub --hub <origin> [--json]
        tether-fleet doctor net-filter [--json]
-       tether-fleet doctor worker --state-dir <absolute-path> [--json]
+       tether-fleet doctor worker --state-dir <absolute-path> [--pool-slot <absolute-path>] [--json]
 Use worker to inspect local cleanup markers without changing state or contacting the hub.
 Check local host tools and the local hub port without booting devices.
 Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
@@ -232,21 +232,32 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             other => words.push(other),
         }
     }
-    if let ["doctor", "worker", "--state-dir", directory] = words.as_slice() {
-        let path = Path::new(directory.trim_end_matches('/'));
-        if !path.is_absolute()
-            || directory.split('/').any(|c| matches!(c, "." | ".."))
-            || listen.is_some()
-            || origin.is_some()
-        {
+    if let ["doctor", "worker", rest @ ..] = words.as_slice() {
+        if listen.is_some() || origin.is_some() {
             return Err(HELP.into());
         }
+        let mut state = None;
+        let mut slot = None;
+        for pair in rest.chunks(2) {
+            let &[flag, directory] = pair else {
+                return Err(HELP.into());
+            };
+            let path = Path::new(directory.trim_end_matches('/'));
+            if !path.is_absolute() || directory.split('/').any(|c| matches!(c, "." | "..")) {
+                return Err(HELP.into());
+            }
+            match flag {
+                "--state-dir" if state.is_none() => state = Some(path),
+                "--pool-slot" if slot.is_none() => slot = Some(path),
+                _ => return Err(HELP.into()),
+            }
+        }
+        let mut checks = worker::checks(state.ok_or(HELP)?);
+        if let Some(slot) = slot {
+            checks.push(worker::pool_slot(slot).ok_or(HELP)?);
+        }
         return Ok(report(
-            [
-                ("common", Some(worker::checks(path))),
-                ("ios", None),
-                ("android", None),
-            ],
+            [("common", Some(checks)), ("ios", None), ("android", None)],
             as_json,
         ));
     }

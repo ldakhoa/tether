@@ -40,7 +40,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
 Local host tools, without --hub:
   doctor [ios|android]     Check local host tools without starting devices (--json)
   doctor hub               Check a local port (--listen) or Fleet health (--hub <origin>, --json)
-  doctor worker           Inspect worker cleanup markers (--state-dir <path>, --json)
+  doctor worker           Inspect worker cleanup markers (--state-dir <path>, --pool-slot <path>, --json)
   doctor net-filter        Require Tether Network approval and a matching version (Mac, --json)
   setup [ios|android]      Guide Xcode or Android SDK setup in a local terminal
   migrate net-filter       Upgrade the network filter from that app

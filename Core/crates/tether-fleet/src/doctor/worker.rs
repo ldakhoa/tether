@@ -102,3 +102,38 @@ pub(super) fn checks(path: &Path) -> Vec<Check> {
         simulator(&state),
     ]
 }
+
+/// Inspect only the numbered slot from the generation log. Other workers
+/// may legitimately hold adjacent slots. An absent marker cannot prove
+/// that the daemon has exited or that its advisory lock has been released.
+pub(super) fn pool_slot(path: &Path) -> Option<Check> {
+    let name = path.file_name()?.to_str()?;
+    if !(1..=16).any(|index| index.to_string() == name) {
+        return None;
+    }
+    let id = "pool_slot_cleanup";
+    let slot = private_dir(rustix::fs::CWD, path.parent()?)
+        .and_then(|pool| private_dir(pool, Path::new(name)));
+    let Ok(slot) = slot else {
+        return Some(Check::new(
+            id,
+            Status::Fail,
+            "Cannot verify the private pool and numbered slot. Check ownership and permissions.",
+        ));
+    };
+    Some(
+        match statat(&slot, ".tether-occupied", AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => Check::new(
+                id,
+                Status::Ok,
+                "No occupancy marker found. Confirm the generation and process exit separately.",
+            ),
+            Ok(_) => Check::new(
+                id,
+                Status::Fail,
+                "Slot marked occupied. Verify the generation, daemon exit and guest cleanup before recovery.",
+            ),
+            Err(_) => Check::new(id, Status::Fail, "Cannot check the pool occupancy marker."),
+        },
+    )
+}

@@ -1175,3 +1175,78 @@ fn worker_doctor_refuses_linked_roots_and_ambiguous_options() {
         invoke(cli(home.path()).args(args), 2);
     }
 }
+
+#[test]
+fn worker_doctor_checks_the_logged_slot_even_before_guest_creation() {
+    let home = tempdir().unwrap();
+    let pool = home.path().join("private-response");
+    let slot = pool.join("16");
+    let marker = slot.join(".tether-occupied");
+    fs::set_permissions(home.path(), Permissions::from_mode(0o700)).unwrap();
+    let check = |code| {
+        let text = invoke(
+            cli(home.path())
+                .args(["doctor", "worker", "--pool-slot"])
+                .arg(format!("{}/", slot.display()))
+                .args(["--json", "--state-dir"])
+                .arg(home.path()),
+            code,
+        );
+        let result: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(result["ok"], code == 0);
+        assert_eq!(result["common"][3]["id"], "pool_slot_cleanup");
+        assert_eq!(
+            result["common"][3]["status"],
+            if code == 0 { "ok" } else { "fail" }
+        );
+    };
+    check(1);
+    assert!(!pool.exists());
+    for dir in [
+        &pool,
+        &slot,
+        &pool.join("1"),
+        &pool.join("1/.tether-occupied"),
+    ] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+    }
+    check(0);
+    fs::create_dir(&marker).unwrap();
+    check(1);
+    fs::remove_dir(&marker).unwrap();
+    symlink("missing", &marker).unwrap();
+    check(1);
+    fs::remove_file(&marker).unwrap();
+    for dir in [&pool, &slot] {
+        fs::set_permissions(dir, Permissions::from_mode(0o755)).unwrap();
+        check(1);
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::remove_dir(&slot).unwrap();
+    symlink(home.path(), &slot).unwrap();
+    check(1);
+    fs::remove_file(&slot).unwrap();
+    let moved = home.path().join("moved");
+    fs::rename(&pool, &moved).unwrap();
+    fs::create_dir(moved.join("16")).unwrap();
+    fs::set_permissions(moved.join("16"), Permissions::from_mode(0o700)).unwrap();
+    symlink(&moved, &pool).unwrap();
+    check(1);
+    for invalid in [
+        "relative/1",
+        "/tmp/../1",
+        "/tmp/0",
+        "/tmp/01",
+        "/tmp/17",
+        "/tmp/a",
+    ] {
+        invoke(
+            cli(home.path())
+                .args(["doctor", "worker", "--state-dir"])
+                .arg(home.path())
+                .args(["--pool-slot", invalid]),
+            2,
+        );
+    }
+}
