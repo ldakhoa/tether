@@ -89,7 +89,10 @@ function Snippet({ text, action, filename, description }: { text: string; action
   </div>;
 }
 
-function ReviewCheck({ step, check }: { step: number; check: FailedExpectation }) {
+function ReviewCheck({ steps, check }: { steps: ReviewTarget['steps']; check: FailedExpectation }) {
+  const step = steps.length;
+  const [open, setOpen] = useState(false);
+  const [operation, setOperation] = useState<'ignore-numbers' | 'remove'>(check.numeric ? 'ignore-numbers' : 'remove');
   const remove = expectationEdit(step, check, 'remove');
   const relax = expectationEdit(step, check, 'ignore-numbers');
   if (!remove) return null;
@@ -97,51 +100,71 @@ function ReviewCheck({ step, check }: { step: number; check: FailedExpectation }
   const reason = check.group === 'appear'
     ? check.before ? 'Already visible' : 'Did not appear'
     : check.before ? 'Already absent' : 'Did not go away';
-  return <details className="mt-2 text-xs">
+  return <details className="mt-2 text-xs" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary className="cursor-pointer font-medium">{reason} · <code className="whitespace-nowrap">{check.group} #{check.entry}</code>{' '}
       <span className="whitespace-nowrap text-accent-text">Review edit</span>
     </summary>
-    <p className="mt-2 text-secondary">Check step {step} in the original revision. Replace <code>original.yaml</code> with its path, then review the diff and replay the copy.</p>
     {check.before && <p className="mt-2 text-warning">No touch was sent. Check the starting screen first.</p>}
-    {relax && <>
-      <h5 className="mt-3 font-medium">Ignore numbers</h5>
-      <p className="text-secondary">Keep the surrounding text. Use only if the value is unimportant.</p>
-      <Snippet text={relax} action="Copy command" description={`Ignore numbers · ${position}`} />
-    </>}
-    <h5 className="mt-3 font-medium">Remove check</h5>
-    <p className="text-secondary">Removing the last check leaves this touch without an expected change.</p>
-    <Snippet text={remove} action="Copy command" description={`Remove check · ${position}`} />
+    {relax ? <Choice className="mt-3" ariaLabel={`Edit · ${position}`} value={operation}
+      options={[{ value: 'ignore-numbers', label: 'Ignore numbers' }, { value: 'remove', label: 'Remove check' }]}
+      onValueChange={value => setOperation(value === 'remove' ? 'remove' : 'ignore-numbers')} />
+      : <h5 className="mt-3 font-medium">Remove check</h5>}
+    <p className="mt-1 text-secondary">{operation === 'remove'
+      ? 'Removing the last check leaves this touch without an expected change.'
+      : 'Keep the surrounding text. Use only if the value is unimportant.'}</p>
+    {open && <CompareFlow key={JSON.stringify([check, steps.map(item => item.name)])}
+      steps={steps} check={check} operation={operation} />}
+    <details className="mt-2">
+      <summary className="cursor-pointer text-secondary">CLI command</summary>
+      <p className="my-1 text-secondary">Replace <code>original.yaml</code> with the original revision, then review the diff and replay the copy.</p>
+      <Snippet key={operation} text={operation === 'ignore-numbers' && relax ? relax : remove} action="Copy command"
+        description={`${operation === 'remove' ? 'Remove check' : 'Ignore numbers'} · ${position}`} />
+    </details>
   </details>;
 }
 
-type ReviewTarget = { steps: NonNullable<RunFlow['steps']>; patch: NonNullable<SelectorSuggestion['patch']> };
+type ReviewTarget = { steps: NonNullable<RunFlow['steps']> } & (
+  { patch: NonNullable<SelectorSuggestion['patch']> } |
+  { check: FailedExpectation; operation: 'remove' | 'ignore-numbers' }
+);
 
-function CompareFlow({ steps, patch }: ReviewTarget) {
+function CompareFlow(target: ReviewTarget) {
+  const { steps } = target;
   const index = steps.length - 1;
   const action = steps[index].name;
   const input = useRef<HTMLInputElement>(null);
   const choose = useRef<HTMLButtonElement>(null);
-  const [result, setResult] = useState<Review | 'reading' | null>(null);
-  const [download, setDownload] = useState('');
+  const [reviews, setReviews] = useState<{ primary: Review; relaxed?: Review } | 'reading' | null>(null);
+  const result = !reviews || reviews === 'reading' ? reviews
+    : 'operation' in target && target.operation === 'ignore-numbers' && reviews.relaxed ? reviews.relaxed : reviews.primary;
+  const [download, setDownload] = useState<{ result: Review; url: string } | null>(null);
   useEffect(() => {
-    if (!result || result === 'reading' || 'error' in result) return;
+    if (!result || result === 'reading' || 'error' in result) {
+      setDownload(null);
+      return;
+    }
     const url = URL.createObjectURL(new Blob([result.copy], { type: 'application/yaml' }));
-    setDownload(url);
+    setDownload({ result, url });
     return () => URL.revokeObjectURL(url);
   }, [result]);
 
   async function compare(file: File) {
-    setDownload('');
     if (file.size > 1_048_576) {
-      setResult({ error: 'Choose a YAML flow up to 1 MiB.' });
+      setReviews({ primary: { error: 'Choose a YAML flow up to 1 MiB.' } });
       return;
     }
-    setResult('reading');
+    setReviews('reading');
     try {
-      const { reviewSelector } = await import('./selectorReview.ts');
-      setResult(reviewSelector(await file.arrayBuffer(), patch, steps.map(step => step.name)));
+      const { reviewSelector, reviewExpectation } = await import('./selectorReview.ts');
+      const bytes = await file.arrayBuffer();
+      const actions = steps.map(step => step.name);
+      if ('patch' in target) setReviews({ primary: reviewSelector(bytes, target.patch, actions) });
+      else setReviews({
+        primary: reviewExpectation(bytes, target.check, 'remove', actions),
+        relaxed: target.check.numeric ? reviewExpectation(bytes, target.check, 'ignore-numbers', actions) : undefined,
+      });
     } catch {
-      setResult({ error: 'Could not open the flow. Try again or check the patch with the CLI.' });
+      setReviews({ primary: { error: 'Could not open the flow. Try again or check the patch with the CLI.' } });
     }
   }
 
@@ -158,7 +181,7 @@ function CompareFlow({ steps, patch }: ReviewTarget) {
         {result === 'reading' ? 'Reading…' : result ? 'Choose another flow' : 'Compare with local flow'}
       </Button>
       {result && result !== 'reading' && <Button size="sm" variant="ghost" onClick={() => {
-        setResult(null);
+        setReviews(null);
         choose.current?.focus();
       }}>Clear</Button>}
     </div>
@@ -168,12 +191,12 @@ function CompareFlow({ steps, patch }: ReviewTarget) {
         <div className="overflow-hidden rounded-md border border-border font-mono select-text">
           {([['−', 'Original', result.before], ['+', 'Proposed', result.after]] as const).map(([sign, title, value]) =>
             <div key={sign} className={sign === '+' ? 'flex gap-2 bg-emerald-500/10 p-2' : 'flex gap-2 bg-red-500/10 p-2'}>
-              <span aria-hidden>{sign}</span><span className="sr-only">{title} selector</span>
+              <span aria-hidden>{sign}</span><span className="sr-only">{title} YAML</span>
               <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{value}</code>
             </div>)}
         </div>
-        <p className="my-2 text-secondary">Verify this is the intended control. The copy contains the entire flow. Check it with <code>tether-fleet flow check review.yaml</code> before replay.</p>
-        {download && <a href={download} download="review.yaml" className={buttonVariants({ size: 'sm' })}>
+        <p className="my-2 text-secondary">{'patch' in target ? 'Verify this is the intended control.' : 'Verify this is the intended check.'} The copy contains the entire flow. Check it with <code>tether-fleet flow check review.yaml</code> before replay.</p>
+        {download?.result === result && <a href={download.url} download="review.yaml" className={buttonVariants({ size: 'sm' })}>
           <Download size={12} aria-hidden />Download YAML copy
         </a>}
       </>)}
@@ -276,7 +299,8 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
             </div>
             <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
-            {step.expectations?.map(check => <ReviewCheck key={`${check.group}:${check.entry}`} step={index + 1} check={check} />)}
+            {step.status === 'failed' && step.expectations?.map(check =>
+              <ReviewCheck key={`${check.group}:${check.entry}:${check.numeric}`} steps={steps.slice(0, index + 1)} check={check} />)}
             {step.suggestions?.length ? <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>
               {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion}
                 patch={index === steps.length - 1 && step.status === 'failed' ? suggestion.patch : undefined} position={position} steps={steps} />)}

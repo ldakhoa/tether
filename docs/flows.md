@@ -931,6 +931,19 @@ screen first. A recorded run shares the positions, timing relative to the
 touch and whether a check can ignore numbers. This metadata omits labels,
 IDs and field values. Runs with secret steps omit these details entirely.
 
+Choose **Compare with local flow** and select the original YAML. The browser checks
+the sequence of actions through the failed touch, the check position and whether
+its text contains a number that can be ignored. These checks cannot prove the file
+is the exact revision. Confirm the displayed target and the proposed change.
+For numeric checks, switch between **Ignore numbers** and **Remove check** to
+compare both edits against the same file. Each edit stands alone.
+
+**Download YAML copy** saves the whole flow with the selected edit. The rewritten
+part may lose comments and formatting. The original file stays on your computer.
+Use **Clear** to discard the preview. Check the copy with
+`tether-fleet flow check review.yaml` before replay. For checks that use variables,
+use **CLI command** with the original variable bindings.
+
 Both CLIs can apply one edit offline. Replace `original.yaml` with the original
 revision of your flow and include any public `--var` overrides. For example,
 to accept changing numbers in the second expected addition on step three, run
