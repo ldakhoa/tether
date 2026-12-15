@@ -204,7 +204,19 @@ to any worker. An empty, failed or slow listing (over 650 ms) leaves existing
 tickets in place. The hub checks current access and the exact revision.
 Even a stale submission consumes one of the four slots. The hub pauses
 selection during this exchange and closes the connection if the response
-takes over one second. Older hubs keep the original list.
+takes over one second. Hubs without refresh support keep the original list.
+
+Current automatic runners also send
+`Tether-Queue-Idle: 1` on the initial upgrade. After using all four slots
+they can offer up to four more
+distinct candidates **without joining another queue**. The runner only
+offers devices listed as free and below the host limit. The hub checks
+the original tickets first, then tries the new device once for immediate
+reservation. A busy device or an earlier waiter prevents that reservation.
+A failed probe leaves the original tickets and deadline intact. Stale
+submissions count against the probe limit. The hub still checks the
+revision, access and load before dispatch. Explicit MCP alternatives and
+pinned requests never opt in.
 
 If every submitted revision becomes unavailable before dispatch, the
 hub can return `queue_invalidated`. Only this reply lets the worker abandon

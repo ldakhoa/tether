@@ -370,7 +370,10 @@ See [the upload and test recipe](flows.md#from-a-ci-build-to-a-run-report).
 directories supplied as inputs are errors. The limit is 500 files per command. A parallel run
 requires a build or `--platform ios|android`, never both. Add `--queue-seconds 60`
 to wait for matching devices even when all are busy. Each parallel worker
-queues on up to four distinct devices within its admission budget. The hub
+queues on up to four distinct devices within its admission budget. With
+a current hub, it can also try up to four more idle devices while it waits.
+These extra candidates never take queue slots or bypass an earlier waiter.
+The hub
 checks the latest CPU and memory report at allocation and again before
 requesting the Mac connection. An over-limit candidate can wait while
 another eligible candidate wins. If all tickets disappear and the hub

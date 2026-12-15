@@ -27,12 +27,13 @@ never use local `/setup`, even over loopback with no forwarding headers.
 ## Automatic device queues
 
 On WebSocket upgrades to `/api/v1/devices/any`, forward
-`Tether-Automatic-Queue`, `Tether-Queue-Remaining-Ms` and
-`Tether-Queue-Refresh` unchanged when present. Avoid buffering the upgrade
-request. Stripping all three requires every submitted revision to remain
+`Tether-Automatic-Queue`, `Tether-Queue-Remaining-Ms`, `Tether-Queue-Refresh`
+and `Tether-Queue-Idle` unchanged when present. Avoid buffering the upgrade
+request. Stripping all four requires every submitted revision to remain
 valid, loses subsecond precision and prevents adding candidates while
-waiting. Forwarding either optional header without automatic mode yields
-HTTP 400.
+waiting. Forwarding an optional header without automatic mode yields
+HTTP 400. The idle extension also requires the refresh header. Stripping
+only the idle header limits automatic selection to four submissions.
 The hub checks device access independently of these headers.
 
 ## Browser video transport
