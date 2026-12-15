@@ -81,3 +81,19 @@ test('no replay on missing color, closed Watch, invalid frame or ambiguous reply
         assert.equal(calls, 1)
     }
 })
+
+test('long samples vary cadence deterministically and reject invalid counts before tapping', async () => {
+    const gaps = []
+    const timing = probe(data => data.toString(), () => 0, gap => gaps.push(gap))
+    timing.receive(Buffer.from('blue'))
+    let taps = 0
+    const tap = () => timing.receive(Buffer.from(taps++ % 2 ? 'blue' : 'red'))
+    for (const count of [0, 1, 50, 101, NaN]) await assert.rejects(timing.measure(check, tap, count))
+    assert.equal(taps, 0)
+    assert.equal((await timing.measure(check, tap, 100)).length, 100)
+    assert.equal(taps, 100)
+    assert.equal(new Set(gaps).size, 100)
+    assert.equal(Math.min(...gaps), 251)
+    assert.equal(Math.max(...gaps), 449)
+    assert.equal(gaps.reduce((a, b) => a + b), 35000)
+})

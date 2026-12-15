@@ -1444,7 +1444,8 @@ if (process.env.TETHER_LIVE_FRAME) {
             const granted = performance.now()
             try {
                 const observe = input ? async check => {
-                    sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }))
+                    const taps = Number(process.env.TETHER_TEST_INPUT_SAMPLES ?? 10)
+                    sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }), taps)
                 } : measure && (check => measure('watch', attempt, check))
                 assert.ok(await watchFrame(session.watchUrl, sample, observe, input?.receive) > 0)
                 if (measure || input) {

@@ -56,11 +56,14 @@ export function probe(decode, now = () => performance.now(), sleep = delay) {
             await sleep(20)
         }
     }
-    async function measure(check, tap) {
+    async function measure(check, tap, count = 10) {
+        assert.ok(count === 10 || count === 100, 'expected 10 or 100 tap samples')
         await wait(check, now())
         const samples = []
-        for (let index = 0; index < 10; index++) {
-            await sleep(350)
+        for (let index = 0; index < count; index++) {
+            // Sweep a deterministic permutation of gaps around 350 ms to
+            // reduce phase locking with periodic Watch snapshots.
+            await sleep(count === 10 ? 350 : 251 + 2 * ((index * 37) % 100))
             check()
             expected = index % 2 ? 'blue' : 'red'
             arrived = undefined
