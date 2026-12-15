@@ -76,6 +76,16 @@ shutdown_test_devices() {
 
 IFS=',' read -r -a wanted <<< "$devices"
 listing="$(all_devices)"
+# Check only after acquiring the slot. Another session may be booted while
+# this one is still building its fixture, then shut down before our turn.
+if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    while IFS=$'\t' read -r udid state name; do
+        if [[ $name == "$prefix"* && $state == Booted && ",$devices," != *",$udid,"* ]]; then
+            echo 'Another test simulator is already running.' >&2
+            exit 1
+        fi
+    done <<< "$listing"
+fi
 for udid in "${wanted[@]}"; do
     name="$(printf '%s\n' "$listing" | awk -F'\t' -v u="$udid" '$1 == u { print $3 }')"
     if [ -z "$name" ]; then

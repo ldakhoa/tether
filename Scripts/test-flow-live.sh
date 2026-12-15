@@ -106,11 +106,6 @@ elif [[ $1 == flutter ]]; then
     export TETHER_VIEWPROBE_LIBRARY="$PWD/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"
 fi
 if [[ $1 == ios || $1 == ios-frame || $1 == services || $1 == keyboard || $1 == flutter ]]; then
-    booted="$(xcrun simctl list devices booted)"
-    if [[ $booted == *TetherTest-* ]]; then
-        echo 'Another test simulator is already running.' >&2
-        exit 1
-    fi
     model=iPhone-17
     if [[ $1 == services ]]; then
         name="TetherTest-Services-$(uuidgen | cut -c1-12)"
