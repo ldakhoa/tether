@@ -28,6 +28,7 @@ final class DaemonBrowser: AgentBrowserManager {
     private let registry: DeviceRegistry
     private let store: any RemoteSecureStore
     private let recency: DeviceRecency
+    private let approvals: DaemonApprovals
     private let sessions: DeviceSessions?
     private weak var agent: TetherAgentServer?
     private var agents: AgentActivityFeed?
@@ -38,12 +39,13 @@ final class DaemonBrowser: AgentBrowserManager {
     private var pairingExpiry: (code: String, date: Date)?
 
     init(
-        options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency,
+        options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency, approvals: DaemonApprovals,
         sessions: DeviceSessions? = nil
     ) {
         self.options = options
         self.registry = registry
         self.recency = recency
+        self.approvals = approvals
         self.sessions = sessions
         if options.fleetAgentsOnly || options.sessionPair {
             // Never restore credentials issued by an earlier run or shared developer host.
@@ -153,7 +155,7 @@ final class DaemonBrowser: AgentBrowserManager {
             webRoot: options.webRoot ?? options.standaloneWebRoot,
             webAPIOnly: options.webAPIOnly,
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
-            allowsTailscale: options.tailscale, toolRunner: AgentToolRunner(server: agent), agents: agents,
+            allowsTailscale: options.tailscale, toolRunner: AgentToolRunner(server: agent, approvals: approvals), agents: agents,
             deviceSessions: sessions, allowsSimulatorNetwork: ProcessInfo.processInfo.environment["TETHER_SIMULATOR_NETWORK"] == "1",
             deviceSound: options.deviceSound, browserMicrophone: options.browserMicrophone
         )

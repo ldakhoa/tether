@@ -134,7 +134,7 @@ public enum Daemon {
             nil
         }
         let browser = await DaemonBrowser(
-            options: options, registry: registry, state: state, recency: recency, sessions: sessions
+            options: options, registry: registry, state: state, recency: recency, approvals: approvals, sessions: sessions
         )
         let reviewHost = DaemonReviewHost(interactive: interactive, output: output) {
             await browser.hasConnectedBrowser

@@ -79,9 +79,12 @@ struct DeviceSessionsDaemonTests {
         let browser = try await pairedBrowser(daemon)
         let device = "FAKE-IPHONE"
         browser.show([device])
-        #expect(try await !browser.tools().contains { $0.name == "clear_app_data" })
-        await #expect(throws: RemoteSessionError.self) {
-            try await browser.callTool("clear_app_data", on: device, argumentsJSON: #"{"bundle_id":"com.example.Notes"}"#)
+        let tools = try await browser.tools()
+        for tool in ["clear_app_data", "uninstall_app"] {
+            #expect(!tools.contains { $0.name == tool })
+            await #expect(throws: RemoteSessionError.self) {
+                try await browser.callTool(tool, on: device, argumentsJSON: #"{"bundle_id":"com.example.Notes"}"#)
+            }
         }
         for mode in ["check", "match", "verify"] {
             let result = try await browser.callTool(

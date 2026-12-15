@@ -8,6 +8,7 @@ import TetherRemoteHost
 /// and so does installing one a browser uploaded (`TetherAgentServer.installUploadedApp`).
 @MainActor
 final class AgentToolRunner: RemoteAppLogRunner {
+    private let approvals: DaemonApprovals
     private weak var server: TetherAgentServer?
 
     /// A little under the host's own limit, so the core stops a slow call and says which.
@@ -15,7 +16,8 @@ final class AgentToolRunner: RemoteAppLogRunner {
         RemoteToolLimits.limit(for: tool, asks: asks) - .seconds(5)
     }
 
-    init(server: TetherAgentServer) {
+    init(server: TetherAgentServer, approvals: DaemonApprovals) {
+        self.approvals = approvals
         self.server = server
     }
 
@@ -25,7 +27,12 @@ final class AgentToolRunner: RemoteAppLogRunner {
 
     func tools() async -> [RemoteTool] {
         // Network tools are listed too; the host offers them only while the person allows it.
-        (server?.remoteTools(networkCapture: true) ?? []).map { RemoteTool(name: $0.name, title: $0.title) }
+        // A browser cannot answer a prompt in the daemon terminal. Execution still
+        // checks approval independently, including after a terminal disconnects.
+        let attended = await approvals.interactive
+        return (server?.remoteTools(networkCapture: true) ?? [])
+            .filter { attended || !$0.asksThePerson }
+            .map { RemoteTool(name: $0.name, title: $0.title) }
     }
 
     func hostTools() async -> Set<String> {

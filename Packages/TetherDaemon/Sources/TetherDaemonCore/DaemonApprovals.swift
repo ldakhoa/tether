@@ -44,7 +44,7 @@ actor DaemonApprovals: AttendanceAwareApprovalProvider {
     }
 
     private var policy: DaemonApprovalPolicy
-    private var interactive: Bool
+    private(set) var interactive: Bool
     private var pending: [Pending] = []
     private let output: DaemonOutput
 
