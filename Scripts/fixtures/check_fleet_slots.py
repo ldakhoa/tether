@@ -31,6 +31,7 @@ REQUIRED = {
         "interruptedPreparationDoesNotPublishOrDestroyCapacity()",
         "movedOccupancyStillFencesItsStateAfterProcessLoss()",
         "orphanBeforeGuestCreationBlocksOnlyItsOriginalState()",
+        "processLossBetweenReservationAndProviderSetupKeepsCapacityClosed()",
         "refusesPublicDirectoriesAndSymlinks()",
         "replacedStateAndMissingOrAlteredRecordBlockRelease()",
         "unconfirmedExitAndUnexpectedContentBlockReuse()",

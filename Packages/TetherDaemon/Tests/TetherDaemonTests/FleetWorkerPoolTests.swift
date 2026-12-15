@@ -99,6 +99,49 @@ struct FleetWorkerPoolTests {
         #expect(manager.fileExists(atPath: later.appending(path: FleetWorkerPool.marker).path))
     }
 
+    @Test func processLossBetweenReservationAndProviderSetupKeepsCapacityClosed() async throws {
+        let result = try await #require(processExitsWith: .signal(SIGKILL), observing: [\.standardOutputContent]) {
+            let id = UUID().uuidString
+            let pool = FileManager.default.temporaryDirectory.appending(path: "FleetLease-" + id)
+            let state = pool.appending(path: "state")
+            for directory in [pool, state, pool.appending(path: "16")] {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+                )
+            }
+            let lock = try FleetWorkerRoot(state)
+            let lease = try FleetWorkerPool(pool, state: state)
+            try lease.verify()
+            withExtendedLifetime((lock, lease)) {
+                FileHandle.standardOutput.write(Data((id + ":" + lease.generation).utf8))
+                guard kill(getpid(), SIGKILL) == 0 else { _exit(EXIT_FAILURE) }
+                sleep(2)
+                _exit(EXIT_FAILURE)
+            }
+        }
+        let parts = String(decoding: result.standardOutputContent, as: UTF8.self).split(separator: ":")
+        try #require(parts.count == 2)
+        let id = try #require(UUID(uuidString: String(parts[0])))
+        let generation = try #require(UUID(uuidString: String(parts[1])))
+        let pool = manager.temporaryDirectory.appending(path: "FleetLease-" + id.uuidString)
+        defer { try? manager.removeItem(at: pool) }
+        let state = pool.appending(path: "state")
+        let original = pool.appending(path: "16")
+        let spare = pool.appending(path: "1")
+        try create(spare)
+        try #require(manager.contentsOfDirectory(atPath: state.path).isEmpty)
+        // Kernel locks have gone away. Durable occupancy must survive.
+        try withExtendedLifetime(FleetWorkerRoot(state)) { lock in
+            try lock.verify(simulator: true)
+            try lock.verify(simulator: false)
+            checkWorkerDoctor(state: state, slot: original, occupied: true, generation: generation.uuidString)
+            checkWorkerDoctor(state: state, slot: spare, occupied: true)
+            #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(pool, state: state) }
+            #expect(try manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+            #expect(manager.fileExists(atPath: original.appending(path: FleetWorkerPool.marker).path))
+        }
+    }
+
     @Test func movedOccupancyStillFencesItsStateAfterProcessLoss() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
