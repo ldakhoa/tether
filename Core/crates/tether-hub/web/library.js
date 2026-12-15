@@ -22,9 +22,15 @@ buildLibrary = (() => {
   let debounce;
   let snapshot = null;
   let testing = null;
+  let transfer = null;
+  let maxBuildBytes = 0;
+  const cancel = get('library-cancel');
+  const progress = get('build-progress');
+  const percent = get('build-percent');
 
   const date = seconds => dates.format(new Date(seconds * 1000));
   const bytes = count => count < 1024 * 1024 ? `${Math.ceil(count / 1024)} KB` : size(count);
+  const uploadSize = count => count % 1048576 === 0 ? `${count / 1048576} MiB` : `${count.toLocaleString()} bytes`;
   const title = build => [systems[build.platform], build.version_name, build.build_number && `(${build.build_number})`, build.version_label].filter(Boolean).join(' · ');
   const address = build => `/?build=${build.id}#builds`;
   const feedback = (text, failed = false, target = 'library-message') => {
@@ -72,28 +78,113 @@ buildLibrary = (() => {
   }
 
   function present(heading, action, handler) {
+    transfer?.abort();
+    resetControls();
     submit = handler;
     get('library-dialog-title').textContent = heading;
     get('library-submit').hidden = !handler;
     get('library-submit').textContent = action;
     get('library-submit').className = action === 'Delete' ? 'destructive' : 'primary';
     fields.replaceChildren();
+    get('library-scroll').scrollTop = 0;
     feedback('', false, 'library-feedback');
     if (!dialog.open) dialog.showModal();
   }
 
-  get('library-cancel').onclick = () => dialog.close();
-  dialog.oncancel = event => { if (get('library-submit').disabled) event.preventDefault(); };
+  function resetControls() {
+    if (transfer) get('library-submit').hidden = false;
+    get('library-scroll').hidden = false;
+    transfer = null;
+    fields.disabled = get('library-submit').disabled = cancel.disabled = false;
+    get('build-filename').textContent = '';
+    get('build-filename').hidden = true;
+    get('build-transfer').hidden = true;
+    cancel.textContent = 'Cancel';
+  }
+
+  function uploadBuild(form) {
+    const file = form.get('file');
+    if (!file?.size) throw new Error('Choose a nonempty build file.');
+    if (maxBuildBytes && file.size > maxBuildBytes) {
+      throw new Error(`This file exceeds the hub’s limit of ${uploadSize(maxBuildBytes)}. Choose a smaller build.`);
+    }
+    return new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open('POST', '/api/v1/builds');
+      request.responseType = 'json';
+      request.timeout = 21 * 60 * 1000;
+      transfer = request;
+      let sent = false;
+      const uncertain = 'Check Builds before retrying. The hub may have saved this build.';
+      const checking = () => {
+        if (request !== transfer || sent) return;
+        sent = true;
+        progress.removeAttribute('value');
+        percent.textContent = 'Sent';
+        cancel.textContent = 'Stop waiting';
+        feedback('Checking the build on the hub. Stopping now won’t cancel processing.', false, 'library-feedback');
+      };
+      request.upload.onprogress = event => {
+        if (request !== transfer || sent || !event.lengthComputable || !event.total) return;
+        if (event.loaded >= event.total) return checking();
+        const value = Math.floor(event.loaded * 100 / event.total);
+        progress.value = value;
+        percent.textContent = `${value}%`;
+      };
+      request.upload.onload = checking;
+      request.onload = () => {
+        if (request !== transfer) return;
+        const result = request.response;
+        if (request.status === 401) {
+          void signedOut({ json: async () => result });
+          reject(new Error('Sign in to upload a build.'));
+        } else if (request.status < 200 || request.status >= 300) {
+          const fallback = request.status === 413 ? 'This build exceeds the upload limit.' : `Upload failed (HTTP ${request.status}). ${uncertain}`;
+          reject(new Error(typeof result?.error === 'string' ? result.error : fallback));
+        } else if (!Number.isSafeInteger(result?.id) || result.id <= 0) {
+          reject(new Error(`Missing build confirmation. ${uncertain}`));
+        } else resolve({ build: result });
+      };
+      request.onerror = () => reject(new Error(`Connection lost. ${uncertain}`));
+      request.ontimeout = () => reject(new Error(`Upload timed out. ${uncertain}`));
+      request.onabort = () => {
+        if (sent) reject(new Error(`Stopped waiting. ${uncertain}`));
+        else resolve({ cancelled: true });
+      };
+      fields.disabled = true;
+      get('library-scroll').hidden = get('library-submit').hidden = true;
+      get('build-filename').textContent = file.name;
+      get('build-filename').hidden = false;
+      cancel.textContent = 'Cancel upload';
+      get('build-transfer').hidden = false;
+      progress.removeAttribute('value');
+      percent.textContent = '';
+      feedback(`Uploading ${uploadSize(file.size)}…`, false, 'library-feedback');
+      cancel.focus();
+      request.send(form);
+    });
+  }
+
+  cancel.onclick = () => transfer ? transfer.abort() : dialog.close();
+  dialog.oncancel = event => {
+    if (get('library-submit').disabled) event.preventDefault();
+    transfer?.abort();
+  };
   get('library-form').onsubmit = async event => {
     event.preventDefault();
     if (!submit || get('library-submit').disabled) return;
     const operation = submit;
     const form = new FormData(event.currentTarget);
-    get('library-submit').disabled = get('library-cancel').disabled = true;
-    feedback(form.has('file') ? 'Uploading build…' : 'Saving…', false, 'library-feedback');
+    get('library-submit').disabled = true;
+    cancel.disabled = !form.has('file');
+    if (!form.has('file')) feedback('Saving…', false, 'library-feedback');
     try {
       const result = await operation(form);
       if (submit !== operation) return;
+      if (result?.cancelled) {
+        feedback('Upload cancelled. Your file and settings are still here.', false, 'library-feedback');
+        return;
+      }
       dialog.close();
       if (result?.removed) {
         if (current?.id !== result.removed || get('builds').hidden) return;
@@ -114,13 +205,13 @@ buildLibrary = (() => {
     } catch (error) {
       if (submit === operation) feedback(error.message, true, 'library-feedback');
     } finally {
-      get('library-submit').disabled = get('library-cancel').disabled = false;
+      if (submit === operation) resetControls();
     }
   };
 
   function editBuild(build) {
     present(build ? 'Edit Build' : 'Upload Build', build ? 'Save' : 'Upload', async form => {
-      if (!build) return { build: await api('builds', 'POST', form) };
+      if (!build) return uploadBuild(form);
       await api(`builds/${build.id}`, 'PATCH', Object.fromEntries(form));
       return { review: !!current };
     });
@@ -129,7 +220,8 @@ buildLibrary = (() => {
       file.type = 'file';
       file.accept = '.zip,.tar.gz,.tgz,.apk';
       file.required = true;
-      fields.append(element('div', 'detail', 'Choose or drop a .app.zip, .tar.gz, .tgz or .apk file.'));
+      const limit = maxBuildBytes ? ` Up to ${uploadSize(maxBuildBytes)}.` : '';
+      fields.append(element('div', 'detail', `Choose or drop a .app.zip, .tar.gz, .tgz or .apk file.${limit}`));
       field('app_id', 'App', selected ?? '', [['', 'Match by identifier'], ...apps.filter(app => !app.unassigned).map(app => [app.id, app.name])]);
     }
     field(build ? 'status_label' : 'status', 'Review', build?.status_label, [['', 'Not set'], ...reviews.map(status => [status, status])]);
@@ -588,6 +680,13 @@ buildLibrary = (() => {
     generation++;
     testing = null;
     clearTimeout(debounce);
+    maxBuildBytes = Number.isSafeInteger(fleet?.max_build_bytes) && fleet.max_build_bytes > 0 ? fleet.max_build_bytes : 0;
+    if (transfer || !visible || member !== fleet?.member_id || role !== fleet?.role || !fleet) {
+      submit = null;
+      transfer?.abort();
+      resetControls();
+      if (dialog.open) dialog.close();
+    }
     if (member !== fleet?.member_id || role !== fleet?.role || !fleet) {
       member = fleet?.member_id;
       role = fleet?.role;
@@ -597,8 +696,6 @@ buildLibrary = (() => {
       snapshot = null;
       apps = [];
       page = 0;
-      submit = null;
-      if (dialog.open) dialog.close();
       search.value = filter.value = '';
       commentForm.reset();
       for (const id of ['app-list', 'build-list', 'build-summary', 'comment-list', 'recording-list', 'library-fields', 'app-title', 'library-message', 'comment-message', 'library-title', 'build-pages']) get(id).replaceChildren();

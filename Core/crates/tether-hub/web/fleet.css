@@ -278,6 +278,22 @@ nav, #builds .actions { flex-wrap: wrap; }
 #builds [data-status="In Progress"] { color: var(--accent); }
 #builds .countdown { color: var(--busy); }
 #builds form, #library-fields { display: grid; gap: 12px; }
+#builds #library-form { display: flex; flex-direction: column; max-height: calc(100dvh - 84px); }
+#library-scroll { padding: 4px; margin: -4px; min-height: 0; overflow-y: auto; }
+#library-fields { padding: 0; margin: 0; border: 0; min-width: 0; }
+#library-form > :not(#library-scroll) { flex-shrink: 0; }
+@media (max-height: 760px) {
+  #library-fields { gap: 6px; }
+}
+#build-transfer { display: flex; align-items: center; gap: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+#build-progress { min-width: 0; flex: 1; height: 8px; accent-color: var(--primary, var(--accent)); }
+#build-progress[value] { appearance: none; border: none; border-radius: 6px; overflow: hidden; background: var(--separator); }
+#build-progress[value]::-webkit-progress-bar { background: var(--separator); }
+#build-progress[value]::-webkit-progress-value { background: var(--primary, var(--accent)); }
+#build-progress[value]::-moz-progress-bar { background: var(--primary, var(--accent)); }
+#build-filename { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
+#library-feedback { overflow-wrap: anywhere; }
+#library-feedback:empty { display: none; }
 #builds form label { display: grid; gap: 5px; font-size: 13px; min-width: 0; }
 #builds form :is(input, textarea, select) { font: inherit; font-size: 14px; width: 100%; min-width: 0; border: 1px solid var(--separator); color: var(--text); background: var(--card); padding: 6px 8px; border-radius: 6px; }
 #builds textarea { resize: vertical; }

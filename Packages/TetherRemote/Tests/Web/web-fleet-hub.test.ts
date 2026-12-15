@@ -985,6 +985,163 @@ const sampleBuild = {
   binary: { version_name: '2.0', build_number: '11' }, bytes: 1024,
 };
 
+async function uploadingBuild() {
+  const page = fleetPage(address => address === '/api/v1/apps' ? { status: 200, body: [] } : { status: 401, body: {} });
+  await settle();
+  loadLibrary(page);
+  const fleet = mixedFleet({ accounts: true, role: 'qa', max_build_bytes: 524288000 });
+  page.render(fleet);
+  await settle();
+  const requests: RequestStub[] = [];
+  let size = 524288000;
+  class RequestStub {
+    upload = {
+      onprogress(_event: { lengthComputable: boolean; loaded: number; total: number }) {},
+      onload() {},
+    };
+    status = 201;
+    response: unknown = sampleBuild;
+    onload() {}
+    onerror() {}
+    onabort() {}
+    ontimeout() {}
+    open(method: string, path: string) { assert.deepEqual([method, path], ['POST', '/api/v1/builds']); }
+    send(body: FormData) { assert.equal(body.get('label'), 'nightly'); requests.push(this); }
+    abort() { this.onabort(); }
+  }
+  page.context.FormData = class {
+    has(key: string) { return key === 'file'; }
+    get(key: string) { return key === 'file' ? { size, name: 'Test <1>.apk' } : 'nightly'; }
+  };
+  page.context.XMLHttpRequest = RequestStub;
+  const links: string[] = [];
+  page.context.history.pushState = (_data: unknown, _title: string, href: string) => links.push(href);
+  const control = page.context.document.getElementById;
+  const submit = () => control('library-form').onsubmit({ preventDefault() {} });
+  control('upload-build').onclick();
+  return { page, control, submit, requests, fleet, links, resize: (next: number) => { size = next; } };
+}
+
+test('build upload checks the hub limit, cancels once and waits for a confirmed build before navigating', async () => {
+  const { control, submit, requests, resize, links } = await uploadingBuild();
+  const feedback = control('library-feedback');
+  const cancel = control('library-cancel');
+  for (const invalid of [0, 524288001]) {
+    resize(invalid);
+    await submit();
+    assert.match(feedback.textContent, /nonempty|500 MiB/);
+    assert.equal(requests.length, 0);
+  }
+  resize(524288000);
+  const first = submit();
+  await submit();
+  assert.equal(requests.length, 1);
+  assert.equal(control('library-fields').disabled, true);
+  assert.equal(control('library-scroll').hidden, true);
+  assert.equal(control('library-submit').hidden, true);
+  assert.equal(cancel.disabled, false);
+  assert.equal(focus.active, cancel);
+  assert.equal(control('build-transfer').hidden, false);
+  assert.equal(control('build-filename').textContent, 'Test <1>.apk');
+  const update = (loaded: number, total = 100) => requests[0].upload.onprogress({ lengthComputable: true, loaded, total });
+  update(1, 0);
+  assert.equal(control('build-percent').textContent, '');
+  update(45);
+  assert.equal(control('build-percent').textContent, '45%');
+  assert.equal(control('build-progress').value, 45);
+  cancel.onclick();
+  await first;
+  assert.match(feedback.textContent, /cancelled/);
+  assert.equal(control('build-filename').textContent, '');
+  assert.equal(feedback.className, 'detail');
+  assert.equal(control('library-fields').disabled, false);
+  assert.equal(control('library-scroll').hidden, false);
+  assert.equal(control('library-submit').hidden, false);
+  assert.equal(control('build-transfer').hidden, true);
+  const retry = submit();
+  update(90);
+  requests[0].onload();
+  assert.equal(control('build-percent').textContent, '');
+  requests[1].upload.onload();
+  assert.equal(cancel.textContent, 'Stop waiting');
+  assert.match(feedback.textContent, /Checking the build/);
+  assert.deepEqual(links, []);
+  requests[1].onload();
+  await retry;
+  assert.deepEqual(links, ['/?build=23#builds']);
+});
+
+test('build upload reports uncertain outcomes, server errors and Escape without automatic retries', async () => {
+  const { control, submit, requests, links } = await uploadingBuild();
+  for (const problem of ['timeout', 'connection', 'invalid', 'limit', 'rejected', 'escape']) {
+    const count = requests.length;
+    const pending = submit();
+    const request = requests[count];
+    request.upload.onprogress({ lengthComputable: true, loaded: 100, total: 100 });
+    if (problem === 'timeout') request.ontimeout();
+    else if (problem === 'connection') request.onerror();
+    else if (problem === 'escape') {
+      let prevented = false;
+      control('library-dialog').oncancel({ preventDefault: () => { prevented = true; } });
+      assert.equal(prevented, true);
+    } else {
+      request.status = problem === 'limit' ? 413 : problem === 'rejected' ? 400 : 201;
+      request.response = problem === 'rejected' ? { error: 'Invalid archive' } : null;
+      request.onload();
+    }
+    await pending;
+    assert.match(control('library-feedback').textContent,
+      problem === 'limit' ? /upload limit/ : problem === 'rejected' ? /Invalid archive/ : /Check Builds before retrying/);
+    assert.equal(control('library-submit').disabled, false);
+    assert.equal(requests.length, count + 1);
+    assert.deepEqual(links, []);
+  }
+});
+
+test('leaving Builds, losing write access and signing out discard pending build responses', async () => {
+  for (const reason of ['navigate', 'viewer', 'signed-out']) {
+    const { page, control, submit, requests, fleet, links } = await uploadingBuild();
+    const pending = submit();
+    if (reason === 'navigate') {
+      page.location.hash = '#macs';
+      page.showView();
+    } else if (reason === 'viewer') page.render({ ...fleet, role: 'viewer' });
+    else {
+      requests[0].status = 401;
+      requests[0].onload();
+    }
+    await pending;
+    requests[0].upload.onload();
+    requests[0].onload();
+    assert.equal(control('build-transfer').hidden, true);
+    assert.equal(control('library-submit').disabled, false);
+    assert.deepEqual(links, []);
+  }
+});
+
+test('a previous library refresh cannot lock or reset the next upload dialog', async () => {
+  const { page, control, submit, requests } = await uploadingBuild();
+  const form = page.context.FormData;
+  page.context.FormData = FormData;
+  const refresh = Promise.withResolvers<Response>();
+  page.context.fetch = async (_url: string, options: RequestInit) => options.method === 'POST'
+    ? Response.json({ id: 4 }) : refresh.promise;
+  control('add-app').onclick();
+  const creating = submit();
+  await settle();
+  page.context.FormData = form;
+  control('upload-build').onclick();
+  assert.equal(control('library-submit').disabled, false);
+  const pending = submit();
+  refresh.resolve(Response.json([]));
+  await creating;
+  assert.equal(control('library-submit').disabled, true);
+  assert.equal(control('build-transfer').hidden, false);
+  requests[0].abort();
+  await pending;
+  assert.equal(control('library-submit').disabled, false);
+});
+
 test('service labels distinguish requests from the profile of a running simulator', async () => {
   assert.equal(requestedServices(undefined, true), null);
   assert.equal(requestedServices(null, false), null);

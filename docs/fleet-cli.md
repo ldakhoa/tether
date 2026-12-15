@@ -166,6 +166,12 @@ local Mac, `TETHER_DEVICE`, a local MCP socket or a `tether connect` profile.
 
 ## Upload a build
 
+In the dashboard, **Builds → Upload Build** shows the hub’s file size limit.
+During transfer, choose **Cancel upload** or press Escape to stop and keep your
+file selection and labels. Once the browser has sent the file, **Stop waiting**
+ends the wait for confirmation. The hub can still finish processing the build.
+Check the library before uploading again if you stopped waiting or lost the connection.
+
 In the upload job, supply a **build-write** token. The client streams one regular file up to
 500 MiB. Use a simulator `.app.zip`, `.tar.gz` or `.tgz` archive or an Android `.apk`. A hub
 or proxy can impose a smaller limit. The hub checks the archive before accepting it.

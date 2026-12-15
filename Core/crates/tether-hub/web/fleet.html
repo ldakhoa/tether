@@ -101,7 +101,12 @@
     <dialog id="library-dialog" aria-labelledby="library-dialog-title">
       <form id="library-form">
         <h2 id="library-dialog-title"></h2>
-        <div id="library-fields"></div>
+        <div id="library-scroll"><fieldset id="library-fields"></fieldset></div>
+        <div id="build-filename" dir="auto" hidden></div>
+        <div id="build-transfer" hidden>
+          <progress id="build-progress" aria-label="Build upload" max="100"></progress>
+          <span id="build-percent"></span>
+        </div>
         <p class="detail" role="status" id="library-feedback"></p>
         <div class="actions"><button type="button" id="library-cancel">Cancel</button><button type="submit" class="primary" id="library-submit">Save</button></div>
       </form>
