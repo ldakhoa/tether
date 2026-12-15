@@ -218,7 +218,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 const before = frames
                 await duringWatch(() => assert.equal(socket.readyState, WebSocket.OPEN))
                 sample.additionalFrames = frames - before
-                assert.ok(sample.additionalFrames > 0, 'no more frames during Watch sampling')
+                // watch_frame suppresses unchanged images. An open socket
+                // without new PNGs measures a quiet viewer, not motion FPS.
             }
             return Math.max(frame.readUInt32BE(16), frame.readUInt32BE(20))
         } finally {
@@ -720,6 +721,10 @@ if (process.env.TETHER_LIVE_FRAME) {
             const granted = performance.now()
             try {
                 assert.ok(await watchFrame(session.watchUrl, sample, measure && (check => measure('watch', attempt, check))) > 0)
+                if (measure) {
+                    assert.ok((await devices()).some(device => device.sessionId === target.sessionId
+                        && device.revision === target.revision && device.busy), 'Watch lost its reservation')
+                }
                 await checkInspection(true)
             } finally {
                 await call(target.sessionId, 'disconnect_device')
