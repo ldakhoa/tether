@@ -163,6 +163,7 @@ E208 Shared cold boot interruption via Scripts/test-flow-fleet.mjs and Scripts/f
 E209 Browser authorization and restart coverage at c4d225e7, gated self-hosted workflow at 9bd23cf5 and local shutdown repeats on bf3995c9.
 E210 Chrome QA boot and session continuity with Scripts/fixtures/fleet-browser.mjs at 96e71e18. Hosted d537f8e7 workflow outcomes.
 E211 P0-03 / P1-01 · Composite action 74ad7980, docs ececcfc7. Local loopback tests in .github/actions/fleet-flow/test.py.
+E212 P0-01 and P1-03 · Hosted PR checks for 82c268aa, dashboard 49658889016 and hub image 49658889015.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

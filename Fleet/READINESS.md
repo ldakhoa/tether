@@ -1655,6 +1655,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E211 · P0-03 and P1-01 · Before 74ad7980 a local loopback Action test requesting single_use attempted a shared worker. The composite Action now checks worker-policy and queue-seconds before upload, passes restrictions to the CLI and retains any and zero wait by default. Local bash -n and shellcheck passed. Python action tests with the debug CLI passed 11 including ineligible shared workers, missing revision, a later eligible worker pinned to its generation and timeout without relaxing policy. Isolation applies per lease. Files and retries on the same lease can share state. See ececcfc7 for separate invocations and dedicated hub policy. No hosted device claim.
 
+- E212 · Hosted PR checks for 82c268aa · [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49658889016) passed all 144 tests with no skips. [Hub image](https://github.com/ldakhoa/tether/actions/runs/49658889015) passed clean build, nonroot execution, packaged assets, setup on a new volume, Web Remote and authenticated watch. These checks predate the Action worker inputs.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
