@@ -1,5 +1,6 @@
 #if os(macOS)
 import CryptoKit
+import Darwin
 import Foundation
 import Synchronization
 import TetherCore
@@ -179,11 +180,24 @@ final class BrowserUploadFolders: Sendable {
     /// running (the app and a `tether serve`, say), so a folder goes only once nothing has touched
     /// it for `abandonedAfter`: a younger one may hold that host's upload in progress.
     func removeAbandoned(now: Date = Date()) {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
-        let held = current
-        for name in names {
+        // The shared temporary directory can contain hundreds of thousands
+        // of unrelated entries. Materialize only our UUID folder names, and
+        // finish reading before removing anything from the directory.
+        guard let directory = opendir(root.path) else { return }
+        var candidates: [String] = []
+        let length = Self.prefix.utf8.count + 36
+        while let entry = readdir(directory) {
+            guard Int(entry.pointee.d_namlen) == length else { continue }
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { bytes in
+                String(decoding: bytes.prefix(length), as: UTF8.self)
+            }
             guard name.hasPrefix(Self.prefix), UUID(uuidString: String(name.dropFirst(Self.prefix.count))) != nil
             else { continue }
+            candidates.append(name)
+        }
+        closedir(directory)
+        let held = current
+        for name in candidates {
             let folder = root.appendingPathComponent(name, isDirectory: true)
             guard !held.contains(folder), let changed = Self.lastChange(of: folder),
                   now.timeIntervalSince(changed) > Self.abandonedAfter

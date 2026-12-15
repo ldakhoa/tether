@@ -159,6 +159,8 @@ struct BrowserAppUploadTests {
         let others = try [
             leftover("Other-\(UUID().uuidString)", in: root, folder: old, file: old),
             leftover("TetherApp-notes", in: root, folder: old, file: old),
+            leftover("TetherApp-" + String(repeating: "x", count: 36), in: root, folder: old, file: old),
+            leftover("OtherData-\(UUID().uuidString)", in: root, folder: old, file: old),
         ]
         // A link with our kind of name is not followed.
         let link = root.appendingPathComponent(ours())
