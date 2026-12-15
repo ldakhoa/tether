@@ -139,6 +139,38 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         cookie = header?.split(';')[0] ?? cookie
         return response.json()
     }
+    async function qaAccess() {
+        const email = 'tester@example.com'
+        const password = randomBytes(24).toString('hex')
+        const invitation = await account({ action: 'invite', email, role: 'qa' })
+        const issue = async first => {
+            const admin = cookie
+            cookie = ''
+            try {
+                await account(first
+                    ? { action: 'accept', secret: invitation.link.split('#')[1], name: 'Tester', password }
+                    : { action: 'sign_in', email, password })
+                const response = await request('tester profile', origin + '/api/account', { headers: { cookie } })
+                assert.ok(response.ok)
+                const { profile } = await response.json()
+                assert.equal(profile.role, 'qa')
+                const credential = await account({ action: 'token', name: 'QA control', host: false, write: false, devices: true })
+                return { id: profile.id, credential }
+            } finally {
+                cookie = admin
+            }
+        }
+        const { id, credential } = await issue(true)
+        const role = role => account({ action: 'role', id, role })
+        const denied = async () => {
+            const response = await request('old QA credential', origin + '/api/v1/devices', {
+                headers: { authorization: 'Bearer ' + credential.token }, redirect: 'error',
+            })
+            await response.body?.cancel()
+            assert.equal(response.status, 403)
+        }
+        return { credential, role, denied, replace: async () => (await issue(false)).credential }
+    }
     async function tokenID(name) {
         const response = await request('account settings', origin + '/api/account', { headers: { cookie } })
         assert.ok(response.ok)
@@ -968,7 +1000,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, query, stopAgent, queueCI })
     }
-    return { account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { qaAccess, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1393,6 +1425,27 @@ test('revoking one token retires its Watch and cancels its queued claims without
     const successor = await next.call(sessionId, 'connect_device', { revision })
     await owner.call(sessionId, 'query_ui_tree', {}, true)
     assert.ok(await watchFrame(successor.watchUrl))
+    await next.call(sessionId, 'disconnect_device')
+})
+
+test('demotion ends QA control and restoring the role cannot revive its old token', async context => {
+    const { qaAccess, devices, captureAgent, watchFrame, assertWatchEnded } = await fleet(context)
+    const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
+    const qa = await qaAccess()
+    const owner = await captureAgent({ uploadBuild: false, credential: qa.credential })
+    const active = await owner.call(sessionId, 'connect_device', { revision })
+    assert.ok(await watchFrame(active.watchUrl))
+    await qa.role('viewer')
+    await qa.denied()
+    await until('demoted QA release', async () => (await devices()).some(row =>
+        row.sessionId === sessionId && !row.busy))
+    await assertWatchEnded(active.watchUrl)
+    await qa.role('qa')
+    await qa.denied()
+    const next = await captureAgent({ uploadBuild: false, credential: await qa.replace() })
+    const restored = await next.call(sessionId, 'connect_device', { revision })
+    await owner.call(sessionId, 'query_ui_tree', {}, true)
+    assert.ok(await watchFrame(restored.watchUrl))
     await next.call(sessionId, 'disconnect_device')
 })
 
