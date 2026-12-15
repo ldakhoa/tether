@@ -9,6 +9,19 @@ protocol FleetWorkerSlot: DeviceBackend {
 
 extension FleetSimulatorSlot: FleetWorkerSlot {}
 
+extension FleetWorkerSlot {
+    /// Called before the hub link starts. The caller must retire this slot on any failure.
+    func warmUp() async throws {
+        try Task.checkCancellation()
+        try await boot(created.id)
+        try Task.checkCancellation()
+        let inventory = try await devices()
+        guard inventory.count == 1, inventory.first?.id == created.id, inventory.first?.state == .booted else {
+            throw DeviceError.operationFailed("Could not verify the booted Fleet worker.")
+        }
+    }
+}
+
 /// A fresh AVD is visible through this backend alone. Never ask the shared
 /// Android backend to discover, stop or delete a device by its display name.
 actor FleetEmulatorSlot: FleetWorkerSlot {

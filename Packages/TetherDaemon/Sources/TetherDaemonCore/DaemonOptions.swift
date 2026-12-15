@@ -39,6 +39,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
     public private(set) var fleetAgentsOnly = false
+    public private(set) var fleetWorkerWarm = false
     public private(set) var fleetWorkerIdle: TimeInterval?
     public private(set) var fleetEmulator: (template: String, runtime: String)?
     public private(set) var fleetSimulator: (template: String, runtime: String)?
@@ -107,6 +108,7 @@ public struct DaemonOptions: Sendable {
           --fleet-emulator <profile>@<system-image>
                                With --fleet-agents-only, serve a new private Android emulator.
                                Retire it after the first lease and exit.
+          --fleet-worker-warm  Boot the disposable device before joining. Requires --fleet-worker-idle.
           --fleet-worker-idle <duration>
                                Retire a disposable worker if still unclaimed after 10s to 24h.
                                Omit to wait indefinitely. Does not interrupt a lease.
@@ -267,6 +269,9 @@ public struct DaemonOptions: Sendable {
             case "--device-sound": options.deviceSound = true
             case "--browser-microphone": options.browserMicrophone = true
             case "--no-device-sound": options.deviceSound = false
+            case "--fleet-worker-warm":
+                guard !options.fleetWorkerWarm else { throw DaemonOptionError(message: "Specify --fleet-worker-warm once.") }
+                options.fleetWorkerWarm = true
             case "--fleet-worker-idle":
                 let text = try value()
                 guard options.fleetWorkerIdle == nil, let idle = Self.duration(text), (10...86_400).contains(idle) else {
@@ -326,6 +331,9 @@ public struct DaemonOptions: Sendable {
         options.realDevices = realDevices ?? (options.hub == nil)
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
+        if options.fleetWorkerWarm, options.fleetWorkerIdle == nil {
+            throw DaemonOptionError(message: "--fleet-worker-warm requires --fleet-worker-idle.")
         }
         if options.fleetWorkerIdle != nil, options.fleetSimulator == nil, options.fleetEmulator == nil {
             throw DaemonOptionError(message: "--fleet-worker-idle requires --fleet-simulator or --fleet-emulator.")

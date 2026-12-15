@@ -21,6 +21,11 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
         #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(host + idle, environment: env) }
         for option in ["--fleet-emulator", "--fleet-simulator"] {
             let worker = host + [option, "phone@runtime"]
+            let warm = ["--fleet-worker-warm"]
+            #expect(try !DaemonOptions.parse(worker + idle, environment: env).fleetWorkerWarm)
+            #expect(try DaemonOptions.parse(worker + warm + idle, environment: env).fleetWorkerWarm)
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(worker + warm, environment: env) }
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(worker + idle + warm + warm, environment: env) }
             #expect(try DaemonOptions.parse(worker, environment: env).fleetWorkerIdle == nil)
             #expect(try DaemonOptions.parse(worker + idle, environment: env).fleetWorkerIdle == 10)
             #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(worker + idle + idle, environment: env) }

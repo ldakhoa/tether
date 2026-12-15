@@ -21,7 +21,7 @@ struct FleetSimulatorSlotTests {
         )
         let id = provider.created.id
         syncs.withLock { $0 = true }
-        await #expect(throws: DeviceError.self) { try await provider.boot(id) }
+        await #expect(throws: DeviceError.self) { try await provider.warmUp() }
         #expect(try await provider.devices().first?.state == .shutdown)
         syncs.withLock { $0 = false }
         try await provider.boot(id)
@@ -46,7 +46,7 @@ struct FleetSimulatorSlotTests {
         await #expect(throws: DeviceError.self) { try await provider.shutdown(developer.id) }
         await #expect(throws: DeviceError.self) { _ = try await provider.openSession(for: developer.id) }
         await #expect(throws: DeviceError.self) { try await provider.deleteDevice(developer.id) }
-        try await provider.boot(device.id)
+        try await provider.warmUp()
         #expect(try await provider.devices().first?.state == .booted)
         try await provider.retire()
         try await provider.retire()

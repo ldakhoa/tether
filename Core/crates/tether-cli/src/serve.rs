@@ -51,6 +51,7 @@ pub struct Request {
     pub fleet_agents_only: bool,
     pub fleet_simulator: Option<String>,
     pub fleet_emulator: Option<String>,
+    pub fleet_worker_warm: bool,
     pub fleet_worker_idle: Option<String>,
     /// `--allow-display-sleep`: while joined to the hub, keep the Mac awake but not its display.
     pub allow_display_sleep: bool,
@@ -199,6 +200,9 @@ pub fn plan(
         }
         if let Some(spec) = &request.fleet_emulator {
             arguments.extend(["--fleet-emulator".into(), spec.clone()]);
+        }
+        if request.fleet_worker_warm {
+            arguments.push("--fleet-worker-warm".into());
         }
         if let Some(idle) = &request.fleet_worker_idle {
             arguments.extend(["--fleet-worker-idle".into(), idle.clone()]);
@@ -763,6 +767,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 allow_display_sleep: false,
                 real_devices: None,
@@ -822,6 +827,8 @@ mod tests {
                 fleet_agent_access: true,
                 fleet_agents_only: true,
                 fleet_simulator: Some("phone@runtime".into()),
+                fleet_worker_warm: true,
+                fleet_worker_idle: Some("15m".into()),
                 ..Request::default()
             },
             false,
@@ -829,6 +836,12 @@ mod tests {
             Some(daemon.clone()),
         )
         .unwrap();
+        assert!(
+            dedicated
+                .arguments
+                .windows(3)
+                .any(|w| w == ["--fleet-worker-warm", "--fleet-worker-idle", "15m"])
+        );
         assert!(
             dedicated
                 .arguments

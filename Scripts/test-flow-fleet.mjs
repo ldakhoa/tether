@@ -35,6 +35,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const privateAVDs = join(directory, 'daemon', 'FleetAVDs')
+    const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     if (worker) {
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -134,6 +135,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
+        ...(warm ? ['--fleet-worker-warm'] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
@@ -192,7 +194,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await until('single-use device removed', async () => (await inventoryRows()).length === 0)
     }
     async function liveTarget() {
-        const expected = suite ? 'shutdown' : 'booted'
+        const expected = suite && !warm ? 'shutdown' : 'booted'
         let previous
         const target = await until(`${expected} test device`, async () => {
             const inventory = await devices()
@@ -231,6 +233,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }, 1200)
         if (worker) {
             assert.equal((await devices()).length, 1)
+            if (warm) {
+                const times = daemon.output.split('\n').filter(line => line.includes('"warmed"')).map(line => JSON.parse(line).boot_ms)
+                assert.equal(times.length, 1)
+                assert.match(times[0], /^\d+$/)
+                progress('Private worker boot ms ' + times[0])
+            }
             assert.ok(target.capabilities.includes('single_use'))
             assert.ok(target.capabilities.includes('agents_only'))
             assert.ok(target.revision)
@@ -412,7 +420,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         const active = await report()
         assert.equal(active.status, 'running')
         assert.equal(active.flows[0].status, 'running')
-        assert.equal(active.deviceReset.devices[0].cold, true)
+        assert.equal(active.deviceReset.devices[0].cold, !warm)
         assert.equal(active.watchSessionIds.length, 1)
         assert.ok(await watchFrame(`${origin}/watch#${active.watchSessionIds[0]}`) > 0)
         const held = () => devices().then(list => list.find(device => device.sessionId === target.sessionId))
@@ -496,7 +504,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
 
 if (process.env.TETHER_LIVE_FRAME) {
     const suite = process.env.TETHER_FRAME_MODE === 'suite'
-    const title = suite ? 'live device sends a watch frame during a cold external suite'
+    const warm = process.env.TETHER_TEST_FLEET_WARM === '1'
+    if (warm) {
+        assert.ok(suite && process.env.TETHER_LIVE_FRAME === 'android')
+        assert.equal(process.env.TETHER_TEST_FLEET_WORKER, '1')
+    }
+    const title = suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
         : 'live device sends its first watch frame through the hub'
     const suiteTimeout = process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000 : 330_000
     test(title, { timeout: suite ? suiteTimeout : 180_000 }, async context => {

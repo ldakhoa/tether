@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TetherAgent
 import TetherAndroid
 import TetherCore
@@ -24,10 +25,14 @@ public enum Daemon {
         // Closing the terminal stops the daemon the same way, so no device is left on its capture
         // proxy. `nohup` leaves the hangup ignored, and then it stays ignored.
         let hangsUp = unsafeBitCast(signal(SIGHUP, SIG_IGN), to: Int.self) != unsafeBitCast(SIG_IGN, to: Int.self)
+        let stopping = Mutex(false)
         let signals = (hangsUp ? [SIGINT, SIGTERM, SIGHUP] : [SIGINT, SIGTERM]).map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number)
-            source.setEventHandler { stop.finish() }
+            source.setEventHandler {
+                stopping.withLock { $0 = true }
+                stop.finish()
+            }
             source.resume()
             return source
         }
@@ -207,6 +212,19 @@ public enum Daemon {
         var pairing: AgentBrowserPairing?
         var hubLink: HubLink?
         do {
+            if options.fleetWorkerWarm, let slot {
+                guard !stopping.withLock({ $0 }) else { throw CancellationError() }
+                let began = ContinuousClock.now
+                try await slot.warmUp()
+                let rows = await registry.refresh()
+                guard rows.count == 1, rows.first?.id == slot.created.id, rows.first?.state == .booted else {
+                    throw DaemonOptionError(message: "The private Fleet device is not ready.")
+                }
+                guard !stopping.withLock({ $0 }) else { throw CancellationError() }
+                let duration = began.duration(to: .now).components
+                let ms = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
+                output.emit("warmed", "Disposable device booted.", fields: ["boot_ms": String(ms)])
+            }
             if options.pair {
                 pairing = try await browser.startBrowserPairing(.init())
             } else if options.web {
@@ -249,7 +267,7 @@ public enum Daemon {
             await sessions?.expireUnusedWorker(after: idle)
             output.emit("waiting", "Unused worker will retire after \(Int(idle)) seconds.")
         }
-        hubLink?.start()
+        if !stopping.withLock({ $0 }) { hubLink?.start() }
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)
         }

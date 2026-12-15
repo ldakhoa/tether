@@ -668,6 +668,15 @@ worker waits indefinitely. The first Mac grant cancels this timer. Refused claim
 do not extend it. Active sessions keep their existing expiry and disconnect rules.
 Shared hosts reject the option.
 
+Add `--fleet-worker-warm` alongside `--fleet-worker-idle 15m` to boot one
+fresh private device **before** advertising it to the hub. This consumes host
+capacity even if no job arrives. The daemon verifies that the private inventory
+contains only the expected booted device and reports `warmed` with `boot_ms`
+before starting the idle timer. This measures boot and inventory checks,
+excluding provisioning and hub connection. A failed warmup triggers retirement.
+The worker still exits after one lease or idle expiry. Leave the flag off to
+boot on demand.
+
 For `tether-fleet run` on the same Mac, set `TETHER_SIM_DEVICE_SET` **only in
 the runner environment** to the absolute path of `FleetDevices` in the daemon
 state directory. Native identity checks then query that set. The child driver

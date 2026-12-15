@@ -860,6 +860,9 @@ fn check_agents_only(p: &Parsed) -> Result<(), String> {
     if p.value("fleet-simulator").is_some() && p.value("fleet-emulator").is_some() {
         return Err("Specify only one Fleet device per worker.".into());
     }
+    if p.has("fleet-worker-warm") && p.value("fleet-worker-idle").is_none() {
+        return Err("--fleet-worker-warm requires --fleet-worker-idle".into());
+    }
     if let Some(idle) = p.value("fleet-worker-idle") {
         if p.value("fleet-simulator").is_none() && p.value("fleet-emulator").is_none() {
             return Err(
@@ -1048,6 +1051,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agents_only: p.has("fleet-agents-only"),
         fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
         fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+        fleet_worker_warm: p.has("fleet-worker-warm"),
         fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
         allow_display_sleep: p.has("allow-display-sleep"),
         real_devices,
@@ -1135,6 +1139,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agents_only: p.has("fleet-agents-only"),
             fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
             fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
+            fleet_worker_warm: p.has("fleet-worker-warm"),
             fleet_worker_idle: p.value("fleet-worker-idle").map(str::to_owned),
             real_devices,
             device_sound,
@@ -1176,6 +1181,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "allow-display-sleep",
     "fleet-agent-access",
     "fleet-agents-only",
+    "fleet-worker-warm",
     "fleet-simulator",
     "fleet-emulator",
     "fleet-worker-idle",
@@ -3795,6 +3801,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "path",
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
+            Opt::flag(
+                "fleet-worker-warm",
+                "Boot the disposable device before joining the hub. Requires --fleet-worker-idle.",
+            ),
             Opt::value(
                 "fleet-worker-idle",
                 "duration",
@@ -3962,6 +3972,10 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "allow-display-sleep",
                 "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::flag(
+                "fleet-worker-warm",
+                "Boot the disposable device before joining the hub. Requires --fleet-worker-idle.",
             ),
             Opt::value(
                 "fleet-worker-idle",
@@ -5881,6 +5895,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 ..Default::default()
             }))
@@ -6436,6 +6451,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 allow_display_sleep: false,
                 real_devices: None,
@@ -6489,6 +6505,7 @@ mod tests {
                 fleet_agents_only: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
+                fleet_worker_warm: false,
                 fleet_worker_idle: None,
                 allow_display_sleep: false,
                 real_devices: None,
@@ -6551,6 +6568,12 @@ mod tests {
         assert!(matches!(built("serve", &emulator).unwrap().action,
             Action::Serve(request) if request.fleet_emulator.as_deref() == Some("phone@image")));
         let idle = ["--fleet-worker-idle", "15m"];
+        let warm = ["--fleet-worker-warm"];
+        assert!(built("serve", &[&emulator[..], &warm].concat()).is_err());
+        assert!(
+            matches!(built("serve", &[&emulator[..], &warm, &idle].concat()).unwrap().action,
+            Action::Serve(request) if request.fleet_worker_warm)
+        );
         assert!(built("serve", &[&dedicated[..], &idle].concat()).is_err());
         assert!(
             built(
