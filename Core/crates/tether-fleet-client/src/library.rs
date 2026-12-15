@@ -87,10 +87,10 @@ pub(crate) fn page_path(endpoint: &str, args: &Map<String, Value>) -> Result<Str
             }
             ("runs", "before" | "after") if positive => (key.as_str(), value.to_string()),
             ("runs", "buildId") if positive => ("build", value.to_string()),
-            ("runs", "failureKind")
+            ("runs", "failureKind" | "flowFailureKind")
                 if matches!(value.as_str(), Some("product" | "environment")) =>
             {
-                ("failureKind", value.as_str().unwrap().to_owned())
+                (key.as_str(), value.as_str().unwrap().to_owned())
             }
             ("runs", "ci" | "flaky") if value.is_boolean() => {
                 (key.as_str(), if value == true { "1" } else { "0" }.into())
@@ -103,15 +103,15 @@ pub(crate) fn page_path(endpoint: &str, args: &Map<String, Value>) -> Result<Str
             {
                 ("status", value.as_str().unwrap().to_owned())
             }
-            ("runs", "flow") => {
-                let flow = value
+            ("runs", "flow" | "context") => {
+                let term = value
                     .as_str()
                     .map(str::trim)
                     .filter(|text| {
                         !text.is_empty() && text.chars().count() <= 500 && !text.contains('\0')
                     })
                     .ok_or_else(invalid)?;
-                ("flow", flow.to_owned())
+                (key.as_str(), term.to_owned())
             }
             _ => return Err(invalid()),
         };

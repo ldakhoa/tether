@@ -134,6 +134,8 @@ fn tools(screenshots: bool) -> Vec<Tool> {
             json!({
                 "status":{"type":"string","enum":["running","passed","failed","aborted"]},
                 "failureKind":{"type":"string","enum":["product","environment"],"description":"Filter by run cause regardless of status. Environment problems can stop a run."},
+                "flowFailureKind":{"type":"string","enum":["product","environment"],"description":"Require a failed flow of this kind, even during a live run. Applies together with flow and flaky. Product includes flaky recoveries."},
+                "context":{"type":"string","minLength":1,"maxLength":500,"description":"Part of the branch, commit, app name, author or run ID."},
                 "buildId":positive,"flow":{"type":"string","minLength":1,"maxLength":500},
                 "ci":{"type":"boolean","description":"true for CI, false for local; omit for both"},
                 "flaky":{"type":"boolean","description":"Whether any matching flow passed on retry. Flaky flows still count as failures."},

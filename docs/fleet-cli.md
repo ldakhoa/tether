@@ -131,14 +131,25 @@ loopback. The client verifies TLS and does not follow redirects.
 tether-fleet login https://fleet.example.com
 tether-fleet builds list --limit 5
 tether-fleet runs list --status failed --failure-kind product --json
+tether-fleet runs list --context release/ios --flow Checkout --flow-failure-kind environment
 tether-fleet runs list --flaky true --flow Checkout
 tether-fleet logout
 ```
 
+`--failure-kind` checks the run as a whole. `--flow-failure-kind` matches individual
+failed flows, even before the run finishes. Both accept `product` or `environment`.
+Use both to find a run with one overall cause and a flow with another. `--context`
+matches part of a branch, commit, app name, author or run ID. The corresponding
+MCP `list_runs` parameters are `failureKind`, `flowFailureKind` and `context`.
+
 `--flaky true` finds runs where at least one matching flow passed on retry.
 `--flaky false` excludes those runs; it does not imply a pass. With `--flow`, only
 matching names count for this filter. Counts still describe the entire run, and
-retry recoveries still fail CI. MCP `list_runs` accepts the same `flaky` boolean.
+retry recoveries still fail CI. With a flow cause selected, the flaky filter
+checks only flows with that cause. Flaky recoveries count as product failures
+for filtering. The JSON `failureGroups` separates them from other product failures
+and gives a count and zero-based first flow index for each group.
+MCP `list_runs` accepts the same `flaky` boolean.
 
 `login` checks that the token can read the library before saving **only the origin** in
 `$XDG_CONFIG_HOME/tether/fleet-origin` (default `~/.config/tether/fleet-origin`). Keep the

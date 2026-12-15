@@ -372,8 +372,23 @@ fn explicit_and_environment_hubs_override_but_never_rewrite_the_profile() {
         cli(home.path())
             .env("TETHER_HUB_URL", "http://example.com")
             .args([
-                "--json", "--hub", &origin, "runs", "list", "--ci", "false", "--flow", "A & B",
-                "--limit", "5", "--flaky", "true",
+                "--json",
+                "--hub",
+                &origin,
+                "runs",
+                "list",
+                "--ci",
+                "false",
+                "--flow",
+                "A & B",
+                "--limit",
+                "5",
+                "--flaky",
+                "true",
+                "--flow-failure-kind",
+                "product",
+                "--context",
+                "fix/qa",
             ]),
         0,
     );
@@ -383,7 +398,7 @@ fn explicit_and_environment_hubs_override_but_never_rewrite_the_profile() {
             .join()
             .unwrap()
             .headers
-            .starts_with("GET /api/v1/runs?ci=0&flaky=1&flow=A+%26+B&limit=5 ")
+            .starts_with("GET /api/v1/runs?ci=0&context=fix%2Fqa&flaky=1&flow=A+%26+B&flowFailureKind=product&limit=5 ")
     );
     let (origin, server) = hub("200 OK", r#"{"items":[{"name":"Demo\u001b[2J\nname"}]}"#);
     let output = invoke(

@@ -82,8 +82,14 @@ const RUNS: &[Opt] = &[
     Opt::value("before", "cursor", "Next page cursor."),
     Opt::value("after", "cursor", "Previous page cursor."),
     Opt::value("flow", "name", "Flow name."),
+    Opt::value("context", "text", "Branch, commit, app, author or run ID."),
     Opt::value("status", "state", "running, passed, failed or aborted."),
-    Opt::value("failure-kind", "kind", "product or environment."),
+    Opt::value("failure-kind", "kind", "Run cause, product or environment."),
+    Opt::value(
+        "flow-failure-kind",
+        "kind",
+        "Failed flow cause, product or environment.",
+    ),
     Opt::value("ci", "boolean", "true for CI or false for manual runs."),
     Opt::value(
         "flaky",
@@ -374,6 +380,7 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
             "app-id" => "appId",
             "build" => "buildId",
             "failure-kind" => "failureKind",
+            "flow-failure-kind" => "flowFailureKind",
             "status" | "version-name" | "build-number" | "label" | "comment"
                 if name == "builds" =>
             {
