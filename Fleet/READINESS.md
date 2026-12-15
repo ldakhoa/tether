@@ -18,8 +18,8 @@ completed UI only for an observed problem. Defer commercial providers and billin
 Work in small reviewed commits on `fleet`. Merging into main requires user approval.
 
 Each row is a release gate. Source IDs refer to the register, R1–R5+ to ROADMAP phases,
-U to the revised user brief, S to [Simlock](https://github.com/callstackincubator/simlock)
-(exclusive leases, provisioning and queues) and D to [DeviceRouter](https://agent-device.dev/docs/device-clouds#devicerouter)
+U to the revised user brief, S to [Simlock](https://github.com/callstackincubator/simlock/tree/94bad376431232e54d87191e9e472afcd6b384aa)
+(exclusive leases, provisioning and queues) and D to [DeviceRouter](https://github.com/callstack/agent-device/blob/6bbe304bbb0bece034bfee102b273b724db2ade1/website/docs/docs/device-clouds.md#devicerouter)
 (provider-independent selection and different capabilities). Acceptance cases below
 are proposed where the brief gives no numeric target. Review thresholds before release.
 **Open** means missing work or proof. **Partial** means some behavior exists.
@@ -95,6 +95,34 @@ Show the primary next action first. Keep less common controls discoverable on de
 | PERF · U4 R4 #1450 #1444 | Reproduce input-to-picture latency, CPU, RAM, density, allocation and cold/warm boot distributions on both systems. Include degraded links and contention. | Open · Scripts/bench-web.sh, H/src/history.rs | E2 durations include test harness time. No qualifying measurements. Execute protocol below, publish raw results and agree budgets. |
 | BASE · R1–3 U1 | Clean shutdown, typed failures, leveled logs, invalid config rejection, atomic schema upgrades, CLI smoke, input protocol and transform tests, platform registration, lint and build gates. | Partial · H/src/store.rs, F, Packages/TetherSimulator, .github/workflows/core.yml | F/tests/cli.rs, E3. Check each foundation bullet, fault-inject migrations, inventory platform-specific assumptions and document equivalent tooling. |
 | CONTRACT · U1 R1–5+ | Map every documented CLI verb, API operation, error, flag, default and shortcut to a tested Fleet outcome. Include historical release regressions and open work. | Open · H/src/http, F/src/main.rs, C/src/spec.rs, docs/fleet-cli.md | Source register is an inventory. No wire compatibility claim. Test request shapes, privileges, malformed input, equivalent alternatives and remaining gaps individually. |
+
+## Independent audit follow-up
+
+[15 Dec 2026 report](t3-thread://v2/5e79db7f-c76e-415d-b51a-93106357e11b/mcp:launch:f613fce7e598d7d0228a6f4a6cebf251d20fab81638f0317886c397a866d15a2)
+at [3032fb63](https://github.com/ldakhoa/tether/commit/3032fb6301333949b430350a578351dbd2b37bb4), checked against b46b405d.
+Implementation references below use 3032fb63 unless superseded by a listed commit.
+[Hosted Core](https://github.com/ldakhoa/tether/actions/runs/49481480451) passed there.
+No virtual device workflow result established at that SHA. Request independent review again before merge.
+
+| Finding and gate | Observable acceptance | Implementation, status and evidence still needed |
+| --- | --- | --- |
+| P0-01 CI | make test-fleet-web discovers and executes every test on supported Node including 24 | Failed [hosted](https://github.com/ldakhoa/tether/actions/runs/49481480476/job/152325783737) and [again](https://github.com/ldakhoa/tether/actions/runs/49483441961/job/152332323329). Reproduced locally on 24.22.3. Fleet/Web/package.json passes a directory. |
+| P0-02 CI | Strict two-architecture camera build and hosted ios-frame and ios-suite complete | [Hosted compile failed](https://github.com/ldakhoa/tether/actions/runs/49481480914/job/152325785512) on deprecated orientation storage in TetherSimCamera.m with SDK 26.5. Both runtime steps skipped. |
+| P1-03 OPS | Build Docker image from clean checkout, start as nonroot, load both clients and authenticated watch | Static defect in Tools/tether-distribution/hub/Dockerfile and context. Missing dashboard and shared code. Container run outstanding. |
+| P0-04 L6 | Delay shutdown, deny browser and agent claims until completion. Expose failure and prevent unsafe reuse | Inferred race in DeviceSessions.end and DeviceSessions+Registry ignoring errors. Reproduce with blocked and failing backends. |
+| P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Inferred from AndroidSession install -r, SimulatorSession install and capture/verify.rs app-only reset. Test against pinned docs/testing/qa-session.md and docs/automation/flows.md on both platforms. |
+| P1-01 L1–4 | With A now busy, auto-select B before action. Honor pins and never replay uncertain dispatch | Partial. E4–E7 through b46b405d fence agent admission. Runner still polls A. Need two-host race, load and fairness evidence. |
+| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Open. runner/fleet/external.rs lacks total deadline, Drop logs release trouble and H/src/runs.rs can retain running for 24 hours. No recovery proof. |
+| P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks locally, H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. End-to-end proof missing. |
+| P1-05 NET | Block new and pooled connections and WebSockets, isolate siblings and restore after exit | Partial. SimulatorFilter.handleNewFlow and docs/simulator-network.md leave open sockets at risk. Exercise established traffic. |
+| P2-01 UX2 | Explain Done build Test restriction and next action visibly, via keyboard, touch and screen reader | Static issue in W/Builds.tsx disabled title. Assistive checks outstanding. |
+| P2-02 UX2 | Space opens preview, filter or remove row, close to nearest row or search | W/PreviewDialog.tsx and Runs.tsx lack confirmed fallback. Sessions 149ea404 does not cover this. Test live removal. |
+| P2-03 UX2 | Trace failed build, step, private patch, revision and verified replay result without manual lookup | Partial. W/Runs.tsx local comparison and export. Missing replay linkage and end-to-end evidence. |
+
+For UX2 include 320–390px, landscape, 200% zoom, soft keyboard and long content.
+Check touch targets and legibility of style.css mobile navigation at 10px.
+Roadmap reconciliation includes shipped MCP capture, activity timeline and suggestions.
+Treat capture-edit-checks and watch-capture-phases changesets as post-release work inside the pin.
 
 ## Evidence ledger
 
