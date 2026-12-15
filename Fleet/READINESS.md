@@ -1471,6 +1471,14 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   worker test. All 26 demo integrations including Chrome passed in
   55.51 s with no skips.
 
+- E132 · Hosted b99ae324 only. [Linux CLI](https://github.com/ldakhoa/tether/actions/runs/49601021488/job/152744041941),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49601021463)
+  and [image](https://github.com/ldakhoa/tether/actions/runs/49601021577)
+  passed. [Core](https://github.com/ldakhoa/tether/actions/runs/49601021488/job/152744042402)
+  and [iOS](https://github.com/ldakhoa/tether/actions/runs/49601021399/job/152744041063)
+  cancelled before any steps after 15 minutes. Both annotations
+  identify hosted ARM64 capacity. These checks predate 58f73235.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
