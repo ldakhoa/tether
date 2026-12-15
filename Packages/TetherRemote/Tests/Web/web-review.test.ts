@@ -19,6 +19,21 @@ const reply = (text: string, extra = {}) => ({
   ...extra,
 });
 
+check('Duo review skips the hidden inner canvas after folding to the cover', () => {
+  let exports = 0;
+  const canvas = {
+    hidden: true, width: 1902, height: 1338,
+    toDataURL: () => { exports++; return 'data:image/png;base64,inner'; },
+  };
+  assert.equal(review.captureReviewCanvas(canvas), null);
+  assert.equal(exports, 0);
+  canvas.hidden = false;
+  assert.equal(review.captureReviewCanvas(canvas), 'data:image/png;base64,inner');
+  assert.equal(exports, 1);
+  assert.equal(review.captureReviewCanvas({ ...canvas, width: 0 }), null);
+  assert.equal(review.captureReviewCanvas({ ...canvas, toDataURL: () => { throw new Error(); } }), null);
+});
+
 const REF_SNAPSHOT = {
   screen: { width: 402, height: 874 },
   elements: [

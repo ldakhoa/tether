@@ -33,7 +33,20 @@
   <a href="#building-from-source">Build from source</a>
 </p>
 
-https://github.com/user-attachments/assets/21def012-15cb-4d7b-94b2-e3908d4ac4c3
+https://github.com/user-attachments/assets/daf44fd0-2a63-4a23-a655-fb382dca1acf
+
+<p align="center">
+  <a href="https://tethercli.space/live/?tour=1&amp;theme=dark&amp;appearance=light"><b>Try the interactive tour</b></a><br>
+  The tour uses simulated devices. The latest controls are on <a href="https://github.com/ldakhoa/tether/tree/main">main</a>.
+</p>
+
+<p align="center">
+  <b>Ten-second clips</b> ·
+  <a href="https://tethercli.space/media/checkout.mp4">Debug checkout</a> ·
+  <a href="https://tethercli.space/media/fold-gesture.mp4">Folds and gestures</a> ·
+  <a href="https://tethercli.space/media/simulator-inputs.mp4">Simulator inputs</a> ·
+  <a href="https://tethercli.space/media/record-replay.mp4">Record and replay</a>
+</p>
 
 Tether is a free, open-source, all-in-one device app for the Mac. It shows a device's screen in a
 Mac window, lets you touch and type on it, and puts the tools you reach for while building an app
@@ -91,9 +104,9 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
 
 ### Built for coding agents
 
-- **An MCP server for iOS simulators, Android emulators and real devices, with more than 100
-  tools.** An agent reads the screen as an accessibility tree in text (`describe_ui`), taps by
-  label or identifier instead of guessing pixels, and waits for elements instead of sleeping
+- **An MCP server for iOS simulators, Android emulators and real devices, with more than 140
+  tools on the main branch.** An agent reads the screen as an accessibility tree in text (`describe_ui`),
+  taps by label or identifier instead of guessing pixels, and waits for elements instead of sleeping
   (`wait_for`). It fills forms, runs a batch of steps, builds and runs a project, reads logs and
   crash reports, captures network traffic, inspects web views and live UIKit views, feeds an
   image, a video or a Mac camera to a simulator's camera, folds an iPhone Duo, and sets location,
@@ -286,8 +299,8 @@ and serve Fleet MCP without installing the Mac host.
 | View Inspector | View Inspector, light |
 | <img src="App/Screenshots/view-inspector-dark.png" alt="The View Inspector: a cabin-booking app's views spread apart in 3D, the outline of views on the left and the selected button's properties on the right"> | <img src="App/Screenshots/view-inspector-light.png" alt="The View Inspector in the light appearance"> |
 
-Every image is taken in the app's demo mode, with made-up devices and traffic. The recording at
-the top of this page shows a simulator made for it, running the same sample app.
+The screenshots use demo devices and traffic. The film illustrates a simulated checkout in
+Lakeside, the same sample app you can explore in the interactive tour.
 
 ## What works where
 

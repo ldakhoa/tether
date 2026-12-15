@@ -63,6 +63,13 @@ export class AgentLoop {
     this.#schedule(this.#pausedUntil - Date.now());
   }
 
+  /** The visitor explicitly selected the agent chapter after using the devices. */
+  resume(): void {
+    if (!this.enabled || this.#active) return;
+    this.#pausedUntil = 0;
+    if (this.#running) this.#schedule(400);
+  }
+
   /** Whether the agent is waiting for the visitor to leave the device alone. */
   get paused(): boolean {
     return Date.now() < this.#pausedUntil;

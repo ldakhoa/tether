@@ -410,6 +410,23 @@ test('a tap from the embedding page counts as the visitor’s input and pauses t
   host.agent.dispose();
 });
 
+test('the tour can resume the agent after a fold, respecting visibility and reduced motion', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_765_000_000_000 });
+  for (const enabled of [true, false]) {
+    const host = makeHost({ agent: enabled });
+    host.visitorInput();
+    host.setRunning(false);
+    host.agent.resume();
+    assert.equal(host.agent.paused, false);
+    t.mock.timers.tick(1_100);
+    assert.equal(host.agent.driving, false);
+    host.setRunning(true);
+    t.mock.timers.tick(1_100);
+    assert.equal(host.agent.driving, enabled);
+    host.agent.dispose();
+  }
+});
+
 test('stops sending frames while not running, and sends the screen again when it resumes', async () => {
   const host = makeHost();
   const client = connect(host);

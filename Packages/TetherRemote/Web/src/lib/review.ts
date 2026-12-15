@@ -210,6 +210,16 @@ export function elementChipTitle(el: ReviewElementAnchor): string {
   return parts.join(' ');
 }
 
+/** The 3D renderer stops updating the hidden flat canvas. It can still hold the other display. */
+export function captureReviewCanvas(canvas: Pick<HTMLCanvasElement, 'hidden' | 'width' | 'height' | 'toDataURL'> | null): string | null {
+  if (!canvas || canvas.hidden || !canvas.width || !canvas.height) return null;
+  try {
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null; // Request an upright screenshot from the host instead.
+  }
+}
+
 export function bytesToDataUrl(bytes: Uint8Array, mimeType = 'image/png'): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {

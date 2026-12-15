@@ -151,5 +151,8 @@ export function startHost(): DemoHost {
       post({ source: 'tether-demo', device: device.spec.id, model: device.spec.modelName, screen: device.app.state.screen });
     }
   }
+  if (!parent && new URLSearchParams(location.search).get('tour') === '1') {
+    void import('./tour.ts').then(({ installTour }) => installTour(host));
+  }
   return host;
 }

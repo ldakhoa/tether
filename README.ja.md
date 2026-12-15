@@ -33,7 +33,20 @@
   <a href="README.md#building-from-source">ソースからビルド</a>
 </p>
 
-https://github.com/user-attachments/assets/21def012-15cb-4d7b-94b2-e3908d4ac4c3
+https://github.com/user-attachments/assets/daf44fd0-2a63-4a23-a655-fb382dca1acf
+
+<p align="center">
+  <a href="https://tethercli.space/live/?tour=1&amp;theme=dark&amp;appearance=light"><b>ブラウザでツアーを体験</b></a><br>
+  ツアーは架空のデバイスで動作します。最新の操作は <a href="https://github.com/ldakhoa/tether/tree/main">main</a> ブランチで試せます。
+</p>
+
+<p align="center">
+  <b>各10秒の動画</b> ·
+  <a href="https://tethercli.space/media/checkout.mp4">予約エラーの調査</a> ·
+  <a href="https://tethercli.space/media/fold-gesture.mp4">折りたたみとジェスチャ</a> ·
+  <a href="https://tethercli.space/media/simulator-inputs.mp4">シミュレータへの入力</a> ·
+  <a href="https://tethercli.space/media/record-replay.mp4">記録と再生</a>
+</p>
 
 Tether は無料でオープンソースの、Mac 向けオールインワン・デバイスアプリです。デバイスの画面を Mac のウインドウに
 表示し、そのままタッチや文字入力ができます。アプリ開発中によく使うツール（ログ、クラッシュレポート、ネットワーク通信、
@@ -94,7 +107,7 @@ tether serve
 
 ### コーディングエージェントのために
 
-- **iOS シミュレータ、Android エミュレータ、実機に対応し、100 を超えるツールを備えた MCP サーバ。**
+- **iOS シミュレータ、Android エミュレータ、実機に対応し、main ブランチで 140 を超えるツールを備えた MCP サーバ。**
   エージェントは画面をテキストのアクセシビリティツリーとして読み取り（`describe_ui`）、座標を推測するのではなく
   ラベルや識別子でタップし、スリープする代わりに要素の出現を待ちます（`wait_for`）。フォームに入力し、複数の
   手順をまとめて実行し、プロジェクトをビルドして実行し、ログとクラッシュレポートを読み、ネットワーク通信を

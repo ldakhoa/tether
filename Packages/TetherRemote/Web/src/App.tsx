@@ -94,6 +94,8 @@ import {
   DEFAULT_REVIEW_CONTEXT,
   addShapeToNotes,
   buildSaveReviewArgs,
+  bytesToDataUrl,
+  captureReviewCanvas,
   deleteAndRenumberNotes,
   matchedElementsForShape,
   parseRefElements,
@@ -581,9 +583,11 @@ function RemoteApp() {
     const active = highlightStateRef.current;
     if (!mirror || !protocol || !overlay || !highlight) return;
 
+    // The frozen screenshot and SVG share the flat display, even when the live shell is folded.
+    const projected = mirror.isModel3D && stageModeRef.current !== 'review';
+    const nextRect = mirror.status === 'live' ? (projected ? mirror.screenBounds : mirror.frame) : null;
+    const nextRadius = projected ? '0px' : mirror.screenRadius;
     setScreenGeometry((prev) => {
-      const nextRect = mirror.status === 'live' ? mirror.screenBounds : null;
-      const nextRadius = mirror.isModel3D ? '0px' : mirror.screenRadius;
       if (
         prev.radius === nextRadius
         && prev.rect?.x === nextRect?.x
@@ -637,6 +641,10 @@ function RemoteApp() {
       setExtraHighlights((prev) => (prev.length ? [] : prev));
     }
   }, [mirrorRef, activeEngine]);
+
+  useLayoutEffect(() => {
+    layoutHighlight();
+  }, [reviewActive, layoutHighlight]);
 
   const handleHighlightChange = useCallback((active: ElementHighlight | null) => {
     highlightStateRef.current = active;
@@ -1759,23 +1767,33 @@ function RemoteApp() {
     return agentStore.subscribe(update);
   }, [agentStore, selectedId]);
 
+  // A 3D mirror only paints its WebGL surface. Wait for the upright host image before
+  // enabling drawing, and discard late replies when the user leaves or switches reviews.
+  useEffect(() => {
+    const conn = connectionRef.current;
+    if (!reviewActive || reviewFrozenUrl || reviewEditingReviewId || !conn || !selectedId) return;
+    let cancelled = false;
+    void conn.request((requestId) => ({ type: 'screenshot', requestId, deviceId: selectedId }))
+      .then((shot) => {
+        if (cancelled) return;
+        if (shot.type !== 'screenshot' || !shot.png.length) throw new Error('Missing screenshot');
+        setReviewFrozenUrl(bytesToDataUrl(shot.png));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setReviewActive(false);
+        showToast('Couldn’t capture the screen for review. Try again.');
+      });
+    return () => { cancelled = true; };
+  }, [reviewActive, reviewFrozenUrl, reviewEditingReviewId, selectedId, showToast]);
+
   const startReview = useCallback((request?: PendingReviewRequest | null) => {
     const conn = connectionRef.current;
     const devId = selectedId;
     if (!conn || !devId) return;
-    let frozen: string | null = null;
-    try {
-      const sourceCanvas = (
-        canvasActiveRef.current
-          ? activeEngine()?.stage.querySelector('canvas')
-          : canvasRef.current
-      ) as HTMLCanvasElement | null;
-      if (sourceCanvas && sourceCanvas.width > 0 && sourceCanvas.height > 0) {
-        frozen = sourceCanvas.toDataURL('image/png');
-      }
-    } catch {
-      frozen = null;
-    }
+    const frozen = captureReviewCanvas(canvasActiveRef.current
+      ? activeEngine()?.stage.querySelector<HTMLCanvasElement>('canvas.screen') ?? null
+      : canvasRef.current);
     // ReviewOverlay mounts inside the single-device <Stage>, so leave Grid or multi-device Canvas
     // mode into focus view for this device before freezing the annotation surface.
     if (gridActiveRef.current) {
@@ -1800,23 +1818,8 @@ function RemoteApp() {
     setToolsOpen(true);
     try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
     setToolsTabRequest({ id: 'review' });
-    requestAnimationFrame(() => layoutHighlight());
 
     void (async () => {
-      if (!frozen) {
-        try {
-          const shot = await conn.request((requestId) => ({ type: 'screenshot', requestId, deviceId: devId }));
-          if (shot.type === 'screenshot' && shot.png.length > 0) {
-            let binary = '';
-            for (let i = 0; i < shot.png.length; i += 0x8000) {
-              binary += String.fromCharCode(...shot.png.subarray(i, i + 0x8000));
-            }
-            setReviewFrozenUrl(`data:image/png;base64,${btoa(binary)}`);
-          }
-        } catch {
-          // Best-effort fallback when the live canvas couldn't be exported directly.
-        }
-      }
       try {
         const uiReply = await conn.request((requestId) =>
           callToolMessage(requestId, devId, 'describe_ui', { refs: true, format: 'json' }),
@@ -1837,7 +1840,7 @@ function RemoteApp() {
         }
       }
     })();
-  }, [selectedId, activeEngine, canvas, layoutHighlight]);
+  }, [selectedId, activeEngine, canvas]);
 
   const endReview = useCallback(() => {
     setReviewActive(false);
@@ -1895,11 +1898,10 @@ function RemoteApp() {
       setToolsOpen(true);
       try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
       setToolsTabRequest({ id: 'review' });
-      requestAnimationFrame(() => layoutHighlight());
     } catch (error) {
       showToast(errorMessage(error));
     }
-  }, [selectedId, canvas, layoutHighlight, showToast]);
+  }, [selectedId, canvas, showToast]);
 
   const uprightPointsRef = useRef<Size | null>(null);
   const addReviewShape = useCallback((shape: ReviewShape, explicitElements?: ReviewElementAnchor[]) => {
@@ -2905,7 +2907,7 @@ function RemoteApp() {
             onInspectLeave={handleInspectLeave}
             message={stageMessage}
             showsFrame={showsFrame}
-            reviewOverlay={reviewActive && screenGeometry.rect && uprightPoints ? (
+            reviewOverlay={reviewActive && (reviewFrozenUrl || reviewEditingReviewId) && screenGeometry.rect && uprightPoints ? (
               <ReviewOverlay
                 screenRect={screenGeometry.rect}
                 screenRadius={screenGeometry.radius}

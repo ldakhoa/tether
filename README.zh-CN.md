@@ -33,7 +33,20 @@
   <a href="README.md#building-from-source">从源码构建</a>
 </p>
 
-https://github.com/user-attachments/assets/21def012-15cb-4d7b-94b2-e3908d4ac4c3
+https://github.com/user-attachments/assets/daf44fd0-2a63-4a23-a655-fb382dca1acf
+
+<p align="center">
+  <a href="https://tethercli.space/live/?tour=1&amp;theme=dark&amp;appearance=light"><b>在浏览器中体验交互演示</b></a><br>
+  演示使用模拟设备。最新的控制功能见 <a href="https://github.com/ldakhoa/tether/tree/main">main</a> 分支。
+</p>
+
+<p align="center">
+  <b>每段 10 秒</b> ·
+  <a href="https://tethercli.space/media/checkout.mp4">排查预订错误</a> ·
+  <a href="https://tethercli.space/media/fold-gesture.mp4">折叠与手势</a> ·
+  <a href="https://tethercli.space/media/simulator-inputs.mp4">模拟器输入</a> ·
+  <a href="https://tethercli.space/media/record-replay.mp4">录制与回放</a>
+</p>
 
 Tether 是一款免费、开源的 Mac 一站式设备应用。它把设备的屏幕显示在 Mac 的窗口里，让你直接点按和输入，并把开发
 应用时常用的工具（日志、崩溃报告、网络流量、Build & Run、无障碍检查、视图层级）放在旁边的检查器中。同一批设备还
@@ -87,7 +100,7 @@ tether serve
 
 ### 为编程智能体而生
 
-- **面向 iOS 模拟器、Android 模拟器和真机的 MCP 服务器，提供 100 多个工具。** 智能体以文本形式的无障碍树读取
+- **面向 iOS 模拟器、Android 模拟器和真机的 MCP 服务器，在 main 分支提供 140 多个工具。** 智能体以文本形式的无障碍树读取
   屏幕（`describe_ui`），按标签或标识符点按而不是猜坐标，等待元素出现而不是盲目休眠（`wait_for`）。它填写表单，
   批量执行多个步骤，构建并运行工程，读取日志和崩溃报告，抓取网络流量，检查网页视图和运行中的 UIKit 视图，把
   图片、视频或 Mac 摄像头的画面送进模拟器的相机，折叠 iPhone Duo，以及设置位置、语言和设备设置。

@@ -1520,6 +1520,11 @@
     visibility: hidden;
   }
 
+  /* The review image is upright. Keep the projected shell out of its background. */
+  .stage:has(> #review-overlay) > :is(.foldable-3d, .foldable-3d-overlay, .fold-panels) {
+    visibility: hidden;
+  }
+
   .device-cutout {
     position: absolute;
     background: #000000;
