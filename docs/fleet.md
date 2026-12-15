@@ -1225,9 +1225,38 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
 - **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
   device. Fleet reports it as unavailable. Other devices continue working. If shutdown
   fails, the Mac keeps refusing requests for that device for the lifetime of its session
-  manager. An operator should check the underlying simulator or emulator, confirm it
-  has stopped and resolve the failure before restarting remote access. This quarantine
-  does not survive a process restart.
+  manager. Fleet also records outstanding shutdowns on disk for shared virtual devices.
+
+#### Recover a shared device after interrupted shutdown
+
+Before dispatching shutdown or waiting for a released Fleet agent's boot to
+finish, the joined Mac creates an empty directory in `FleetShutdown` under
+its state folder. A missing boot callback at the start deadline also leaves
+a marker. A confirmed shutdown clears the marker. If a developer's device
+was already running, completion of the original restart clears it without
+powering off the device. No physical device is shut down by this mechanism.
+
+A new session manager using the same state refuses a marked device even
+if inventory lists it as stopped. The daemon uses its Mac state folder
+(default `~/Library/Application Support/Tether/standalone`). The release Mac
+app uses `~/Library/Application Support/dev.tether.Tether`. Different state
+folders do not share these markers. Disposable workers have separate
+provider and pool checks.
+
+For manual recovery, stop Fleet access and any daemons using that state.
+Confirm the exact simulator or emulator and that its start and shutdown
+operations have finished. Resolve the failure and confirm the guest is
+stopped. The marker name is the lowercase SHA-256 digest of the native
+device ID in NFC-normalized UTF-8 without a trailing newline. Use the
+simulator UDID or emulator AVD name, never a hub session ID. Only after
+confirming ownership and cleanup, use `rmdir` on that exact empty marker
+and restart Fleet. Leave unknown, linked or nonempty entries untouched.
+Never remove the parent folder to reset all devices.
+
+A crash before the marker is written, unavailable storage, a changed
+state folder or a device rename can leave cleanup untracked. Check the
+native inventory after an unexpected exit. Fleet does not automatically
+stop a previously running device on restart.
 
 **Shared devices retain state.** Resuming a session continues the same hold. A new
 hold changes who can control the device. Neither ending a session nor reinstalling

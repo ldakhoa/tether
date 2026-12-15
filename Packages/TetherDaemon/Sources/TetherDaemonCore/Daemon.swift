@@ -210,9 +210,11 @@ public enum Daemon {
                     }
                 }
             }
+            // Disposable workers have provider-specific fences and retire the whole guest.
+            let shutdownStore = options.hub != nil && slot == nil ? try SessionShutdownStore(state: state) : nil
             sessions = await DeviceSessions.serving(
                 registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly, afterSingleUse: singleUse,
-                admission: admission
+                admission: admission, shutdownStore: shutdownStore
             )
         } else {
             sessions = nil

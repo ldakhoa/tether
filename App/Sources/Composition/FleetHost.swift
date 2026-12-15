@@ -117,6 +117,9 @@ struct FleetHosting: Sendable {
         host: FleetHost, backends: [any DeviceBackend], registry: DeviceRegistry, server: TetherAgentServer
     ) -> Self {
         Self(host: host) { enrollment in
+            let state = Tether.identity.bundleSupportDirectory()
+            try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let shutdownStore = try SessionShutdownStore(state: state)
             let usb = FleetUSBDevices(registry: registry)
             await registry.observeLifecycle(usb)
             let devices = DeviceRegistry(backends: backends + [usb])
@@ -124,7 +127,7 @@ struct FleetHosting: Sendable {
             await devices.refresh()
             let load = MacLoad()
             let sessions = await DeviceSessions.serving(
-                devices, admission: SessionAdmission(readings: { load.latest() }), deviceScope: usb.scope
+                devices, admission: SessionAdmission(readings: { load.latest() }), shutdownStore: shutdownStore, deviceScope: usb.scope
             )
             usb.bind(to: devices, sessions: sessions)
             let remote = LiveRemoteControl(
