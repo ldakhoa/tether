@@ -506,6 +506,16 @@ must be empty and the native device must be stopped. The iOS check queries
 CoreSimulator by UDID. Android checks that the daemon’s emulator process
 for the exact test AVD exited.
 
+For a crash recovery drill, replace `TETHER_TEST_SHUTDOWN_RACE=1` with
+`TETHER_TEST_SHUTDOWN_LOSS=1` and keep the timeout flag. The harness kills
+only its temporary daemon after the first CLI exits successfully and the
+competing claim fails. A replacement daemon must deny access even after
+the simulator or emulator stops. The test then stops the replacement,
+checks the native state again and removes only the matching test marker.
+A fresh daemon must be able to run the second command on that same device.
+See [shared device recovery](fleet.md#recover-a-shared-device-after-interrupted-shutdown)
+for the manual procedure on a real host.
+
 To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.
 

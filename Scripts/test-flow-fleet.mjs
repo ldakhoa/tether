@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
+import { confirmNativeShutdown, interruptShutdown } from './fixtures/fleet-shutdown.mjs'
 import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -36,7 +37,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
-    const shutdownRace = process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
+    const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
+    if (shutdownLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
+    const shutdownRace = shutdownLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
     if (shutdownRace) assert.ok(liveName && !worker && suite, 'shutdown contention requires a shared cold suite')
     const iosLogin = process.env.TETHER_TEST_IOS_LOGIN === '1'
     if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
@@ -1096,8 +1099,17 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.ok(pending.revision)
             assert.match(await challenger.call(pending.sessionId, 'connect_device', { revision: pending.revision }, true), /already in use/)
             assert.ok(existsSync(marker), 'missed shutdown window before the competing claim returned')
-            challenger.agent.stdin.end()
             progress('Pinned MCP claim refused during unowned native shutdown')
+            if (shutdownLoss) {
+                await until('original CLI release before interruption', () => child.exitCode !== null)
+                assert.equal(child.exitCode, 0)
+                await interruptShutdown({
+                    daemon, marker, pending, challenger, inventoryRows, until, progress,
+                    native: { guest, pid, deviceSet, liveName },
+                    restart: () => { daemon = startDaemon(); return daemon },
+                })
+            }
+            challenger.agent.stdin.end()
         }
         await until('suite completion', () => child.exitCode !== null, 300)
         await child.done
@@ -1135,19 +1147,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             // The Mac has advertised a reusable device. Check the same guest independently
             // before the harness teardown can mask an incomplete shutdown.
             assert.deepEqual(readdirSync(join(directory, 'daemon', 'FleetShutdown')), [])
-            if (guest) {
-                assert.ok(guest.gone(pid), 'hub reported shutdown before the original Android guest exited')
-                progress(phase + ' confirmed by Android guest exit with no pending shutdown markers')
-            } else {
-                const inventory = JSON.parse(execFileSync('xcrun', [
-                    'simctl', '--set', deviceSet, 'list', 'devices', '-j',
-                ], { timeout: 15_000 }))
-                const matches = Object.values(inventory.devices).flat().filter(row => row.udid === process.env.TETHER_SIM_UDIDS)
-                assert.equal(matches.length, 1)
-                assert.equal(matches[0].name, liveName)
-                assert.equal(matches[0].state, 'Shutdown')
-                progress(phase + ' confirmed by CoreSimulator with no pending shutdown markers')
-            }
+            confirmNativeShutdown({ guest, pid, deviceSet, liveName })
+            progress(phase + ' confirmed by ' + (guest ? 'Android guest exit' : 'CoreSimulator') + ' with no pending shutdown markers')
         }
         if (!worker) await confirmShutdown('first cold device shutdown')
         if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
