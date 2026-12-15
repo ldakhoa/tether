@@ -147,7 +147,11 @@ struct FleetSimulatorSlotTests {
             try withExtendedLifetime(FleetDeviceSet(state: root)) { worker in
                 try worker.beginProvisioning()
                 FileHandle.standardOutput.write(Data(identifier.utf8))
-                raise(SIGKILL)
+                // A thread-directed raise can return before termination on Darwin.
+                // Keep the worker alive with its lock until the process dies.
+                guard kill(getpid(), SIGKILL) == 0 else { _exit(EXIT_FAILURE) }
+                sleep(2)
+                _exit(EXIT_FAILURE)
             }
         }
         let identifier = try #require(UUID(uuidString: String(decoding: result.standardOutputContent, as: UTF8.self)))
