@@ -185,6 +185,10 @@ fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
 #[derive(Default)]
 struct Mac {
     releases: AtomicUsize,
+    slow_release: AtomicBool,
+    releasing: Notify,
+    finish_release: Notify,
+    released: Notify,
     capturing: Notify,
     revoked: AtomicBool,
     delayed: AtomicBool,
@@ -228,6 +232,12 @@ impl DeviceAgent for Mac {
 
     async fn release(&self) {
         self.releases.fetch_add(1, Ordering::SeqCst);
+        if self.slow_release.load(Ordering::SeqCst) {
+            self.revoked.store(true, Ordering::SeqCst);
+            self.releasing.notify_one();
+            self.finish_release.notified().await;
+        }
+        self.released.notify_one();
     }
 }
 
@@ -360,4 +370,55 @@ async fn reserved_requests_need_an_explicit_handshake_and_never_run_as_tools() {
     request(&mut client, FRAME).await;
     assert_eq!(client.read_u32().await.unwrap(), 0);
     mac.capturing.notified().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_release_is_not_interrupted_or_repeated_by_renewal() {
+    let (mut client, mac) = connect().await;
+    mac.slow_release.store(true, Ordering::SeqCst);
+    request(&mut client, "disconnect_device").await;
+    mac.releasing.notified().await;
+    advance(Duration::from_secs(4)).await;
+    tokio::task::yield_now().await;
+    mac.finish_release.notify_one();
+    assert!(matches!(reply(&mut client).await, Reply::Released));
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn aborting_the_circuit_during_release_does_not_repeat_provider_cleanup() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_release.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let task = tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    request(&mut client, "disconnect_device").await;
+    mac.releasing.notified().await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    mac.finish_release.notify_one();
+    mac.released.notified().await;
+    released(&mac).await;
+    assert!(client.read_u8().await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_release_timeout_never_claims_success_or_aborts_cleanup() {
+    let (mut client, mac) = connect().await;
+    mac.slow_release.store(true, Ordering::SeqCst);
+    request(&mut client, "disconnect_device").await;
+    mac.releasing.notified().await;
+    let start = Instant::now();
+    assert!(
+        timeout(Duration::from_secs(6), client.read_u8())
+            .await
+            .unwrap()
+            .is_err()
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    mac.finish_release.notify_one();
+    timeout(Duration::from_secs(1), mac.released.notified())
+        .await
+        .unwrap();
+    released(&mac).await;
 }

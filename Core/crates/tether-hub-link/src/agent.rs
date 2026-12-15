@@ -314,19 +314,26 @@ pub trait DeviceAgent: Send + Sync + 'static {
     async fn frame(&self) -> Option<Vec<u8>>;
     async fn call(&self, request: Request, cancel: CancellationToken) -> Reply;
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply;
+    /// Relinquish only this circuit's owner. This can follow a refused or
+    /// interrupted claim. Finish cleanup independently of client lifetime.
     async fn release(&self);
 }
 
-struct Lease(Arc<dyn DeviceAgent>, bool);
+struct Lease(Option<Arc<dyn DeviceAgent>>);
+
+impl Lease {
+    // Move cleanup to a single independent task before yielding. Losing the
+    // circuit can drop the waiter but must never replay the provider call.
+    fn release(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        let agent = self.0.take()?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        Some(runtime.spawn(async move { agent.release().await }))
+    }
+}
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if !self.1
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
-            let agent = self.0.clone();
-            runtime.spawn(async move { agent.release().await });
-        }
+        drop(self.release());
     }
 }
 
@@ -335,7 +342,7 @@ pub(crate) async fn serve(
     agent: Arc<dyn DeviceAgent>,
     library_transfers: bool,
 ) {
-    let mut lease = Lease(agent.clone(), false);
+    let mut lease = Lease(Some(agent.clone()));
     match timeout(Duration::from_secs(10), agent.claim()).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
@@ -383,10 +390,10 @@ pub(crate) async fn serve(
                 };
                 let Some(data) = (tokio::select! {
                     biased;
-                    _ = stream.read_u8() => return Ok(()),
+                    _ = stream.read_u8() => return Ok(false),
                     result = timeout_at(idle, capture) => result?,
                 }) else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 let png = data
                     .filter(|bytes| crate::watch::valid_frame(bytes))
@@ -404,9 +411,7 @@ pub(crate) async fn serve(
                 continue;
             }
             if request.disconnect() {
-                lease.0.release().await;
-                lease.1 = true;
-                return send(&mut stream, &Reply::Released, MAX_REPLY).await;
+                return Ok::<bool, io::Error>(true);
             }
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
@@ -430,11 +435,11 @@ pub(crate) async fn serve(
             };
             let reply = tokio::select! {
                 biased;
-                _ = stream.read_u8() => return Ok(()),
+                _ = stream.read_u8() => return Ok(false),
                 result = timeout(Duration::from_secs(180), operation) => result?,
             };
             if reading && !timeout(Duration::from_secs(4), agent.renew()).await? {
-                return Ok(());
+                return Ok(false);
             }
             timeout(
                 Duration::from_secs(15),
@@ -444,8 +449,16 @@ pub(crate) async fn serve(
             idle = Instant::now() + IDLE;
         }
     };
-    tokio::select! {
-        _ = refresh => {}
-        _ = session => {}
+    let disconnect = tokio::select! {
+        _ = refresh => false,
+        result = session => matches!(result, Ok(true)),
+    };
+    // Stop renewal first. A provider may revoke access immediately and
+    // still need time to close its streams. Never confirm a timed-out release.
+    if disconnect
+        && let Some(task) = lease.release()
+        && matches!(timeout(Duration::from_secs(5), task).await, Ok(Ok(())))
+    {
+        let _ = send(&mut stream, &Reply::Released, MAX_REPLY).await;
     }
 }
