@@ -74,6 +74,9 @@ public actor DeviceSessions {
         var installation: String?
         var holder: SessionHolder
         var accessGrant = SessionAccessGrant()
+        // In-flight screenshots and stream starts must stop for a removed
+        // observer without interrupting the agent or other observers.
+        var observers: [UUID: SessionAccessGrant] = [:]
         var since: Date
         /// Set while no connection of the person shows the device: when the session ends.
         var waitingUntil: Date?
@@ -126,7 +129,7 @@ public actor DeviceSessions {
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
     private var disconnectGrace: TimeInterval?
-    private var fleetMembers: Set<String> = []
+    private var fleetMembers: Set<String>?
     private var administrators: Set<String> = []
     private var membershipCurrent: @Sendable () -> Bool = { false }
     var holds: [String: Hold] = [:]
@@ -221,6 +224,12 @@ public actor DeviceSessions {
         guard connections[connection] != nil else { return (.notHeld, nil) }
         if let refusal = open(connection, deviceID, for: access) { return (refusal, nil) }
         guard let hold = holds[deviceID] else { return (.notHeld, nil) }
+        if hold.holder.isAgent {
+            if let grant = hold.observers[connection] { return (nil, grant) }
+            let grant = SessionAccessGrant()
+            holds[deviceID]?.observers[connection] = grant
+            return (nil, grant)
+        }
         return (nil, hold.accessGrant)
     }
 
@@ -329,6 +338,9 @@ public actor DeviceSessions {
 
     /// A person's connection was established. Notices kept for them are delivered now.
     public func connect(_ connection: UUID, person: SessionPerson, listener: SessionListener) {
+        // A pairing can outlive its membership. After the first roster,
+        // accept only current members. Direct Mac pairings have no member ID.
+        if let member = person.memberID, let fleetMembers, !fleetMembers.contains(member) { return }
         connections[connection] = Connection(person: person, listener: listener)
         listener.changed(states())
         for notice in pendingNotices.removeValue(forKey: person.key) ?? [] {
@@ -339,7 +351,14 @@ public actor DeviceSessions {
     /// The connection ended: the sessions only it showed start to wait.
     public func disconnect(_ connection: UUID) {
         guard connections.removeValue(forKey: connection) != nil else { return }
+        revokeObservation(connection)
         settle()
+    }
+
+    private func revokeObservation(_ connection: UUID) {
+        for id in holds.keys where holds[id]?.observers[connection] != nil {
+            holds[id]?.observers.removeValue(forKey: connection)?.revoke()
+        }
     }
 
     func resume(_ connection: UUID, _ deviceID: String, sessionID: String) -> SessionRefusal? {
@@ -445,6 +464,8 @@ public actor DeviceSessions {
             }
             hold.accessGrant.revoke()
             hold.accessGrant = SessionAccessGrant()
+            for grant in hold.observers.values { grant.revoke() }
+            hold.observers.removeAll()
             hold.holder = me
             hold.sessionID = UUID()
             hold.installation = nil
@@ -470,10 +491,10 @@ public actor DeviceSessions {
     public func transferSession(
         _ deviceID: String, sessionID: String, to administrator: SessionPerson, replacement: UUID
     ) async -> String? {
-        guard let member = administrator.memberID, fleetMembers.contains(member), acceptsDevice(deviceID),
+        guard let member = administrator.memberID, fleetMembers?.contains(member) == true, acceptsDevice(deviceID),
               var hold = holds[deviceID], hold.sessionID.uuidString == sessionID, replacement != hold.sessionID,
               hold.waitingUntil == nil, let previous = hold.holder.person, let owner = previous.memberID,
-              owner != member, fleetMembers.contains(owner) else {
+              owner != member, fleetMembers?.contains(owner) == true else {
             return "The session changed. Refresh and choose it again."
         }
         let showing = connections.values.filter { $0.person.key == previous.key && $0.shows(deviceID) }
@@ -649,9 +670,22 @@ public actor DeviceSessions {
         // otherwise acquire a new hold on the next device in the batch.
         var notifications: [(String, [Connection])] = []
         for (deviceID, hold) in holds where matches(hold.holder) {
-            let shows = connections.values.filter { $0.person.key == hold.holder.key && $0.shows(deviceID) }
-            notifications.append((deviceID, shows))
+            if reason != .revoked {
+                let shows = connections.values.filter { $0.person.key == hold.holder.key && $0.shows(deviceID) }
+                notifications.append((deviceID, shows))
+            }
             end(deviceID, reason: reason)
+        }
+        if reason == .revoked {
+            // Remove idle and observing connections too. A spectator shares
+            // the agent's picture but must never revoke the agent's grant.
+            for (id, entry) in connections where matches(.person(entry.person)) {
+                connections[id] = nil
+                revokeObservation(id)
+                for device in entry.shown.union(entry.touched) {
+                    notifications.append((device, [entry]))
+                }
+            }
         }
         settle()
         for (deviceID, shows) in notifications {
@@ -679,6 +713,7 @@ public actor DeviceSessions {
             afterSingleUse()
         }
         hold.accessGrant.revoke()
+        for grant in hold.observers.values { grant.revoke() }
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
         }

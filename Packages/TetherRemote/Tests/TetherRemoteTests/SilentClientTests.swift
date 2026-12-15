@@ -36,6 +36,30 @@ struct SilentClientTests {
         #expect(try await rotation.value == .done)
     }
 
+    @Test func removingAnAgentSpectatorWhileOpeningBlocksThePendingScreenshot() async throws {
+        let backend = SlowStartBackend()
+        let sessions = DeviceSessions(shutDown: { _ in })
+        let loop = try await BrowserLoopback(deviceSessions: sessions, backend: backend)
+        defer { loop.cleanUp() }
+        await sessions.endSessions(ofMembersNotIn: ["viewer"])
+        let client = try await browserSession(loop, member: FleetMember(id: "viewer", name: "Viewer"))
+        defer {
+            client.close(.closedByClient)
+            backend.gate.continuation.finish()
+        }
+        #expect(await sessions.agentCall("SLOW") == nil)
+        let capture = Task {
+            try await client.request { .screenshot(requestId: $0, deviceId: "SLOW") }
+        }
+        try await eventually("spectator screenshot waiting for device") { backend.opening.withLock { $0 } }
+        await sessions.endSessions(ofMembersNotIn: [])
+        backend.gate.continuation.finish()
+        guard case .failed = try await capture.value else { throw TestFailure("sent a revoked viewer a screenshot") }
+        let late = try await client.request { .screenshot(requestId: $0, deviceId: "SLOW") }
+        guard case .failed = late else { throw TestFailure("accepted another revoked request") }
+        #expect(await sessions.state(of: "SLOW")?.holder == .anAgent)
+    }
+
     @Test func endingASessionWhileOpeningDoesNotPublishTheLateStream() async throws {
         let backend = SlowStartBackend()
         let sessions = DeviceSessions(shutDown: { _ in })
@@ -168,10 +192,10 @@ struct SilentClientTests {
         #expect(loop.server.liveCounts.value(.sessions) == 1)
     }
 
-    private func browserSession(_ loop: BrowserLoopback) async throws -> SessionCore {
+    private func browserSession(_ loop: BrowserLoopback, member: FleetMember? = nil) async throws -> SessionCore {
         let channel = loop.webSocketChannel(origin: loop.origin)
         try await channel.start(timeout: .seconds(5))
-        guard case .open(let code, _, _, _) = try loop.server.beginPairing() else { throw TestFailure("pairing did not open") }
+        guard case .open(let code, _, _, _) = try loop.server.beginPairing(member: member) else { throw TestFailure("pairing did not open") }
         let connection = try RemoteClientConnection.pair(config: loop.credentials.config, code: code)
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: loop.credentials)
         _ = try await client.handshake(timeout: .seconds(5))

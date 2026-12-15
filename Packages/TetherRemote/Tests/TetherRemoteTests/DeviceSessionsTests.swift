@@ -637,6 +637,32 @@ struct DeviceSessionsTests {
         #expect(f.heard(tab).notices.map(\.reason) == [.revoked])
     }
 
+    @Test func revokedMembersLoseIdleTabsAndSpectatorStreamsBeforeReentry() async throws {
+        let f = Fixture()
+        let sessions = f.sessions
+        let spectator = await f.connect(Self.ana)
+        let idle = await f.connect(Self.ana)
+        #expect(await sessions.agentCall(Self.phone) == nil)
+        let other = await f.connect(Self.ben)
+        let revoked = try #require(await sessions.admit(spectator, Self.phone, for: .view).grant)
+        let kept = try #require(await sessions.admit(other, Self.phone, for: .view).grant)
+        await sessions.endSessions(ofMembersNotIn: ["member-b"])
+        #expect(!revoked.isValid)
+        #expect(kept.isValid)
+        #expect(f.heard(spectator).lost == [Self.phone])
+        #expect(await sessions.admit(spectator, Self.phone, for: .view).grant == nil)
+        #expect(await sessions.takeOver(idle, Self.phone) == .notHeld)
+        let stale = await f.connect(Self.ana)
+        #expect(await sessions.open(stale, Self.tablet, for: .control) == .notHeld)
+        #expect(await sessions.state(of: Self.phone)?.holder == .anAgent)
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"])
+        #expect(await sessions.open(idle, Self.tablet, for: .control) == .notHeld)
+        let fresh = await f.connect(Self.ana)
+        #expect(await sessions.open(fresh, Self.tablet, for: .control) == nil)
+        #expect(await sessions.takeOver(fresh, Self.phone) == nil)
+        #expect(!kept.isValid)
+    }
+
     @Test func aRemovedInviteEndsTheMembersSessions() async throws {
         let f = Fixture()
         let ana = await f.connect(Self.ana)
