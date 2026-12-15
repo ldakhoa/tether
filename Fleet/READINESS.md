@@ -1532,6 +1532,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E150 · Hosted db592813, P0-03. [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49610309611/job/152777481157) built using devicectl fallback. Pinned contention, owner loss, retired Watch and successor release passed. One loopback 589×1280 frame took 58.73 ms request to grant and 801.09 ms grant to PNG. The cold suite failed at simctl launch after the 30 s command deadline. Phase and reason for the delay are unknown. No successful login or cold JUnit result inferred. The separate stopped private-set provisioning and retirement test passed in 5.767 s.
 
+- E151 · Local P0-03, 287b3d79. All four probe tests passed including a simulated launch timeout with a single pinned dispatch and a sanitized phase. Only the test harness budgets changed. On iOS 26.3 the cold suite passed in 36.17 s including login markers, camera permission, reinstall, Watch and JUnit. CoreSimulator confirmed deletion. Hosted 26.5 still requires a new run.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
