@@ -791,6 +791,12 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   found by inspection. No real lost acknowledgement or booted clean iOS
   session was exercised. Recovery after process loss still needs review.
 
+- E63 · Hosted c8c3b1c4. [macOS 26](https://github.com/ldakhoa/tether/actions/runs/49546717140/job/152549811716)
+  passed build, iOS 26.5 Watch frame and cold external suite, both with
+  zero skips. One direct WS observation at 589×1280 took 168.14 ms to
+  grant and 2408.64 ms from grant to PNG. Dashboard, image and Linux
+  passed. Core failed as recorded in E59. No hosted Android result.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
