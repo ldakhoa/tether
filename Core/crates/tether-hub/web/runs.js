@@ -266,7 +266,25 @@ runHistory = (() => {
       if (!available() || details?.id !== id || !Array.isArray(details.flows)) throw new Error('This run is no longer available.');
       return details;
     }
-    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor), preview };
+    function open(href) {
+      const match = /^\/\?run=([\da-f-]+)(?:&case=[1-9]\d{0,2}(?:&step=[1-9]\d{0,4})?)?#runs$/i.exec(href);
+      if (!match || !validRun(match[1])) return false;
+      const id = match[1];
+      if (owner !== member || location.hash !== '#runs' || snapshot?.open !== open ||
+          !result.items.some(item => item.id === id)) return true;
+      const params = new URLSearchParams(location.search);
+      const list = new URLSearchParams();
+      for (const key of ['build', ...Object.keys(filters), 'after', 'before']) {
+        if (params.has(key)) list.set(key, params.get(key));
+      }
+      const returnTo = `/${list.size ? `?${list}` : ''}#runs`;
+      history.replaceState({ owner, focusRun: id }, '', returnTo);
+      history.pushState({ owner, run: id, returnTo }, '', href);
+      showView();
+      return true;
+    }
+    const restore = history.state?.owner === member && validRun(history.state?.focusRun) ? history.state.focusRun : null;
+    return { items: result.items, newer: pageLink('after', result.prevCursor), older: pageLink('before', result.nextCursor), preview, open, restore };
   }
 
   function drawList(result) {
@@ -299,7 +317,17 @@ runHistory = (() => {
     const build = query.get('build');
     syncAddress();
     get('run-filters').hidden = !!run;
-    get('all-runs').hidden = !run && !build;
+    const all = get('all-runs');
+    const state = history.state;
+    const returning = run && state?.owner === member && state?.run === run && /^\/(?:\?[^#]*)?#runs$/.test(state.returnTo);
+    all.hidden = !run && !build;
+    all.href = returning ? state.returnTo : '/#runs';
+    all.textContent = returning ? 'Back to results' : 'All Runs';
+    all.onclick = returning ? event => {
+      if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      event.preventDefault();
+      history.back();
+    } : null;
     get('runs-title').textContent = run ? 'Run Details' : build ? `Runs for Build ${build}` : 'Flow Runs';
     query.set('limit', '25');
     try {
@@ -312,7 +340,7 @@ runHistory = (() => {
           result.live = liveDevices(result);
           for (const flow of result.flows) prepareFlow(result.id, flow);
         }
-        snapshot = run ? { run: result } : listing(result, query);
+        snapshot = run ? { run: result, returning: !!returning } : listing(result, query);
         if (dashboard) publishDashboard();
         else if (run) {
           pages.replaceChildren();

@@ -49,6 +49,9 @@ all pages. Replace `release/ios` with part of a branch, commit, app name, author
 On **Runs**, click a branch or commit to start a new search. A short commit label searches
 for the full recorded commit. Combine this search with the flow name, source, status,
 failure cause and flaky filters. The address includes the search terms for sharing.
+Open a run or a failure from its preview, then choose **Back to results** or press
+**Escape** to return to that row. The tab remembers your filters and page. A shared
+run link opens the report directly and leaves your search terms out.
 
 On Devices, Sessions, Builds and Flow Runs, press **/** outside a text field to focus the
 list filter. **↓** and **↑** from the filter jump to the first and last available result.

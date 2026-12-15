@@ -322,7 +322,7 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
   );
 }
 
-function Details({ run }: { run: RunDetails }) {
+function Details({ run, returning }: { run: RunDetails; returning?: boolean }) {
   const [filter, setFilter] = useState<string | null>(null);
   const shortcuts = useContext(FilterShortcuts);
   const report = useRef<HTMLDivElement>(null);
@@ -330,18 +330,25 @@ function Details({ run }: { run: RunDetails }) {
   useLayoutEffect(() => {
     if (opened.current) return;
     const target = linkedRunTarget(run, location.search);
-    if (!target) return;
     opened.current = true;
-    if (document.activeElement === document.body && !document.querySelector('dialog[open], [role="menu"]')) jumpToFailure(target);
-  }, [run]);
+    if (document.activeElement !== document.body || document.querySelector('dialog[open], [role="menu"]')) return;
+    if (target) jumpToFailure(target);
+    else if (returning) document.getElementById('all-runs')?.focus();
+  }, [run, returning]);
   const { causes, cause, failures, positions, visible } = failureReview(run.flows, filter);
   const navigate = useEffectEvent((event: KeyboardEvent) => {
-    if ((event.key !== 'j' && event.key !== 'k') || event.repeat || !listMove(event, false, shortcuts)) return;
+    if (event.repeat || !listMove(event, false, shortcuts)) return;
     const target = event.target;
     if (!(target instanceof HTMLElement) || !report.current?.getClientRects().length
-      || (target !== document.body && !report.current.contains(target))
+      || (target !== document.body && target.id !== 'all-runs' && !report.current.contains(target))
       || target.isContentEditable || target.closest('input, textarea, select, video, audio, [role="textbox"], [role="combobox"]')
       || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]')) return;
+    if (event.key === 'Escape' && returning && !document.fullscreenElement) {
+      event.preventDefault();
+      document.getElementById('all-runs')?.click();
+      return;
+    }
+    if (event.key !== 'j' && event.key !== 'k') return;
     const index = target.closest<HTMLElement>('[data-run-flow]')?.dataset.runFlow;
     const destination = adjacentFailure(failures, index === undefined ? null : Number(index), event.key);
     if (!destination) return;
@@ -455,14 +462,26 @@ function FlowRows({ id, flows, grouped }: { id: string; flows: RunFlow[]; groupe
 
 function Listing({ results }: { results: RunList }) {
   const { selected, select, close } = usePreviewSelection<string>('run');
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!results.restore || document.activeElement !== document.body || document.querySelector('dialog[open], [role="menu"]')) return;
+    const row = Array.from(list.current!.querySelectorAll<HTMLElement>('[data-list-key]'))
+      .find(item => item.dataset.listKey === `run:${results.restore}`);
+    (row ?? document.querySelector<HTMLInputElement>('#run-controls input'))?.focus();
+    row?.closest('article')?.scrollIntoView({ block: 'nearest' });
+  }, [results.restore]);
   const index = results.items.findIndex(run => run.id === selected);
   const run = results.items[index];
   const url = run && `/?run=${encodeURIComponent(run.id)}#runs`;
   if (selected && !run) select(null);
-  return <div className="flex flex-col gap-3">
+  return <div ref={list} className="flex flex-col gap-3" onClick={event => {
+    if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const href = (event.target as Element).closest('a')?.getAttribute('href');
+    if (href && results.open?.(href)) event.preventDefault();
+  }}>
     {results.items.map(item => <Summary key={item.id} run={item} preview={results.preview && (() => select(item.id))} />)}
     {run && results.preview && <PreviewDialog kind="run" itemKey={run.id} index={index} count={results.items.length}
-      move={offset => select(results.items[index + offset]?.id ?? run.id)} open={() => location.assign(url)} close={close}
+      move={offset => select(results.items[index + offset]?.id ?? run.id)} open={() => { if (!results.open?.(url)) location.assign(url); }} close={close}
       action={<a className={buttonVariants({ size: 'sm' })} href={url}>Open Run <kbd>↵</kbd></a>}>
       <Summary run={run} expanded />
       <PreviewFlows id={run.id} load={results.preview} />
@@ -481,5 +500,5 @@ function Listing({ results }: { results: RunList }) {
 
 export const Runs = memo(function Runs({ results }: { results: RunResults | null }) {
   if (!results) return null;
-  return 'run' in results ? <Details key={results.run.id} run={results.run} /> : <Listing results={results} />;
+  return 'run' in results ? <Details key={results.run.id} run={results.run} returning={results.returning} /> : <Listing results={results} />;
 });

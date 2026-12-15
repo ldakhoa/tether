@@ -1956,6 +1956,47 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
   assert.equal(calls.length, 4);
 });
 
+test('run navigation remembers the list only in the current account history and rejects stale opens', async () => {
+  const id = '00000000-0000-4000-8000-00000000a001';
+  const page = fleetPage(address => address.startsWith('/api/v1/runs') ? { status: 200, body: address.includes('?')
+    ? { items: [{ id, status: 'failed' }] } : { id, status: 'failed', flows: [] } } : { status: 401, body: {} },
+    '?build=3&context=qa%2Fmain&before=4&extra=omit');
+  await settle();
+  loadLibrary(page);
+  const history = page.context.history;
+  const replace = history.replaceState;
+  let previous: unknown;
+  history.replaceState = (state, title, href) => { history.state = state; replace(state, title, href); };
+  history.pushState = (state, title, href) => { previous = history.state; history.replaceState(state, title, href); };
+  const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
+  vm.runInContext(readFileSync(script, 'utf8'), page.context);
+  const view = dashboard(page);
+  page.location.hash = '#runs';
+  page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'viewer' }));
+  await settle();
+  const list = view.workspace().runs;
+  assert.ok(list && 'items' in list && list.open);
+  assert.equal(list.open('//example.test'), false);
+  assert.equal(list.open('/?run=../#runs'), false);
+  const target = runLink(id, 1, 2)!;
+  assert.ok(list.open(target));
+  await settle();
+  assert.equal(page.location.search, `?run=${id}&case=2&step=3`);
+  assert.equal(history.state.returnTo, '/?build=3&context=qa%2Fmain&before=4#runs');
+  assert.equal(page.element('all-runs').textContent, 'Back to results');
+  history.replaceState(previous, '', history.state.returnTo);
+  page.showView();
+  await settle();
+  const restored = view.workspace().runs;
+  assert.ok(restored && 'items' in restored && restored.restore === id);
+  list.open(target);
+  assert.equal(page.location.search, '?build=3&context=qa%2Fmain&before=4');
+  page.render(mixedFleet({ accounts: true, member_id: 'two', role: 'viewer' }));
+  await settle();
+  const changed = view.workspace().runs;
+  assert.ok(changed && 'items' in changed && !changed.restore);
+});
+
 test('Runs retains list filters in paging links and discards detail on sign-out', async () => {
   const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
     items: [{ id: 'sample', status: 'failed', failureKind: 'product' }], nextCursor: 10, prevCursor: 23,

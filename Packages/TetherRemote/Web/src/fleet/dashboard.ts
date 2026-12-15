@@ -252,12 +252,14 @@ export interface RunDetails extends RunSummary {
 
 export interface RunList {
   items: RunSummary[];
+  open?: (href: string) => boolean;
+  restore?: string | null;
   newer: string | null;
   older: string | null;
   preview?: (id: string, signal: AbortSignal) => Promise<RunDetails>;
 }
 
-export type RunResults = { run: RunDetails } | RunList;
+export type RunResults = { run: RunDetails; returning?: boolean } | RunList;
 
 const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
@@ -501,10 +503,12 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
     }
   }
   if (model.accounts && model.view === 'runs' && model.runs && 'items' in model.runs) {
-    for (const run of model.runs.items) {
+    const resultsPage = model.runs;
+    for (const run of resultsPage.items) {
+      const href = `/?run=${encodeURIComponent(run.id)}#runs`;
       add({ key: `run:${run.id}`, group: 'Runs', label: run.build?.appName || run.id,
         detail: [run.ci?.branch, outcomeLabel(run), run.build && run.id].filter(Boolean).join(' · '),
-        icon: '/#runs', run: () => location.assign(`/?run=${encodeURIComponent(run.id)}#runs`) },
+        icon: '/#runs', run: () => { if (!resultsPage.open?.(href)) location.assign(href); } },
         [run.createdBy, run.ci?.commit].join(' '));
     }
   }
