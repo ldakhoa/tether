@@ -69,15 +69,24 @@ fn uuid_name(name: &[u8]) -> bool {
         })
 }
 
-pub(super) fn checks(path: &Path) -> Vec<Check> {
-    let Ok(state) = private_dir(rustix::fs::CWD, path) else {
-        return vec![Check::new(
+pub(super) fn checks(path: &Path, slot: Option<&Path>) -> Option<Vec<Check>> {
+    let state = private_dir(rustix::fs::CWD, path);
+    let mut results = match &state {
+        Ok(fd) => guest_checks(fd),
+        Err(_) => vec![Check::new(
             "worker_state",
             Status::Fail,
             "Use an existing private state directory owned by the worker account. Check for symbolic links.",
-        )];
+        )],
     };
-    let android = match statat(&state, "FleetAVDs", AtFlags::SYMLINK_NOFOLLOW) {
+    if let Some(path) = slot {
+        results.push(pool_slot(path, state.as_ref().ok())?);
+    }
+    Some(results)
+}
+
+fn guest_checks(state: &OwnedFd) -> Vec<Check> {
+    let android = match statat(state, "FleetAVDs", AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => {
             Check::new("emulator_cleanup", Status::Ok, "No FleetAVDs entry found.")
         }
@@ -99,14 +108,14 @@ pub(super) fn checks(path: &Path) -> Vec<Check> {
             "Private directory. This snapshot cannot confirm process exit or grant a lease.",
         ),
         android,
-        simulator(&state),
+        simulator(state),
     ]
 }
 
 /// Inspect only the numbered slot from the generation log. Other workers
 /// may legitimately hold adjacent slots. An absent marker cannot prove
 /// that the daemon has exited or that its advisory lock has been released.
-pub(super) fn pool_slot(path: &Path) -> Option<Check> {
+fn pool_slot(path: &Path, state: Option<&OwnedFd>) -> Option<Check> {
     let name = path.file_name()?.to_str()?;
     if !(1..=16).any(|index| index.to_string() == name) {
         return None;
@@ -121,19 +130,62 @@ pub(super) fn pool_slot(path: &Path) -> Option<Check> {
             "Cannot verify the private pool and numbered slot. Check ownership and permissions.",
         ));
     };
-    Some(
-        match statat(&slot, ".tether-occupied", AtFlags::SYMLINK_NOFOLLOW) {
-            Err(Errno::NOENT) => Check::new(
-                id,
-                Status::Ok,
-                "No occupancy marker found. Confirm the generation and process exit separately.",
-            ),
-            Ok(_) => Check::new(
-                id,
-                Status::Fail,
-                "Slot marked occupied. Verify the generation, daemon exit and guest cleanup before recovery.",
-            ),
-            Err(_) => Check::new(id, Status::Fail, "Cannot check the pool occupancy marker."),
-        },
-    )
+    Some(match private_dir(&slot, Path::new(".tether-occupied")) {
+        Err(Errno::NOENT) => Check::new(
+            id,
+            Status::Ok,
+            "No occupancy marker found. Confirm the generation and process exit separately.",
+        ),
+        Ok(marker) => {
+            if let Some(generation) =
+                state.and_then(|state| generation(state, &slot, &marker, name))
+            {
+                let mut check = Check::new(
+                    id,
+                    Status::Fail,
+                    format!(
+                        "Slot marked occupied for generation {generation}. Verify daemon exit and guest cleanup."
+                    ),
+                );
+                check.worker_generation = Some(generation);
+                check
+            } else {
+                Check::new(
+                    id,
+                    Status::Fail,
+                    "Slot marked occupied. Cannot match this state directory to a recorded generation. Keep the slot quarantined.",
+                )
+            }
+        }
+        Err(_) => Check::new(
+            id,
+            Status::Fail,
+            "Cannot verify the private pool occupancy marker.",
+        ),
+    })
+}
+
+// Match FleetWorkerPool.swift. Never print arbitrary xattr bytes or paths.
+// Even a matching record is diagnostic only. A daemon or guest may still be live.
+fn generation(state: &OwnedFd, slot: &OwnedFd, marker: &OwnedFd, name: &str) -> Option<String> {
+    let mut buffer = [0u8; 192];
+    let count =
+        rustix::fs::fgetxattr(marker, "dev.tether.fleet.worker.v1", &mut buffer[..]).ok()?;
+    let (id, record) = std::str::from_utf8(&buffer[..count])
+        .ok()?
+        .split_once(':')?;
+    if !uuid_name(id.as_bytes()) {
+        return None;
+    }
+    let identity = |fd: &OwnedFd| {
+        let info = fstat(fd).ok()?;
+        Some(format!("{}:{}", info.st_dev, info.st_ino))
+    };
+    let expected = format!(
+        "{name}:{}:{}:{}",
+        identity(state)?,
+        identity(slot)?,
+        identity(marker)?
+    );
+    (record == expected).then(|| id.to_owned())
 }

@@ -35,6 +35,7 @@ pub struct Check {
     pub id: &'static str,
     pub status: Status,
     pub message: String,
+    worker_generation: Option<String>,
 }
 
 impl Check {
@@ -43,6 +44,7 @@ impl Check {
             id,
             status,
             message: message.into(),
+            worker_generation: None,
         }
     }
 
@@ -198,7 +200,12 @@ fn report(groups: [(&str, Option<Vec<Check>>); 3], as_json: bool) -> i32 {
         for check in checks {
             ok &= check.status != Status::Fail;
             if as_json {
-                items.push(json!({"id":check.id, "status":check.label(), "message":check.message}));
+                let mut item =
+                    json!({"id":check.id, "status":check.label(), "message":check.message});
+                if let Some(generation) = check.worker_generation {
+                    item["worker_generation"] = Value::String(generation);
+                }
+                items.push(item);
             } else {
                 println!("  {:7} {}", check.label(), check.message);
             }
@@ -252,10 +259,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
                 _ => return Err(HELP.into()),
             }
         }
-        let mut checks = worker::checks(state.ok_or(HELP)?);
-        if let Some(slot) = slot {
-            checks.push(worker::pool_slot(slot).ok_or(HELP)?);
-        }
+        let checks = worker::checks(state.ok_or(HELP)?, slot).ok_or(HELP)?;
         return Ok(report(
             [("common", Some(checks)), ("ios", None), ("android", None)],
             as_json,

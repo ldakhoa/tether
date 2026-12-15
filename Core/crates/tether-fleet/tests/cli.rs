@@ -1250,3 +1250,70 @@ fn worker_doctor_checks_the_logged_slot_even_before_guest_creation() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_correlates_only_a_complete_record_on_the_original_directories() {
+    use rustix::fs::{XattrFlags, fsetxattr};
+    use std::os::unix::fs::MetadataExt;
+    let home = tempdir().unwrap();
+    let state = home.path().join("private-response");
+    let slot = home.path().join("1");
+    let marker = slot.join(".tether-occupied");
+    for dir in [&state, &slot, &marker] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::set_permissions(home.path(), Permissions::from_mode(0o700)).unwrap();
+    let inspect = || {
+        let text = invoke(
+            cli(home.path())
+                .args(["doctor", "worker", "--json", "--state-dir"])
+                .arg(&state)
+                .arg("--pool-slot")
+                .arg(&slot),
+            1,
+        );
+        let value: Value = serde_json::from_str(&text).unwrap();
+        let item = &value["common"][3];
+        assert_eq!(item["status"], "fail");
+        item.get("worker_generation").cloned()
+    };
+    let identity = |path: &Path| {
+        let info = fs::metadata(path).unwrap();
+        format!("{}:{}", info.dev() as i32, info.ino())
+    };
+    let generation = "00000000-0000-4000-8000-000000000001";
+    let record = format!(
+        "{generation}:1:{}:{}:{}",
+        identity(&state),
+        identity(&slot),
+        identity(&marker)
+    );
+    let set = |bytes: &[u8]| {
+        fsetxattr(
+            fs::File::open(&marker).unwrap(),
+            "dev.tether.fleet.worker.v1",
+            bytes,
+            XattrFlags::empty(),
+        )
+        .unwrap();
+    };
+    assert_eq!(inspect(), None);
+    for bad in [
+        b"private-response".as_slice(),
+        &[255; 32],
+        &[65; 512],
+        record.replace(generation, "private-response").as_bytes(),
+    ] {
+        set(bad);
+        assert_eq!(inspect(), None);
+    }
+    set(record.as_bytes());
+    assert_eq!(inspect(), Some(serde_json::json!(generation)));
+    fs::rename(&marker, slot.join("previous")).unwrap();
+    fs::create_dir(&marker).unwrap();
+    fs::set_permissions(&marker, Permissions::from_mode(0o700)).unwrap();
+    set(record.as_bytes());
+    assert_eq!(inspect(), None);
+}
