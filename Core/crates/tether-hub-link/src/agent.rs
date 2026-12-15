@@ -225,6 +225,9 @@ impl From<&'static str> for ClaimError {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Ready,
+    /// Hub only. Every automatic queue ticket vanished before any Mac
+    /// dispatch. Never infer this from a timeout, disconnect or error text.
+    QueueInvalidated,
     /// Hub-only response to an explicit choice among revision-bound targets.
     Selected {
         cold: bool,

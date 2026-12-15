@@ -1479,11 +1479,17 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     let choices =
         format!("/api/v1/devices/any?wait=2&candidate={absent}.{rev}&candidate={session}.{rev}");
     assert!(dial.open(&choices, &allowed).await.is_err());
-    assert!(
+    // The excluded token gets no identity or claim, just as if every
+    // revision disappeared. A WebSocket upgrade alone never grants access.
+    let mut excluded = WsByteStream::new(
         dial.open_queue(&choices, &other, QueueMode::Automatic)
             .await
-            .is_err()
+            .unwrap(),
     );
+    assert!(matches!(
+        agent::receive(&mut excluded, MAX_REPLY).await.unwrap(),
+        Reply::QueueInvalidated
+    ));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
     let mut automatic = WsByteStream::new(
         dial.open_queue(&choices, &allowed, QueueMode::Automatic)
@@ -1649,5 +1655,104 @@ async fn fresh_pressure_prevents_inspection_and_returns_retryable_load_before_ma
     ));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
     mac.stop().await;
+    fleet.stop().await;
+}
+
+#[tokio::test]
+async fn lost_revision_after_dispatch_never_authorizes_automatic_rediscovery() {
+    let mut fleet = Fleet::start("queue-dispatched").await;
+    let cookie = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Device","host":false,"write":false,"devices":true}),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let bearer = format!("Bearer {key}");
+    let list = async || {
+        ok(fleet
+            .send(
+                "GET",
+                "/api/v1/devices?platform=ios",
+                &[("authorization", &bearer)],
+                "",
+            )
+            .await)
+    };
+    let page = PageServer::start("mac").await;
+    let probe = Arc::new(Inspection::default());
+    let actions = Arc::new(TestMac {
+        inspection: Some(probe.clone()),
+        ..Default::default()
+    });
+    actions.stall_claim.store(true, Ordering::SeqCst);
+    let mac = fleet
+        .connect_actions(&fleet.add_mac("Primary"), &page, actions.clone(), true)
+        .await;
+    let neighbor = Arc::new(Inspection::default());
+    let other = fleet
+        .connect_actions(
+            &fleet.add_mac("Neighbor"),
+            &page,
+            Arc::new(TestMac {
+                inspection: Some(neighbor.clone()),
+                ..Default::default()
+            }),
+            true,
+        )
+        .await;
+    eventually("both Macs", async || {
+        list().await["items"].as_array().unwrap().len() == 2
+    })
+    .await;
+    let snapshot = list().await;
+    let mut path = String::from("/api/v1/devices/any?wait=5");
+    for name in ["Primary", "Neighbor"] {
+        let row = snapshot["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["host"] == name)
+            .unwrap();
+        path.push_str(&format!(
+            "&candidate={}.{}",
+            row["sessionId"].as_str().unwrap(),
+            row["revision"].as_str().unwrap()
+        ));
+    }
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut stream = WsByteStream::new(
+        dial.open_queue(&path, key, QueueMode::Automatic)
+            .await
+            .unwrap(),
+    );
+    eventually("Mac entered claim", async || {
+        actions.held.load(Ordering::SeqCst)
+    })
+    .await;
+    actions.replaced.store(true, Ordering::SeqCst);
+    mac.devices_changed();
+    // Even though another exact match exists, the first outcome is unknown.
+    // A disconnected stream must carry neither a grant nor QueueInvalidated.
+    assert!(
+        timeout(
+            Duration::from_secs(3),
+            agent::receive::<Reply>(&mut stream, MAX_REPLY)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    eventually("stalled Mac released", async || {
+        !actions.held.load(Ordering::SeqCst)
+    })
+    .await;
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    assert_eq!(neighbor.claims.load(Ordering::SeqCst), 0);
+    mac.stop().await;
+    other.stop().await;
     fleet.stop().await;
 }

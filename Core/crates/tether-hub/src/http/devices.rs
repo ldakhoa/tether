@@ -161,7 +161,9 @@ fn choices(
             return None;
         }
     }
-    (!targets.is_empty()).then_some((targets, wait))
+    // A nonempty, well-formed automatic request may have lost all matches
+    // since discovery. wait_any will return NotConnected without dispatch.
+    (!seen.is_empty()).then_some((targets, wait))
 }
 
 pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
@@ -227,14 +229,15 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         return error(&shared, StatusCode::NOT_FOUND, "No such device operation.");
     };
     let flexible = inspection.is_none() && session == "any";
-    let (targets, wait) = if flexible {
+    let (targets, wait, mode) = if flexible {
         let mut modes = headers.get_all(AUTOMATIC_QUEUE_HEADER).iter();
         let mode = match (modes.next(), modes.next()) {
             (None, _) => QueueMode::Explicit,
             (Some(value), None) if value == "1" => QueueMode::Automatic,
             _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue mode."),
         };
-        let Some(selection) = choices(devices, request.uri().query().unwrap_or_default(), mode)
+        let Some((targets, wait)) =
+            choices(devices, request.uri().query().unwrap_or_default(), mode)
         else {
             return error(
                 &shared,
@@ -242,7 +245,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 "Check candidates and wait. List devices again.",
             );
         };
-        selection
+        (targets, wait, mode)
     } else {
         let Some(target) = devices
             .into_iter()
@@ -260,7 +263,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 "Check the revision and queue wait. List devices again.",
             );
         };
-        (vec![target], wait)
+        (vec![target], wait, QueueMode::Explicit)
     };
     let Some(accept) = websocket_accept(headers) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
@@ -310,6 +313,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         }
         let (index, lease) = match admission {
             Ok(lease) => lease,
+            // Only wait_any is guaranteed not to have opened a circuit.
+            // The same error from open_selected may follow a sent request.
+            Err(CircuitError::NotConnected) if mode == QueueMode::Automatic => {
+                let _ = timeout(
+                    Duration::from_secs(5),
+                    send(&mut client, &Reply::QueueInvalidated, MAX_REQUEST),
+                )
+                .await;
+                return;
+            }
             Err(reason) => {
                 refuse_admission(&mut client, reason, !wait.is_zero()).await;
                 return;
@@ -417,8 +430,8 @@ async fn relay(
             session: session.into(),
             revision: target.revision.clone(),
         }
-    } else if matches!(hello, Reply::Selected { .. }) {
-        // Never let a Mac choose a different target for the client.
+    } else if matches!(hello, Reply::Selected { .. } | Reply::QueueInvalidated) {
+        // A Mac cannot choose a target or authorize rediscovery after dispatch.
         return Ok(());
     } else {
         hello
@@ -769,8 +782,14 @@ fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].host, "host2");
     assert_eq!(rows[1].host, "host1");
+    assert!(
+        pick(&format!("wait=3{old}{}", candidate(3)))
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert!(pick("wait=3").is_none());
     for invalid in [
-        format!("wait=3{old}{}", candidate(3)),
         format!("wait=3{old}{}", candidate(0)),
         format!("wait=3{old}{old}{}", candidate(1)),
         format!("{query}{}", candidate(4)),
