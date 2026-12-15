@@ -37,12 +37,29 @@ tether-fleet doctor ios --json       # Xcode and iOS tools, optional filter
 tether-fleet doctor android          # SDK, image and device checks
 tether-fleet doctor hub --listen 48641 --json  # only the local hub port
 tether-fleet doctor hub --hub https://fleet.example.com --json
+tether-fleet doctor worker --state-dir "$STATE" --json
 tether-fleet doctor net-filter       # require a working filter, skip the hub port check
 ```
 
 `tether-fleet doctor` checks Android on all supported systems and iOS on macOS. Specify a
 platform on a single-platform host: an iOS-only Mac without the Android SDK fails the combined
 check. This is not a prerequisite for remote clients.
+
+For a dedicated worker, run `doctor worker` as its macOS user. Set
+`STATE` to the absolute path passed to the daemon's `--state-dir`.
+Use the existing private directory. A missing, linked or non-private
+directory fails. The command reports `worker_state`, `emulator_cleanup`
+and `simulator_cleanup` in the JSON `common` group when the directory
+can be inspected. It exits 1 if `FleetAVDs` exists, the private
+`FleetDevices` set contains a pending marker or UUID entry, or inspection
+fails. An active worker can have those same markers. Do not remove them
+on the strength of this check.
+
+The check reads directory metadata and simulator entry names only.
+It does not contact the hub, take a lock or invoke device tools. Exit 0
+means no such markers were observed at that instant. Verify process exit,
+device inventory and ownership [before recovery](fleet.md). The daemon
+rechecks its own admission conditions independently.
 
 `tether-fleet doctor ios` checks the system Xcode selection, first launch, `simctl` and the
 availability of iOS runtimes. No available iOS runtime is a failure. If a runtime is available

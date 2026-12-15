@@ -1093,3 +1093,85 @@ fn flow_constraints_cannot_redirect_session_pins_or_select_unreported_features()
         );
     }
 }
+
+#[test]
+fn worker_doctor_reports_both_fences_without_opening_device_files() {
+    let home = tempdir().unwrap();
+    let state = home.path().join("private-response");
+    let check = |code| {
+        let text = invoke(
+            cli(home.path())
+                .args(["doctor", "worker", "--json", "--state-dir"])
+                .arg(&state),
+            code,
+        );
+        let result: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(result["ok"], code == 0);
+        result
+    };
+    check(1);
+    assert!(!state.exists());
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+    check(0);
+    assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+    let android = state.join("FleetAVDs");
+    let ios = state.join("FleetDevices");
+    fs::create_dir(&android).unwrap();
+    fs::create_dir(&ios).unwrap();
+    fs::set_permissions(&ios, Permissions::from_mode(0o700)).unwrap();
+    let pending = ios.join(".tether-pending");
+    fs::create_dir(&pending).unwrap();
+    let result = check(1);
+    assert_eq!(result["common"][1]["status"], "fail");
+    assert_eq!(result["common"][2]["status"], "fail");
+    fs::remove_dir(&pending).unwrap();
+    fs::remove_dir(&android).unwrap();
+    let uuid = ios.join("00112233-4455-6677-8899-aabbccddeeff");
+    symlink("missing", &uuid).unwrap();
+    assert_eq!(check(1)["common"][2]["status"], "fail");
+    fs::remove_file(uuid).unwrap();
+    symlink("missing", &android).unwrap();
+    assert_eq!(check(1)["common"][1]["status"], "fail");
+    fs::remove_file(android).unwrap();
+    fs::write(ios.join("device_set.plist"), b"private-response").unwrap();
+    check(0);
+    fs::set_permissions(&ios, Permissions::from_mode(0o755)).unwrap();
+    check(1);
+    fs::remove_file(ios.join("device_set.plist")).unwrap();
+    fs::remove_dir(&ios).unwrap();
+    symlink(&state, ios).unwrap();
+    check(1);
+}
+
+#[test]
+fn worker_doctor_refuses_linked_roots_and_ambiguous_options() {
+    let home = tempdir().unwrap();
+    let link = home.path().join("link");
+    fs::set_permissions(home.path(), Permissions::from_mode(0o700)).unwrap();
+    symlink(home.path(), &link).unwrap();
+    for suffix in ["", "/"] {
+        invoke(
+            cli(home.path())
+                .args(["doctor", "worker", "--state-dir"])
+                .arg(format!("{}{suffix}", link.display())),
+            1,
+        );
+    }
+    for args in [
+        &["doctor", "worker"][..],
+        &["doctor", "worker", "--state-dir", "relative"],
+        &["doctor", "worker", "--state-dir", "/tmp/../tmp"],
+        &[
+            "doctor",
+            "worker",
+            "--state-dir",
+            "/tmp",
+            "--hub",
+            "https://example.com",
+        ],
+        &["doctor", "worker", "--state-dir", "/tmp", "--listen", "0"],
+    ] {
+        invoke(cli(home.path()).args(args), 2);
+    }
+}

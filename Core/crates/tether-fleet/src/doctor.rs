@@ -9,9 +9,13 @@ use tether_hub_link::health::{self, HUB_HEADER, LISTEN_VARIABLE};
 
 use crate::{android, ios, network, probe};
 
+mod worker;
+
 const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <address>] [--json]
        tether-fleet doctor hub --hub <origin> [--json]
        tether-fleet doctor net-filter [--json]
+       tether-fleet doctor worker --state-dir <absolute-path> [--json]
+Use worker to inspect local cleanup markers without changing state or contacting the hub.
 Check local host tools and the local hub port without booting devices.
 Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
 On a busy loopback port, check /healthz without credentials. Only --hub contacts an explicit origin.
@@ -228,6 +232,24 @@ pub fn run(args: &[String]) -> Result<i32, String> {
             other => words.push(other),
         }
     }
+    if let ["doctor", "worker", "--state-dir", directory] = words.as_slice() {
+        let path = Path::new(directory.trim_end_matches('/'));
+        if !path.is_absolute()
+            || directory.split('/').any(|c| matches!(c, "." | ".."))
+            || listen.is_some()
+            || origin.is_some()
+        {
+            return Err(HELP.into());
+        }
+        return Ok(report(
+            [
+                ("common", Some(worker::checks(path))),
+                ("ios", None),
+                ("android", None),
+            ],
+            as_json,
+        ));
+    }
     if let Some(raw) = origin {
         if words != ["doctor", "hub"] || listen.is_some() {
             return Err(HELP.into());
@@ -256,7 +278,7 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         ["doctor", "--help" | "-h"]
         | [
             "doctor",
-            "android" | "ios" | "hub" | "net-filter",
+            "android" | "ios" | "hub" | "net-filter" | "worker",
             "--help" | "-h",
         ] => {
             println!("{HELP}");
