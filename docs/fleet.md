@@ -625,10 +625,13 @@ OS users or other daemons from operating devices, or reset device data between j
 Keep it off when developers need to use Web Remote on this host.
 
 **Single-use iOS simulator (experimental).** Use a dedicated macOS account and
-an isolated test hub. Any enabled device token on the hub can take the first
-lease. In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
-launch. The daemon checks this preference at startup and leaves it unchanged.
-Keep it off for the lifetime of the worker. Unset `TETHER_SIM_DEVICE_SET` and
+an isolated test hub. Without [pool restrictions](#restrict-device-control-by-pool),
+any enabled device-control token on the hub can take the first lease. In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
+launch. The daemon checks this preference at startup, before boot and when
+opening a device session. It leaves the setting unchanged. Keep it off for the
+lifetime of the worker. An open session cannot prevent a later preference change.
+Shutdown and retirement remain available even when sync is enabled.
+Unset `TETHER_SIM_DEVICE_SET` and
 omit `--device-set`. Choose exact installed identifiers from
 `xcrun simctl list devicetypes` and `xcrun simctl list runtimes`.
 

@@ -1,5 +1,6 @@
 import Foundation
 import TetherCore
+import TetherSimulator
 
 /// One private simulator behind a registry backend. A slot cannot adopt an existing
 /// device, even when its name matches. Retirement is terminal for this instance.
@@ -9,12 +10,17 @@ actor FleetSimulatorSlot: DeviceBackend {
     private let source: any DeviceBackend
     nonisolated let created: DeviceDescriptor
     private let deviceSet: FleetDeviceSet?
+    private let syncs: @Sendable () -> Bool
     private var retired = false
     private var deleting = false
     private var deleted = false
     private var operations = 0
 
-    private init(source: any DeviceBackend, created: DeviceDescriptor, deviceSet: FleetDeviceSet?) {
+    private init(
+        source: any DeviceBackend, created: DeviceDescriptor, deviceSet: FleetDeviceSet?,
+        syncs: @escaping @Sendable () -> Bool
+    ) {
+        self.syncs = syncs
         self.deviceSet = deviceSet
         self.source = source
         self.created = created
@@ -24,7 +30,8 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     static func create(
         on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
-        deviceSet: FleetDeviceSet? = nil
+        deviceSet: FleetDeviceSet? = nil,
+        syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
     ) async throws -> FleetSimulatorSlot {
         let catalog = try await source.catalog()
         guard let template = catalog.templates.first(where: { $0.id == templateID }),
@@ -48,7 +55,7 @@ actor FleetSimulatorSlot: DeviceBackend {
             // Never attempt a compensating delete using an unverified provider response.
             throw DeviceError.operationFailed("Could not verify the new Fleet simulator \(name). Inspect the device set.")
         }
-        return FleetSimulatorSlot(source: source, created: device, deviceSet: deviceSet)
+        return FleetSimulatorSlot(source: source, created: device, deviceSet: deviceSet, syncs: syncs)
     }
 
     private func matches(_ device: DeviceDescriptor) -> Bool {
@@ -91,12 +98,24 @@ actor FleetSimulatorSlot: DeviceBackend {
         return try await action(source)
     }
 
+    // The worker may have waited hours since daemon startup. Re-read
+    // the preference at the provider boundary, after identity validation.
+    // Shutdown and retirement must remain available when access is denied.
+    private nonisolated func checkPasteboard() throws {
+        guard !syncs() else {
+            throw DeviceError.operationFailed(SimulatorPasteboardSync.turnOff + " before using a dedicated simulator.")
+        }
+    }
+
     func boot(_ target: DeviceID) async throws {
         try await boot(target, options: BootOptions())
     }
 
     func boot(_ target: DeviceID, options: BootOptions) async throws {
-        try await perform(target) { try await $0.boot(target, options: options) }
+        try await perform(target) {
+            try self.checkPasteboard()
+            try await $0.boot(target, options: options)
+        }
     }
 
     func shutdown(_ target: DeviceID) async throws {
@@ -104,7 +123,10 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     func openSession(for target: DeviceID) async throws -> any DeviceSession {
-        try await perform(target) { try await $0.openSession(for: target) }
+        try await perform(target) {
+            try self.checkPasteboard()
+            return try await $0.openSession(for: target)
+        }
     }
 
     /// The caller closes the registry session first. A failure leaves the slot

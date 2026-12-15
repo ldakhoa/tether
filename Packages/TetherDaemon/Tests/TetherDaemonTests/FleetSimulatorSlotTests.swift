@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TetherCore
 import TetherCoreTesting
@@ -8,7 +9,27 @@ import TetherSimulator
 @Suite("Dedicated simulator ownership")
 struct FleetSimulatorSlotTests {
     private func slot(_ source: FakeBackend) async throws -> FleetSimulatorSlot {
-        try await FleetSimulatorSlot.create(on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3")
+        try await FleetSimulatorSlot.create(on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", syncs: { false })
+    }
+
+    @Test func pasteboardChangesBlockBootAndSessionButNeverCleanup() async throws {
+        let syncs = Mutex(false)
+        let source = FakeBackend()
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3",
+            syncs: { syncs.withLock { $0 } }
+        )
+        let id = provider.created.id
+        syncs.withLock { $0 = true }
+        await #expect(throws: DeviceError.self) { try await provider.boot(id) }
+        #expect(try await provider.devices().first?.state == .shutdown)
+        syncs.withLock { $0 = false }
+        try await provider.boot(id)
+        syncs.withLock { $0 = true }
+        await #expect(throws: DeviceError.self) { try await provider.openSession(for: id) }
+        try await provider.shutdown(id)
+        try await provider.retire()
+        #expect(try await source.devices().allSatisfy { $0.id != id })
     }
 
     @Test func unrelatedDevicesRemainHiddenAndUntouched() async throws {
