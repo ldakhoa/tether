@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
+import { gone, guestPID } from './fleet-host-loss.mjs'
 import { sampleWindow } from './fleet-resources.mjs'
 
 function pressure() {
@@ -44,9 +45,14 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     })
     assert.equal(second.sessionId, right.sessionId)
     assert.notEqual(first.watchUrl, second.watchUrl)
+    const leftGuest = warm ? guestPID(daemon.pid, left.name) : undefined
+    const rightGuest = warm ? guestPID(secondHost.pid, right.name) : undefined
     if (warm) {
+        assert.notEqual(leftGuest, rightGuest)
         const result = await watchPair(first, second, watchFrame, {
             hub, left: daemon, right: secondHost, one: one.agent, two: two.agent,
+            leftGuest: { pid: leftGuest, expectedParent: daemon.pid },
+            rightGuest: { pid: rightGuest, expectedParent: secondHost.pid },
         })
         progress('Two-worker resources ' + JSON.stringify(result))
     }
@@ -57,6 +63,10 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     }
     await one.call(left.sessionId, 'disconnect_device')
     await confirmLocalRetirement()
+    if (warm) {
+        assert.ok(gone(leftGuest))
+        assert.equal(guestPID(secondHost.pid, right.name), rightGuest)
+    }
     const remaining = await devices()
     assert.ok(remaining.some(row => row.sessionId === right.sessionId && row.revision === right.revision
         && row.state === state && row.busy))
@@ -65,6 +75,7 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     await until('neighbor retirement', () => secondHost.exitCode !== null, 900)
     await secondHost.done
     assert.equal(secondHost.exitCode, 0)
+    if (warm) assert.ok(gone(rightGuest))
     assert.match(secondHost.output, /"event"\s*:\s*"retired"/)
     assert.ok(!existsSync(home))
     await until('both workers gone', async () => (await devices()).length === 0)
