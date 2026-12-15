@@ -918,6 +918,26 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   dispatch on expiry and no third Mac after the second lost its reply.
   Simulated host channels only. Verify actual simultaneous Mac failures.
 
+- E76 · Hosted PR checks on 6378d7c3, before E70 and E72–75.
+  [Core and Linux](https://github.com/ldakhoa/tether/actions/runs/49556822331),
+  [image](https://github.com/ldakhoa/tether/actions/runs/49556822353),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49556822304)
+  and [iOS](https://github.com/ldakhoa/tether/actions/runs/49556822507)
+  passed. iOS 26.5 Watch and cold suite each passed without skips.
+  One loopback sample recorded 96.90 ms to grant and 1546.52 ms to a
+  589×1280 PNG. No hosted Android result.
+
+- E77 · Local L1 and L6. With b3979c27 a fake Mac withdrawing inventory
+  before acknowledging release caused a WebSocket reset. Android 15 also
+  exited 2 at suite completion after a successful Watch frame and contention
+  check. The earlier harness did not identify the cause of that exit.
+  7079bf8f preserves only the terminal release exchange on inventory loss
+  and keeps the slot exclusive. Mac replacement still cancels the lease.
+  Passed 168 hub tests, one ignored benchmark and Clippy. Seven device
+  integrations passed again with delayed inspection and agent release.
+  Debug standalone builds passed. a9c6b10b distinguishes release errors
+  without emitting driver output. Verify real worker replenishment again.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
