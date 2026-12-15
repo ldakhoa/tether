@@ -129,7 +129,10 @@ final class FleetAVDHome: Sendable {
         let paths = ini.split(whereSeparator: \.isNewline).filter {
             $0.trimmingCharacters(in: .whitespaces).hasPrefix("path")
         }
-        guard paths.map(String.init) == ["path=\(directory.appending(path: folder).path)", "path.rel=avd/\(folder)"] else {
+        // AndroidAVDFiles writes the absolute directory with a trailing slash.
+        let absolute = "path=\(directory.appending(path: folder).path)"
+        guard paths.count == 2, paths[0] == absolute || paths[0] == absolute + "/",
+              paths[1] == "path.rel=avd/\(folder)" else {
             throw DaemonOptionError(message: "The Fleet AVD pointer is not local to the worker.")
         }
     }
