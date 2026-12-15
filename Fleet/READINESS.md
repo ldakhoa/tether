@@ -1657,6 +1657,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E212 · Hosted PR checks for 82c268aa · [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49658889016) passed all 144 tests with no skips. [Hub image](https://github.com/ldakhoa/tether/actions/runs/49658889015) passed clean build, nonroot execution, packaged assets, setup on a new volume, Web Remote and authenticated watch. These checks predate the Action worker inputs.
 
+- E213 · Local 8558dc0c · Android API 35 arm64 Google APIs, Node 24.22.3, Java 25. Run docs/fleet-cli.md three-generation command with TETHER_TEST_FLEET_ACTION=1. Passed in 120.63 s. Signed login survived process restart on the first guest. Replacement lacked its token and key. Third job used the Run flows script against loopback with a generated APK and single_use while offline between workers. Verified run and build IDs, Android platform, CI commit, JSON, JUnit, nonempty summary, no token or origin in step output and retirement of all three guests. actionlint passed. The same account ran both native jobs. No hosted Android, full composite Action installation, real application or iOS inference.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

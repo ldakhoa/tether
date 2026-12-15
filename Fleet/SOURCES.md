@@ -164,6 +164,7 @@ E209 Browser authorization and restart coverage at c4d225e7, gated self-hosted w
 E210 Chrome QA boot and session continuity with Scripts/fixtures/fleet-browser.mjs at 96e71e18. Hosted d537f8e7 workflow outcomes.
 E211 P0-03 / P1-01 · Composite action 74ad7980, docs ececcfc7. Local loopback tests in .github/actions/fleet-flow/test.py.
 E212 P0-01 and P1-03 · Hosted PR checks for 82c268aa, dashboard 49658889016 and hub image 49658889015.
+E213 P0-03 / P1-01 · 8558dc0c, Scripts/fixtures/fleet-action.mjs, docs/fleet-cli.md and opt-in fleet-devices.yml. Local Android 15.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
