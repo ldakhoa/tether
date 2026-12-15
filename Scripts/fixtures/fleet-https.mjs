@@ -56,7 +56,7 @@ ${origin} {
 
 // Exercise the real WSS admission path independently of the MCP connection.
 // Replies are length-prefixed JSON and can straddle WebSocket messages.
-export async function queueProbe(origin, token, { sessionId, revision }, held) {
+export async function queueProbe(origin, token, { sessionId, revision }, held, refresh = false) {
     const url = new URL('/api/v1/devices/any', origin)
     assert.equal(url.protocol, 'https:')
     assert.equal(url.hostname, '127.0.0.1')
@@ -66,7 +66,8 @@ export async function queueProbe(origin, token, { sessionId, revision }, held) {
     const socket = new WebSocket(url, { headers: {
         authorization: 'Bearer ' + token,
         'tether-automatic-queue': '1',
-        'tether-queue-remaining-ms': held ? '250' : '15000',
+        'tether-queue-remaining-ms': refresh ? '4000' : held ? '250' : '15000',
+        ...(refresh ? { 'tether-queue-refresh': '1' } : {}),
     } })
     socket.binaryType = 'arraybuffer'
     const reply = () => new Promise((resolve, reject) => {
@@ -96,18 +97,27 @@ export async function queueProbe(origin, token, { sessionId, revision }, held) {
             catch { fail('invalid JSON') }
         }
     })
+    function send(value) {
+        const body = Buffer.from(JSON.stringify(value))
+        const length = Buffer.alloc(4)
+        length.writeUInt32BE(body.length)
+        socket.send(Buffer.concat([length, body]))
+    }
     try {
-        const result = await reply()
+        let result = await reply()
+        if (refresh) {
+            assert.equal(result.status, 'queue_refresh')
+            const expired = reply()
+            send(null)
+            result = await expired
+        }
         if (held) {
             assert.ok(result.status === 'failed' && result.message === 'Device queue wait expired.')
             return
         }
         assert.ok(result.status === 'selected' && result.session === sessionId && result.revision === revision)
-        const body = Buffer.from(JSON.stringify({ tool: 'disconnect_device', arguments: {} }))
-        const length = Buffer.alloc(4)
-        length.writeUInt32BE(body.length)
         const released = reply()
-        socket.send(Buffer.concat([length, body]))
+        send({ tool: 'disconnect_device', arguments: {} })
         assert.equal((await released).status, 'released')
     } finally {
         socket.close()

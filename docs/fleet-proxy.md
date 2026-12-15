@@ -27,10 +27,12 @@ never use local `/setup`, even over loopback with no forwarding headers.
 ## Automatic device queues
 
 On WebSocket upgrades to `/api/v1/devices/any`, forward
-`Tether-Automatic-Queue` and `Tether-Queue-Remaining-Ms` unchanged when
-present. Avoid buffering the upgrade request. Stripping both headers
-requires every submitted revision to remain valid and loses subsecond
-precision. Forwarding only the remaining milliseconds yields HTTP 400.
+`Tether-Automatic-Queue`, `Tether-Queue-Remaining-Ms` and
+`Tether-Queue-Refresh` unchanged when present. Avoid buffering the upgrade
+request. Stripping all three requires every submitted revision to remain
+valid, loses subsecond precision and prevents adding candidates while
+waiting. Forwarding either optional header without automatic mode yields
+HTTP 400.
 The hub checks device access independently of these headers.
 
 ## Browser video transport
@@ -86,7 +88,10 @@ not exercise public ACME issuance, DNS or renewal of an active stream.
 Add `TETHER_TEST_FLEET_RACE=1` to either command to race the admin and QA
 accounts for the same device. While the winner holds it, the other token
 queues through Caddy with a 15-second query and 250 ms remaining. The check
-expects the hub's queue expiry reply within five seconds. After the owner
+expects the hub's queue expiry reply within five seconds. A second WSS
+request with four seconds remaining opts into candidate refresh. It must
+receive a refresh prompt, return an empty update and expire with the
+original owner still holding the device. After the owner
 exits and its successor releases, the test requires a WSS grant for the
 same session and revision, a release acknowledgement and an idle device.
 
