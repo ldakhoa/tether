@@ -173,6 +173,7 @@ E218 P0-02 · 82c268aa, GitHub Actions iOS 26.5 job 152951771566. Hosted pass fo
 E219 P0-03 · f759d3ac, d5ed5e55, b696f81b. Scripts/test-flow-live.sh ios-private-suite, docs/fleet-cli.md. Hosted positive run pending.
 E220 L3–4 / P1-01 · f6193998, 6cd8216a, 87c4dd3b. Scripts/test-flow-fleet.mjs five-host loopback regression and fleet/circuit_tests.rs. Hosted test of this change pending.
 E221 L3 · a7c0e74d, local cargo test -p tether-hub --lib rotating_supply_under_continuous -- --nocapture.
+E222 Hosted CI at 6b0bc288. Core 49664953075, Dashboard 49664953033 and hub image 49664953072. Subsequent scheduler changes local.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

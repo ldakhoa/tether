@@ -1675,6 +1675,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E221 · L3 · Local deterministic scheduler stress on a7c0e74d with four simulated hosts, eight accounts and 32 four-device groups. Kept 128 positions occupied through 1,024 releases, 146 group cancellations and 1,024 overflow refusals, polling newest first. Observed 130, 128, 126, 131, 130, 127, 126 and 126 grants per account. Longest served ticket waited 32 releases. Per-account FIFO held, no residual tickets, all four devices reusable and no Mac calls. Strict Clippy passed. These are scheduling units in a controlled sequence, not network latency or a general fairness bound.
 
+- E222 · [Hosted Core](https://github.com/ldakhoa/tether/actions/runs/49664953075) on 6b0bc288 passed. Format, Clippy and tests reported 2,213 Rust passes and 1 ignored, Linux standalone 136 passes, Linux hub and protocol 257 passes and 1 ignored. Overlapping suites. Linux loopback Action passed 11 including disposable policy and queue inputs. [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49664953033) passed 144 with zero skipped. [Docker image](https://github.com/ldakhoa/tether/actions/runs/49664953072) passed. These jobs predate E220–221 and do not exercise a hosted Android device.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
