@@ -585,6 +585,13 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   tests cover cancellation, ordering, stale choices and duplicate IDs.
   No separate physical hosts, automatic flow queue or browser ticket proof.
 
+- E43 · Hosted 2364415d, 2026-12-15. Core and Linux 49533347930,
+  dashboard 49533347927, image 49533347995 and iOS 49533347934
+  passed. The hosted iOS Watch harness reported one sample of 144.82 ms
+  request to grant and 2677.16 ms grant to first 589 × 1280 PNG.
+  The cold external suite took 90.57 s. No iOS skips. CoreDevice
+  preview fallback as in E41. This precedes the E42 queue changes.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
