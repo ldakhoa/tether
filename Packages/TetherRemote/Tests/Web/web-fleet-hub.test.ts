@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runLink, shareSessionURL, waitingForYou } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
@@ -3324,4 +3324,55 @@ test('the Mac’s refusal to end a session is shown as the hub passes it on', as
   await settle();
   await settle();
   assert.equal(page.message(), 'Lab Mac says: You have no session on Lab iPhone.');
+});
+
+test('waiting sessions across the workspace offer only live exact resumes and keep the installed build', async () => {
+  const page = fleetPage(address => address.endsWith('/config.json') ? { status: 200, body: { hostId: 'studio', versions: { max: 13 } } }
+    : address.endsWith('/pairing') ? { status: 200, body: { code: '123456' } } : { status: 401, body: {} });
+  await settle();
+  const went: string[] = [];
+  page.location.assign = address => { went.push(address); };
+  const view = dashboard(page);
+  const session = { id: 'hold1', state: 'waiting', member: { id: 'm_me' }, holder: 'member', since: NOW - 50,
+    until: NOW + 120, build: { id: 8, name: 'News', bundle_id: 'dev.sample.news' } };
+  const display = (extra = {}) => page.render(mixedFleet({ accounts: true, hosts: [mac('Studio', { sessions: true, devices: [
+    model('A', { name: 'Phone', session }), model('B', { name: 'Soon', session: { ...session, id: 'hold2', until: NOW + 15 } }),
+    model('C', { name: 'Legacy', session: { ...session, id: null, until: undefined } }),
+    model('D', { name: 'Shared', session: { ...session, member: { id: 'm_other' } } }),
+    model('E', { name: 'Expired', session: { ...session, id: 'expired', until: NOW } }),
+    model('F', { name: 'Connected', session: { ...session, state: 'held' } }),
+  ] })], ...extra }));
+  page.location.hash = '#runs';
+  display();
+  const fleet = view.workspace();
+  const rows = fleet.sessions.rows;
+  const deadline = rows.find(row => row.name === 'Soon')!.expires!;
+  assert.deepEqual(Array.from(waitingForYou(rows, deadline - 1), row => row.name), ['Soon', 'Phone', 'Legacy']);
+  assert.deepEqual(Array.from(waitingForYou(rows, deadline), row => row.name), ['Phone', 'Legacy']);
+  assert.deepEqual(commands(fleet, '').filter(item => item.group === 'Waiting for you').map(item => item.label),
+    ['Resume Soon', 'Resume Phone']);
+  assert.equal(commands(fleet, 'phone').some(item => item.group === 'Open device'), false);
+  const resume = commands(fleet, 'resume studio phone dev.sample.news')[0];
+  assert.equal(resume.label, 'Resume Phone');
+  await Promise.all([resume.run(), resume.run()]);
+  assert.deepEqual(went, ['/h/Studio/?device=A&build=8&session=hold1#pair=123456']);
+  display({ member_id: 'm_other' });
+  await resume.run();
+  assert.equal(went.length, 1);
+  display({ page: false });
+  assert.equal(commands(view.workspace(), 'resume').length, 0);
+});
+
+test('opening the waiting list never pairs, even with a single exact session', async () => {
+  const session = { id: 'hold', state: 'waiting', member: { id: 'm_me' }, holder: 'member', since: NOW - 5, until: NOW + 60 };
+  const fleet = mixedFleet({ hosts: [mac('Studio', { sessions: true, devices: [model('A', { name: 'My Phone', session }),
+    model('B', { name: 'Other Phone', session: { ...session, member: { id: 'other' } } })] })] });
+  const page = fleetPage(() => ({ status: 200, body: fleet }), '', '#sessions/waiting');
+  await settle();
+  assert.deepEqual(page.asked, ['/api/fleet']);
+  assert.equal(shareSessionURL('#sessions/waiting', 'https://example.test'), null);
+  const view = dashboard(page);
+  page.render(fleet);
+  assert.equal(view.workspace().sessions.selected, '#sessions/waiting');
+  assert.equal(page.posted.length, 0);
 });

@@ -773,13 +773,16 @@ function renderSessions(fleet) {
   sessionList.replaceChildren();
   if (sessionsView.hidden) return;
   const { rows, selected, grace } = sessionPanel(fleet);
-  const visible = selected ? rows.filter(row => row.href === selected) : rows;
+  const recovery = selected === '#sessions/waiting';
+  const visible = recovery ? waitingSessions(rows).filter(row => row.expires === null || row.expires > Date.now())
+    : selected ? rows.filter(row => row.href === selected) : rows;
   const back = element('a', '', 'All sessions');
   back.href = '#sessions';
   if (selected) sessionList.append(back);
-  sessionList.append(element('h2', 'heading', 'Sessions'));
+  sessionList.append(element('h2', 'heading', recovery ? 'Waiting for you' : 'Sessions'));
   if (grace) sessionList.append(element('p', 'detail', `Disconnect grace period: ${grace}`));
-  if (!visible.length) sessionList.append(element('p', 'detail', selected ? 'Session no longer available.' : 'No active sessions.'));
+  if (!visible.length) sessionList.append(element('p', 'detail', recovery ? 'No sessions waiting for you.'
+    : selected ? 'Session no longer available.' : 'No active sessions.'));
   const list = element('ul');
   for (const row of visible) {
     const item = element('li');
@@ -1003,7 +1006,8 @@ function publishDashboard() {
       const { groups } = findDevices(fleet, { words });
       return groups.flatMap(group => group.entries.flatMap(({ host, device }) => {
         const status = deviceStatus(device, host, me, now);
-        if (status.tone === 'held' || status.tone === 'off') return [];
+        if (status.tone === 'held' || status.tone === 'off' ||
+            (status.tone === 'mine' && device.session.state === 'waiting' && device.session.id)) return [];
         return [{
           key: JSON.stringify([host.id, device.id]), name: device.name, detail: deviceDetail(host, device),
           open: () => { if (fleet === lastFleet && !busy) return open(host, device); },

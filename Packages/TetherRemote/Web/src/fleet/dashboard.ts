@@ -38,8 +38,14 @@ export interface ActiveSession {
   transfer: (() => Promise<void>) | null;
 }
 
+const exactSession = /^#sessions\/[^/?#\s]+\/[^/?#\s]+\/id-[^/?#\s]+$/;
+
+export function waitingForYou(rows: ActiveSession[], now: number) {
+  return rows.filter(row => row.mine && row.waiting && (row.expires === null || row.expires > now));
+}
+
 export function shareSessionURL(href: string | null, current: string): string | null {
-  if (!href || !/^#sessions\/[^/?#\s]+\/[^/?#\s]+\/id-[^/?#\s]+$/.test(href)) return null;
+  if (!href || !exactSession.test(href)) return null;
   return new URL(`/${href}`, new URL(current).origin).href;
 }
 
@@ -450,6 +456,12 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
   if (model.view === 'macs' && hasDeviceFilters(finding)) {
     add({ key: 'clear', group: 'Actions', label: 'Clear device filters', icon: 'clear',
       run: () => model.find({ words: '', version: '', group: finding.group }, model.hidden) });
+  }
+  for (const row of waitingForYou(model.sessions?.rows ?? [], Date.now())) {
+    if (!row.resume || !row.href || !exactSession.test(row.href)) continue;
+    add({ key: `resume:${row.href}`, group: 'Waiting for you', label: `Resume ${row.name}`,
+      detail: [row.detail, row.build?.label].filter(Boolean).join(' · '), icon: '#sessions', run: row.resume },
+      `interrupted disconnected session ${row.build?.bundle ?? ''}`);
   }
   if (!words) return results;
   if (model.view === 'macs' && (model.accounts || finding.favorites)) {
