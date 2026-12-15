@@ -68,6 +68,9 @@ extension DeviceSessions {
             return .refused("The agent needs control of this virtual device.")
         }
         lapseStarts()
+        if let refusal = cleanupRefusal(deviceID) {
+            return .refused(SessionWording.refusal(refusal, deviceName: device.name, canTakeOver: false, now: clock.now))
+        }
         switch startBlocker(otherStarting: isStartingDevice || !waitingStarts.isEmpty) {
         case .anotherStarting: return .anotherStarting
         case .lowMemory: return .lowMemory
@@ -161,6 +164,7 @@ extension DeviceSessions {
     public func endStart(_ deviceID: String, owner: String? = nil) {
         guard activeStarts[deviceID]?.owner == owner else { return }
         guard activeStarts.removeValue(forKey: deviceID) != nil else { return }
+        finishReleasedStart(deviceID)
         publishWaits()
     }
 
@@ -206,7 +210,13 @@ extension DeviceSessions {
     private func lapseStarts() {
         let now = clock.now
         let lapsed = activeStarts.filter { now.timeIntervalSince($0.value.since) >= SessionAdmission.startLapsesAfter }
-        for deviceID in lapsed.keys { activeStarts[deviceID] = nil }
+        for (deviceID, start) in lapsed {
+            if start.owner != nil {
+                expireFleetStart(deviceID)
+            } else {
+                activeStarts[deviceID] = nil
+            }
+        }
     }
 
     private func publishWaits() {

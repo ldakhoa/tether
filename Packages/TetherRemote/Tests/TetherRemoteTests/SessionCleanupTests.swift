@@ -11,6 +11,70 @@ struct SessionCleanupTests {
         try #require(await sessions.agentDone("one"))
     }
 
+    @Test func releaseDuringFleetBootWaitsForOriginalOwnerBeforeStopping() async throws {
+        let stops = Shared(0)
+        let sessions = DeviceSessions { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        await sessions.endStart("one", owner: "other")
+        #expect(await sessions.agentCall("one") == .shuttingDown)
+        #expect(await sessions.fleetInventory().unavailable["one"] != nil)
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        #expect(stops.withLock { $0 } == 0)
+        await sessions.endStart("one", owner: "first")
+        await sessions.finishShutdowns()
+        #expect(stops.withLock { $0 } == 1)
+        #expect(await sessions.claimAgent("one", owner: "next") == .granted)
+    }
+
+    @Test func releasedFleetStartWithoutCompletionIsQuarantined() async throws {
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(clock: clock) { _ in Issue.record("Shutdown raced a missing boot callback") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        clock.advance(by: SessionAdmission.startLapsesAfter)
+        await sessions.finishShutdowns()
+        await sessions.endStart("one", owner: "first")
+        #expect(await sessions.agentCall("one") == .shutdownFailed)
+        #expect(await sessions.fleetInventory().unavailable["one"] != nil)
+        #expect(await sessions.agentCall("two") == nil)
+    }
+
+    @Test func releasedRestartKeepsDeveloperDeviceRunning() async throws {
+        let sessions = DeviceSessions { _ in Issue.record("Stopped a warm developer device") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first", restart: true) == .granted)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        #expect(await sessions.agentCall("one") == .shuttingDown)
+        await sessions.endStart("one", owner: "first")
+        await sessions.finishShutdowns()
+        #expect(await sessions.claimAgent("one", owner: "next") == .granted)
+    }
+
+    @Test func lapsedBootCannotBeReplacedByAnotherStartOrBrowser() async throws {
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(grace: 600, clock: clock) { _ in Issue.record("Raced unknown boot") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        clock.advance(by: SessionAdmission.startLapsesAfter)
+        #expect(await sessions.beginFlowStart("one", owner: "first") != .granted)
+        #expect(await sessions.renewAgent("one", owner: "first") != nil)
+        let browser = UUID()
+        await sessions.connect(browser, person: .member(id: "second", name: "Ben"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        #expect(await sessions.open(browser, "one", for: .view) == .shutdownFailed)
+        #expect(await sessions.takeOver(browser, "one") == .shutdownFailed)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        #expect(await sessions.agentCall("one") == .shutdownFailed)
+    }
+
     @Test func delayedShutdownExcludesNewClaims() async throws {
         let (gate, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }

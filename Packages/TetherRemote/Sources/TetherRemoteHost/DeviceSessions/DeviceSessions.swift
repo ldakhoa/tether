@@ -143,6 +143,9 @@ public actor DeviceSessions {
     private var timerDeadline: Date?
     private var shutdowns: [String: Task<Void, Never>] = [:]
     private var failedShutdowns: Set<String> = []
+    // Whether this session took the device cold. A restart of a developer's
+    // already-running simulator must leave it powered on.
+    private var releasedStarts: [String: Bool] = [:]
 
     func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
         if shutdowns[deviceID] != nil { return .shuttingDown }
@@ -361,6 +364,7 @@ public actor DeviceSessions {
         guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return nil }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
+        if let refusal = cleanupRefusal(deviceID) { return refusal }
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: .person(entry.person), on: deviceID) { return refusal }
@@ -407,6 +411,7 @@ public actor DeviceSessions {
         guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
+        if let refusal = cleanupRefusal(deviceID) { return refusal }
         let me = SessionHolder.person(entry.person)
         let now = clock.now
         switch holds[deviceID] {
@@ -479,6 +484,7 @@ public actor DeviceSessions {
             }
         }
         guard acceptsDevice(deviceID) else { return .notHeld }
+        if let refusal = cleanupRefusal(deviceID) { return refusal }
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
@@ -617,28 +623,67 @@ public actor DeviceSessions {
         if let reason, case .person(let person) = hold.holder {
             tell(person, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: reason, at: clock.now))
         }
-        if hold.startedDevice, let device = devices[deviceID], device.isRunning, !device.isReal {
-            let shutDown = self.shutDown
-            // Install the barrier in the same actor turn that removed the hold. Inventory
-            // updates can arrive out of order, so a reported power change cannot lift it.
+        guard let device = devices[deviceID], !device.isReal else { return }
+        // A named Fleet start can outlive its owner. Keep the barrier until the
+        // matching callback arrives, even if boot has yet to appear in inventory.
+        guard !failedShutdowns.contains(deviceID) else { return }
+        if let start = activeStarts[deviceID], start.owner != nil {
+            let deadline = start.since.addingTimeInterval(SessionAdmission.startLapsesAfter)
+            releasedStarts[deviceID] = hold.offWhenTaken
             shutdowns[deviceID] = Task {
-                do {
-                    try await shutDown(deviceID)
-                    // The registry stream can lag the backend. The next grant must know
-                    // it is starting a stopped device even before the next inventory event.
-                    if devices[deviceID] == device {
-                        devices[deviceID] = SessionDevice(
-                            id: deviceID, name: device.name, isRunning: false, isReal: false, isEmulator: device.isEmulator
-                        )
-                    }
-                } catch {
-                    failedShutdowns.insert(deviceID)
-                }
-                shutdowns[deviceID] = nil
-                // Cleanup can finish without a registry event, especially on failure.
-                let snapshot = states()
-                for observer in observers.values { observer.yield(snapshot) }
+                try? await clock.sleep(until: deadline)
+                guard !Task.isCancelled else { return }
+                expireFleetStart(deviceID)
             }
+        } else if hold.startedDevice, device.isRunning {
+            stopReleasedDevice(device)
+        }
+    }
+
+    func finishReleasedStart(_ deviceID: String) {
+        guard let cold = releasedStarts.removeValue(forKey: deviceID) else { return }
+        shutdowns.removeValue(forKey: deviceID)?.cancel()
+        if cold, let device = devices[deviceID], !device.isReal {
+            stopReleasedDevice(device)
+        } else {
+            publishCleanup()
+        }
+    }
+
+    func expireFleetStart(_ deviceID: String) {
+        activeStarts[deviceID] = nil
+        if releasedStarts.removeValue(forKey: deviceID) != nil {
+            shutdowns.removeValue(forKey: deviceID)?.cancel()
+        }
+        failedShutdowns.insert(deviceID)
+        publishCleanup()
+    }
+
+    private func publishCleanup() {
+        let snapshot = states()
+        for observer in observers.values { observer.yield(snapshot) }
+    }
+
+    private func stopReleasedDevice(_ device: SessionDevice) {
+        let deviceID = device.id
+        let shutDown = self.shutDown
+        // Install the barrier in the same actor turn that removed the hold. Inventory
+        // updates can arrive out of order, so a reported power change cannot lift it.
+        shutdowns[deviceID] = Task {
+            do {
+                try await shutDown(deviceID)
+                // The registry stream can lag the backend. The next grant must know
+                // it is starting a stopped device even before the next inventory event.
+                if devices[deviceID] == device {
+                    devices[deviceID] = SessionDevice(
+                        id: deviceID, name: device.name, isRunning: false, isReal: false, isEmulator: device.isEmulator
+                    )
+                }
+            } catch {
+                failedShutdowns.insert(deviceID)
+            }
+            shutdowns[deviceID] = nil
+            publishCleanup()
         }
     }
 
