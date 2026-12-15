@@ -216,9 +216,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         writeFileSync(join(app, 'Program'), 'demo fixture', { mode: 0o755 })
         return execFileSync('/usr/bin/zip', ['-qr', '-', 'Notes.app'], { cwd: directory, env: {} })
     }
-    async function captureAgent() {
+    async function captureAgent({ uploadBuild = true, newToken = false } = {}) {
         let buildId
-        if (!liveName) {
+        if (!liveName && uploadBuild) {
             const body = new FormData()
             body.append('file', new Blob([archive()]), 'Notes.app.zip')
             const upload = await fetch(`${origin}/api/v1/builds`, {
@@ -227,9 +227,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.ok(upload.ok, `upload: ${upload.status}`)
             buildId = (await upload.json()).id
         }
+        const credential = newToken
+            ? await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
+            : control
         const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
             ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
-            TETHER_HUB_API_TOKEN: control.token,
+            TETHER_HUB_API_TOKEN: credential.token,
         })
         let sequence = 0
         async function ask(method, params) {
@@ -460,6 +463,38 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('MCP queue expires without stealing and grants a waiting owner after release', async context => {
+    const { devices, captureAgent } = await fleet(context)
+    const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
+    const first = await captureAgent({ uploadBuild: false })
+    const next = await captureAgent({ uploadBuild: false })
+    await first.call(sessionId, 'connect_device', { revision })
+    assert.match(await next.call(sessionId, 'connect_device', { revision, waitSeconds: 1 }, true), /queue wait expired/)
+    const waiting = next.call(sessionId, 'connect_device', { revision, waitSeconds: 8 })
+    await delay(100)
+    await first.call(sessionId, 'disconnect_device')
+    assert.equal((await waiting).sessionId, sessionId)
+    assert.match(await first.call(sessionId, 'connect_device', { revision }, true), /already in use/)
+    await next.call(sessionId, 'disconnect_device')
+    await until('final queue release', async () => (await devices()).some(row => row.sessionId === sessionId && !row.busy))
+})
+
+test('MCP queue limits an account across tokens and recovers after expiry', async context => {
+    const { devices, captureAgent } = await fleet(context)
+    const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
+    const holder = await captureAgent({ uploadBuild: false })
+    const agents = await Promise.all(Array.from({ length: 5 }, (_, index) =>
+        captureAgent({ uploadBuild: false, newToken: index === 4 })))
+    await holder.call(sessionId, 'connect_device', { revision })
+    const results = await Promise.all(agents.map(client =>
+        client.call(sessionId, 'connect_device', { revision, waitSeconds: 2 }, true)))
+    assert.equal(results.filter(text => text.includes('queue is full')).length, 1)
+    assert.equal(results.filter(text => text.includes('queue wait expired')).length, 4)
+    await holder.call(sessionId, 'disconnect_device')
+    await agents[4].call(sessionId, 'connect_device', { revision, waitSeconds: 4 })
+    await agents[4].call(sessionId, 'disconnect_device')
+})
 
 test('MCP captures only successful device actions and a headless Mac never silently approves the reset', async context => {
     const { devices, captureAgent } = await fleet(context, { mixed: true })
