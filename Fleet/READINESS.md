@@ -1353,6 +1353,16 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   A dispatched action can still complete on the Mac. No proof of guest
   shutdown or a user-facing expiry reason from connection loss alone.
 
+- E121 · Local L1 and L6, 1e4f214b on c63e136a debug binaries.
+  [Ten-second lease test](../docs/fleet-cli.md) with two MCP processes
+  using the same token. On iPhone 17 iOS 26.3 the hub reported the same
+  revision free at 10078 ms from request. Pixel 5 Android 15 API 35
+  took 10087 ms. Both checked first Watch, ended link, stale client
+  refusal, successor Watch and disconnect. Times include admission
+  and inventory polling. Single shared test Mac. All 24 demo tests
+  including Chrome passed without skips. Dedicated worker expiry
+  during a native command still needs independent validation.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

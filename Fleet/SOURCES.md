@@ -72,6 +72,7 @@ E117 covers worker identity checks at grant and storage refusal on a disposable 
 E118 repeats login and Keystore isolation with warm grant checks enabled.
 E119 covers iOS simulator app markers, Keychain and camera on shared test devices.
 E120 adds operator-bounded agent lifetimes and verifies expiry under activity.
+E121 covers pool deadlines on local Android and iOS devices and the expanded demo suite.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
