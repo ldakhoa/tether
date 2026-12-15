@@ -190,6 +190,43 @@ struct FleetSimulatorSlotTests {
         #expect(throws: DaemonOptionError.self) { try worker.confirmRetirement() }
     }
 
+    @Test func aReplacementDirectoryCannotStandInForTheProvisioningMarker() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetSwapped-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [])
+        let slot = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set
+        )
+        let marker = set.directory.appending(path: ".tether-pending")
+        try manager.moveItem(at: marker, to: root.appending(path: "original"))
+        try manager.createDirectory(at: marker, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        await #expect(throws: DaemonOptionError.self) { try await slot.retire() }
+        #expect(try await source.devices() == [slot.created])
+        #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        #expect(manager.fileExists(atPath: marker.path))
+    }
+
+    @Test(arguments: [false, true])
+    func privacyMustSurviveUntilRetirement(changeMarker: Bool) throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetPrivacy-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        try set.beginProvisioning()
+        let marker = set.directory.appending(path: ".tether-pending")
+        let changed = changeMarker ? marker : set.directory
+        try manager.setAttributes([.posixPermissions: 0o750], ofItemAtPath: changed.path)
+        #expect(throws: DaemonOptionError.self) { try set.verifyIdentity() }
+        #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        #expect(manager.fileExists(atPath: marker.path))
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: changed.path)
+        try set.confirmRetirement()
+    }
+
     @Test func substitutedMarkerCannotDeleteAnotherDirectory() throws {
         let manager = FileManager.default
         let state = manager.temporaryDirectory.appending(path: "FleetPending-" + UUID().uuidString)

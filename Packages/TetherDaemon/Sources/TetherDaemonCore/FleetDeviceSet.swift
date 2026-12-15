@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 
 /// A private CoreSimulator set per dedicated daemon state directory. The lock
 /// covers the inventory check, creation, service and retirement. A crash drops
@@ -8,6 +9,8 @@ final class FleetDeviceSet: Sendable {
     private static let pending = ".tether-pending"
     let directory: URL
     private let descriptor: Int32
+    // Keep the original inode alive even if the marker is unlinked.
+    private let markerHandle = Mutex<FileHandle?>(nil)
 
     init(state: URL) throws {
         directory = state.appending(path: "FleetDevices", directoryHint: .isDirectory)
@@ -36,18 +39,37 @@ final class FleetDeviceSet: Sendable {
     }
 
     func verifyIdentity() throws {
+        try verifyDirectory()
+        try markerHandle.withLock { try verifyMarker($0) }
+    }
+
+    private func verifyMarker(_ marker: FileHandle?) throws {
+        var held = stat()
+        var current = stat()
+        guard let marker, fstat(marker.fileDescriptor, &held) == 0,
+              fstatat(descriptor, Self.pending, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              held.st_dev == current.st_dev, held.st_ino == current.st_ino,
+              current.st_uid == geteuid(), current.st_mode & 0o077 == 0 else {
+            throw DaemonOptionError(message: "Cannot verify the original Fleet cleanup marker. Inspect \(directory.path).")
+        }
+    }
+
+    private func verifyDirectory() throws {
         var current = stat()
         var locked = stat()
         guard fstat(descriptor, &locked) == 0, lstat(directory.path, &current) == 0,
               current.st_dev == locked.st_dev, current.st_ino == locked.st_ino else {
             throw DaemonOptionError(message: "The Fleet device set was replaced.")
         }
+        guard locked.st_uid == geteuid(), locked.st_mode & 0o077 == 0 else {
+            throw DaemonOptionError(message: "The Fleet device set must stay private to this user.")
+        }
     }
 
     // CoreSimulator omits devices with missing runtimes from the usable
     // inventory. Refuse their UUID directories too, including symlinks.
     private func requireEmptySet() throws {
-        try verifyIdentity()
+        try verifyDirectory()
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         guard !names.contains(where: { UUID(uuidString: $0) != nil }) else {
             throw DaemonOptionError(message: "Inspect leftover simulator files in \(directory.path).")
@@ -57,16 +79,28 @@ final class FleetDeviceSet: Sendable {
     /// Create before the first provider mutation. A process exit releases
     /// flock, but cannot clear this marker. Never follow a substituted link.
     func beginProvisioning() throws {
-        try requireEmptySet()
-        guard mkdirat(descriptor, Self.pending, 0o700) == 0 else {
-            throw DaemonOptionError(message: "Cannot mark this Fleet device set in use.")
+        try markerHandle.withLock { marker in
+            try requireEmptySet()
+            guard marker == nil, mkdirat(descriptor, Self.pending, 0o700) == 0 else {
+                throw DaemonOptionError(message: "Cannot mark this Fleet device set in use.")
+            }
+            let fd = openat(descriptor, Self.pending, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else {
+                throw DaemonOptionError(message: "Cannot open the Fleet cleanup marker. Inspect \(directory.path).")
+            }
+            marker = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try verifyMarker(marker)
         }
     }
 
     func confirmRetirement() throws {
-        try requireEmptySet()
-        guard unlinkat(descriptor, Self.pending, AT_REMOVEDIR) == 0 else {
-            throw DaemonOptionError(message: "Cannot clear the Fleet cleanup marker. Inspect \(directory.path).")
+        try markerHandle.withLock { marker in
+            try requireEmptySet()
+            try verifyMarker(marker)
+            guard unlinkat(descriptor, Self.pending, AT_REMOVEDIR) == 0 else {
+                throw DaemonOptionError(message: "Cannot clear the Fleet cleanup marker. Inspect \(directory.path).")
+            }
+            marker = nil
         }
     }
 
