@@ -369,3 +369,71 @@ Nearest rank on ten taps selects the maximum for both p95 and p99.
 | Pixel 5 Android 15 | WSS | 591 × 1280 | 235.06 | 300.09 | 300.09 | 300.09, 235.37, 235.9, 229.26, 235.41, 230.79, 238.68, 230.89, 235.06, 230.22 |
 | iPhone 17 iOS 26.3 | WS | 589 × 1280 | 160.84 | 354.99 | 354.99 | 142.86, 242.02, 354.99, 89.84, 166.3, 90.08, 177.36, 89.41, 160.84, 241.67 |
 | iPhone 17 iOS 26.3 | WSS | 589 × 1280 | 150.24 | 246.95 | 246.95 | 130.29, 231.25, 215.27, 246.95, 203.85, 98.27, 150.24, 88.55, 177.7, 84.67 |
+
+## Delayed daemon connection, 16 December 2026
+
+These local trials isolate the Mac link from the client link. A loopback TCP
+relay on the daemon side delays chunks in **both directions** by a configured
+50 ms. The baseline connects directly. The relay preserves order and allows
+16 concurrent delayed chunks per direction with stream backpressure. Its
+timers can run late. TCP connection establishment, loss, jitter, bandwidth
+constraints and cross-machine routing are outside this experiment. MCP uses
+loopback and Watch uses local Caddy WSS throughout.
+
+Same host, OS, Xcode, device profiles, decoder and tap position as the
+ten-tap experiment. Debug binaries built from the code at 6cd8216a.
+Node 26.8.1, Caddy 2.10.0, OpenSSL 4.1.0, JDK 25. The short series used
+c3fb37cf. For 100 taps, bdf0a7f0 varies the pause before each tap to reduce
+synchronization with the Watch capture cadence. For zero-based index i,
+the pause is `251 + 2 × ((37 × i) mod 100)` ms. This averages 350 ms.
+Each trial opens one fresh lease, with device audio off. Each tap waits
+for both acknowledgement and a matching color before the next pause.
+
+With the SDK and JDK environment from the previous section, run sequentially.
+
+```sh
+make standalone-cli fleet-cli DEBUG=1 JOBS=4
+export TETHER_TEST_FLEET_HTTPS=1 TETHER_TEST_FLEET_INPUT=1 JOBS=4
+export FLOW_IOS=26-3 FLOW_ANDROID_API=35
+for platform in android ios; do
+    TETHER_TEST_INPUT_SAMPLES=100 bash Scripts/test-flow-live.sh "$platform-frame"
+    TETHER_TEST_INPUT_SAMPLES=100 TETHER_TEST_LINK_DELAY_MS=50 bash Scripts/test-flow-live.sh "$platform-frame"
+done
+```
+
+The initial ten-tap trials used a fixed 350 ms gap, iOS first, delayed
+then direct. Two subsequent direct Android trials failed before the first
+red response. The second trial (8ad4c59d) found no click in the synthetic
+app's log after the first acknowledged tap. No tap was replayed. The
+earlier app drew blue during startup. For the next trials, 39de345e waits
+for window focus and completion of the Android entry animation before
+drawing blue. The exact cause of the earlier misses remains unconfirmed.
+
+All eight completed trials are in [the raw sample file](watch-delay-2026-12-16.jsonl).
+Each row below gives the configured one-way delay, number of successful
+taps, a single grant and initial PNG measurement, then nearest-rank
+tap-to-PNG percentiles. All durations are milliseconds. The two incomplete
+Android trials above are excluded from the distributions. Trial order
+matches the rows. iOS uses 589 × 1280 PNGs and Android 591 × 1280.
+
+| Platform | Delay | Taps | Grant | First PNG after grant | Tap p50 | Tap p95 | Tap p99 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| iOS | 50 | 10 | 455.23 | 3131.9 | 353.35 | 463.48 | 463.48 |
+| iOS | 0 | 10 | 97.05 | 2806.01 | 174.63 | 236.43 | 236.43 |
+| Android | 50 | 10 | 319.49 | 646.64 | 271.51 | 393.3 | 393.3 |
+| Android | 0 | 10 | 2.77 | 441.18 | 233.85 | 238.68 | 238.68 |
+| Android | 0 | 100 | 3.23 | 485.5 | 208.33 | 301.35 | 308.79 |
+| Android | 50 | 100 | 317.96 | 607.62 | 281.88 | 362.9 | 395.48 |
+| iOS | 0 | 100 | 99.72 | 2990.98 | 119.24 | 238.76 | 277.04 |
+| iOS | 50 | 100 | 538.79 | 2859.27 | 313.29 | 412.46 | 429.4 |
+
+AC power throughout the sampled endpoints. macOS reported normal memory
+pressure before and after each completed trial and no recorded thermal
+warning at the end. No continuous telemetry during these runs. There
+were 440 successful tap samples across eight leases. Taps within a
+lease are correlated. Comparing the long runs, the median increased by
+194.05 ms on iOS and 73.55 ms on Android. These differences include
+capture cadence, input processing and scheduling. One grant per trial
+cannot establish tail latency for allocation. These results cover Watch
+PNGs on one Mac. Browser rendering, Web Remote H.264, a real WAN and
+independent host contention still require measurement.
