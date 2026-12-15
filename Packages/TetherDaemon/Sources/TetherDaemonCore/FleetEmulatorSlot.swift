@@ -34,6 +34,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
             throw DeviceError.operationFailed("Choose a supported Android profile and installed native system image.")
         }
         try Task.checkCancellation()
+        try FleetWorkerCapacity.check(at: state)
         let home = try FleetAVDHome(state: state)
         let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
         let source = AndroidBackend(sdk: sdk)
@@ -82,6 +83,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         defer { busy = false }
         guard state == .shutdown, process == nil else { throw DeviceError.operationFailed("The emulator is not stopped.") }
         try Task.checkCancellation()
+        try FleetWorkerCapacity.check(at: files.directory)
         let child = try DedicatedEmulator(sdk: sdk, device: created)
         process = child
         publish(.booting)

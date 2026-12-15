@@ -66,6 +66,7 @@ final class FleetAVDHome: Sendable {
     /// Hold both inodes open so that moving another AVD into place cannot
     /// recycle either identity, even if the original files are unlinked.
     final class Files: Sendable {
+        var directory: URL { owner.directory }
         private let owner: FleetAVDHome
         private let folder: Int32
         private let pointer: Int32

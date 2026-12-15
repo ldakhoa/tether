@@ -624,9 +624,17 @@ tools. The flag does not limit which Fleet device tokens have access, prevent lo
 OS users or other daemons from operating devices, or reset device data between jobs.
 Keep it off when developers need to use Web Remote on this host.
 
+**Disposable worker capacity.** Before creating or booting an iOS or
+Android worker, the daemon checks for at least 4 GiB free on its state
+volume and refuses critical macOS memory pressure. Missing readings also
+stop the operation. Cleanup remains available. This is a local safety
+floor. Size storage for the actual image, installed apps and concurrent
+jobs. The check reserves no space and does not coordinate multiple daemons.
+
 **Single-use iOS simulator (experimental).** Use a dedicated macOS account and
 an isolated test hub. Without [pool restrictions](#restrict-device-control-by-pool),
-any enabled device-control token on the hub can take the first lease. In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
+any enabled device-control token on the hub can take the first lease.
+In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
 launch. The daemon checks this preference at startup, before boot and when
 opening a device session. It leaves the setting unchanged. Keep it off for the
 lifetime of the worker. An open session cannot prevent a later preference change.

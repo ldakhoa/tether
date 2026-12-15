@@ -45,6 +45,7 @@ actor FleetSimulatorSlot: DeviceBackend {
             throw DeviceError.operationFailed("The dedicated simulator set is no longer empty.")
         }
         try Task.checkCancellation()
+        if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
         try deviceSet?.beginProvisioning()
         let device = try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
         guard !previous.contains(where: { $0.id == device.id }), !device.id.rawValue.isEmpty,
@@ -114,6 +115,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     func boot(_ target: DeviceID, options: BootOptions) async throws {
         try await perform(target) {
             try self.checkPasteboard()
+            if let deviceSet = self.deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
             try await $0.boot(target, options: options)
         }
     }
