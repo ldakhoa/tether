@@ -1554,6 +1554,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E161 · Hosted [iOS 26.5 at 64254f74](https://github.com/ldakhoa/tether/actions/runs/49617599942/job/152803767465). Four fixture tests passed, daemon built with devicectl fallback, contention and frame passed. One loopback sample 589×1280 took 57.97 ms request to grant and 686.72 ms grant to PNG. The cold suite failed after 260.80 s with simctl terminate exceeding its 30 s deadline. This command follows successful marker verification. The phase and root cause of slowness remain unknown. No cold suite pass. The separate stopped worker test passed in 9.155 s.
 
+- E162 · Local 5c177a7b. All six probe tests passed including a simulated lost termination reply and exhausted overall budget. The signed iOS fixture now allows up to 120 s per command within one 480 s budget and reports only known phases and elapsed milliseconds. No command retries. iOS 26.3 suite passed in 36.93 s with verified deletion. Thirteen command timings included 6,564 ms for first install and 264, 247 and 149 ms for termination. These local values do not explain E161 on the hosted VM.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
