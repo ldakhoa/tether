@@ -61,3 +61,20 @@ for (const [level, reason] of [[4, /memory pressure unsafe/], [0, /memory pressu
         assert.deepEqual(closed.sort(), ['left', 'right'])
     })
 }
+
+test('later windows keep both watches open, recheck pressure and remain bounded', async () => {
+    let checks = 0
+    let index = 0
+    const frame = async (_, output, observe) => observe(() => { checks++ })
+    const sample = async (_, verify) => {
+        verify()
+        return { elapsedMs: ++index }
+    }
+    const run = windows => watchPair(left, right, frame, {}, sample, () => 1, windows)
+    for (const invalid of ['0', '7', '-1', '2.5', '']) await assert.rejects(run(invalid), /1 to 6/)
+    const result = await run('6')
+    assert.equal(checks, 12)
+    assert.equal(result.elapsedMs, 1)
+    assert.deepEqual(result.later.map(row => row.elapsedMs), [2, 3, 4, 5, 6])
+    assert.equal(result.levels.length, 6)
+})

@@ -53,7 +53,7 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
             hub, left: daemon, right: secondHost, one: one.agent, two: two.agent,
             leftGuest: { pid: leftGuest, expectedParent: daemon.pid },
             rightGuest: { pid: rightGuest, expectedParent: secondHost.pid },
-        })
+        }, sampleWindow, pressure, process.env.TETHER_TEST_TWO_WORKER_WINDOWS)
         progress('Two-worker resources ' + JSON.stringify(result))
     }
     const rows = await devices()
@@ -84,21 +84,28 @@ export async function parallelWorkers({ directory, warm, account, startDaemon, c
     progress('Pinned refusal, alternate grant and independent retirement verified for two ' + state + ' devices')
 }
 
-export async function watchPair(first, second, watchFrame, processes, sample = sampleWindow, readPressure = pressure) {
+export async function watchPair(first, second, watchFrame, processes, sample = sampleWindow, readPressure = pressure, windows = '1') {
+    assert.match(windows, /^[1-6]$/, 'use 1 to 6 consecutive two-worker windows')
     const samples = [{}, {}]
     const levels = []
-    // Use one sampling window beginning only after both first PNGs.
+    // Begin only after both first PNGs. Preserve separate CPU deltas for
+    // early boot activity and the quieter windows that may follow.
+    const measure = async () => {
+        const results = []
+        const verify = () => {
+            for (const check of checks) check()
+            levels.push(readPressure())
+            assert.ok([1, 2].includes(levels.at(-1)), 'memory pressure unsafe')
+        }
+        for (let i = 0; i < Number(windows); i++) results.push(await sample(processes, verify))
+        const [first, ...later] = results
+        return later.length ? { ...first, later } : first
+    }
     const both = Promise.withResolvers()
     const checks = []
     const observe = check => {
         checks.push(check)
-        if (checks.length === 2) {
-            both.resolve(sample(processes, () => {
-                for (const verify of checks) verify()
-                levels.push(readPressure())
-                assert.ok([1, 2].includes(levels.at(-1)), 'memory pressure unsafe')
-            }))
-        }
+        if (checks.length === 2) both.resolve(measure())
         return both.promise
     }
     try {
