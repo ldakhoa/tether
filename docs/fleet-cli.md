@@ -448,7 +448,11 @@ image for the selected API. Each check creates its own virtual device and loopba
 starts the suite with the device shut down, and verifies the driver's UDID or adb serial.
 It waits for a PNG frame through the authenticated watch connection, checks that a second
 runner cannot take the device, then verifies the JUnit cases and release. The test removes
-the temporary device and hub state on exit.
+the temporary device and hub state on exit. For iOS, cleanup checks the
+created UUID and exact generated name before deletion and confirms absence
+in the same runtime inventory afterwards. An ambiguous result fails the
+test without retrying deletion. Inspect the test simulator inventory before
+manually removing any remaining test devices.
 
 To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.

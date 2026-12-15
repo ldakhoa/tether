@@ -86,7 +86,9 @@ fi
 scratch="$(mktemp -d -t tether-live-flow)"
 simulator=''
 cleanup() {
-    if [[ -n $simulator ]]; then xcrun simctl delete "$simulator"; fi
+    if [[ -n $simulator ]]; then
+        /usr/bin/python3 -I Scripts/fixtures/retire_simulator.py "$name" "$simulator" || exit 1
+    fi
     rm -rf "$scratch"
 }
 trap cleanup EXIT
@@ -131,7 +133,8 @@ if [[ $platform == ios ]]; then
         name="TetherTest-Services-$(uuidgen | cut -c1-12)"
         if [[ $version == 18-* ]]; then model=iPhone-16; fi
     fi
-    simulator="$(xcrun simctl create "$name" "com.apple.CoreSimulator.SimDeviceType.$model" "com.apple.CoreSimulator.SimRuntime.iOS-$version")"
+    created="$(xcrun simctl create "$name" "com.apple.CoreSimulator.SimDeviceType.$model" "com.apple.CoreSimulator.SimRuntime.iOS-$version")"
+    simulator="$created"
     if [[ $1 == services ]]; then
         TETHER_SIM_TESTS=1 TETHER_SIM_SERVICE_TESTS=1 TETHER_SIM_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     elif [[ $1 == keyboard || $suite == FrameworkFieldTests ]]; then
