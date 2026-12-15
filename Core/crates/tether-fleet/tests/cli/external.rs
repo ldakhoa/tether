@@ -69,7 +69,7 @@ fn session(
     sharing: bool,
     boot: Option<Reply>,
 ) -> Vec<String> {
-    session_with_report(listener, wrong_mac, sharing, boot, sharing, true)
+    session_with_report(listener, wrong_mac, sharing, boot, sharing, true, None)
 }
 
 fn session_with_report(
@@ -79,6 +79,7 @@ fn session_with_report(
     boot: Option<Reply>,
     deferred_cases: bool,
     first_lease: bool,
+    revoked: Option<&Path>,
 ) -> Vec<String> {
     let cold = boot.is_some();
     let mut reserve = first_lease && !wrong_mac;
@@ -114,6 +115,9 @@ fn session_with_report(
                         assert_eq!(cmd.arguments["admission"], "immediate");
                         boot.take().expect("unexpected boot")
                     }
+                    local::CHECK if revoked.is_some_and(Path::exists) => Reply::Failed {
+                        message: "private-response".into(),
+                    },
                     local::CHECK | local::CHECK_SHUTDOWN => {
                         let nonce = cmd.arguments["nonce"].as_str().unwrap();
                         let proof =
@@ -235,6 +239,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
                     agent::SHARE,
                     local::CHECK,
                     agent::VIDEO_START,
+                    local::CHECK,
                     agent::VIDEO_STOP,
                     agent::VIDEO_READ,
                     "disconnect_device"
@@ -313,7 +318,7 @@ fn command_with_no_report_preserves_exit_status_and_interruptions() {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             listing(&listener);
-            let actions = session_with_report(&listener, false, false, None, code == 2, true);
+            let actions = session_with_report(&listener, false, false, None, code == 2, true, None);
             assert_eq!(actions.last().unwrap(), "disconnect_device");
             let result = http(
                 &listener,
@@ -448,6 +453,7 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 Some(reply),
                 false,
                 case != "retry",
+                None,
             );
             if matches!(case, "missing" | "denied") {
                 interrupted(&listener, 2);
@@ -466,6 +472,7 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                             boot,
                             local::CHECK,
                             "check_flow",
+                            local::CHECK,
                             local::CHECK,
                             release
                         ]
@@ -593,5 +600,82 @@ fn shutdown_selection_requires_an_explicit_target_and_unambiguous_host() {
         assert!(output.contains(reason), "{output}");
         server.join().unwrap();
         assert!(!root.path().join("began").exists());
+    }
+}
+
+#[test]
+fn revoked_short_command_cannot_pass_on_a_release_acknowledgement() {
+    for (script, expected) in [
+        ("echo once >> revoked; exit 0", 2),
+        (
+            r#"echo '<testsuite><testcase name="private-response"/></testsuite>' > output.xml; echo once >> revoked; exit 17"#,
+            17,
+        ),
+    ] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let marker = root.path().join("revoked");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            listing(&listener);
+            let actions = session_with_report(
+                &listener,
+                false,
+                false,
+                None,
+                expected == 17,
+                true,
+                Some(&marker),
+            );
+            let base = format!("/api/v1/runs/{ID}");
+            let read = |suffix: &str| -> Value {
+                serde_json::from_slice(&http(&listener, &format!("{base}/{suffix}"), "200 OK", OK))
+                    .unwrap()
+            };
+            let result = read("flows/0");
+            let finish = read("finish");
+            assert_eq!(result["status"], "failed");
+            assert_eq!(result["failureKind"], "environment");
+            assert!(result.get("videoPending").is_none());
+            assert_eq!(
+                actions.iter().any(|s| s == agent::VIDEO_START),
+                expected == 17
+            );
+            assert!(
+                !actions
+                    .iter()
+                    .any(|s| matches!(s.as_str(), agent::VIDEO_STOP | agent::VIDEO_READ))
+            );
+            assert_eq!(finish["status"], "aborted");
+            assert_eq!(finish["exitCode"], expected);
+            assert_eq!(actions.last().unwrap(), "disconnect_device");
+            assert_eq!(actions[actions.len() - 2], local::CHECK);
+            assert!(
+                actions
+                    .iter()
+                    .filter(|action| *action == local::CHECK)
+                    .count()
+                    >= 3
+            );
+        });
+        invoke(
+            cli(root.path())
+                .env("ANDROID_HOME", root.path())
+                .args(["run", "--hub", &origin, "--device", "Phone"])
+                .args(if expected == 17 {
+                    &["--share-video", "--junit", "output.xml"][..]
+                } else {
+                    &[]
+                })
+                .args(["--", "/bin/sh", "-ec", script]),
+            expected,
+        );
+        server.join().unwrap();
+        assert_eq!(
+            fs::read_to_string(root.path().join("revoked")).unwrap(),
+            "once\n"
+        );
     }
 }

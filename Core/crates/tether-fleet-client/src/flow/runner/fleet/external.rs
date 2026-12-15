@@ -288,11 +288,21 @@ pub fn external(
             )
         })();
         let duration = start.elapsed().as_millis() as u64;
-        if let Err(error) = status {
+        // Release acknowledges teardown, even if another owner took over
+        // between the last heartbeat and child exit. Require a fresh proof
+        // before trusting results or reading video, also for short commands.
+        let interruption = match status {
+            Ok(_) => verify(&mut device, PROOF_WAIT).err(),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = interruption {
             diagnostic!("{error}");
         }
-        let code = signals.code().unwrap_or(status.unwrap_or(2));
-        let video = device.collect_command();
+        let video = if interruption.is_none() {
+            device.collect_command()
+        } else {
+            None
+        };
         if parsed.has("share-video") && video.is_none() {
             diagnostic!("No complete video was available.");
         }
@@ -307,6 +317,12 @@ pub fn external(
         if let Err(message) = release {
             diagnostic!("{message}");
         }
+        let interruption = interruption.or(release.err());
+        let code = signals.code().unwrap_or_else(|| match status {
+            Ok(0) if interruption.is_some() => 2,
+            Ok(code) => code,
+            Err(_) => 2,
+        });
         let report = publish_command(
             run,
             parsed,
@@ -314,7 +330,7 @@ pub fn external(
                 row,
                 code,
                 duration,
-                interruption: status.err().or(release.err()),
+                interruption,
                 video,
             },
         );
