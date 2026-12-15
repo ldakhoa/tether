@@ -49,7 +49,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. Open scheduling across interchangeable devices, fairness across accounts, starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
-| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. E32 adds explicit worker filters. Add pool-specific credentials, provisioning provenance, limits, cleanup and cross-pool denial. |
+| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. E32 adds explicit worker filters. E34 adds credential grants. Verify real multi-host denial, provisioning provenance, limits and cleanup. |
 | L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. E30 and E31 cover unused worker expiry. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
 | L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
 | AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
@@ -495,6 +495,19 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   hosted Android or physical-device evidence. Local 294e9dc9
   `make test-app DEBUG=1 JOBS=4` succeeded after FFI changes,
   809 passed, two live emulator/fold tests skipped.
+
+- E34 · Local 4b09927e and a027e594, 2026-12-15. Optional
+  device-pools.json restricts device-control targets to specific
+  Mac and device token IDs and an exact host mode. Set
+  TETHER_HUB_REQUIRE_DEVICE_POOLS to fail startup on missing policy.
+  `cargo test --locked -p tether-hub` passed 153 with one ignored
+  history benchmark. Clippy passed with warnings denied. Loopback
+  tested two tokens for one user, known session routes including
+  queue and screenshot, hub restart and wrong host mode. File tests
+  cover malformed, oversized and empty policies. Dashboard build and
+  143 tests passed. Token ID disclosure UI awaits browser verification.
+  No host attestation, live policy reload or changes to browser, Watch,
+  library or local access. Verify real CI credential rotation and restore.
 
 ## Measurement and release protocol
 
