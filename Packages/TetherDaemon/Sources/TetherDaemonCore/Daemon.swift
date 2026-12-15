@@ -66,6 +66,21 @@ public enum Daemon {
         output.emit("stopped", "Tether daemon stopped.")
     }
 
+    // A rejected preflight must not strand a crash marker. Provider and
+    // admission checks still run after reservation as conditions may change.
+    static func reserveWorker(
+        pool: URL?, state: URL, simulator: Bool,
+        syncs: () -> Bool = { SimulatorPasteboardSync.isOn() },
+        checkCapacity: (URL) throws -> Void = FleetWorkerCapacity.check
+    ) throws -> FleetWorkerPool? {
+        guard let pool else { return nil }
+        if simulator && syncs() {
+            throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before starting a dedicated simulator.")
+        }
+        try checkCapacity(state)
+        return try FleetWorkerPool(pool)
+    }
+
     private static func serve(
         _ options: DaemonOptions, state: URL, output: DaemonOutput, stops: AsyncStream<Void>,
         stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
@@ -79,7 +94,9 @@ public enum Daemon {
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
         let physical = options.demo || options.androidOnly || !options.realDevices
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
-        let reservation = try options.fleetWorkerPool.map(FleetWorkerPool.init)
+        let reservation = try reserveWorker(
+            pool: options.fleetWorkerPool, state: state, simulator: options.fleetSimulator != nil
+        )
         // A log correlation ID is never used for admission or cleanup.
         let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
         var generation = dedicated ? ["worker_generation": UUID().uuidString] : [:]

@@ -10,6 +10,27 @@ struct FleetWorkerPoolTests {
         try manager.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     }
 
+    @Test func failedPreflightDoesNotConsumeTheLastSlot() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let slot = root.appending(path: "1")
+        try create(slot)
+        #expect(throws: DaemonOptionError.self) {
+            try Daemon.reserveWorker(pool: root, state: root, simulator: true, syncs: { true }, checkCapacity: { _ in })
+        }
+        #expect(try manager.contentsOfDirectory(atPath: slot.path).isEmpty)
+        for simulator in [false, true] {
+            #expect(throws: (any Error).self) {
+                try Daemon.reserveWorker(pool: root, state: root, simulator: simulator, syncs: { false }) { _ in
+                    try FleetWorkerCapacity.require(available: 0, pressure: 1)
+                }
+            }
+            #expect(try manager.contentsOfDirectory(atPath: slot.path).isEmpty)
+        }
+        let worker = try Daemon.reserveWorker(pool: root, state: root, simulator: false, syncs: { true }, checkCapacity: { _ in })
+        try #require(worker).release()
+    }
+
     @Test func concurrentReservationsAndStaleRelease() async throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
