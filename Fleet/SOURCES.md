@@ -139,6 +139,7 @@ E184 Hosted Core workflow 49635521315 at 0d8e96e9, before E181 and the queue cha
 E185 Local iOS 26.3 frame race with dd4c8f8e debug binaries and a6619000 harness.
 E186 Hosted iOS at 0d8e96e9, local listening tests at 2492f48f.
 E187 Local P1-01, L2–4. Automatic queue selection in 0b5e5467 and ab06f753.
+E188 Local demo loopback CLI and hub checks, debug binaries rebuilt at 4211665a.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

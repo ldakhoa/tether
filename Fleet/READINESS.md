@@ -1606,6 +1606,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E187 · Reproduced a loopback upgrade refusal when a listed candidate was missing but a second revision was still authorized. The automatic mode now admits only exact surviving pairs, preserves order and counts all submitted candidates toward the bound. The integration test verifies one Mac claim, rejection for an excluded token and strict rejection for explicit lists. Unit tests cover duplicates, malformed fields, stale revisions, no survivors and overflow. Local strict Clippy and fmt, 399 Rust tests across hub, hub link, Fleet CLI and client passed, manual monthly benchmark ignored. A stripped header or older server retains strict behavior. No admission of new inventory after submission. No live multi-Mac validation.
 
+- E188 · Eleven selected Scripts/test-flow-fleet.mjs scenarios passed in 22.51 s without skips. Covered parallel selection, pinned contention, cancellation, empty inventory, cold admission, sibling removal, expiry, per-account limits, revocation, role demotion and hub or host loss. Real processes with demo devices on one Mac. The disappearing candidate before HTTP upgrade was exercised in E187 with the Rust dialer. These demo scenarios did not inject that timing window.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
