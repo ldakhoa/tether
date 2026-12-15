@@ -113,7 +113,7 @@ No virtual device workflow result established at that SHA. Request independent r
 | P0-04 L6 | Delay shutdown, deny browser and agent claims until completion. Expose failure and prevent unsafe reuse | Race reproduced locally on d28e9a94 using a gated shutdown in SessionCleanupTests. Agent claim, browser view and takeover succeeded during cleanup. 0af5b508 guards grants, starts and removal, quarantines failed stops for the actor lifetime and reports the reason. Local swift test --package-path Packages/TetherRemote passed 357 tests including delayed shutdown, failure, sibling access and reuse before inventory refresh. 4083591b reports cleanup as unavailable to the hub and refreshes observers at completion. Local filters passed 66 session and 14 HubLink tests. 85ce1c47 and E11 fence named Fleet starts during release. E38 covers an Android transport crash during retirement. E51 withdraws spent workers. Outstanding live delayed cleanup, restart persistence, operator recovery and native boot cancellation. |
 | P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Local 87e0dd14 and E10 reproduce byte retention after reinstall on both platforms. AndroidSession install -r and SimulatorSession install preserve developer state. capture/verify.rs resets one app only. E29 and E32 cover Android app data, one AppOps override and airplane mode across Admin and QA. E36 checks Simulator clipboard settings before access. E37 checks an Android runtime camera grant. Login, keychain, other permissions, clipboard and broader network state remain unverified against pinned docs/testing/qa-session.md and docs/automation/flows.md. |
 | P1-01 L1–4 | With A now busy, auto-select B before action. Honor pins and never replay uncertain dispatch | Partial. E4–E7 through b46b405d fence agent admission. E13 adds load preference and pinned MCP waits. E14 and E27 verify parallel fallback and one fresh listing against a stub hub. Live two-host races, stale inventory and capacity changes still need evidence. |
-| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. Other Drop paths log release trouble and H/src/runs.rs can retain running for 24 hours. No restart or crash recovery proof. |
+| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. E64 bounds negotiated reports and tests runner loss. Older reports still use 24-hour pruning. Other Drop paths log release trouble. Device recovery after hub restart or in-flight cleanup remains open. |
 | P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks local ports and explicit origins (E60), H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. E61 verifies local HTTPS sign-in, inventory and WSS. Cross-machine input and lifecycle proof missing. |
 | P1-05 NET | Block new and pooled connections and WebSockets, isolate siblings and restore after exit | Partial. SimulatorFilter.handleNewFlow and docs/simulator-network.md leave open sockets at risk. Exercise established traffic. |
 | P2-01 UX2 | Explain Done build Test restriction and next action visibly, via keyboard, touch and screen reader | Static issue in W/Builds.tsx disabled title. Assistive checks outstanding. |
@@ -796,6 +796,20 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   zero skips. One direct WS observation at 589×1280 took 168.14 ms to
   grant and 2408.64 ms from grant to PNG. Dashboard, image and Linux
   passed. Core failed as recorded in E59. No hosted Android result.
+
+- E64 · Local 27a3ca9d, f62544d5, 7c224cb5. Hub 163 passed (one
+  ignored benchmark), Fleet CLI and client 139 passed, Clippy clean,
+  tether-cli flow_record 19 passed. The new schema preserves legacy
+  runs. SQLite restart, exact deadline, token isolation, dropped Watch
+  subscriptions and HTTP 503 recovery tested. Ran
+  `TETHER_TEST_RUN_EXPIRY=1 node --test --test-name-pattern="a killed runner" Scripts/test-flow-fleet.mjs`
+  after a debug build. Killed the actual CLI at 35 s with a demo Mac.
+  Device released and shut down, report still active at 195 s, then
+  aborted by hub with environment failure and unknown cleanup. Test
+  duration 220.2 s. This preceded the Watch reconciliation addition.
+  All 18 default loopback scenarios passed with that addition. Repeat
+  with real devices, hub restart mid-boot and network partitions.
+  Report expiry does not terminate a hung process or release its lease.
 
 ## Measurement and release protocol
 
