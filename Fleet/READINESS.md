@@ -1600,6 +1600,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E184 · Hosted 0d8e96e9 [Core](https://github.com/ldakhoa/tether/actions/runs/49635521315) passed format, Clippy and tests. Summed per-job Rust results were 2,207 macOS, 251 Linux hub and protocol, 136 Linux standalone. Coverage overlaps across jobs. Both hub runs ignored the manual monthly history benchmark. No simulator or emulator evidence from this workflow.
 
+- E185 · Local default-set iPhone 17, FLOW_IOS=26-3 TETHER_TEST_FLEET_RACE=1 bash Scripts/test-flow-live.sh ios-frame. Pinned contention, killing the winning MCP client, retiring its Watch and releasing the successor passed. One 589×1280 loopback PNG took 3.60 ms request to grant and 257.17 ms grant to PNG. Node test 6.55 s excludes the memory pressure wait and simulator boot. Removal verified. Does not resolve the hosted failure at 0d8e96e9 or test a private CI simulator.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
