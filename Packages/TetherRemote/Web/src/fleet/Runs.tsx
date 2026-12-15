@@ -9,7 +9,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, runLink } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runLink } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -390,6 +390,24 @@ function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['pre
     <Button variant="outline" size="sm" onClick={() => { setError(''); retry(value => value + 1); }}>Retry</Button>
   </div>;
   if (!flows?.length) return <p role="status" className="p-4 text-secondary">{flows ? 'No flows reported yet.' : 'Loading flows…'}</p>;
+  const { groups, remaining } = previewGroups(flows);
+  if (!groups.length) return <FlowRows id={id} flows={remaining} />;
+  return <>
+    {groups.map(group => <div key={group.value} className="mt-3">
+      <h3 className="flex items-center gap-2 rounded-md bg-muted px-2 py-1 text-xs font-medium">
+        <span className="fleet-outcome" data-state={group.value === 'product' ? 'failed' : group.value}>{group.label}</span>
+        <span className="text-secondary tabular-nums">{group.flows.length}</span>
+      </h3>
+      <FlowRows id={id} flows={group.flows} grouped />
+    </div>)}
+    {!!remaining.length && <details className="border-t border-separator px-2 pt-3">
+      <summary className="cursor-pointer text-xs font-medium text-secondary">Other flows ({remaining.length})</summary>
+      <FlowRows id={id} flows={remaining} />
+    </details>}
+  </>;
+}
+
+function FlowRows({ id, flows, grouped }: { id: string; flows: RunFlow[]; grouped?: boolean }) {
   return <ol className="divide-y divide-separator">{flows.map(flow => {
     const index = firstFailedStep(flow);
     const step = index === undefined ? undefined : flow.steps?.[index];
@@ -401,7 +419,7 @@ function PreviewFlows({ id, load }: { id: string; load: NonNullable<RunList['pre
         {step && index !== undefined && <p className="mt-1 text-xs text-secondary">Step {index + 1} · {step.name}</p>}
         {message && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs">{message}</p>}
       </div>
-      <Outcome result={flow} />
+      {grouped ? <span className="text-xs text-secondary tabular-nums">Flow {flow.idx + 1}</span> : <Outcome result={flow} />}
     </li>;
   })}</ol>;
 }

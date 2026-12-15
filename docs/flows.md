@@ -338,7 +338,11 @@ numbers. If step details never reached the hub, the link opens the flow instead.
 use **Copy failure link** to share the same location with a teammate who has access. Use
 **Previous failure** and **Next failure** to move through the report without leaving it.
 
-Turn on **Failures only** to hide successful and unfinished flows. If several causes appear,
+In the Runs list, press **Space** on a run to preview it. Failures appear first, grouped by
+cause. Select a flow to open its failed step, or expand **Other flows** to see the rest.
+Use the arrow keys to preview adjacent runs. **Esc** returns to the list.
+
+In the full report, turn on **Failures only** to hide successful and unfinished flows. If several causes appear,
 choose one beside the switch. The navigation buttons now move only between those failures.
 With single-key shortcuts enabled, press **J** for the next failure or **K** for the previous
 one. From the top of the report these keys open the first or last failure. To switch causes
