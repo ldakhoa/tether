@@ -29,6 +29,58 @@ struct SimulatorPasteboardTests {
         #expect(ambiguous.field == nil)
     }
 
+    @Test func unchangedTypedCodeReportsNoContentsAndNeverRetries() async {
+        let sends = Mutex(0)
+        let reads = Mutex(0)
+        await #expect(throws: DeviceError.operationFailed("The focused field did not change after typing. Check the field before trying again.")) {
+            try await PasteField.checkTyping("123456", focusedField: {
+                reads.withLock { $0 += 1 }
+                return Self.field
+            }) { sends.withLock { $0 += 1 } }
+        }
+        #expect(sends.withLock { $0 } == 1)
+        #expect(reads.withLock { $0 } == 3)
+    }
+
+    @Test func typingChecksSkipSingleKeysSubmitNavigationAndLargeInput() async throws {
+        for text in ["", "a", "x\ny", "ok\r", "name\tcode", String(repeating: "a", count: 4097)] {
+            let sends = Mutex(0)
+            try await PasteField.checkTyping(text, focusedField: {
+                Issue.record("Unexpected accessibility read")
+                return nil
+            }) { sends.withLock { $0 += 1 } }
+            #expect(sends.withLock { $0 } == 1)
+        }
+    }
+
+    @Test func typingAcceptsChangedOrUncertainFields() async throws {
+        let changed = PasteField(display: 1, pid: 42, identifier: Self.field.identifier, frame: Self.frame, value: "123-456")
+        for after in [changed, nil] {
+            let sends = Mutex(0)
+            try await PasteField.checkTyping("123456", focusedField: {
+                sends.withLock { $0 } == 0 ? Self.field : after
+            }) { sends.withLock { $0 += 1 } }
+            #expect(sends.withLock { $0 } == 1)
+        }
+        try await PasteField.checkTyping("value", focusedField: { Self.field }) {}
+        try await PasteField.checkTyping("123456", focusedField: { nil }) {}
+    }
+
+    @Test func typingCancelledWhileReadingNeverDispatchesAndInputErrorsPropagate() async {
+        let task = Task {
+            try await PasteField.checkTyping("123456", focusedField: {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return Self.field
+            }) { Issue.record("Typed after cancellation") }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        await #expect(throws: DeviceError.operationFailed("Keyboard unavailable")) {
+            try await PasteField.checkTyping("123456", focusedField: { Self.field }) {
+                throw DeviceError.operationFailed("Keyboard unavailable")
+            }
+        }
+    }
+
     @Test func unchangedFieldReportsOnlyStaticTextAndNeverRetries() async {
         let presses = Mutex(0)
         let reads = Mutex(0)

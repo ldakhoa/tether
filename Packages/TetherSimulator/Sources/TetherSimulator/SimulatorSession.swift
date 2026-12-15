@@ -650,6 +650,17 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         let platform = device.platform
         let turnedOffNow = platform == .iOS || platform == .iPadOS || platform == .visionOS
             ? await GuestPreparation.passwordAutoFill.prepare(guest) : false
+        if platform == .iOS || platform == .iPadOS {
+            try await PasteField.checkTyping(text, focusedField: pasteField) {
+                try self.checkOpen()
+                try await self.type(strokes, checkPasswordSheet: turnedOffNow)
+            }
+        } else {
+            try await type(strokes, checkPasswordSheet: turnedOffNow)
+        }
+    }
+
+    private func type(_ strokes: [Keystroke], checkPasswordSheet turnedOffNow: Bool) async throws {
         guard turnedOffNow, let first = strokes.first else {
             try await type(strokes)
             return

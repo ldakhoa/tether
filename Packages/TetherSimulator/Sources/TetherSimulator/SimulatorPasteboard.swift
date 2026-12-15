@@ -8,6 +8,32 @@ struct PasteField: Equatable, Sendable {
     let frame: CGRect
     let value: String
 
+    static func checkTyping(
+        _ text: String, focusedField: @Sendable () async -> PasteField?,
+        send: @Sendable () async throws -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        guard (2...4096).contains(text.utf8.count), text.utf8.allSatisfy({ (32...126).contains($0) }) else {
+            return try await send()
+        }
+        let before = await focusedField()
+        try Task.checkCancellation()
+        try await send()
+        try await before?.confirmChange(after: text, focusedField: focusedField,
+            warning: "The focused field did not change after typing. Check the field before trying again.")
+    }
+
+    func confirmChange(after text: String, focusedField: @Sendable () async -> PasteField?, warning: String) async throws {
+        guard !value.contains(text) else { return }
+        for delay in [150, 350] {
+            try await Task.sleep(for: .milliseconds(delay))
+            let after = await focusedField()
+            try Task.checkCancellation()
+            guard self == after else { return }
+        }
+        throw DeviceError.operationFailed(warning)
+    }
+
     struct Scan {
         private var focusedCount = 0
         private var candidate: PasteField?
@@ -78,14 +104,8 @@ struct SimulatorPasteboard: Sendable {
             try await press(Keystroke(key: HIDKey(0x19), modifiers: .command))
             return field
         }
-        guard let before, !before.value.contains(text) else { return }
-        for delay in [150, 350] {
-            try await Task.sleep(for: .milliseconds(delay))
-            let after = await focusedField()
-            try Task.checkCancellation()
-            guard before == after else { return }
-        }
-        throw DeviceError.operationFailed("The focused field did not change after Paste. Check the field before trying again.")
+        try await before?.confirmChange(after: text, focusedField: focusedField,
+            warning: "The focused field did not change after Paste. Check the field before trying again.")
     }
 
     /// The pasteboard's text. Reading writes nothing.
