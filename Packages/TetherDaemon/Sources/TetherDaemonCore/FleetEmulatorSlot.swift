@@ -42,6 +42,8 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     }
     private var state: DeviceState = .shutdown
     private var busy = false
+    private var bootTask: Task<Void, Error>?
+    private var stoppingBoot = false
     private var retired = false
     private var deleted = false
 
@@ -102,14 +104,27 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     }
 
     private func begin(_ target: DeviceID) throws {
-        guard !busy, !retired, target == created.id else { throw DeviceError.deviceNotFound(target.rawValue) }
+        guard !busy, !stoppingBoot, !retired, target == created.id else { throw DeviceError.deviceNotFound(target.rawValue) }
         try files.verify()
         busy = true
     }
 
     func boot(_ target: DeviceID) async throws {
         try begin(target)
-        defer { busy = false }
+        let task = Task { try await self.startChild() }
+        bootTask = task
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func startChild() async throws {
+        defer {
+            bootTask = nil
+            busy = false
+        }
         guard state == .shutdown, process == nil else { throw DeviceError.operationFailed("The emulator is not stopped.") }
         try Task.checkCancellation()
         try FleetWorkerCapacity.check(at: files.directory)
@@ -131,6 +146,19 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     }
 
     func shutdown(_ target: DeviceID) async throws {
+        // A cancelled agent can release its start turn before the Swift
+        // boot callback finishes. Join that exact child and its cleanup.
+        if let task = bootTask {
+            guard !retired, !stoppingBoot, target == created.id else { throw DeviceError.deviceNotFound(target.rawValue) }
+            stoppingBoot = true
+            defer { stoppingBoot = false }
+            task.cancel()
+            _ = await task.result
+            try files.verify()
+            guard process == nil else { throw DeviceError.operationFailed("The Fleet emulator did not stop.") }
+            publish(.shutdown)
+            return
+        }
         try begin(target)
         defer { busy = false }
         try await stop()
@@ -158,7 +186,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
 
     func retire() async throws {
         guard !deleted else { return }
-        guard !busy else { throw DeviceError.operationFailed("The emulator is still in use.") }
+        guard !busy, !stoppingBoot else { throw DeviceError.operationFailed("The emulator is still in use.") }
         retired = true
         changes.send([])
         busy = true

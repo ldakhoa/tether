@@ -815,7 +815,10 @@ Android SDK and platform-tools. Before boot the runner matches the private
 AVD name. After boot it checks the local emulator and supplies the assigned
 serial in `ANDROID_SERIAL`. Never hardcode a port.
 
-After release, wait for the retirement event and a successful daemon exit.
+If a lease ends during a cold boot, the Android worker cancels the pending
+start and waits for the child to stop. A failed stop or changed AVD identity
+blocks reuse. After release, wait for the retirement event and a successful
+daemon exit.
 If `FleetAVDs` already exists, the worker refuses to start. Keep that worker
 offline until an operator has verified the creation log, stopped any remaining
 owned emulator and inspected the directory. Never point this directory at a
