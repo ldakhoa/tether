@@ -191,7 +191,7 @@ pub(crate) struct AgentLease<'a> {
     pub disconnected: CancellationToken,
 }
 
-impl AgentLease<'_> {
+impl<'a> AgentLease<'a> {
     /// A single-use Mac may withdraw its inventory before acknowledging
     /// disconnect. Keep the slot exclusive until this terminal exchange
     /// finishes. Host cancellation still closes the original connection.
@@ -213,26 +213,20 @@ impl AgentLease<'_> {
         true
     }
 
-    /// Queuing may span another owner's boot or shutdown.
-    pub(crate) fn cold(&self) -> Option<bool> {
-        let hosts = lock(&self.shared.hosts);
-        let host = hosts.get(self.host)?;
-        if host.connection != self.connection || !host.matches_agent(self.device, &self.revision) {
-            return None;
-        }
-        let row = host.devices.iter().find(|d| d.id == self.device)?;
-        match row.state.as_str() {
-            "shutdown" => Some(true),
-            "booted" => Some(false),
-            _ => None,
-        }
+    fn dispatch(
+        &self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<CircuitWait<'a>, CircuitError> {
+        self.shared
+            .dispatch_circuit(self.host, Some(self), deadline)
     }
 
     pub async fn open(&self) -> Result<Circuit, CircuitError> {
-        let circuit = self
-            .shared
-            .request_circuit(self.host, Some((self.device, &self.revision)))
-            .await?;
+        self.finish_open(self.dispatch(None)?).await
+    }
+
+    async fn finish_open(&self, wait: CircuitWait<'_>) -> Result<Circuit, CircuitError> {
+        let circuit = wait.receive().await?;
         // The Mac may have refreshed its inventory while opening the circuit.
         if !lock(&self.shared.hosts)
             .get(self.host)
@@ -270,16 +264,18 @@ impl LiveHost {
         )
     }
 
-    // A session or boot update does not change the identity revision. Check
-    // both under the same host lock before reserving or requesting a circuit.
-    // Once dispatched, the Mac may report this very agent as the new holder.
-    fn available_for_agent(&self, device: &str) -> bool {
-        self.devices.iter().any(|row| {
-            row.id == device
-                && row.session.is_none()
-                && row.start.is_none()
-                && matches!(row.state.as_str(), "booted" | "shutdown")
-        })
+    /// A queue may span another owner's boot or shutdown. Read the
+    /// dispatch state in the same critical section that sends the open.
+    fn agent_cold(&self, device: &str) -> Option<bool> {
+        let row = self.devices.iter().find(|row| row.id == device)?;
+        if row.session.is_some() || row.start.is_some() || row.unavailable_reason.is_some() {
+            return None;
+        }
+        match row.state.as_str() {
+            "shutdown" => Some(true),
+            "booted" => Some(false),
+            _ => None,
+        }
     }
 
     fn matches_agent(&self, device: &str, revision: &str) -> bool {
@@ -341,7 +337,19 @@ struct CircuitWait<'a> {
     shared: &'a Shared,
     host: &'a str,
     connection: u64,
-    circuit: &'a str,
+    circuit: String,
+    delivered: oneshot::Receiver<Circuit>,
+    cold: bool,
+}
+
+impl CircuitWait<'_> {
+    async fn receive(mut self) -> Result<Circuit, CircuitError> {
+        match tokio::time::timeout(CIRCUIT_CLAIM_TIMEOUT, &mut self.delivered).await {
+            Ok(Ok(circuit)) => Ok(circuit),
+            Ok(Err(_)) => Err(CircuitError::NotConnected),
+            Err(_) => Err(CircuitError::TimedOut),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -351,7 +359,7 @@ mod queue;
 
 impl Drop for CircuitWait<'_> {
     fn drop(&mut self) {
-        lock(&self.shared.circuits).remove(self.circuit);
+        lock(&self.shared.circuits).remove(&self.circuit);
         if let Some(host) = lock(&self.shared.hosts).get_mut(self.host)
             && host.connection == self.connection
         {
@@ -1323,7 +1331,7 @@ impl Shared {
 
     /// Asks Mac `id` for a circuit and waits until it is claimed.
     pub async fn open_circuit(&self, id: &str) -> Result<Circuit, CircuitError> {
-        self.request_circuit(id, None).await
+        self.dispatch_circuit(id, None, None)?.receive().await
     }
 
     pub(crate) fn reserve_agent<'a>(
@@ -1351,7 +1359,7 @@ impl Shared {
             return Err(CircuitError::Overloaded);
         }
         if host.pending_circuits >= MAX_PENDING_CIRCUITS
-            || !host.available_for_agent(device)
+            || host.agent_cold(device).is_none()
             || host.queue.pending(device)
             || host.agent_leases.contains_key(device)
         {
@@ -1386,17 +1394,20 @@ impl Shared {
         }
     }
 
-    async fn request_circuit(
-        &self,
-        id: &str,
-        agent: Option<(&str, &str)>,
-    ) -> Result<Circuit, CircuitError> {
+    // All errors here precede dispatch. Once a wait exists, failure to
+    // receive the circuit is ambiguous and may never select a second Mac.
+    fn dispatch_circuit<'a>(
+        &'a self,
+        id: &'a str,
+        agent: Option<&AgentLease<'_>>,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<CircuitWait<'a>, CircuitError> {
         let circuit = secrets::random_secret();
         let (deliver, delivered) = oneshot::channel();
         let message = match agent {
-            Some((device, _)) => HubMessage::OpenAgentCircuit {
+            Some(lease) => HubMessage::OpenAgentCircuit {
                 circuit: circuit.clone(),
-                device: device.to_owned(),
+                device: lease.device.to_owned(),
                 library_transfers: true,
                 watch_edge: Some(tether_hub_link::watch::EDGE),
             },
@@ -1404,19 +1415,21 @@ impl Shared {
                 circuit: circuit.clone(),
             },
         };
+        let mut cold = false;
         let connection = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-            if let Some((device, revision)) = agent {
-                if !host.matches_agent(device, revision) {
+            if let Some(lease) = agent {
+                let device = lease.device;
+                if host.connection != lease.connection
+                    || !host.matches_agent(device, &lease.revision)
+                {
                     return Err(CircuitError::NotConnected);
                 }
                 if host.overloaded_until(self.load_limit).is_some() {
                     return Err(CircuitError::Overloaded);
                 }
-                if !host.available_for_agent(device) {
-                    return Err(CircuitError::Busy);
-                }
+                cold = host.agent_cold(device).ok_or(CircuitError::Busy)?;
             }
             if agent.is_none() && host.browser_disabled {
                 return Err(CircuitError::AutomationOnly);
@@ -1427,10 +1440,10 @@ impl Shared {
             // Dispatch under the same lock as identity, ownership and load
             // checks. claim_circuit takes this lock before reading circuits,
             // so even an immediate response sees the registered request.
-            let dispatch = if let Some((device, _)) = agent {
+            let dispatch = if let Some(lease) = agent {
                 let Some(AgentSlot::Active {
                     phase, cancelled, ..
-                }) = host.agent_leases.get_mut(device)
+                }) = host.agent_leases.get_mut(lease.device)
                 else {
                     return Err(CircuitError::NotConnected);
                 };
@@ -1441,6 +1454,9 @@ impl Shared {
             } else {
                 None
             };
+            if deadline.is_some_and(|until| tokio::time::Instant::now() >= until) {
+                return Err(CircuitError::QueueExpired);
+            }
             host.sender
                 .try_send(message)
                 .map_err(|_| CircuitError::Busy)?;
@@ -1459,17 +1475,14 @@ impl Shared {
             );
             host.connection
         };
-        let _wait = CircuitWait {
+        Ok(CircuitWait {
             shared: self,
             host: id,
             connection,
-            circuit: &circuit,
-        };
-        match tokio::time::timeout(CIRCUIT_CLAIM_TIMEOUT, delivered).await {
-            Ok(Ok(circuit)) => Ok(circuit),
-            Ok(Err(_)) => Err(CircuitError::NotConnected),
-            Err(_) => Err(CircuitError::TimedOut),
-        }
+            circuit,
+            delivered,
+            cold,
+        })
     }
 
     /// Takes circuit `circuit` for Mac `id`: only that Mac's current connection may, only once,
@@ -1480,7 +1493,7 @@ impl Shared {
         circuit: &str,
         id: &str,
     ) -> Result<oneshot::Sender<Circuit>, CircuitError> {
-        // Match request_circuit's lock order so a reconnect cannot slip between
+        // Match dispatch_circuit's lock order so a reconnect cannot slip between
         // checking the generation and claiming a circuit.
         let hosts = lock(&self.hosts);
         let connection = hosts.get(id).map(|host| host.connection);

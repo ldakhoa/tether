@@ -246,7 +246,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         )
         .await;
         let mut client = Circuit::new(client);
-        let flexible_until = flexible.then(|| tokio::time::Instant::now() + wait);
+        let deadline = (!wait.is_zero()).then(|| tokio::time::Instant::now() + wait);
         let candidates = || {
             targets
                 .iter()
@@ -285,7 +285,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             _ = shared.shutdown.cancelled() => return,
             _ = revoked(&shared, &hash) => return,
             _ = client.read_u8() => return,
-            result = lease.open_selected(index, candidates(), flexible_until) => result,
+            result = lease.open_selected(index, candidates(), flexible, deadline) => result,
         };
         let (index, lease, circuit, cold) = match opened {
             Ok(selected) => selected,

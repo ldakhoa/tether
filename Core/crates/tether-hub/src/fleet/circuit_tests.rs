@@ -259,7 +259,7 @@ async fn only_unsent_flexible_opens_can_change_macs() {
         let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         load(99.0);
         let deadline = flexible.map(|s| tokio::time::Instant::now() + Duration::from_secs(s));
-        let mut opened = Box::pin(lease.open_selected(0, choices(), deadline));
+        let mut opened = Box::pin(lease.open_selected(0, choices(), flexible.is_some(), deadline));
         if flexible == Some(3) {
             let message = tokio::select! {
                 _ = &mut opened => panic!("second Mac should receive the open"),
@@ -890,7 +890,7 @@ async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
         let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         shared.set_devices("one", lease.connection, vec![]);
         let deadline = flexible.then(|| tokio::time::Instant::now() + Duration::from_secs(2));
-        let mut open = Box::pin(lease.open_selected(0, choices.into_iter(), deadline));
+        let mut open = Box::pin(lease.open_selected(0, choices.into_iter(), flexible, deadline));
         if flexible {
             tokio::select! {
                 _ = &mut open => panic!("available sibling should receive the request"),
@@ -1049,4 +1049,41 @@ async fn member_confirmation_requires_current_mac_unique_device_and_live_roster(
     assert!(shared.confirmed_sessions("mac", connection).is_some());
     agent_host(&shared, "mac");
     assert!(shared.confirmed_sessions("mac", connection).is_none());
+}
+
+#[tokio::test]
+async fn dispatch_checks_deadline_and_captures_the_last_power_state() {
+    for (before, after) in [("booted", "shutdown"), ("shutdown", "booted")] {
+        let (_folder, shared) = agent_hub();
+        let (mut receiver, revisions) = agent_host(&shared, "mac");
+        let (connection, mut rows) = {
+            let hosts = lock(&shared.hosts);
+            (hosts["mac"].connection, hosts["mac"].devices.clone())
+        };
+        rows[0].state = before.into();
+        shared.set_devices("mac", connection, rows.clone());
+        let lease = shared.reserve_agent("mac", "a", &revisions["a"]).unwrap();
+        assert!(matches!(
+            lease.dispatch(Some(tokio::time::Instant::now())),
+            Err(CircuitError::QueueExpired)
+        ));
+        assert!(receiver.try_recv().is_err());
+        assert!(lock(&shared.circuits).is_empty());
+        drop(lease);
+
+        let lease = shared.reserve_agent("mac", "a", &revisions["a"]).unwrap();
+        rows[0].state = after.into();
+        shared.set_devices("mac", connection, rows.clone());
+        let wait = lease.dispatch(None).unwrap();
+        rows[0].state = before.into();
+        shared.set_devices("mac", connection, rows);
+        assert_eq!(wait.cold, after == "shutdown");
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(HubMessage::OpenAgentCircuit { .. })
+        ));
+        drop(wait);
+        assert!(lock(&shared.circuits).is_empty());
+        assert_eq!(lock(&shared.hosts)["mac"].pending_circuits, 0);
+    }
 }

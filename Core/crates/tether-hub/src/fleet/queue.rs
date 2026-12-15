@@ -61,7 +61,7 @@ impl LiveHost {
                 .iter()
                 .find(|e| e.device == device)
                 .is_some_and(|e| Arc::ptr_eq(&e.ready, ready))
-            && self.available_for_agent(device)
+            && self.agent_cold(device).is_some()
     }
 }
 
@@ -73,34 +73,35 @@ impl<'a> AgentLease<'a> {
         self,
         selected: usize,
         candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
-        flexible_until: Option<Instant>,
+        flexible: bool,
+        deadline: Option<Instant>,
     ) -> Result<(usize, Self, super::Circuit, Option<bool>), CircuitError> {
         let shared = self.shared;
         let mut remaining = candidates.enumerate().filter(|(i, _)| *i != selected);
         let (mut index, mut lease) = (selected, self);
         loop {
-            if flexible_until.is_some_and(|deadline| Instant::now() >= deadline) {
+            if deadline.is_some_and(|until| Instant::now() >= until) {
                 return Err(CircuitError::QueueExpired);
             }
-            let cold = flexible_until.and_then(|_| lease.cold());
-            let reason = if flexible_until.is_some() && cold.is_none() {
-                // Inventory invalidated this grant before open was polled.
-                // Once open starts, a disconnect can mean a lost reply.
-                CircuitError::NotConnected
-            } else {
-                let opened = tokio::select! {
-                    biased;
-                    _ = lease.disconnected.cancelled() => return Err(CircuitError::NotConnected),
-                    result = lease.open() => result,
-                };
-                match opened {
-                    Ok(circuit) => return Ok((index, lease, circuit, cold)),
-                    Err(reason @ (CircuitError::Busy | CircuitError::Overloaded)) => reason,
-                    Err(reason) => return Err(reason),
+            let reason = match lease.dispatch(deadline) {
+                Ok(wait) => {
+                    let cold = flexible.then_some(wait.cold);
+                    let circuit = tokio::select! {
+                        biased;
+                        _ = lease.disconnected.cancelled() => return Err(CircuitError::NotConnected),
+                        result = lease.finish_open(wait) => result?,
+                    };
+                    return Ok((index, lease, circuit, cold));
                 }
+                Err(
+                    reason @ (CircuitError::Busy
+                    | CircuitError::Overloaded
+                    | CircuitError::NotConnected),
+                ) if flexible => reason,
+                Err(reason) => return Err(reason),
             };
             drop(lease);
-            let Some(deadline) = flexible_until else {
+            let Some(deadline) = deadline else {
                 return Err(reason);
             };
             (index, lease) = remaining
