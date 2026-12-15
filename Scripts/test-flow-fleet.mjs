@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -121,11 +122,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         '--load-limit', 'off', '--agent-devices', String(cap),
         ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
     ], env)
-    const listening = hub => until('loopback hub', () => {
-        assert.equal(hub.signalCode, null, 'hub terminated')
-        assert.equal(hub.exitCode, null, 'hub exited')
-        return /the hub listens on (127\.0\.0\.1:\d+)\b/.exec(hub.errors)?.[1]
-    })
+    // A newly booted hosted simulator can delay the first process launch.
+    // Bound readiness separately from the subsequent Watch frame deadline.
+    const listening = hub => waitForHub(hub, liveName ? 90_000 : 12_000)
     let hub = serve('127.0.0.1:0')
     const address = await listening(hub)
     const origin = `http://${address}`
