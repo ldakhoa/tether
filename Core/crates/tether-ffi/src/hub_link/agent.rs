@@ -359,6 +359,23 @@ impl DeviceAgent for RemoteAgent {
                 Err(reply) => reply,
             };
         }
+        if request.tool == tether_hub_link::agent::local::CHECK {
+            if request.arguments.len() == 1
+                && let Some(nonce) = request.arguments.get("nonce").and_then(Value::as_str)
+                && let Some(text) = tether_hub_link::agent::local::proof(&self.lease.device, nonce)
+                && self
+                    .tools
+                    .registry
+                    .exact_virtual_device(&self.lease.device)
+                    .await
+                    .is_some_and(|device| device.is_booted())
+                && self.renew().await
+                && !cancel.is_cancelled()
+            {
+                return Reply::Done { text };
+            }
+            return failed("Local device unavailable.");
+        }
         if request.tool == "check_flow" && request.arguments.is_empty() {
             if self
                 .tools

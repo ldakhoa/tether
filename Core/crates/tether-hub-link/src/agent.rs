@@ -10,6 +10,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 pub mod build;
+pub mod local;
 pub mod services;
 #[cfg(test)]
 mod tests;
