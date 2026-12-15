@@ -113,7 +113,7 @@ No virtual device workflow result established at that SHA. Request independent r
 | P0-04 L6 | Delay shutdown, deny browser and agent claims until completion. Expose failure and prevent unsafe reuse | Race reproduced locally on d28e9a94 using a gated shutdown in SessionCleanupTests. Agent claim, browser view and takeover succeeded during cleanup. 0af5b508 guards grants, starts and removal, quarantines failed stops for the actor lifetime and reports the reason. Local swift test --package-path Packages/TetherRemote passed 357 tests including delayed shutdown, failure, sibling access and reuse before inventory refresh. 4083591b reports cleanup as unavailable to the hub and refreshes observers at completion. Local filters passed 66 session and 14 HubLink tests. 85ce1c47 and E11 fence named Fleet starts during release. E38 covers an Android transport crash during retirement. E51 withdraws spent workers. Outstanding live delayed cleanup, restart persistence, operator recovery and native boot cancellation. |
 | P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Local 87e0dd14 and E10 reproduce byte retention after reinstall on both platforms. AndroidSession install -r and SimulatorSession install preserve developer state. capture/verify.rs resets one app only. E29 and E32 cover Android app data, one AppOps override and airplane mode across Admin and QA. E36 checks Simulator clipboard settings before access. E37 checks an Android runtime camera grant. E65 checks Android clipboard and HTTP proxy state. E97 checks Android synthetic login and Keystore. E98 monitors active iOS workers. E119 verifies fresh and retained Keychain and camera state on disposable test simulators. External login, dedicated iOS worker isolation, other permissions, iOS clipboard and broader network state remain unverified against pinned docs/testing/qa-session.md and docs/automation/flows.md. |
 | P1-01 L1–4 | With A now busy, auto-select B before action. Honor pins and never replay uncertain dispatch | Partial. E4–E7 through b46b405d fence agent admission. E13 adds load preference and pinned MCP waits. E14 and E27 verify parallel fallback and one fresh listing against a stub hub. E108–109 cover two local agents on separate cold and warm Android workers. Physical two-host races, stale inventory and capacity changes still need evidence. |
-| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. E64 bounds negotiated reports and tests runner loss. Older reports still use 24-hour pruning. Other Drop paths log release trouble. E101–102 cover hub loss after first frame and offline Android retirement. E112–114 cover Android daemon loss while stopped and after first frame. Crash during boot or cleanup, iOS daemon loss, and unattended recovery remain open. |
+| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. E64 bounds negotiated reports and tests runner loss. Older reports still use 24-hour pruning. Other Drop paths log release trouble. E101–102 cover hub loss after first frame and offline Android retirement. E112–114 cover Android daemon loss while stopped and after first frame. E127 covers hub restart during cold Android boot. Crash during cleanup, iOS daemon loss, pre-command reporting and unattended recovery remain open. |
 | P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks local ports and explicit origins (E60), H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. E61 verifies local HTTPS sign-in, inventory and WSS. Cross-machine input and lifecycle proof missing. |
 | P1-05 NET | Block new and pooled connections and WebSockets, isolate siblings and restore after exit | Partial. SimulatorFilter.handleNewFlow and docs/simulator-network.md leave open sockets at risk. Exercise established traffic. |
 | P2-01 UX2 | Explain Done build Test restriction and next action visibly, via keyboard, touch and screen reader | Static issue in W/Builds.tsx disabled title. Assistive checks outstanding. |
@@ -1411,6 +1411,22 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   and a newly issued token received a frame while the stale client
   could not query. Focused check and all 26 integrations passed
   (54.49 s, zero skips). No in-flight mutation or physical Mac test.
+
+- E127 · Local L6, P0-04 and P1-02. [Cold boot interruption](../docs/fleet-cli.md)
+  on one Mac with Android 15 API 35. An immediate restart passed, but
+  killing the test hub three seconds into a busy boot reproduced three
+  failed retirements. The daemon exited 1 and left each private AVD
+  fenced. A diagnostic build observed a device-not-found shutdown
+  error while the boot callback could still be active. No unsafe
+  reassignment was observed. FleetEmulatorSlot now cancels and joins
+  its boot task and checks storage and the child handle before success.
+  Debug 79dc624c with 7391f66b passed twice (64.73 and 62.14 s per
+  full suite). CLI exit 2, no command marker, retirement, no private
+  AVD and two successful subsequent jobs with signed login checks.
+  No run exists for this pre-command failure. Preserve CLI diagnostics.
+  Daemon tests with warnings as errors passed 112 with three skipped.
+  Dedicated workflow passed actionlint only. Mid-cleanup disruption,
+  daemon death and private iOS recovery still need separate tests.
 
 ## Measurement and release protocol
 
