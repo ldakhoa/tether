@@ -37,7 +37,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const shutdownRace = process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
-    if (shutdownRace) assert.ok(liveName && !android && suite, 'shutdown contention requires a cold iOS suite')
+    if (shutdownRace) assert.ok(liveName && !worker && suite, 'shutdown contention requires a shared cold suite')
     const iosLogin = process.env.TETHER_TEST_IOS_LOGIN === '1'
     if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
     const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
@@ -1081,11 +1081,13 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('competing runner refusal', () => contender.exitCode !== null)
         assert.equal(contender.exitCode, 2)
         assert.ok(!existsSync(join(directory, 'conflict')))
+        const guest = android && !worker ? await import('./fixtures/fleet-host-loss.mjs') : undefined
+        let pid = guest?.guestPID(daemon.pid, target.name)
         const challenger = shutdownRace ? await captureAgent({ newToken: true }) : undefined
         writeFileSync(join(directory, 'finish'), '')
         if (challenger) {
             // Only count refusal while the original cold shutdown is still in progress.
-            const key = createHash('sha256').update(process.env.TETHER_SIM_UDIDS).digest('hex')
+            const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
             const marker = join(directory, 'daemon', 'FleetShutdown', key)
             const pending = await until('unowned device in shutdown', async () => {
                 const row = await held()
@@ -1133,7 +1135,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             // The Mac has advertised a reusable device. Check the same guest independently
             // before the harness teardown can mask an incomplete shutdown.
             assert.deepEqual(readdirSync(join(directory, 'daemon', 'FleetShutdown')), [])
-            if (!android) {
+            if (guest) {
+                assert.ok(guest.gone(pid), 'hub reported shutdown before the original Android guest exited')
+                progress(phase + ' confirmed by Android guest exit with no pending shutdown markers')
+            } else {
                 const inventory = JSON.parse(execFileSync('xcrun', [
                     'simctl', '--set', deviceSet, 'list', 'devices', '-j',
                 ], { timeout: 15_000 }))
@@ -1148,6 +1153,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
             const hung = start('tether-fleet', [...args, '--command-timeout', '1', '--junit', 'partial.xml', '--',
                 '/bin/sh', '-ec', 'echo partial > partial.xml; sleep 30'], env)
+            if (guest) {
+                await until('timed command started', () => existsSync(join(directory, 'partial.xml')) || hung.exitCode !== null, 2200)
+                assert.equal(hung.exitCode, null)
+                pid = guest.guestPID(daemon.pid, target.name)
+            }
             await until('external suite timeout', () => hung.exitCode !== null, 2200)
             assert.equal(hung.exitCode, 2)
             assert.equal(readFileSync(join(directory, 'partial.xml'), 'utf8'), 'partial\n')

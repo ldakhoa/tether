@@ -489,11 +489,12 @@ in the same runtime inventory afterwards. An ambiguous result fails the
 test without retrying deletion. Inspect the test simulator inventory before
 manually removing any remaining test devices.
 
-To check the interval after release while the simulator is still shutting down,
-run the cold suite with a competing MCP client and a second command that times out.
+To check the interval after release while the device is still shutting down,
+run one cold suite at a time with a competing MCP client and a second command that times out.
 
 ```sh
 TETHER_TEST_SHUTDOWN_RACE=1 TETHER_TEST_SUITE_TIMEOUT=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
+TETHER_TEST_SHUTDOWN_RACE=1 TETHER_TEST_SUITE_TIMEOUT=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
 ```
 
 The second client uses a different token and pins the current revision.
@@ -501,7 +502,9 @@ The check requires the hub to report the device unavailable without a holder,
 and the Mac's shutdown marker to remain present through the denial. Missing
 this window fails the check. After both the successful suite and the timeout,
 the hub must report an idle stopped device, the temporary shutdown directory
-must be empty and CoreSimulator must confirm Shutdown for the original UDID.
+must be empty and the native device must be stopped. The iOS check queries
+CoreSimulator by UDID. Android checks that the daemon’s emulator process
+for the exact test AVD exited.
 
 To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.
