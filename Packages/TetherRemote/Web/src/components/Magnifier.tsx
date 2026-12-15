@@ -230,7 +230,7 @@ export function MagnifierLayer({ canvasRef, screenRect, uprightPoints, onStop }:
   return (
     <div
       id="magnifier-layer"
-      className="absolute inset-0 cursor-crosshair z-10"
+      className="absolute inset-0 cursor-precision z-10"
       onPointerMove={follow}
       onPointerDown={(event) => {
         event.preventDefault();

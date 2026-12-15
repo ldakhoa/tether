@@ -102,11 +102,19 @@ export function placeOf(layout: Layout, state: AppState, place: PlaceName): Box 
   return layout.places[place];
 }
 
+/** Both tap handling and the demo's hints use the same enabled targets. */
+export function targetBox(layout: Layout, state: AppState, place: PlaceName): Box | undefined {
+  if (place === 'agree' && state.rulesAgreed) return;
+  if (place === 'back' && state.screen === 'reserving') return;
+  const box = placeOf(layout, state, place);
+  return box && touchBox(box);
+}
+
 /** The control at a point of the upright screen, if any. */
 export function controlAt(layout: Layout, state: AppState, x: number, y: number): Control | undefined {
   return FLOW[state.screen].controls.find((control) => {
-    const box = placeOf(layout, state, control.place);
-    return box !== undefined && contains(touchBox(box), x, y);
+    const box = targetBox(layout, state, control.place);
+    return box !== undefined && contains(box, x, y);
   });
 }
 

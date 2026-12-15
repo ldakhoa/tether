@@ -132,6 +132,29 @@ test('opens on the listing, with the iPhone listed first and every device booted
   for (const device of host.devices) assert.equal(device.app.state.screen, 'listing');
 });
 
+test('a missed tap briefly reveals targets only on the tapped device and a hit clears them', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_765_000_000_000 });
+  const host = makeHost();
+  const client = connect(host);
+  const phone = host.iphone;
+  assert.equal(phone.tapAt(-1, 200), false);
+  assert.equal(phone.view().hintOpacity, undefined);
+  tap(client, IPHONE_ID, { x: 200, y: 300 });
+  assert.equal(phone.view().hintOpacity, 1);
+  assert.equal(host.device(DUO_ID)!.view().hintOpacity, undefined);
+  t.mock.timers.tick(600);
+  tap(client, IPHONE_ID, { x: 200, y: 300 });
+  t.mock.timers.tick(400);
+  assert.equal(phone.view().hintOpacity, 1);
+  t.mock.timers.tick(500);
+  assert.equal(phone.view().hintOpacity, undefined);
+  assert.equal(phone.animating, false);
+  tap(client, IPHONE_ID, { x: 200, y: 300 });
+  tap(client, IPHONE_ID, iphonePlace('heart'));
+  assert.equal(phone.view().hintOpacity, undefined);
+  assert.equal(phone.app.state.favorite, true);
+});
+
 test('books Lakeside from touch messages: reserving, booked, the trip, back to Stays and the listing', async () => {
   const host = makeHost();
   const client = connect(host);
@@ -139,7 +162,7 @@ test('books Lakeside from touch messages: reserving, booked, the trip, back to S
   host.onScreen(({ device, screen }) => { if (device.id === IPHONE_ID) screens.push(screen); });
   const iphone = host.iphone;
 
-  // A tap where nothing reacts does nothing.
+  // Showing tap targets leaves the app state unchanged.
   const version = iphone.version;
   tap(client, IPHONE_ID, { x: 200, y: 300 });
   assert.equal(iphone.version, version);
@@ -183,9 +206,11 @@ test('a drag is not a tap, and a cancelled touch does nothing', () => {
   client.send({ type: 'touches', deviceId: IPHONE_ID, touches: [{ finger: 0, phase: 'began', x: start.x / width, y: start.y / height }] });
   client.send({ type: 'touches', deviceId: IPHONE_ID, touches: [{ finger: 0, phase: 'ended', x: start.x / width, y: (start.y - 200) / height }] });
   assert.equal(host.iphone.app.state.screen, 'listing');
+  assert.equal(host.iphone.view().hintOpacity, undefined);
   client.send({ type: 'touches', deviceId: IPHONE_ID, touches: [{ finger: 0, phase: 'began', x: start.x / width, y: start.y / height }] });
   client.send({ type: 'touches', deviceId: IPHONE_ID, touches: [{ finger: 0, phase: 'cancelled', x: start.x / width, y: start.y / height }] });
   assert.equal(host.iphone.app.state.screen, 'listing');
+  assert.equal(host.iphone.view().hintOpacity, undefined);
 });
 
 test('signs in with the test account typed on the page’s keyboard, and refuses a wrong password', async () => {

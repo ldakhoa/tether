@@ -354,7 +354,7 @@ export function ReviewOverlay({
     }
   }
 
-  const cursorClass = tool === 'select' ? 'cursor-default' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair';
+  const cursorClass = tool === 'select' ? 'cursor-default' : tool === 'text' ? 'cursor-text' : 'cursor-precision';
 
   return (
     <div

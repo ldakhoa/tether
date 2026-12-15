@@ -237,7 +237,11 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
         {state && settings && (
           <>
             {visibleDisplayFields.length > 0 && (
-              <section className="mac-card px-2.5 divide-y divide-separator" aria-label="Display and Accessibility">
+              <section
+                className="mac-card px-2.5 divide-y divide-separator aria-busy:[&_[data-disabled]]:opacity-100"
+                aria-label="Display and Accessibility"
+                aria-busy={busy}
+              >
                 {visibleDisplayFields.map(([key, appleLabel, androidLabel, icon]) => {
                   const setting = state.settings[key];
                   return setting && (
@@ -265,7 +269,7 @@ export function DeviceSettings({ device, mirror, callTool, toolNames }: DeviceSe
             )}
 
             {volume && (volume.supported || volume.value !== null) && (
-              <section className="mac-card px-2.5" aria-label="Sound">
+              <section className="mac-card px-2.5 aria-busy:[&_[data-disabled]]:opacity-100" aria-label="Sound" aria-busy={busy}>
                 <SettingRow
                   icon="speaker"
                   label={isAndroid ? 'Media Volume' : 'Sound'}

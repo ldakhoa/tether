@@ -431,7 +431,7 @@ export function Stage({
       {mode === 'measure' && (
         <div
           id="measure-layer"
-          className="absolute inset-0 cursor-crosshair z-10"
+          className="absolute inset-0 cursor-precision z-10"
           onPointerDown={handleMeasureDown}
           onPointerMove={handleMeasureMove}
           onPointerUp={handleMeasureUp}

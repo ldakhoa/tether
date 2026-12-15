@@ -253,7 +253,7 @@ export function Toolbar({
     <div
       id="toolbar"
       // What does not fit in one row, such as Android's buttons on a phone, goes to a second.
-      className="relative flex flex-none flex-wrap items-center justify-center gap-2 max-[420px]:gap-x-1.5 px-4 pt-2 pb-3.5 overflow-hidden"
+      className="relative flex flex-none flex-wrap items-center justify-center gap-2 max-[420px]:gap-x-1.5"
       role="toolbar"
       aria-label="Device controls"
       // A device that is not running keeps the bar's room, invisible, so the device drawn above

@@ -161,6 +161,7 @@ export class DemoDevice implements ToolDevice {
   #pid: number;
   /** What the screen showed after the last change, for the fade from it to the next screen. */
   #look: View | null = null;
+  #hintUntil = 0;
   /** The fade under way: the screen it comes from (drawn as it was) and when it began. */
   #transition: { from: View; start: number } | null = null;
 
@@ -326,6 +327,7 @@ export class DemoDevice implements ToolDevice {
     const inner = this.#fold?.inner ?? (angle >= INNER_FROM ? true : angle <= COVER_FROM ? false : this.#inner);
     const switched = inner !== this.#inner;
     if (switched) {
+      this.#hintUntil = 0;
       this.#inner = inner;
       this.displayRevision += 1;
       // The other display shows the same screen of Lakeside at once, with no fade across.
@@ -358,6 +360,7 @@ export class DemoDevice implements ToolDevice {
    * once, only the picture takes `TRANSITION_MS` to follow.
    */
   #changed(screen?: ScreenName, fade = screen !== undefined): void {
+    this.#hintUntil = 0;
     // Lakeside keeps each booking that succeeds.
     if (screen === 'booked') this.memory.bookings.push(`${new Date().toISOString().slice(0, 19)}Z`);
     const before = this.#look;
@@ -425,15 +428,17 @@ export class DemoDevice implements ToolDevice {
 
   view(): View {
     const view = this.#settledView();
+    const remaining = this.#hintUntil - Date.now();
+    if (remaining > 0) view.hintOpacity = this.#host.transitions ? Math.min(1, remaining / 250) : 1;
     const progress = this.#fadeProgress();
     if (progress !== null && this.#transition) view.transition = { from: this.#transition.from, progress };
     return view;
   }
 
-  /** Whether the screen animates now: a spinner turns, or one screen fades into the next. */
+  /** Whether the screen animates now: a spinner, a screen transition or a tap hint. */
   get animating(): boolean {
     const screen = this.app.state.screen;
-    return screen === 'reserving' || screen === 'signing-in' || this.fading;
+    return screen === 'reserving' || screen === 'signing-in' || this.fading || this.#hintUntil > Date.now();
   }
 
   /** Whether a change of screen is still fading in. */
@@ -445,7 +450,14 @@ export class DemoDevice implements ToolDevice {
   tapAt(x: number, y: number): boolean {
     const { width, height } = this.layout().size;
     if (!(x >= 0 && y >= 0 && x <= width && y <= height)) return false;
-    this.app.tap(this.layout(), x, y);
+    const control = this.app.tap(this.layout(), x, y);
+    if (!control) {
+      this.#hintUntil = Date.now() + 850;
+      this.#host.deviceChanged(this);
+    } else if (this.#hintUntil) {
+      this.#hintUntil = 0;
+      this.#host.deviceChanged(this);
+    }
     return true;
   }
 
@@ -477,7 +489,7 @@ interface Stream {
   maxFps: number;
   sequence: number;
   sentVersion: number;
-  /** Whether the last frame sent was part of a fade, so the fade's end is still to be sent. */
+  /** Whether the last frame sent was a fade or tap hint that needs a final clean frame. */
   sentFading: boolean;
   drawing: boolean;
   again: boolean;
@@ -511,7 +523,7 @@ let nextLayoutId = 1;
  * shown (a fade, a spinner).
  */
 function frameKey(view: View, orientation: Orientation, width: number, height: number): string | null {
-  if (view.transition || view.state.screen === 'reserving' || view.state.screen === 'signing-in') return null;
+  if (view.hintOpacity || view.transition || view.state.screen === 'reserving' || view.state.screen === 'signing-in') return null;
   let id = layoutIds.get(view.layout);
   if (id === undefined) {
     id = nextLayoutId++;
@@ -1157,7 +1169,7 @@ export class DemoHost implements DemoHostLike {
       }
       stream.sequence += 1;
       stream.sentVersion = version;
-      stream.sentFading = Boolean(view.transition);
+      stream.sentFading = Boolean(view.transition || view.hintOpacity);
       stream.lastSentAt = performance.now();
       stream.session.send({
         type: 'videoFrame', streamId: stream.id, sequence: stream.sequence, captureTimeUs,
@@ -1301,7 +1313,7 @@ export class DemoHost implements DemoHostLike {
         return;
       }
       feed.sentVersion = version;
-      feed.sentFading = Boolean(view.transition);
+      feed.sentFading = Boolean(view.transition || view.hintOpacity);
       feed.lastSentAt = performance.now();
       feed.deliver({ device: device.spec, picture, points });
       if (feed.again || device.version !== version || device.animating || feed.sentFading) {

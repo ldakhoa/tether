@@ -129,7 +129,7 @@ export function SimulatorControls({ callTool, toolNames, memoryWarningOnly = fal
               <div className="mac-segmented flex-none" role="group" aria-label={label}>
                 {[false, true].map((enabled) => (
                   <button key={String(enabled)} type="button" className="mac-segmented-item"
-                    aria-pressed={debug[option] === enabled} disabled={busy}
+                    aria-pressed={(debug[option] ?? false) === enabled} disabled={busy}
                     onClick={() => setDebugOption(option, enabled)}>
                     {enabled ? 'On' : 'Off'}
                   </button>

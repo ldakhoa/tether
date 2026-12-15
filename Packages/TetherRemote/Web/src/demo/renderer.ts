@@ -6,7 +6,7 @@
 
 import type { Orientation } from '../types.ts';
 import { uprightToNative } from './geometry.ts';
-import { SIGN_IN_ERRORS, placeOf, type AppState } from './lakeside.ts';
+import { SIGN_IN_ERRORS, placeOf, targetBox, type AppState } from './lakeside.ts';
 import { FLOW, PICTURE_SCALE, type Appearance, type Box, type Layout, type PictureName, type ScreenName } from './screens.ts';
 
 /**
@@ -27,6 +27,8 @@ export interface View {
   otherDisplay?: Layout;
   /** A change of screen under way: the screen it comes from, and how far it has faded in (0–1). */
   transition?: { from: View; progress: number };
+  /** Visitor guidance belongs only to the live picture, never a screenshot or review. */
+  hintOpacity?: number;
 }
 
 type Canvas = OffscreenCanvas | HTMLCanvasElement;
@@ -380,7 +382,7 @@ function drawUprightOnce(view: View): Promise<Canvas> {
 }
 
 /** The screen as it shows now: during a change of screen, the new one fading in over the old. */
-async function drawShown(view: View): Promise<Canvas> {
+async function drawTransition(view: View): Promise<Canvas> {
   const transition = view.transition;
   if (!transition || transition.from.layout !== view.layout) return drawUpright(view);
   const [from, to] = await Promise.all([drawUprightOnce(transition.from), drawUprightOnce(view)]);
@@ -389,6 +391,32 @@ async function drawShown(view: View): Promise<Canvas> {
   ctx.drawImage(from, 0, 0);
   ctx.globalAlpha = transition.progress;
   ctx.drawImage(to, 0, 0);
+  return canvas;
+}
+
+/** Draw in upright points before rotation and projection onto the Duo shell. */
+async function drawShown(view: View): Promise<Canvas> {
+  const canvas = await drawTransition(view);
+  if (!view.hintOpacity) return canvas;
+  const ctx = context(canvas);
+  ctx.setTransform(DENSITY, 0, 0, DENSITY, 0, 0);
+  ctx.globalAlpha = view.hintOpacity;
+  ctx.fillStyle = 'rgba(10, 132, 255, 0.24)';
+  for (const { place } of FLOW[view.state.screen].controls) {
+    const box = targetBox(view.layout, view.state, place);
+    if (!box) continue;
+    const [x, y, width, height] = box;
+    ctx.beginPath();
+    ctx.roundRect(x, y, width, height, 8);
+    ctx.fill();
+    // Keep the outline visible on blue buttons as well as photos.
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.strokeStyle = '#0a84ff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
   return canvas;
 }
 
