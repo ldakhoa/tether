@@ -46,7 +46,14 @@ emulator offline through the daemon, ends the session, checks that validation le
 mode on, then confirms that replay restores it. It checks the emulator setting, not external
 connectivity. No physical device, network filter or device account is needed.
 
-The **Fleet virtual devices** workflow runs all five live checks on manual dispatch from the
+To check live viewing through the hub, build with `make standalone-cli fleet-cli DEBUG=1`.
+With Node 24 or later, run `bash Scripts/test-flow-live.sh ios-frame` or
+`bash Scripts/test-flow-live.sh android-frame`. Each check creates a temporary virtual device,
+starts a loopback hub, connects through Fleet MCP and waits up to 12 seconds for the first
+PNG on an authenticated watch WebSocket. It then disconnects and checks that the hold clears.
+This exercises the read-only watch feed. It doesn't measure interactive video latency.
+
+The **Fleet virtual devices** workflow runs the live checks on manual dispatch from the
 default branch only. It is off unless the repository variable `TETHER_DEVICE_CI` is `1`. Use
 only a dedicated, disposable Apple silicon Mac runner in the `tether-virtual-devices` group, with
 the build prerequisites, a working virtualization environment and no personal devices, accounts
