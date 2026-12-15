@@ -1420,3 +1420,84 @@ async fn idle_probes_never_queue_or_pass_a_waiter_and_preserve_selection_order()
     assert!(shared.reserve_agent("three", "a", &three["a"]).is_ok());
     assert!(first.try_recv().is_err() && second.try_recv().is_err() && third.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn rotating_supply_under_continuous_group_load_preserves_fifo_and_reclaims_all_slots() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let hosts = ["one", "two", "three", "four"];
+    let mut live = hosts.map(|id| agent_host(&shared, id));
+    let revisions = live.each_ref().map(|(_, rows)| rows["a"].clone());
+    let choices = || {
+        hosts
+            .iter()
+            .zip(&revisions)
+            .map(|(&id, rev)| (id, "a", rev.as_str()))
+    };
+    let mut held: Vec<_> = choices()
+        .map(|(host, device, revision)| Some(shared.reserve_agent(host, device, revision).unwrap()))
+        .collect();
+    let owners = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let enqueue = |owner: usize| {
+        let mut group = shared.wait_any(choices(), owners[owner], deadline);
+        assert!((&mut group).now_or_never().is_none());
+        group
+    };
+    // 32 groups occupy all 128 queue positions. New requests always join
+    // before the next release, even when a whole group is cancelled.
+    let mut pending: Vec<_> = (0..32).map(|i| (i / 4, 0, enqueue(i / 4))).collect();
+    let mut wins = [0; 8];
+    let mut last_grant = [0; 8];
+    let mut longest_wait = 0;
+    for turn in 1..=1024 {
+        if turn % 7 == 0 {
+            let (owner, _, cancelled) = pending.remove(turn % pending.len());
+            drop(cancelled);
+            pending.push((owner, turn, enqueue(owner)));
+        }
+        let supply = turn % hosts.len();
+        drop(held[supply].take());
+        // Poll newest first. No caller should win by polling faster.
+        let (index, (chosen, lease)) = pending
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(index, (_, _, group))| {
+                group.now_or_never().map(|result| (index, result.unwrap()))
+            })
+            .expect("a release must make exactly one group runnable");
+        assert_eq!(chosen, supply);
+        let (owner, joined, group) = pending.remove(index);
+        longest_wait = longest_wait.max(turn - joined);
+        drop(group);
+        assert!(pending[..index].iter().all(|(other, _, _)| *other != owner));
+        wins[owner] += 1;
+        last_grant[owner] = turn;
+        assert!(last_grant.iter().all(|last| turn - last < 4 * 4 * 8));
+        held[supply] = Some(lease);
+        pending.push((owner, turn, enqueue(owner)));
+        // Four devices rotate, with at most four tickets per account
+        // and eight principals competing for any individual device.
+        assert!(
+            pending
+                .iter()
+                .all(|(_, joined, _)| turn - joined < 4 * 4 * 8)
+        );
+        assert!(matches!(
+            shared
+                .wait_any(choices(), "overflow", deadline)
+                .now_or_never(),
+            Some(Err(CircuitError::Busy))
+        ));
+    }
+    eprintln!("grants per account: {wins:?}, longest wait: {longest_wait} releases");
+    assert!(wins.iter().all(|&count| count > 0));
+    drop(pending);
+    drop(held);
+    for (id, device, revision) in choices() {
+        assert!(!lock(&shared.hosts)[id].queue.pending(device));
+        assert!(shared.reserve_agent(id, device, revision).is_ok());
+    }
+    assert!(live.iter_mut().all(|(rx, _)| rx.try_recv().is_err()));
+}
