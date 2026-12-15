@@ -45,7 +45,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 
 | ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
 |---|---|---|---|
-| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. E81–82 cover Mac owner changes and reconnects. E85–86 cover stale tabs and hub acknowledgements. Enforce confirmation on the Mac, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. E81–82 cover Mac owner changes and reconnects. E85–86 cover stale tabs and hub acknowledgements. E87–88 cover Mac enforcement and demo browser contention. Test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. E44 queues parallel CI files. E54 isolates saturated queues from idle siblings. E56 waits for initial supply and E57 covers circuit limits and E58 tests 1,024 grants. Open changes after ticket submission, long-term starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | E48 rechecks fresh pressure at reservation and dispatch. E57 tests circuit saturation. E58 checks late load changes. E74–75 cover dispatch and stale preselection. H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. E36 adds disposable host capacity gates. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
@@ -1009,14 +1009,39 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   negotiation, exact member hold and empty replacement. Unit tests cover
   rejected duplicate devices, waiting sessions, removed identities and
   hosts, stale generation, sibling availability and no agent dispatch
-  after a member claim. Hub side only. The shipping connector does not
-  advertise confirm_sessions_v1 yet. Require a bounded wait and recheck
-  ownership before browser access on negotiated connections.
+  after a member claim. Hub side only. Connector support and bounded waiting follow in E87.
 - Hosted 4a07442e interim checks · [Linux](https://github.com/ldakhoa/tether/actions/runs/49565556634),
   [image](https://github.com/ldakhoa/tether/actions/runs/49565556729) and
   [dashboard](https://github.com/ldakhoa/tether/actions/runs/49565556819)
   passed. Core and [iOS](https://github.com/ldakhoa/tether/actions/runs/49565556672)
-  queued at inspection. These jobs predate E85 and E86.
+  were cancelled after the next push. These jobs predate E85 and E86.
+- E87 · Local L1, 8238ac30 and 7520d85d. DeviceSessions reserves the
+  local hold during confirmation and rechecks the exact grant after waiting.
+  Confirmations apply in control order over HubLink and UniFFI. Local Swift
+  TetherRemote tests passed 381 with warnings as errors, including input and
+  audio waiting, wrong identity, cancellation, revocation, ten-second expiry
+  and late confirmation after reuse. TetherAgent HubLink filter passed 14.
+  Cargo tests passed 73 in tether-hub-link and 39 in tether-ffi. Clippy
+  passed on both with all targets and warnings denied. Legacy peers retain
+  Mac-only admission. Spectators still use read-only Mac grants.
+- E88 · Local L1 and UX, 7520d85d. Built with `make standalone-cli fleet-cli
+  DEBUG=1 JOBS=4`. In Chrome on loopback, opened Fake iPhone from Devices,
+  inspected a rendered canvas frame, reloaded with the original session ID,
+  ended it and reloaded the old URL. The page refused the ended session.
+  Repeated with an admin device token requesting the same screenshot before
+  and after End Session. HTTP 409 during browser ownership, then HTTP 200
+  with PNG signature using the same token. The stopped Fake iPad refused
+  inspection. Isolated demo state removed. `node --test Scripts/test-flow-fleet.mjs`
+  passed all 19 demos with disposable APFS storage. No evidence here for
+  two independent browser accounts, real browser input or crash recovery.
+
+- E89 · Local 7520d85d, `TETHER_TEST_FLEET_HTTPS=1 JOBS=4 bash Scripts/test-flow-live.sh`
+  with ios-frame and android-frame separately. Disposable iPhone 17 on
+  iOS 26.3 and Pixel 5 on Android 15 passed two-account HTTPS inspection
+  contention and Caddy WSS Watch. Request to grant and grant to first PNG
+  measured 32.14 ms and 4184.16 ms on iOS (589 × 1280), 7.46 ms and
+  444.15 ms on Android (591 × 1280). One sample each. MCP used loopback
+  HTTP. No hosted result or browser input measurement in these checks.
 
 ## Measurement and release protocol
 

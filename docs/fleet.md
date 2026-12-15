@@ -1027,6 +1027,13 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   agent". Each remote fleet agent has its own hold. Nobody is told an agent's name.
 - **A session starts** when a holder opens a free device: a person by showing it (its picture, or
   one of the devices on the canvas) or by sending it anything, an agent with any tool call on it.
+- **Hub confirmation.** On a shared Mac with a current hub, opening a device reserves it locally
+  while the hub confirms the member, device and session on the Mac's control connection. The
+  Mac waits for that confirmation before sending the holder a picture or accepting input.
+  If the device stays open without confirmation for ten seconds, the hold expires. Check the
+  Mac's connection and reopen the device from Fleet. A link to an ended session cannot claim
+  its replacement. Older peers without `confirm_sessions_v1` use Mac-only admission.
+  Direct Mac pairings and watching an agent without taking control do not need this exchange.
 - **It ends** at once when the person chooses End Session, or when the agents call
   `release_device` (`tether release <device>`). When the person's last browser showing the device
   closes, the session waits for them for the grace period, five minutes by default. Coming back
