@@ -157,6 +157,9 @@ fi
 if [[ $1 == *-frame || $1 == *-suite ]]; then
     title='live device sends its first watch frame through the hub'
     if [[ $1 == *-suite ]]; then title='live device sends a watch frame during a cold external suite'; fi
+    if [[ $1 == android-suite && ${TETHER_TEST_FLEET_WARM:-} == 1 ]]; then
+        title='live device sends a watch frame during a warm external suite'
+    fi
     completed="$(xmllint --xpath "count(//testcase[@name='$title' and not(skipped or failure or error)])" "$scratch/results.xml")"
     [[ $completed == 1 ]] || { echo 'Expected one completed live frame test.' >&2; exit 1; }
     exit 0
