@@ -33,6 +33,8 @@ jobs:
         run: make standalone-cli fleet-cli
       - name: Receive an iPhone frame through the hub
         run: bash Scripts/test-flow-live.sh ios-frame
+      - name: Verify a cold iOS suite, native identity, live frame and JUnit results
+        run: bash Scripts/test-flow-live.sh ios-suite
       - name: Check iPhone gestures and silent recording
         run: bash Scripts/test-flow-live.sh ios
       - name: Check simulator service tiers
@@ -43,6 +45,8 @@ jobs:
         run: bash Scripts/test-flow-live.sh android
       - name: Receive an Android frame through the hub
         run: bash Scripts/test-flow-live.sh android-frame
+      - name: Verify a cold Android suite, native identity, live frame and JUnit results
+        run: bash Scripts/test-flow-live.sh android-suite
       - name: Check airplane mode and browser replay on Android
         run: bash Scripts/test-flow-live.sh network
       - name: Check emulator recovery and both screen transports
