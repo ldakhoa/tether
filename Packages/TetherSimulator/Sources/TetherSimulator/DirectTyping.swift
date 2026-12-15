@@ -4,11 +4,21 @@ import TetherViewProbe
 
 struct DirectTyping {
     let bundles: Set<String>
+    let webBundles: Set<String>
 
-    init?(_ setting: String?) {
-        guard let setting, !setting.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        bundles = Set(setting.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    init?(_ setting: String?, webApps: String? = nil) {
+        guard [setting, webApps].contains(where: { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) else { return nil }
+        webBundles = Self.identifiers(webApps ?? "")
+        bundles = Self.identifiers(setting ?? "").union(webBundles)
+    }
+
+    private static func identifiers(_ setting: String) -> Set<String> {
+        Set(setting.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty && !$0.contains("*") && !$0.lowercased().hasPrefix("com.apple.") })
+    }
+
+    func checksKeyboardText(_ text: String) -> Bool {
+        !webBundles.isEmpty && text.utf8.count > 1 && text.utf8.allSatisfy { (32...126).contains($0) }
     }
 
     func allows(_ app: AppInfo) -> Bool {

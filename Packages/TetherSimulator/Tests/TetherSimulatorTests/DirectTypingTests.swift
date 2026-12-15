@@ -3,6 +3,23 @@ import TetherCore
 @testable import TetherSimulator
 
 struct DirectTypingTests {
+    @Test func webTypingNeedsItsOwnExplicitBundleAndLeavesKeyboardCommandsAlone() throws {
+        let native = try #require(DirectTyping("dev.native"))
+        #expect(native.webBundles.isEmpty)
+        #expect(!native.checksKeyboardText("hello"))
+        let policy = try #require(DirectTyping("dev.native", webApps: " dev.web,dev.web,com.apple.Safari,* "))
+        #expect(policy.bundles == ["dev.native", "dev.web"])
+        #expect(policy.webBundles == ["dev.web"])
+        #expect(!policy.allows(AppInfo(bundleID: "dev.web", name: "System", isSystemApp: true)))
+        #expect(DirectTyping(nil, webApps: "dev.web")?.bundles == ["dev.web"])
+        #expect(DirectTyping(nil, webApps: "  ") == nil)
+        #expect(policy.checksKeyboardText("hello"))
+        #expect(policy.checksKeyboardText("42"))
+        for text in ["", "a", "back\t", "ok\n", "\r", "\u{7f}", "東京"] {
+            #expect(!policy.checksKeyboardText(text))
+        }
+    }
+
     @Test func onlyExplicitUserApps() throws {
         #expect(DirectTyping(nil) == nil)
         #expect(DirectTyping("  ") == nil)

@@ -628,8 +628,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// Types with the hardware keyboard, one keystroke per character, so it works for any text
     /// the US layout can produce, at any length, with newlines and tabs.
     ///
-    /// With direct typing enabled, text outside the US layout goes only to opted-in UIKit apps.
-    /// Otherwise it goes on the pasteboard and is pasted, but
+    /// Direct typing restricts non-US text to opted-in apps. Web opt-in also checks printable ASCII strings.
+    /// Without direct typing, non-US text goes on the pasteboard and is pasted, but
     /// only while Simulator's "Automatically Sync Pasteboard" preference is off. While it is on
     /// (the default) CoreSimulatorService copies a simulator's pasteboard to the Mac's clipboard,
     /// even when Simulator.app is not running, and Tether never touches the Mac clipboard: the
@@ -644,21 +644,29 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// a field can still be taking that in, and submitting then loses the end of the text.
     public func typeText(_ text: String) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
-        guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
-            if let policy = directTyping {
-                try checkOpen()
+        let keys = USKeyboardLayout.keystrokes(for: text)
+        if let policy = directTyping, keys == nil || policy.checksKeyboardText(text) {
+            try checkOpen()
+            try Task.checkCancellation()
+            guard let app = try? await foregroundApp(), let pid = app.processID else {
                 try Task.checkCancellation()
-                _ = await GuestPreparation.passwordAutoFill.prepare(guest)
-                guard let app = try? await foregroundApp(), policy.allows(app), let pid = app.processID else {
-                    try Task.checkCancellation()
-                    throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
-                }
-                try checkOpen()
-                try Task.checkCancellation()
-                let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID, processID: pid)
-                try Task.checkCancellation()
-                return try DirectTyping.confirm(outcome)
+                throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
             }
+            let web = policy.webBundles.contains(app.bundleID)
+            if policy.allows(app) && (keys == nil || web) {
+                _ = await GuestPreparation.passwordAutoFill.prepare(guest)
+                try checkOpen()
+                try Task.checkCancellation()
+                let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID,
+                                                              processID: pid, web: web)
+                try Task.checkCancellation()
+                return try DirectTyping.confirm(web && outcome == .unsupported ? .unavailable : outcome)
+            }
+            if keys == nil {
+                throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
+            }
+        }
+        guard let strokes = keys else {
             try await typeThroughPasteboard(text)
             return
         }
@@ -678,7 +686,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     var directTyping: DirectTyping? {
         guard device.platform == .iOS || device.platform == .iPadOS else { return nil }
-        return DirectTyping(ProcessInfo.processInfo.environment["TETHER_SIMULATOR_TEXT_APPS"])
+        let environment = ProcessInfo.processInfo.environment
+        return DirectTyping(environment["TETHER_SIMULATOR_TEXT_APPS"], webApps: environment["TETHER_SIMULATOR_WEB_TEXT_APPS"])
     }
 
     private func type(_ strokes: [Keystroke], checkPasswordSheet turnedOffNow: Bool) async throws {

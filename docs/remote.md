@@ -206,6 +206,19 @@ other apps, web views, or when it cannot identify the foreground app or active f
 If delivery is uncertain, check the field before retrying. Tether never resends the text
 automatically. US keyboard input and explicit clipboard actions are unchanged.
 
+For apps that embed trusted pages, set `TETHER_SIMULATOR_WEB_TEXT_APPS=dev.example.web`
+and follow the same launch steps. This enables both native and WKWebView edits for those
+bundle IDs. The setting covers every page the app loads. Only enable it if you trust
+those pages to receive the text, including through page event handlers.
+
+In these apps, direct typing also checks strings of two or more printable ASCII characters.
+Single US keys and US keyboard sequences containing Tab or Return still use keyboard events.
+Tap the field first. The helper targets the focused text area or text, password, search,
+telephone, URL or email input in the top document. Frames, custom editors and
+`contenteditable` are unsupported. A canceled edit, a focus change during insertion or
+an unchanged field can stop replay. The helper checks shortly after insertion and cannot
+detect a later reset by the page. Only a status leaves the helper.
+
 ### Sound
 
 The page can play the sound of the device it shows: an app's sounds, web audio, system sounds. A
