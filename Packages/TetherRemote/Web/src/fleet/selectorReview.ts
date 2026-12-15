@@ -1,5 +1,6 @@
 import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from 'yaml';
-import type { SelectorSuggestion } from './dashboard.ts';
+import { changeError, changes, toggleNumbers, type Change, type Expectation } from '../lib/flowEffects.ts';
+import type { FailedExpectation, SelectorSuggestion } from './dashboard.ts';
 
 export type Review = { error: string } | { before: string; after: string; copy: string; line: number };
 type Selector = Record<string, unknown>;
@@ -14,6 +15,8 @@ function parse(source: string) {
   if (doc.errors.length || doc.warnings.length || !isMap(doc.contents)) return null;
   visit(doc, (_, node, parents) => {
     if (parents.length > 80 || isAlias(node) || (isNode(node) && (node.anchor || node.tag))) throw new Error();
+    if (isScalar(node) && typeof node.value === 'number' &&
+        (!Number.isFinite(node.value) || Math.abs(node.value) > Number.MAX_SAFE_INTEGER)) throw new Error();
     if (isMap(node)) {
       const keys = new Set<string>();
       for (const { key } of node.items) {
@@ -63,12 +66,7 @@ export function reviewSelector(bytes: ArrayBuffer, patch: SelectorSuggestion['pa
   const direct = `/steps/${index}/${action}`;
   const nested = edit?.path === `${direct}/target`;
   if (edit?.op !== 'replace' || (!nested && (edit.path !== direct || action === 'pinch')) || !validSelector(edit.value, true)) return mismatch;
-  try {
-    const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    const doc = parse(source);
-    if (!doc) return unsupported;
-    const steps = doc.get('steps', true);
-    if (!isSeq(steps) || actions.some((name, position) => actionName(steps.items[position]) !== name)) return mismatch;
+  return reviewEdit(bytes, actions, doc => {
     const path = ['steps', index, action, ...(nested ? ['target'] : [])];
     const target = doc.getIn(path, true);
     if ((!isScalar(target) && !isMap(target)) || !target.range) return mismatch;
@@ -81,8 +79,82 @@ export function reviewSelector(bytes: ArrayBuffer, patch: SelectorSuggestion['pa
         Object.entries(original).every(([key, field]) => edit.value[key] === field)) {
       return { error: 'This step already uses the suggested selector.' };
     }
+    return { path, value: edit.value };
+  });
+}
+
+function validChecks(expect: Expectation) {
+  if (!expect || typeof expect !== 'object' || Array.isArray(expect) ||
+      Object.keys(expect).some(key => key !== 'appear' && key !== 'gone')) return false;
+  const seen: Change[] = [];
+  for (const list of ['appear', 'gone'] as const) {
+    if (!(list in expect)) continue;
+    const entries = expect[list];
+    if (!Array.isArray(entries) || entries.length > 64) return false;
+    for (const item of entries) {
+      if (!item || typeof item !== 'object' || ('text' in item) === ('id' in item)) return false;
+      for (const [key, field] of Object.entries(item)) {
+        if (['text', 'id', 'role'].includes(key) ? typeof field !== 'string'
+          : !['selected', 'checked', 'ignore_numbers'].includes(key) || typeof field !== 'boolean') return false;
+      }
+      if ((item.ignore_numbers && !item.text) || changeError(seen, { list, item })) return false;
+      seen.push({ list, item });
+    }
+  }
+  return seen.length > 0;
+}
+
+export function reviewExpectation(bytes: ArrayBuffer, check: FailedExpectation, operation: 'remove' | 'ignore-numbers',
+                                  actions: readonly string[]): Review {
+  const index = actions.length - 1;
+  const { group, entry } = check;
+  if (bytes.byteLength > sizeLimit) return tooLarge;
+  if (index < 0 || index >= 10000 || !['tap', 'double_tap', 'long_press', 'pinch'].includes(actions[index]) ||
+      !['appear', 'gone'].includes(group) || !Number.isSafeInteger(entry) || entry < 1 || entry > 64) return mismatch;
+  return reviewEdit(bytes, actions, doc => {
+    const path = ['steps', index];
+    const node = doc.getIn(path, true);
+    if (!isMap(node)) return mismatch;
+    const step = node.toJSON();
+    const expect: Expectation = step.expect;
+    if (!validChecks(expect)) return { error: 'Check the original expectations and variables with the CLI.' };
+    const entries = expect[group];
+    const item = entries?.[entry - 1];
+    if (!entries || !item) return mismatch;
+    const relaxed = !item.ignore_numbers && toggleNumbers({ list: group, item });
+    if (Boolean(relaxed) !== check.numeric) return mismatch;
+    if (operation === 'ignore-numbers' && relaxed) {
+      entries[entry - 1] = relaxed.item;
+      if (!validChecks(expect)) return { error: 'Ignoring numbers would duplicate or conflict with another check.' };
+    } else if (operation === 'remove') {
+      entries.splice(entry - 1, 1);
+      if (!entries.length) delete expect[group];
+      if (!changes(expect).length) {
+        delete step.expect;
+        return { path, value: step };
+      }
+    } else return mismatch;
+    return { path: [...path, 'expect'], value: expect };
+  });
+}
+
+type Edit = { path: (string | number)[]; value: object } | { error: string };
+
+function reviewEdit(bytes: ArrayBuffer, actions: readonly string[],
+                    prepare: (doc: NonNullable<ReturnType<typeof parse>>) => Edit): Review {
+  try {
+    const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const doc = parse(source);
+    if (!doc) return unsupported;
+    const steps = doc.get('steps', true);
+    if (!isSeq(steps) || actions.some((name, position) => actionName(steps.items[position]) !== name)) return mismatch;
+    const edit = prepare(doc);
+    if ('error' in edit) return edit;
+    const { path } = edit;
+    const target = doc.getIn(path, true);
+    if ((!isScalar(target) && !isMap(target)) || !target.range) return mismatch;
     const [start, end] = target.range;
-    if (end - start > 8192) return { error: 'This selector is too large to preview. Check the patch with the CLI.' };
+    if (end - start > 8192) return { error: 'This edit is too large to preview. Check the patch with the CLI.' };
     const before = source.slice(start, end).trimEnd();
     const after = JSON.stringify(edit.value);
     const copy = source.slice(0, start) + after + source.slice(start + before.length);
