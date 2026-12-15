@@ -100,6 +100,7 @@ extension DeviceSessions {
     /// Over it on memory alone, a person may still take a device that is already running (it
     /// needs no more memory); an agent may not.
     func admissionRefusal(for holder: SessionHolder, on deviceID: String) -> SessionRefusal? {
+        if let refusal = cleanupRefusal(deviceID) { return refusal }
         guard let overload = overload() else { return nil }
         if !overload.cpu, holder.person != nil, devices[deviceID]?.isRunning == true { return nil }
         return .macBusy(overload)

@@ -114,7 +114,7 @@ public actor DeviceSessions {
 
     /// The time sessions run on.
     public nonisolated let clock: any SessionClock
-    let shutDown: @Sendable (String) async -> Void
+    let shutDown: @Sendable (String) async throws -> Void
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
@@ -140,7 +140,15 @@ public actor DeviceSessions {
     private var observers: [UUID: AsyncStream<[DeviceSessionState]>.Continuation] = [:]
     private var timer: Task<Void, Never>?
     private var timerDeadline: Date?
-    var shutdowns: [UUID: Task<Void, Never>] = [:]
+    private var shutdowns: [String: Task<Void, Never>] = [:]
+    private var failedShutdowns: Set<String> = []
+
+    func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
+        if shutdowns[deviceID] != nil { return .shuttingDown }
+        if failedShutdowns.contains(deviceID) { return .shutdownFailed }
+        return nil
+    }
+
     private var following: Task<Void, Never>?
 
     /// `shutDown` turns a simulator or emulator off when its session ends; it runs in a task of
@@ -152,7 +160,7 @@ public actor DeviceSessions {
         clock: any SessionClock = SystemSessionClock(),
         admission: SessionAdmission = SessionAdmission(),
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full },
-        shutDown: @escaping @Sendable (String) async -> Void
+        shutDown: @escaping @Sendable (String) async throws -> Void
     ) {
         self.grace = max(0, grace)
         self.clock = clock
@@ -236,7 +244,7 @@ public actor DeviceSessions {
     ) async throws -> Result {
         guard connections[administrator]?.person.memberID != nil, mayManageDevices(administrator),
               deviceScope(deviceID) == .full, let device = devices[deviceID], !device.isReal, !device.isStarting,
-              holds[deviceID] == nil, activeStarts[deviceID] == nil,
+              cleanupRefusal(deviceID) == nil, holds[deviceID] == nil, activeStarts[deviceID] == nil,
               !waitingStarts.values.contains(where: { $0.deviceID == deviceID }), deleting.insert(deviceID).inserted else {
             throw SessionRefusal.notHeld
         }
@@ -546,10 +554,8 @@ public actor DeviceSessions {
 
     /// Waits for the shutdowns under way.
     public func finishShutdowns() async {
-        while let (id, task) = shutdowns.first {
-            await task.value
-            shutdowns[id] = nil
-        }
+        // Each task removes itself before returning. A waiter must never clear a later shutdown.
+        while let task = shutdowns.values.first { await task.value }
     }
 
     /// Ends what is due: sessions whose grace period ran out, agents that stopped calling.
@@ -594,8 +600,23 @@ public actor DeviceSessions {
         }
         if hold.startedDevice, let device = devices[deviceID], device.isRunning, !device.isReal {
             let shutDown = self.shutDown
-            let id = UUID()
-            shutdowns[id] = Task { await shutDown(deviceID) }
+            // Install the barrier in the same actor turn that removed the hold. Inventory
+            // updates can arrive out of order, so a reported power change cannot lift it.
+            shutdowns[deviceID] = Task {
+                do {
+                    try await shutDown(deviceID)
+                    // The registry stream can lag the backend. The next grant must know
+                    // it is starting a stopped device even before the next inventory event.
+                    if devices[deviceID] == device {
+                        devices[deviceID] = SessionDevice(
+                            id: deviceID, name: device.name, isRunning: false, isReal: false, isEmulator: device.isEmulator
+                        )
+                    }
+                } catch {
+                    failedShutdowns.insert(deviceID)
+                }
+                shutdowns[deviceID] = nil
+            }
         }
     }
 

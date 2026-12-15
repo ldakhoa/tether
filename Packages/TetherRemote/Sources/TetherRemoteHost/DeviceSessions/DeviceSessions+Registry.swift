@@ -11,7 +11,7 @@ extension DeviceSessions {
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full }
     ) async -> DeviceSessions {
         let sessions = DeviceSessions(grace: grace, clock: clock, admission: admission, deviceScope: deviceScope) { deviceID in
-            try? await registry.shutdown(DeviceID(deviceID))
+            try await registry.shutdown(DeviceID(deviceID))
         }
         let updates = registry.deviceUpdates()
         let (stream, continuation) = AsyncStream<[SessionDevice]>.makeStream(bufferingPolicy: .bufferingNewest(1))

@@ -85,12 +85,19 @@ extension DeviceSessions {
     /// Waits for the Mac's turn to start `deviceID`. Every `.go` must be followed by
     /// `endStart(_:)` once the device has started or failed to.
     public func beginStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
+        let sessionID = holds[deviceID]?.sessionID
         let answer = await turnToStart(deviceID, by: requester)
-        if requester == .agent, case .refused = answer { freeAfterRefusedStart(deviceID) }
+        if requester == .agent, case .refused = answer, sessionID == holds[deviceID]?.sessionID {
+            freeAfterRefusedStart(deviceID)
+        }
         return answer
     }
 
     private func turnToStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
+        let sessionID = holds[deviceID]?.sessionID
+        if let refusal = cleanupRefusal(deviceID) {
+            return .refused(SessionWording.refusal(refusal, deviceName: name(of: deviceID), canTakeOver: false, now: clock.now))
+        }
         let owner: String?
         if requester == .agent, case .agent(let name) = holds[deviceID]?.holder {
             owner = name
@@ -128,6 +135,10 @@ extension DeviceSessions {
             }
         }
         waitingStarts[id] = nil
+        guard cleanupRefusal(deviceID) == nil, holds[deviceID]?.sessionID == sessionID else {
+            publishWaits()
+            return .refused("The session changed while waiting to start this device.")
+        }
         activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
         publishWaits()
         let waited = clock.now.timeIntervalSince(since)

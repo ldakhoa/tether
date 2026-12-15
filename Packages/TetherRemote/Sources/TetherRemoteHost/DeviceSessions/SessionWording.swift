@@ -14,6 +14,10 @@ public enum SessionWording {
             return canTakeOver
                 ? "An agent is driving \(deviceName). You can watch it, or choose Take Control to use it yourself."
                 : "An agent is driving \(deviceName). Try again later, or use another device."
+        case .shuttingDown:
+            return "\(deviceName) is shutting down after the previous session. Try again shortly."
+        case .shutdownFailed:
+            return "The Mac could not shut down \(deviceName). Ask its operator to check the device before restarting remote access."
         case .notHeld:
             return "You have no session on \(deviceName)."
         case .macBusy(let overload):
