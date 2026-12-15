@@ -81,7 +81,12 @@ cookie attributes, issues a device token, requires HTTP 401 without a
 session and 403 with a foreign origin at the Watch endpoint, and reads
 inventory over HTTPS. These two probes precede the WebSocket upgrade.
 The QA session then receives a PNG through authenticated WSS at the
-advertised Watch origin. The daemon and MCP client still connect directly
+advertised Watch origin. While QA controls the device, the admin’s device
+token must receive HTTP 409 from the HTTPS screenshot endpoint. After QA
+disconnects, the same request must return HTTP 200 with a PNG and the
+inspection must release its hold. The harness discards the image in memory.
+These probes run outside the grant and first-frame timings.
+The daemon and MCP client still connect directly
 over loopback. This does not exercise HTTPS on those Rust clients,
 cross-machine networking, browser cookie enforcement or user input.
 Keep these timings separate from the direct WS samples above.

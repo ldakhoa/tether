@@ -122,6 +122,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
+    const adminControl = control
     if (process.env.TETHER_TEST_FLEET_HTTPS === '1' && liveName) {
         assert.ok(!suite, 'HTTPS test requires a frame run')
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
@@ -400,7 +401,27 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.notEqual(second.sessionId, target.sessionId)
             await externalSuite(second, first)
         }
-        return { target, devices, watchFrame, captureAgent, externalSuite: checkSuite }
+        async function checkInspection(held) {
+            if (!publicOrigin) return
+            // The admin and QA tokens belong to different accounts. Verify
+            // the same admin request both during QA control and after release.
+            const response = await request('admin inspection', publicOrigin + '/api/v1/sessions/' + target.sessionId + '/screenshot', {
+                headers: { authorization: `Bearer ${adminControl.token}` }, redirect: 'error',
+            })
+            assert.equal(response.status, held ? 409 : 200)
+            if (held) {
+                await response.body?.cancel()
+                return
+            }
+            assert.equal(response.headers.get('content-type'), 'image/png')
+            const png = Buffer.from(await response.arrayBuffer())
+            assert.ok(png.length <= 8 * 1024 * 1024)
+            assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a')
+            await until('inspection release', async () => (await devices()).some(device =>
+                device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
+            progress('HTTPS admin inspection refused during QA control and allowed after release')
+        }
+        return { target, devices, watchFrame, captureAgent, checkInspection, externalSuite: checkSuite }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -644,7 +665,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame, externalSuite } = await fleet(context, { android, liveName, deviceSet, suite })
+        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite } = await fleet(context, { android, liveName, deviceSet, suite })
         if (suite) return externalSuite()
         const { call } = await captureAgent()
         const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)
@@ -656,11 +677,13 @@ if (process.env.TETHER_LIVE_FRAME) {
             const granted = performance.now()
             try {
                 assert.ok(await watchFrame(session.watchUrl, sample) > 0)
+                await checkInspection(true)
             } finally {
                 await call(target.sessionId, 'disconnect_device')
             }
             await until('device release', async () => (await devices()).some(device =>
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
+            await checkInspection(false)
             context.diagnostic('Fleet Watch ' + JSON.stringify({
                 transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
                 platform, attempt, width: sample.width, height: sample.height,
