@@ -19,7 +19,7 @@ case "$1" in
         elif [[ $1 == keyboard ]]; then
             suite=SimulatorReplayKeyboardLiveTests
             package=Packages/TetherSimulator
-            expected=2
+            expected=3
         fi
         version="${FLOW_IOS:-26-3}"
         if [[ ! $version =~ ^[0-9]{2}-[0-9]+$ ]]; then
@@ -50,6 +50,7 @@ export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
 if [[ $1 == keyboard ]]; then
     Scripts/heavy.sh Scripts/build-view-probe.sh
     export TETHER_SIMULATOR_TEXT_APPS=dev.tether.a11yfixture
+    export TETHER_SIMULATOR_WEB_TEXT_APPS=dev.tether.webfixture
     export TETHER_VIEWPROBE_LIBRARY="$PWD/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"
 fi
 if [[ $1 != *-frame && $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then

@@ -1,0 +1,56 @@
+let webTypingFixture = #"""
+    import UIKit
+    import WebKit
+
+    @main
+    final class AppDelegate: UIResponder, UIApplicationDelegate {}
+
+    final class SceneDelegate: UIResponder, UIWindowSceneDelegate, WKScriptMessageHandler {
+        var window: UIWindow?
+        let status = UILabel(frame: CGRect(x: 24, y: 90, width: 240, height: 34))
+        func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+            guard let scene = scene as? UIWindowScene else { return }
+            let window = UIWindow(windowScene: scene)
+            let controller = UIViewController()
+            window.rootViewController = controller
+            controller.view.backgroundColor = .white
+            controller.view.addSubview(status)
+            let config = WKWebViewConfiguration()
+            config.userContentController.add(self, name: "fixture")
+            let web = WKWebView(frame: CGRect(x: 20, y: 140, width: 320, height: 240), configuration: config)
+            web.scrollView.contentInsetAdjustmentBehavior = .never
+            controller.view.addSubview(web)
+            window.makeKeyAndVisible()
+            self.window = window
+            web.loadHTMLString("""
+                <meta name="viewport" content="width=device-width,initial-scale=1">
+                <style>input,textarea{display:block;width:270px;height:50px;font-size:18px;margin-bottom:30px}</style>
+                <input autocomplete="off" autocapitalize="none" spellcheck="false" autocorrect="off" maxlength="32"><textarea autocorrect="off"></textarea><input type="password" autocomplete="current-password">
+                <script>
+                const report = state => webkit.messageHandlers.fixture.postMessage(state);
+                const field = document.querySelector('input'), notes = document.querySelector('textarea');
+                field.onfocus = () => report('webFocus');
+                field.onbeforeinput = event => {
+                  if (event.data === 'refuse') event.preventDefault();
+                  if (event.data === 'redirect') notes.focus();
+                };
+                field.oninput = () => {
+                  if (field.value === 'accepted') report('webASCII');
+                  if (field.value === 'acceptedĐặng 東京🙂') report('webUnicode');
+                  if (field.value.endsWith('reset')) field.value = 'acceptedĐặng 東京🙂';
+                };
+                notes.onfocus = () => report('notesFocus');
+                notes.oninput = () => { if (notes.value === 'á\\nβ') report('webNotes'); };
+                const password = document.querySelector('input[type=password]');
+                password.onfocus = () => report('passwordFocus');
+                password.oninput = () => { if (password.value === '試験🙂') report('passwordAccepted'); };
+                report('webReady');
+                </script>
+                """, baseURL: nil)
+        }
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            status.text = "Fixture"
+            status.accessibilityIdentifier = message.body as? String
+        }
+    }
+    """#

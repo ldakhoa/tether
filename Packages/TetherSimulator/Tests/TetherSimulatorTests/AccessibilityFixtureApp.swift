@@ -24,13 +24,14 @@ enum AccessibilityFixtureApp {
     static let footnote = "Prices may change without notice."
 
     /// Builds the app with the iOS Simulator SDK and returns the `.app`.
-    static func build(in directory: URL) async throws -> URL {
+    static func build(in directory: URL, identifier: String = bundleID, fixture: String = source) async throws -> URL {
         let app = directory.appending(path: "\(name).app", directoryHint: .isDirectory)
         try? FileManager.default.removeItem(at: app)
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         let sourceURL = directory.appending(path: "a11y-main.swift")
-        try Data(source.utf8).write(to: sourceURL)
-        try Data(infoPlist.utf8).write(to: app.appending(path: "Info.plist"))
+        try Data(fixture.utf8).write(to: sourceURL)
+        let plist = infoPlist.replacingOccurrences(of: bundleID, with: identifier)
+        try Data(plist.utf8).write(to: app.appending(path: "Info.plist"))
         let compile = try await Subprocess.run(
             URL(filePath: "/usr/bin/xcrun"),
             arguments: [
@@ -107,11 +108,19 @@ enum AccessibilityFixtureApp {
             }
         }
 
+        final class TypingField: UITextField {
+            override func paste(_ sender: Any?) { accessibilityIdentifier = "unexpectedPaste" }
+        }
+
+        final class TypingNotes: UITextView {
+            override func paste(_ sender: Any?) { accessibilityIdentifier = "unexpectedPaste" }
+        }
+
         final class CodeViewController: UIViewController, UITextFieldDelegate {
             override func viewDidLoad() {
                 super.viewDidLoad()
                 view.backgroundColor = .white
-                let field = UITextField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
+                let field = TypingField(frame: CGRect(x: 30, y: 120, width: 260, height: 48))
                 field.accessibilityIdentifier = "codeField"
                 field.autocorrectionType = .no
                 field.borderStyle = .roundedRect
@@ -123,7 +132,7 @@ enum AccessibilityFixtureApp {
                 secure.accessibilityIdentifier = "secureField"
                 secure.addTarget(self, action: #selector(validateFixtureText), for: .editingChanged)
                 view.addSubview(secure)
-                let notes = UITextView(frame: CGRect(x: 30, y: 240, width: 260, height: 96))
+                let notes = TypingNotes(frame: CGRect(x: 30, y: 240, width: 260, height: 96))
                 notes.accessibilityIdentifier = "notesField"
                 notes.autocorrectionType = .no
                 view.addSubview(notes)

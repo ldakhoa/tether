@@ -47,6 +47,11 @@ struct SimulatorReplayKeyboardLiveTests {
         try #require(device.name.hasPrefix("TetherTest-Flow-") && device.platform == .iOS && device.state == .booted)
     }
 
+    private func skipKeyboardIntroduction(_ guest: SimulatorGuest) async throws {
+        try await guest.spawn(["defaults", "write", "com.apple.keyboard.preferences", "DidShowContinuousPathIntroduction", "-bool", "YES"],
+                              operation: "to skip the swipe typing introduction on the disposable simulator")
+    }
+
     @Test(.timeLimit(.minutes(3))) func distinguishesRejectedAndAcceptedTyping() async throws {
         try await requireDisposableDevice()
         let directory = FileManager.default.temporaryDirectory.appending(path: "tether-typing-\(UUID().uuidString)")
@@ -54,6 +59,7 @@ struct SimulatorReplayKeyboardLiveTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let app = try await AccessibilityFixtureApp.build(in: directory)
         try await SimulatorSessionLiveTests().withSession { session in
+            try await skipKeyboardIntroduction(session.guest)
             try await session.installApp(at: app)
             var options = AppLaunchOptions()
             options.arguments = ["--check-typing"]
@@ -76,7 +82,7 @@ struct SimulatorReplayKeyboardLiveTests {
             try await Task.sleep(for: .milliseconds(500))
             let code = try await session.uiTree().flattened().first { $0.identifier == "codeField" }
             #expect(code?.value == "1234")
-            try #require(session.directTyping?.bundles == [AccessibilityFixtureApp.bundleID])
+            try #require(session.directTyping?.bundles.contains(AccessibilityFixtureApp.bundleID) == true)
             await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
                 try await session.typeText("é0")
             }
@@ -106,6 +112,53 @@ struct SimulatorReplayKeyboardLiveTests {
                 }
             }
             try await session.uninstallApp(bundleID: AccessibilityFixtureApp.bundleID)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(3))) func verifiesWebEditsInsideTheFocusedPage() async throws {
+        try await requireDisposableDevice()
+        let directory = FileManager.default.temporaryDirectory.appending(path: "tether-web-typing-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let identifier = "dev.tether.webfixture"
+        let app = try await AccessibilityFixtureApp.build(in: directory, identifier: identifier, fixture: webTypingFixture)
+        try await SimulatorSessionLiveTests().withSession { session in
+            try #require(session.directTyping?.webBundles == [identifier])
+            try await skipKeyboardIntroduction(session.guest)
+            try await session.installApp(at: app)
+            try await session.launchApp(bundleID: identifier, options: AppLaunchOptions())
+            func waitFor(_ status: String) async throws {
+                let deadline = ContinuousClock.now + .seconds(20)
+                while ContinuousClock.now < deadline {
+                    if let tree = try? await session.uiTree(), tree.flattened().contains(where: { $0.identifier == status }) { return }
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+                throw DeviceError.operationFailed("Web fixture did not reach \(status)")
+            }
+            try await waitFor("webReady")
+            await #expect(throws: DeviceError.self) { try await session.typeText("unfocused") }
+            try await session.tap(at: CGPoint(x: 112, y: 170))
+            try await waitFor("webFocus")
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) { try await session.typeText("refuse") }
+            await #expect(throws: Never.self) { try await session.typeText("accepted") }
+            try await waitFor("webASCII")
+            await #expect(throws: Never.self) { try await session.typeText("Đặng 東京🙂") }
+            try await waitFor("webUnicode")
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) { try await session.typeText("reset") }
+            await #expect(throws: DeviceError.operationFailed(PasteField.typingWarning)) {
+                try await session.typeText(String(repeating: "a", count: 32))
+            }
+            await #expect(throws: DeviceError.operationFailed("Direct typing was not confirmed. Check the field before trying again.")) {
+                try await session.typeText("redirect")
+            }
+            try await waitFor("notesFocus")
+            await #expect(throws: Never.self) { try await session.typeText("á\nβ") }
+            try await waitFor("webNotes")
+            try await session.tap(at: CGPoint(x: 112, y: 331))
+            try await waitFor("passwordFocus")
+            await #expect(throws: Never.self) { try await session.typeText("試験🙂") }
+            try await waitFor("passwordAccepted")
+            try await session.uninstallApp(bundleID: identifier)
         }
     }
 

@@ -39,7 +39,9 @@ the corresponding iPhone and Android tests through MCP.
 
 `make test-flow-keyboard FLOW_IOS=26-3` checks a UIKit field that refuses one code and accepts
 another. It also checks direct Unicode input in a native field, secure field, text view and
-SwiftUI binding, including a delegate that edits the field itself. The test
+SwiftUI binding, including controls that override Paste and a delegate that edits the field itself. A local WKWebView
+fixture checks focus changes, cancellation, length limits, page resets, multiline
+text and password entry. The test
 then verifies that resetting the last keyboard on the disposable iPhone simulator leaves its
 language list intact. These tests use no pasteboard.
 
