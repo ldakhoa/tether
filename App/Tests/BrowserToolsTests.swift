@@ -220,29 +220,40 @@ struct BrowserToolsTests {
         #expect(installed == (decision != .deny))
     }
 
-    @Test(arguments: [ApprovalDecision.allowOnce, .deny])
-    func uninstallingAsksThePersonAtTheMac(decision: ApprovalDecision) async throws {
+    @Test(arguments: ["uninstall_app", "clear_app_data"], [ApprovalDecision.allowOnce, .deny])
+    func removingAppDataAsksThePersonAtTheMac(tool: String, decision: ApprovalDecision) async throws {
         let fixture = await Fixture()
         defer { fixture.cleanUp() }
-        // The host gives such a call the time the question may take.
-        #expect(await fixture.runner.askingTools() == ["uninstall_app"])
+        // The host gives both calls time for the person to answer.
+        #expect(await fixture.runner.askingTools() == ["uninstall_app", "clear_app_data"])
 
-        let uninstall = Task {
-            try await fixture.call("uninstall_app", #"{"bundle_id":"com.example.Notes"}"#, on: "FAKE-IPHONE")
+        let operation = Task {
+            try await fixture.call(tool, #"{"bundle_id":"com.example.Notes"}"#, on: "FAKE-IPHONE")
         }
-        while fixture.approvals.current == nil { try await Task.sleep(for: .milliseconds(5)) }
+        defer { operation.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while fixture.approvals.current == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         let request = try #require(fixture.approvals.current)
-        #expect(request.tool == "uninstall_app")
-        #expect(request.detail == "Test Browser wants to remove the app and its data.")
+        #expect(request.tool == tool)
+        #expect(request.title.contains("com.example.Notes") && request.title.contains("Fake iPhone"))
+        if tool == "uninstall_app" {
+            #expect(request.detail == "Test Browser wants to remove the app and its data.")
+        } else {
+            #expect(request.detail?.contains("Test Browser wants to stop the app") == true)
+            #expect(request.detail?.contains("The app stays installed.") == true)
+        }
         fixture.approvals.resolve(request.id, with: decision)
 
         if decision == .deny {
-            await #expect(throws: RemoteToolRefusal.self) { try await uninstall.value }
+            await #expect(throws: RemoteToolRefusal.self) { try await operation.value }
         } else {
-            #expect(try await !uninstall.value.isError)
+            #expect(try await !operation.value.isError)
         }
-        let removed = try await fixture.phoneEvents().contains(.uninstall("com.example.Notes"))
-        #expect(removed == (decision != .deny))
+        let events = try await fixture.phoneEvents()
+        #expect(events.contains(.uninstall("com.example.Notes")) == (tool == "uninstall_app" && decision != .deny))
+        #expect(events.contains(.clearAppData("com.example.Notes")) == (tool == "clear_app_data" && decision != .deny))
     }
 
     @Test func aPairedBrowserCallsTheCoreThroughTheRealServer() async throws {
