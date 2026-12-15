@@ -159,6 +159,7 @@ E204 Android 15 shutdown contention and guest process checks in Scripts/test-flo
 E205 Shared daemon crash during native cleanup on iOS and Android from Scripts/fixtures/fleet-shutdown.mjs at 19422e70.
 E206 Local Node 24.22.3 recovery checks and dedicated workflow 2c88987d. Hosted 0c68a5bf capacity failures recorded separately.
 E207 DeviceSessions boot admission and SessionCleanupTests at bf3995c9. Reproduction on d537f8e7.
+E208 Shared cold boot interruption via Scripts/test-flow-fleet.mjs and Scripts/fixtures/fleet-shutdown.mjs at 030019e2.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
