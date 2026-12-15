@@ -303,6 +303,34 @@ CPU is 100 × process CPU milliseconds / window milliseconds. A zero
 delta at counter resolution can hide brief activity. RSS samples can
 share pages and exclude the emulators. No aggregate memory estimate.
 
+### Pool restart regression run, 16 December 2026
+
+[Raw counters](watch-pair-dd4c8f8e.json) from harness a6619000 with
+dd4c8f8e debug binaries on the same M5 Pro, Android 15 and loopback WS.
+An unrelated emulator was active. Run with JDK, SDK and Node as above.
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 \
+TETHER_TEST_TWO_WORKERS=1 TETHER_TEST_FLEET_LOGIN=1 JOBS=4 \
+bash Scripts/test-flow-live.sh android-suite
+```
+
+Both watches delivered 591 × 1280 PNGs. During the 10,848 ms shared
+window, the viewers received 0 and 20 additional frames. All 11 pressure
+samples were warning. Guest rows cover the identified emulator processes
+only. The independent retirement checks passed with both slots empty.
+This single window cannot establish a safe concurrency limit.
+
+| Process | CPU % of one core | RSS median MiB | peak sampled | last |
+|---|---:|---:|---:|---:|
+| Hub | 0.55 | 13.88 | 16.52 | 13.34 |
+| Daemon 1 | 22.95 | 71.53 | 100.11 | 60.22 |
+| Daemon 16 | 24.52 | 147.61 | 198.92 | 186.94 |
+| Guest 1 | 328.63 | 1243.69 | 1455.14 | 1186.97 |
+| Guest 16 | 413.99 | 1526.19 | 1849.81 | 1509.62 |
+| MCP 1 | 0.00 | 4.11 | 4.16 | 4.11 |
+| MCP 2 | 0.00 | 11.72 | 13.36 | 4.69 |
+
 ## Tap to Watch PNG, 16 December 2026
 
 Harness b28be1c1, debug binaries 618105ae on the same M5 Pro and

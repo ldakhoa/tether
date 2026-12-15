@@ -1596,6 +1596,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E182 · Hosted 0d8e96e9 [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49635521252) built and ran 144 tests with zero skipped. [Image](https://github.com/ldakhoa/tether/actions/runs/49635521495) passed clean build, nonroot assets, fresh-volume setup, Web Remote and authenticated Watch. These workflows do not exercise the Mac allocator.
 
+- E183 · Two local warm Android 15 runs on one M5 Pro. Replenishment (123.36 s) retired three generations for two native jobs and a queued flow in one slot. Pair (138.06 s) rejected a pinned busy claim, granted an alternate and served Watch on the surviving guest after independent retirement. Both slots ended empty. Signed session persisted through app restart and was absent on the replacement in each run. Only the second run changed accounts and excluded the earlier token. Warning pressure in 11 of 11 simultaneous Watch samples. No multi-Mac, hosted Android or safe density claim.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
