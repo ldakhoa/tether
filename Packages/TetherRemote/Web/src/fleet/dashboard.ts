@@ -311,6 +311,12 @@ export interface TeamMember {
   change: ((button: HTMLButtonElement, action: MemberAction, role?: string) => Promise<boolean>) | null;
 }
 
+export function memberFocusOrder(visible: TeamMember[], id: string) {
+  const ids = visible.filter(member => member.change).map(member => member.id);
+  const index = ids.indexOf(id);
+  return index < 0 ? [] : [...ids.slice(index), ...ids.slice(0, index).reverse()];
+}
+
 export function filterMembers(members: TeamMember[], query: string) {
   const terms = query.trim().toLowerCase().split(/\s+/);
   if (!terms[0]) return members;

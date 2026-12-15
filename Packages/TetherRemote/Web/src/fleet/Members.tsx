@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { Button } from './components/ui/button.tsx';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu.tsx';
 import { Choice, SearchField } from './Filters.tsx';
-import { filterMembers, roleName, type MemberAction, type TeamMember } from './dashboard.ts';
+import { filterMembers, memberFocusOrder, roleName, type MemberAction, type TeamMember } from './dashboard.ts';
 
 const roles = ['admin', 'developer', 'qa', 'viewer'].map(value => ({ value, label: roleName(value) }));
 type Change = { member: TeamMember; action: MemberAction; role?: string };
@@ -48,17 +48,41 @@ export function Members({ members }: { members: TeamMember[] }) {
   const [pending, setPending] = useState(false);
   const list = document.getElementById('members');
   const filter = document.getElementById('member-filter');
+  const returnTo = useRef<{ ids: string[]; control: 'select' | 'button' } | null>(null);
+  const current = change && members.includes(change.member) ? change : null;
+  useLayoutEffect(() => {
+    if (current || pending || !returnTo.current || !list) return;
+    const destination = returnTo.current;
+    function restore() {
+      returnTo.current = null;
+      if (document.activeElement !== document.body || document.querySelector('dialog[open]') || !list?.getClientRects().length) return;
+      const rows = new Map(Array.from(list.querySelectorAll<HTMLElement>('[data-member]'), row => [row.dataset.member, row]));
+      for (const id of destination.ids) {
+        const control = rows.get(id)?.querySelector<HTMLButtonElement | HTMLSelectElement>(destination.control);
+        if (control && !control.disabled) {
+          control.focus();
+          return;
+        }
+      }
+      filter?.querySelector('input')?.focus();
+    }
+    const secret = document.querySelector('#secret[open]');
+    if (!secret) return restore();
+    secret.addEventListener('close', restore, { once: true });
+    return () => secret.removeEventListener('close', restore);
+  }, [current, pending, list, filter]);
   if (!list || !filter) return null;
   const visible = filterMembers(members, query);
+  function begin(next: Change) {
+    returnTo.current = { ids: memberFocusOrder(visible, next.member.id), control: next.action === 'role' ? 'select' : 'button' };
+    setChange(next);
+  }
   async function confirm(control: HTMLButtonElement) {
     if (!change?.member.change || pending) return;
     setChange(null);
     setPending(true);
     try {
-      const saved = await change.member.change(control, change.action, change.role);
-      if (saved && change.action === 'remove' && !document.getElementById('team')?.hidden) {
-        document.getElementById('members-title')?.focus();
-      }
+      await change.member.change(control, change.action, change.role);
     } finally { setPending(false); }
   }
   return <>
@@ -67,27 +91,27 @@ export function Members({ members }: { members: TeamMember[] }) {
       <span className="text-xs tabular-nums text-muted-foreground" role="status">{visible.length} of {members.length}</span>
     </div>, filter)}
     {createPortal(<>
-      {visible.map(member => <li key={member.id}>
+      {visible.map(member => <li key={member.id} data-member={member.id}>
         <div className="min-w-0 flex-1 basis-52">
           <div className="font-medium">{member.name}</div>
           <div className="detail">{member.email} · Joined {member.joined}</div>
         </div>
         {!member.change ? <span className="text-xs text-secondary">Admin · You</span> : <div className="actions">
           <Choice value={member.role} options={roles} disabled={pending} ariaLabel={`Role for ${member.name}`}
-            onValueChange={role => setChange({ member, action: 'role', role })} />
+            onValueChange={role => begin({ member, action: 'role', role })} />
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger disabled={pending} render={<Button variant="ghost" size="icon-sm" aria-label={`Actions for ${member.email}`} />}>
               <Ellipsis size={16} aria-hidden />
             </DropdownMenuTrigger>
             <DropdownMenuContent>
-              <DropdownMenuItem onClick={() => setChange({ member, action: 'reset' })}><KeyRound size={14} aria-hidden />Reset password…</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => setChange({ member, action: 'remove' })}><UserMinus size={14} aria-hidden /><span className="text-error">Remove member…</span></DropdownMenuItem>
+              <DropdownMenuItem onClick={() => begin({ member, action: 'reset' })}><KeyRound size={14} aria-hidden />Reset password…</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => begin({ member, action: 'remove' })}><UserMinus size={14} aria-hidden /><span className="text-error">Remove member…</span></DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>}
       </li>)}
       {!visible.length && <li className="text-secondary">No matching members</li>}
     </>, list)}
-    {change && members.includes(change.member) && <ConfirmChange change={change} cancel={() => setChange(null)} confirm={confirm} />}
+    {current && <ConfirmChange change={current} cancel={() => setChange(null)} confirm={confirm} />}
   </>;
 }

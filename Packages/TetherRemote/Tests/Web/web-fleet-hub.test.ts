@@ -7,11 +7,25 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { commands, destinations, elapsed, filterMembers, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { commands, destinations, elapsed, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
+
+test('member focus returns by identity, then forward and back through only actionable search results', () => {
+  const people = ['first', 'self', 'second', 'third', 'fourth'].map(id => ({
+    id, name: 'Alex', role: id === 'third' ? 'viewer' : 'qa', email: id + '@example.com', joined: 'Today',
+    change: id === 'self' ? null : async () => true,
+  }));
+  assert.deepEqual(memberFocusOrder(people, 'second'), ['second', 'third', 'fourth', 'first']);
+  assert.deepEqual(memberFocusOrder(people, 'fourth'), ['fourth', 'third', 'second', 'first']);
+  const results = filterMembers(people, 'qa');
+  assert.deepEqual(memberFocusOrder(results, 'second'), ['second', 'fourth', 'first']);
+  assert.deepEqual(memberFocusOrder(results, 'third'), []);
+  assert.deepEqual(memberFocusOrder(results, 'self'), []);
+  assert.deepEqual(memberFocusOrder([], 'first'), []);
+});
 
 test('member search combines words across names, email and role without matching hidden IDs', () => {
   const members = [
