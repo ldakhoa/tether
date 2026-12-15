@@ -137,50 +137,93 @@ impl<'a> AgentLease<'a> {
     }
 }
 
-impl Shared {
-    /// Poll tickets in this task only. Dropping the losing futures removes
-    /// all their tickets before the caller can dispatch to the selected Mac.
-    /// Every candidate shares the dispatch deadline, even if authorization
-    /// or scheduling delayed the first poll of this future.
-    pub(crate) async fn wait_any<'a>(
-        &'a self,
-        candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
-        principal: &str,
-        deadline: Instant,
-    ) -> Result<(usize, AgentLease<'a>), CircuitError> {
-        let mut pending = Vec::new();
-        for (index, (host, device, revision)) in candidates.enumerate() {
-            pending.push(Box::pin(async move {
-                self.wait_agent(host, device, revision, principal, deadline)
-                    .await
-                    .map(|lease| (index, lease))
-            }));
-        }
-        let mut failure = CircuitError::NotConnected;
-        while !pending.is_empty() {
-            // select_all may reorder its remaining futures when a stale
-            // candidate drops out. Keep the original priority on every poll.
-            let (index, result) = std::future::poll_fn(|cx| {
-                for (index, ticket) in pending.iter_mut().enumerate() {
-                    if let std::task::Poll::Ready(result) = ticket.as_mut().poll(cx) {
-                        return std::task::Poll::Ready((index, result));
-                    }
-                }
-                std::task::Poll::Pending
-            })
-            .await;
-            if Instant::now() >= deadline {
-                return Err(CircuitError::QueueExpired);
+type Reservation<'a> = Result<(usize, AgentLease<'a>), CircuitError>;
+
+/// One request, one deadline. Appending an authorized alternative must not
+/// cancel earlier tickets or let two independent tasks dispatch to Macs.
+pub(crate) struct WaitGroup<'a, 'p> {
+    shared: &'a Shared,
+    principal: &'p str,
+    deadline: Instant,
+    pending: Vec<futures_util::future::BoxFuture<'p, Reservation<'a>>>,
+    count: usize,
+    saturated: bool,
+}
+
+impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
+    pub(crate) fn append(&mut self, (host, device, revision): (&'a str, &'a str, &'a str)) {
+        let index = self.count;
+        self.count += 1;
+        let wait = self
+            .shared
+            .wait_agent(host, device, revision, self.principal, self.deadline);
+        self.pending.push(Box::pin(
+            async move { wait.await.map(|lease| (index, lease)) },
+        ));
+    }
+}
+
+impl<'a> Future for WaitGroup<'a, '_> {
+    type Output = Reservation<'a>;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        use std::task::Poll;
+        // Keep the original priority even when a stale candidate drops out.
+        let mut index = 0;
+        while index < self.pending.len() {
+            let Poll::Ready(result) = self.pending[index].as_mut().poll(cx) else {
+                index += 1;
+                continue;
+            };
+            drop(self.pending.remove(index));
+            if Instant::now() >= self.deadline {
+                self.pending.clear();
+                return Poll::Ready(Err(CircuitError::QueueExpired));
             }
-            drop(pending.remove(index));
             match result {
-                Ok(selected) => return Ok(selected),
-                Err(CircuitError::QueueExpired) => return Err(CircuitError::QueueExpired),
-                Err(CircuitError::Busy) => failure = CircuitError::Busy,
+                Ok(_) | Err(CircuitError::QueueExpired) => {
+                    // Release every losing ticket before the caller can dispatch.
+                    self.pending.clear();
+                    return Poll::Ready(result);
+                }
+                Err(CircuitError::Busy) => self.saturated = true,
                 Err(_) => {}
             }
         }
-        Err(failure)
+        if self.pending.is_empty() {
+            Poll::Ready(Err(if self.saturated {
+                CircuitError::Busy
+            } else {
+                CircuitError::NotConnected
+            }))
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl Shared {
+    pub(crate) fn wait_any<'a: 'p, 'p>(
+        &'a self,
+        candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+        principal: &'p str,
+        deadline: Instant,
+    ) -> WaitGroup<'a, 'p> {
+        let mut group = WaitGroup {
+            shared: self,
+            principal,
+            deadline,
+            pending: Vec::new(),
+            count: 0,
+            saturated: false,
+        };
+        for candidate in candidates {
+            group.append(candidate);
+        }
+        group
     }
 
     pub(crate) async fn wait_agent<'a>(

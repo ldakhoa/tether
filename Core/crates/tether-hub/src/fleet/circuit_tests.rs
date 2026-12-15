@@ -1296,3 +1296,81 @@ async fn release_before_head_expiry_does_not_require_polling_the_stalled_owner()
     drop(lease);
     assert!(shared.reserve_agent("one", "a", revision).is_ok());
 }
+
+#[tokio::test]
+async fn adding_supply_preserves_fifo_and_clears_losing_tickets_before_dispatch() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let (mut first, one) = agent_host(&shared, "one");
+    let (mut second, two) = agent_host(&shared, "two");
+    for free_first in [true, false] {
+        let mut left = Some(shared.reserve_agent("one", "a", &one["a"]).unwrap());
+        let mut right = Some(shared.reserve_agent("two", "a", &two["a"]).unwrap());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut earlier = shared.wait_any(
+            [("one", "a", one["a"].as_str())].into_iter(),
+            "earlier",
+            deadline,
+        );
+        assert!((&mut earlier).now_or_never().is_none());
+        let mut later = Box::pin(shared.wait_agent("one", "a", &one["a"], "later", deadline));
+        assert!((&mut later).now_or_never().is_none());
+        earlier.append(("two", "a", &two["a"]));
+        assert!((&mut earlier).now_or_never().is_none());
+        if free_first {
+            drop(left.take());
+        } else {
+            drop(right.take());
+        }
+        assert!((&mut later).now_or_never().is_none());
+        let (index, lease) = (&mut earlier).await.unwrap();
+        assert_eq!(index, usize::from(!free_first));
+        assert!(!lock(&shared.hosts)["two"].queue.pending("a"));
+        drop(lease);
+        drop(left);
+        drop(right);
+        drop(later.await.unwrap());
+        assert!(!lock(&shared.hosts)["one"].queue.pending("a"));
+        assert!(first.try_recv().is_err() && second.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn added_supply_keeps_indices_cancellation_and_the_original_deadline() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let (mut first, one) = agent_host(&shared, "one");
+    let (mut second, two) = agent_host(&shared, "two");
+    let left = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let choices = [("missing", "a", "stale"), ("one", "a", one["a"].as_str())];
+    let extra = ("two", "a", two["a"].as_str());
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    {
+        let right = shared.reserve_agent("two", "a", &two["a"]).unwrap();
+        let mut group = shared.wait_any(choices.into_iter(), "qa", deadline);
+        assert!((&mut group).now_or_never().is_none());
+        group.append(extra);
+        assert!((&mut group).now_or_never().is_none());
+        assert!(lock(&shared.hosts)["two"].queue.pending("a"));
+        drop(group);
+        assert!(!lock(&shared.hosts)["one"].queue.pending("a"));
+        assert!(!lock(&shared.hosts)["two"].queue.pending("a"));
+        drop(right);
+    }
+    let mut group = shared.wait_any(choices.into_iter(), "qa", deadline);
+    assert!((&mut group).now_or_never().is_none());
+    group.append(extra);
+    let (index, lease) = group.await.unwrap();
+    assert_eq!(index, 2);
+    drop(lease);
+
+    let brief = tokio::time::Instant::now() + Duration::from_millis(50);
+    let mut group = shared.wait_any(choices.into_iter(), "qa", brief);
+    assert!((&mut group).now_or_never().is_none());
+    tokio::time::sleep_until(brief).await;
+    group.append(extra);
+    assert!(matches!(group.await, Err(CircuitError::QueueExpired)));
+    assert!(shared.reserve_agent("two", "a", &two["a"]).is_ok());
+    drop(left);
+    assert!(first.try_recv().is_err() && second.try_recv().is_err());
+}
