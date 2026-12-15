@@ -293,6 +293,16 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     }
     if (liveName) {
         if (worker) {
+            if (replenish) {
+                await until('private worker creation', () => /"event"\s*:\s*"provisioned"/.test(daemon.output), 600)
+                await delay(1000)
+                assert.doesNotMatch(daemon.output, /"event"\s*:\s*"warmed"/)
+                assert.ok(daemon.kill('SIGTERM'))
+                await confirmRetirement()
+                assert.doesNotMatch(daemon.output, /"event"\s*:\s*"(warmed|started|replenishing)"/)
+                progress('Termination before admission retired the private worker')
+                daemon = startDaemon()
+            }
             // Leave the first worker unclaimed. The next two must survive the
             // same idle deadline once a suite has taken the lease.
             await liveTarget()

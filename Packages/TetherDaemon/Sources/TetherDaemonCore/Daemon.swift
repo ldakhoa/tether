@@ -20,12 +20,12 @@ public enum Daemon {
         // Closing the terminal stops the daemon the same way, so no device is left on its capture
         // proxy. `nohup` leaves the hangup ignored, and then it stays ignored.
         let hangsUp = unsafeBitCast(signal(SIGHUP, SIG_IGN), to: Int.self) != unsafeBitCast(SIG_IGN, to: Int.self)
-        let stopping = Mutex(false)
+        let shutdown = DaemonShutdown()
         let signals = (hangsUp ? [SIGINT, SIGTERM, SIGHUP] : [SIGINT, SIGTERM]).map { number in
             signal(number, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: number)
             source.setEventHandler {
-                stopping.withLock { $0 = true }
+                shutdown.request()
                 stop.finish()
             }
             source.resume()
@@ -43,12 +43,12 @@ public enum Daemon {
         // retirement of a claimed worker can request another generation.
         let limit = options.fleetWorkerLimit ?? 1
         for index in 0..<limit {
-            guard !stopping.withLock({ $0 }), !Task.isCancelled else { break }
+            guard !shutdown.requested, !Task.isCancelled else { break }
             if index > 0 {
                 output.emit("replenishing", "Creating fresh device \(index + 1) of \(limit).")
             }
             guard try await serve(
-                options, output: output, stops: stops, stop: stop, stopping: { stopping.withLock { $0 } }
+                options, output: output, stops: stops, stop: stop, shutdown: shutdown
             ) else { break }
         }
         output.emit("stopped", "Tether daemon stopped.")
@@ -56,7 +56,7 @@ public enum Daemon {
 
     private static func serve(
         _ options: DaemonOptions, output: DaemonOutput, stops: AsyncStream<Void>,
-        stop: AsyncStream<Void>.Continuation, stopping: @Sendable () -> Bool
+        stop: AsyncStream<Void>.Continuation, shutdown: DaemonShutdown
     ) async throws -> Bool {
         let interactive = !options.detached && isatty(STDIN_FILENO) == 1
         let approvals = DaemonApprovals(
@@ -232,14 +232,14 @@ public enum Daemon {
         var hubLink: HubLink?
         do {
             if options.fleetWorkerWarm, let slot {
-                guard !stopping() else { throw CancellationError() }
+                guard !shutdown.requested else { throw CancellationError() }
                 let began = ContinuousClock.now
-                try await slot.warmUp()
+                try await shutdown.prepare { try await slot.warmUp() }
                 let rows = await registry.refresh()
                 guard rows.count == 1, rows.first?.id == slot.created.id, rows.first?.state == .booted else {
                     throw DaemonOptionError(message: "The private Fleet device is not ready.")
                 }
-                guard !stopping() else { throw CancellationError() }
+                guard !shutdown.requested else { throw CancellationError() }
                 let duration = began.duration(to: .now).components
                 let ms = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
                 output.emit("warmed", "Disposable device booted.", fields: ["boot_ms": String(ms)])
@@ -265,7 +265,11 @@ public enum Daemon {
         } catch {
             await browser.stop()
             await server.stop()
-            if let slot { try await slot.retire() }
+            if let slot {
+                try await slot.retire()
+                output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).")
+                if error is CancellationError, shutdown.requested { return false }
+            }
             throw error
         }
         if slot != nil {
@@ -286,7 +290,7 @@ public enum Daemon {
             await sessions?.expireUnusedWorker(after: idle)
             output.emit("waiting", "Unused worker will retire after \(Int(idle)) seconds.")
         }
-        if !stopping() { hubLink?.start() }
+        if !shutdown.requested { hubLink?.start() }
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)
         }
@@ -420,4 +424,42 @@ public enum Daemon {
 /// only and asks nothing of this Mac's network.
 extension FakeSession: @retroactive NetworkRoutingSession {
     public func setNetworkRoute(_ route: NetworkRoute?) async throws {}
+}
+
+/// Signal handlers may interrupt a warm boot but must never cancel its
+/// retirement. Join the provider task before attempting cleanup.
+final class DaemonShutdown: Sendable {
+    private struct State {
+        var requested = false
+        var preparation: Task<Void, Error>?
+    }
+
+    private let state = Mutex(State())
+    var requested: Bool { state.withLock { $0.requested } }
+
+    func request() {
+        let pending = state.withLock { state in
+            state.requested = true
+            return state.preparation
+        }
+        pending?.cancel()
+    }
+
+    func prepare(_ operation: @escaping @Sendable () async throws -> Void) async throws {
+        try Task.checkCancellation()
+        let task = try state.withLock { state in
+            guard !state.requested else { throw CancellationError() }
+            let task = Task { try await operation() }
+            state.preparation = task
+            return task
+        }
+        defer { state.withLock { $0.preparation = nil } }
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !requested else { throw CancellationError() }
+        try Task.checkCancellation()
+    }
 }
