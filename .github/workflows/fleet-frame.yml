@@ -40,6 +40,7 @@ jobs:
       - name: Check simulator cleanup, worker measurements and probe failure handling
         run: |
           /usr/bin/python3 -B Scripts/fixtures/test_retire_simulator.py
+          /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
           node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs
       - name: Select the newest installed runtime for iPhone 17
         run: |
@@ -77,5 +78,8 @@ jobs:
         run: |
           export TETHER_TEST_FLEET_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-${FLOW_IOS:?}"
           export TETHER_TEST_FLEET_CLI="$PWD/build/fleet/bin/tether-fleet"
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
-            --filter 'FleetSimulatorSlotLiveTests|FleetWorkerPoolTests'
+            --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/' --xunit-output "$reports/slots.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py "$reports"/slots*.xml
