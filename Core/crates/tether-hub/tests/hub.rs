@@ -1025,6 +1025,72 @@ async fn lets_a_right_secret_in_after_many_wrong_ones() {
 }
 
 #[tokio::test]
+async fn only_shared_session_hosts_can_negotiate_member_confirmations() {
+    use tether_hub_link::protocol::{
+        ConfirmedSession, FEATURE_AGENTS_ONLY as dedicated, FEATURE_CONFIRM_SESSIONS as confirm,
+        FEATURE_SESSIONS as sessions, FEATURE_SINGLE_USE as single,
+    };
+    let mut fleet = Fleet::start("confirmation").await;
+    let token = fleet.add_mac("Mac A");
+    for (features, expected) in [
+        (vec![confirm], false),
+        (vec![sessions], false),
+        (vec![sessions, confirm, dedicated], false),
+        (vec![sessions, confirm, single], false),
+        (vec![sessions, confirm], true),
+    ] {
+        let mut mac = HandMac {
+            control: dial(&fleet, CONTROL_PATH, &token).await.unwrap(),
+            token: token.clone(),
+        };
+        let hello = HostMessage::Hello {
+            protocol: PROTOCOL_VERSION,
+            tether_version: "test".into(),
+            features: features.into_iter().map(str::to_owned).collect(),
+        };
+        mac.control
+            .send(Message::text(serde_json::to_string(&hello).unwrap()))
+            .await
+            .unwrap();
+        let HubMessage::Welcome { features, .. } = mac.next().await else {
+            panic!("missing welcome")
+        };
+        assert_eq!(features.iter().any(|name| name == confirm), expected);
+        if !expected {
+            continue;
+        }
+        let HubMessage::Members { members, .. } = mac.next().await else {
+            panic!("missing roster")
+        };
+        let owner = members.first().unwrap();
+        let row = serde_json::json!({"id":"phone","name":"Phone","kind":"simulator","platform":"iOS","state":"booted",
+            "session":{"holder":"member","member":{"id":owner,"name":"QA"},"state":"held","since":0,"id":"hold"}});
+        for (devices, grants) in [
+            (
+                vec![row],
+                vec![ConfirmedSession {
+                    device: "phone".into(),
+                    member: owner.clone(),
+                    session: "hold".into(),
+                }],
+            ),
+            (vec![], vec![]),
+        ] {
+            let report = serde_json::json!({"type":"devices","devices":devices});
+            mac.control
+                .send(Message::text(report.to_string()))
+                .await
+                .unwrap();
+            assert_eq!(
+                mac.next().await,
+                HubMessage::ConfirmedSessions { sessions: grants }
+            );
+        }
+    }
+    fleet.stop().await;
+}
+
+#[tokio::test]
 async fn takes_each_circuit_once_and_only_from_its_own_mac() {
     let fleet = Fleet::start("circuits").await;
     let token_a = fleet.add_mac("Mac A");

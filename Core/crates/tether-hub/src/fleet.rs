@@ -884,6 +884,67 @@ impl Shared {
         }
     }
 
+    /// Read the inventory installed by this control loop under the agent
+    /// reservation lock. Only that loop writes devices for this generation.
+    /// A reported person blocks dispatch even for an earlier reservation.
+    pub(crate) fn confirmed_sessions(&self, id: &str, connection: u64) -> Option<HubMessage> {
+        use tether_hub_link::protocol::{ConfirmedSession, SESSION_HELD};
+        let registry = lock(&self.registry);
+        let members: HashSet<_> = registry
+            .fleet
+            .identities()
+            .map(|(key, _)| secrets::member_id(key))
+            .collect();
+        let hosts = lock(&self.hosts);
+        let host = hosts.get(id)?;
+        if host.connection != connection
+            || host.cancel.is_cancelled()
+            || !host.sessions
+            || host.browser_disabled
+            || !registry.fleet.team.host_allowed(&host.token_hash)
+            || !registry
+                .fleet
+                .hosts
+                .iter()
+                .any(|record| record.id == id && record.token_hash == host.token_hash)
+        {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let mut duplicates = HashSet::new();
+        for row in &host.devices {
+            if !seen.insert(&row.id) {
+                duplicates.insert(&row.id);
+            }
+        }
+        let sessions = host
+            .devices
+            .iter()
+            .filter_map(|row| {
+                let hold = row.session.as_ref()?;
+                let member = &hold.member.as_ref()?.id;
+                let session = hold.id.as_ref()?;
+                if hold.holder != HOLDER_MEMBER
+                    || hold.state != SESSION_HELD
+                    || !members.contains(member)
+                    || session.is_empty()
+                    || row.id.is_empty()
+                    || duplicates.contains(&row.id)
+                    || row.unavailable_reason.is_some()
+                    || row.state == "unavailable"
+                {
+                    return None;
+                }
+                Some(ConfirmedSession {
+                    device: row.id.clone(),
+                    member: member.clone(),
+                    session: session.clone(),
+                })
+            })
+            .collect();
+        Some(HubMessage::ConfirmedSessions { sessions })
+    }
+
     /// Keeps a Mac's load report as its latest and adds it to the history.
     pub fn set_load(&self, id: &str, connection: u64, report: LoadReport) {
         let report = report.sanitized();

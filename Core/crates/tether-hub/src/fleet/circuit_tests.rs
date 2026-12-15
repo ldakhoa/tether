@@ -971,3 +971,82 @@ async fn dispatched_agent_stops_when_the_mac_reports_another_owner() {
         assert!(!lease.begin_release());
     }
 }
+
+#[tokio::test]
+async fn member_confirmation_requires_current_mac_unique_device_and_live_roster() {
+    use tether_hub_link::protocol::{
+        ConfirmedSession, SESSION_HELD, SESSION_WAITING, SessionSummary,
+    };
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "mac");
+    {
+        let mut registry = lock(&shared.registry);
+        registry.fleet.hosts.push(HostRecord {
+            id: "mac".into(),
+            name: "mac".into(),
+            token_hash: "mac".into(),
+            created_at: now(),
+        });
+        registry.fleet.invites.push(crate::store::InviteRecord {
+            id: "qa".into(),
+            name: "QA".into(),
+            secret_hash: "key".into(),
+            created_at: now(),
+        });
+    }
+    let member = secrets::member_id("key");
+    let connection = lock(&shared.hosts)["mac"].connection;
+    let mut rows = lock(&shared.hosts)["mac"].devices.clone();
+    let lease = shared.reserve_agent("mac", "a", &revisions["a"]).unwrap();
+    rows[0].session = Some(SessionSummary {
+        id: Some("owner".into()),
+        installation: None,
+        state: SESSION_HELD.into(),
+        holder: HOLDER_MEMBER.into(),
+        member: Some(MemberRef {
+            id: member.clone(),
+            name: "QA".into(),
+        }),
+        since: now(),
+        until: None,
+    });
+    let check = |devices| {
+        shared.set_devices("mac", connection, devices);
+        let Some(HubMessage::ConfirmedSessions { sessions }) =
+            shared.confirmed_sessions("mac", connection)
+        else {
+            panic!("missing snapshot")
+        };
+        sessions
+    };
+    assert_eq!(
+        check(rows.clone()),
+        vec![ConfirmedSession {
+            device: "a".into(),
+            session: "owner".into(),
+            member
+        }]
+    );
+    assert!(matches!(lease.open().await, Err(CircuitError::Busy)));
+    assert!(receiver.try_recv().is_err());
+    drop(lease);
+    assert!(matches!(
+        shared.reserve_agent("mac", "a", &revisions["a"]),
+        Err(CircuitError::Busy)
+    ));
+    assert!(shared.reserve_agent("mac", "b", &revisions["b"]).is_ok());
+    let mut duplicate = rows.clone();
+    duplicate.push(rows[0].clone());
+    assert!(check(duplicate).is_empty());
+    let mut waiting = rows.clone();
+    waiting[0].session.as_mut().unwrap().state = SESSION_WAITING.into();
+    assert!(check(waiting).is_empty());
+    lock(&shared.registry).fleet.invites.clear();
+    assert!(check(rows).is_empty());
+    let records = std::mem::take(&mut lock(&shared.registry).fleet.hosts);
+    assert!(shared.confirmed_sessions("mac", connection).is_none());
+    lock(&shared.registry).fleet.hosts = records;
+    assert!(shared.confirmed_sessions("mac", connection).is_some());
+    agent_host(&shared, "mac");
+    assert!(shared.confirmed_sessions("mac", connection).is_none());
+}

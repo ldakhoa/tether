@@ -706,7 +706,7 @@ impl Link {
                             }
                             // A newer hub's message this version does not know, or a repeated
                             // welcome: neither needs an answer.
-                            Ok(HubMessage::Welcome { .. }) | Err(_) => {}
+                            Ok(HubMessage::Welcome { .. } | HubMessage::ConfirmedSessions { .. }) | Err(_) => {}
                         },
                         Message::Close(frame) => return closed(frame),
                         _ => {}

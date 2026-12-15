@@ -43,7 +43,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         }
     })
     .await;
-    let (tether_version, features) = match hello {
+    let (tether_version, features, confirm) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
             tether_version,
@@ -77,6 +77,10 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     agents_only: lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY),
                     single_use: lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
                 },
+                lists(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS)
+                    && lists(FEATURE_SESSIONS)
+                    && !lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY)
+                    && !lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
             )
         }
         _ => {
@@ -104,6 +108,9 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         FEATURE_SESSIONS.to_owned(),
         FEATURE_ADMISSION.to_owned(),
     ];
+    if confirm {
+        supported.push(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS.to_owned());
+    }
     if features.runtimes {
         supported.push(FEATURE_RUNTIMES.to_owned());
     }
@@ -177,7 +184,14 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     heard = Instant::now();
                     match incoming {
                         Some(Ok(Message::Text(body))) => match serde_json::from_str::<HostMessage>(&body) {
-                            Ok(message) => handle(&shared, &record.id, connection, message),
+                            Ok(message) => {
+                                let report = confirm && matches!(message, HostMessage::Devices { .. });
+                                handle(&shared, &record.id, connection, message);
+                                if report {
+                                    let Some(reply) = shared.confirmed_sessions(&record.id, connection) else { break };
+                                    if sink.send(text(&reply)).await.is_err() { break }
+                                }
+                            },
                             Err(_) => {
                                 let _ = sink.send(close_frame(CLOSE_PROTOCOL_ERROR, "Unreadable message.")).await;
                                 ended = "sent an unreadable message";

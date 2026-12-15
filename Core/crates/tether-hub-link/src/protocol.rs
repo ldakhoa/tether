@@ -63,6 +63,9 @@ pub const RESCAN_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// keeps its sessions to itself; a hub whose Mac does not list it shows no session states for
 /// that Mac.
 pub const FEATURE_SESSIONS: &str = "sessions";
+/// The hub acknowledges member holds on this control connection after
+/// applying the full inventory. Neither peer assumes support from sessions alone.
+pub const FEATURE_CONFIRM_SESSIONS: &str = "confirm_sessions_v1";
 pub const FEATURE_DEVICE_AGENT: &str = "device_agent_v1";
 /// Mac policy for this connection. Missing features make no isolation promise.
 pub const FEATURE_AGENTS_ONLY: &str = "agents_only_v1";
@@ -276,6 +279,10 @@ pub enum HubMessage {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         administrators: Vec<String>,
     },
+    /// Full replacement, including an empty list when no member hold qualifies.
+    ConfirmedSessions {
+        sessions: Vec<ConfirmedSession>,
+    },
     DisconnectGrace {
         seconds: u64,
     },
@@ -322,6 +329,15 @@ impl MemberRef {
         truncate(&mut self.name);
         self
     }
+}
+
+/// A Mac must match all three fields against its still-live local hold.
+/// An acknowledgement never creates a hold or permits a takeover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfirmedSession {
+    pub device: String,
+    pub member: String,
+    pub session: String,
 }
 
 /// Who holds a device on a Mac that keeps one person per device, as the Mac tells a hub that
