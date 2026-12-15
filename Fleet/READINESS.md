@@ -45,7 +45,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 
 | ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
 |---|---|---|---|
-| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. Unify browser admission, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. Unify browser admission, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. Verify real host behavior, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. Open scheduling across interchangeable devices, fairness across accounts, starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
@@ -410,6 +410,20 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   verified native serial and AVD identity, Watch frame, runner contention,
   JUnit, Watch end, clean daemon exit, private directory removal and empty
   inventory. This single job did not test isolation between jobs.
+
+- E28 · Local d856efef, 2026-12-15. A test on f058eca0 reproduced a
+  provisional hub reservation after a member hold arrived for the same
+  device revision. This did not demonstrate simultaneous control on the Mac.
+  The hub now checks the latest session, start queue and device state under
+  the host lock at reservation and again before requesting a circuit.
+  The test injects member, local and agent holders between those checks and
+  confirms no request reaches the Mac channel. It also covers queued starts,
+  boot, shutdown, unavailable and unknown states. Explicit pre-dispatch Busy
+  permits reselection. Ambiguous circuit failures still close without retry.
+  Local `cargo test -p tether-hub` passed 151 with one ignored benchmark.
+  Clippy passed with warnings denied. A browser claim that has not yet
+  reached the hub still depends on Mac arbitration. There is no joint
+  browser and agent lease protocol yet.
 
 ## Measurement and release protocol
 
