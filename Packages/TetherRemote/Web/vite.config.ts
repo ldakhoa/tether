@@ -74,6 +74,7 @@ export default defineConfig(({ command, mode }) => {
         outDir: fileURLToPath(new URL('../Sources/TetherRemoteHost/Web/dashboard', import.meta.url)),
         emptyOutDir: true,
         lib: { entry: 'src/fleet/main.tsx', formats: ['es'], fileName: () => 'ui.js', cssFileName: 'ui' },
+        rolldownOptions: { output: { chunkFileNames: '[name].js' } },
         license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
         reportCompressedSize: false,
       },

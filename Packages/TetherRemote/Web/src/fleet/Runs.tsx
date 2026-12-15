@@ -11,6 +11,7 @@ import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
 import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, runLink } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
+import type { Review } from './selectorReview.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
   const cause = failureCause(result);
@@ -113,14 +114,85 @@ function ReviewCheck({ step, check }: { step: number; check: FailedExpectation }
   </details>;
 }
 
-function Suggestion({ yaml, patch, position }: SelectorSuggestion & { position: number }) {
+type ReviewTarget = { steps: NonNullable<RunFlow['steps']>; patch: NonNullable<SelectorSuggestion['patch']> };
+
+function CompareFlow({ steps, patch }: ReviewTarget) {
+  const index = steps.length - 1;
+  const action = steps[index].name;
+  const input = useRef<HTMLInputElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const [result, setResult] = useState<Review | 'reading' | null>(null);
+  const [download, setDownload] = useState('');
+  useEffect(() => {
+    if (!result || result === 'reading' || 'error' in result) return;
+    const url = URL.createObjectURL(new Blob([result.copy], { type: 'application/yaml' }));
+    setDownload(url);
+    return () => URL.revokeObjectURL(url);
+  }, [result]);
+
+  async function compare(file: File) {
+    setDownload('');
+    if (file.size > 1_048_576) {
+      setResult({ error: 'Choose a YAML flow up to 1 MiB.' });
+      return;
+    }
+    setResult('reading');
+    try {
+      const { reviewSelector } = await import('./selectorReview.ts');
+      setResult(reviewSelector(await file.arrayBuffer(), patch, steps.map(step => step.name)));
+    } catch {
+      setResult({ error: 'Could not open the flow. Try again or check the patch with the CLI.' });
+    }
+  }
+
+  return <div className="mt-2 space-y-2 text-xs">
+    <p className="text-secondary">Choose the original YAML to compare step {index + 1}. The file stays in this tab.</p>
+    <input hidden type="file" accept=".yaml,.yml" ref={input} onChange={event => {
+      const file = event.target.files?.[0];
+      event.target.value = '';
+      if (file) void compare(file);
+    }} />
+    <div className="flex flex-wrap gap-2">
+      <Button ref={choose} size="sm" variant="outline" aria-disabled={result === 'reading'}
+        onClick={() => { if (result !== 'reading') input.current?.click(); }}>
+        {result === 'reading' ? 'Reading…' : result ? 'Choose another flow' : 'Compare with local flow'}
+      </Button>
+      {result && result !== 'reading' && <Button size="sm" variant="ghost" onClick={() => {
+        setResult(null);
+        choose.current?.focus();
+      }}>Clear</Button>}
+    </div>
+    <div role="status">
+      {result && result !== 'reading' && ('error' in result ? <p className="text-warning">{result.error}</p> : <>
+        <p className="mb-1 font-medium">Step {index + 1} · {action} · Line {result.line}</p>
+        <div className="overflow-hidden rounded-md border border-border font-mono select-text">
+          {([['−', 'Original', result.before], ['+', 'Proposed', result.after]] as const).map(([sign, title, value]) =>
+            <div key={sign} className={sign === '+' ? 'flex gap-2 bg-emerald-500/10 p-2' : 'flex gap-2 bg-red-500/10 p-2'}>
+              <span aria-hidden>{sign}</span><span className="sr-only">{title} selector</span>
+              <code className="min-w-0 whitespace-pre-wrap wrap-anywhere">{value}</code>
+            </div>)}
+        </div>
+        <p className="my-2 text-secondary">Verify this is the intended control. The copy contains the entire flow. Check it with <code>tether-fleet flow check review.yaml</code> before replay.</p>
+        {download && <a href={download} download="review.yaml" className={buttonVariants({ size: 'sm' })}>
+          <Download size={12} aria-hidden />Download YAML copy
+        </a>}
+      </>)}
+    </div>
+  </div>;
+}
+
+function Suggestion({ yaml, patch, position, steps }: SelectorSuggestion & { position: number; steps: ReviewTarget['steps'] }) {
+  const [open, setOpen] = useState(false);
   return <div className="py-1">
     <Snippet text={yaml} action="Copy Selector" />
-    {patch?.[0] && <details className="mt-1">
+    {patch?.[0] && <details className="mt-1" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-xs text-accent-text">Review patch · <code>{patch[0].path}</code></summary>
-      <p className="mt-2 text-xs text-secondary">Check that this path still points to the intended control. Apply only one patch to the original flow.</p>
-      <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" filename={`selector-${position + 1}.patch.json`} />
-      <p className="mt-2 text-xs text-secondary">Check a new YAML copy with <code>tether-fleet flow check</code> using <code>--selector-patch</code> and <code>--write-copy</code>.</p>
+      {open && <CompareFlow key={JSON.stringify([patch, steps.map(step => step.name)])} patch={patch} steps={steps} />}
+      <details className="mt-2 text-xs">
+        <summary className="text-secondary">JSON patch and CLI command</summary>
+        <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" filename={`selector-${position + 1}.patch.json`} />
+        <Snippet text={`tether-fleet flow check original.yaml --selector-patch selector-${position + 1}.patch.json --write-copy review.yaml`} action="Copy command" />
+      </details>
     </details>}
   </div>;
 }
@@ -186,7 +258,8 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
             {step.expectations?.map(check => <ReviewCheck key={`${check.group}:${check.entry}`} step={index + 1} check={check} />)}
             {step.suggestions?.length ? <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>
-              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion} position={position} />)}
+              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion}
+                patch={index === steps.length - 1 && step.status === 'failed' ? suggestion.patch : undefined} position={position} steps={steps} />)}
             </div> : null}
           </div>
         </li>)}</ol>

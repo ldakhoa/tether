@@ -837,9 +837,27 @@ applying **one** alternative. A patch does not check the previous selector. A
 selector expressed as a variable becomes a literal; the variable definition stays
 unchanged.
 
+### Compare a selector in Runs
+
+Open the failed step in **Runs**, expand **Review patch**, then choose **Compare with
+local flow**. Select the original YAML revision. Fleet reads the file in this tab without
+uploading it. The comparison shows the selector, its replacement and the source line.
+It checks the action sequence through the failed step, the target path and the wait time.
+Two revisions can still have the same sequence, so confirm the control before proceeding.
+
+**Download YAML copy** saves the full flow as `review.yaml`. The original stays unchanged.
+Keep the copy private and outside any folder CI runs as a suite. Select **Clear** or close
+**Review patch** to discard the comparison. Check the download with
+`tether-fleet flow check review.yaml` and any public variable overrides before replaying.
+The browser checks the edit only. The CLI validates the full flow.
+
+The browser accepts a single UTF-8 YAML document up to 1 MiB. If an action is supplied
+through a variable, the file uses anchors, or the comparison cannot isolate the selector,
+review the original manually or try the CLI.
+
 ### Check a selector patch offline
 
-Use the patch file from the failure folder or choose **Runs ▸ Review patch ▸ Download**.
+Use the patch file from the failure folder or choose **Runs ▸ Review patch ▸ JSON patch and CLI command ▸ Download**.
 To try the first suggestion on a new copy, run
 
 ```sh
@@ -1305,7 +1323,8 @@ By default, selector suggestions stay local. Add `--share-selectors` with `--rec
 your team may see control identifiers, roles and labels from the test screen. A failed touch can
 then include up to three suggested selector mappings. **Runs ▸ Copy Selector** copies a mapping to
 review in place of the existing selector, not the whole action. Expand **Review patch**
-to see the exact path and use **Copy Patch** to [check a copy offline](#check-a-selector-patch-offline). Older reports
+to [compare a local flow](#compare-a-selector-in-runs) or expand **JSON patch and CLI command**
+to [check a copy offline](#check-a-selector-patch-offline). Older reports
 without a target path only offer **Copy Selector**. Tether never sends suggestions if
 any supplied file contains a secret step, even one excluded by tags.
 

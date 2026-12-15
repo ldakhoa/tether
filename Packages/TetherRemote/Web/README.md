@@ -35,9 +35,10 @@ are pinned in `package-lock.json`.
 `Scripts/build-remote-core.sh`, from the repository root, builds everything the page needs: the
 WebAssembly modules, `npm ci` when needed, and `npm run build`, which type-checks the React
 sources before bundling. The main build writes the device page first; `vite build --mode fleet`
-then writes `dashboard/ui.js`, `dashboard/ui.css` and separate license notices under the same
-web root. Both builds are compressed together. The hub loads the dashboard only when both assets
-are present. It otherwise keeps its built-in interface. To rebuild both once the modules exist:
+then writes `dashboard/ui.js`, `dashboard/ui.css`, `dashboard/selectorReview.js` and separate
+license notices under the same web root. Both builds are compressed together. The hub uses
+its built-in interface if the main script or stylesheet is missing. The browser only loads
+the YAML parser when you choose a flow for local comparison. To rebuild both once the modules exist:
 
 ```sh
 npm ci
