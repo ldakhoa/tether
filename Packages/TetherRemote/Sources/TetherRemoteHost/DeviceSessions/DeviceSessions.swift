@@ -11,7 +11,13 @@ final class SessionAccessGrant: Sendable {
     private typealias Handler = @Sendable () -> Void
     private let handlers = Mutex<[UUID: Handler]?>([:])
 
-    var isValid: Bool { handlers.withLock { $0 != nil } }
+    private let current: @Sendable () -> Bool
+
+    init(current: @escaping @Sendable () -> Bool = { true }) {
+        self.current = current
+    }
+
+    var isValid: Bool { current() && handlers.withLock { $0 != nil } }
 
     func revoke() {
         let callbacks = handlers.withLock { handlers in
@@ -23,7 +29,7 @@ final class SessionAccessGrant: Sendable {
 
     func whenRevoked(_ id: UUID, perform: @escaping @Sendable () -> Void) {
         let registered = handlers.withLock { handlers in
-            guard handlers != nil else { return false }
+            guard handlers != nil, current() else { return false }
             handlers?[id] = perform
             return true
         }
@@ -34,7 +40,7 @@ final class SessionAccessGrant: Sendable {
 
     func whileValid(_ send: () -> Void) {
         handlers.withLock { handlers in
-            if handlers != nil { send() }
+            if handlers != nil, current() { send() }
         }
     }
 }
@@ -73,7 +79,7 @@ public actor DeviceSessions {
         var awaitingHandoff = false
         var installation: String?
         var holder: SessionHolder
-        var accessGrant = SessionAccessGrant()
+        var accessGrant: SessionAccessGrant
         // In-flight screenshots and stream starts must stop for a removed
         // observer without interrupting the agent or other observers.
         var observers: [UUID: SessionAccessGrant] = [:]
@@ -226,7 +232,7 @@ public actor DeviceSessions {
         guard let hold = holds[deviceID] else { return (.notHeld, nil) }
         if hold.holder.isAgent {
             if let grant = hold.observers[connection] { return (nil, grant) }
-            let grant = SessionAccessGrant()
+            let grant = accessGrant(for: connections[connection]?.person)
             holds[deviceID]?.observers[connection] = grant
             return (nil, grant)
         }
@@ -240,7 +246,7 @@ public actor DeviceSessions {
     }
 
     func currentAccess(_ connection: UUID, _ deviceID: String) -> SessionAccessGrant? {
-        guard let entry = connections[connection], entry.shows(deviceID),
+        guard let entry = activeConnection(connection), entry.shows(deviceID),
               entry.accepts(deviceID, hold: holds[deviceID], now: clock.now),
               let hold = holds[deviceID], case .person(let owner) = hold.holder, owner.key == entry.person.key
         else { return nil }
@@ -340,7 +346,7 @@ public actor DeviceSessions {
     public func connect(_ connection: UUID, person: SessionPerson, listener: SessionListener) {
         // A pairing can outlive its membership. After the first roster,
         // accept only current members. Direct Mac pairings have no member ID.
-        if let member = person.memberID, let fleetMembers, !fleetMembers.contains(member) { return }
+        if let member = person.memberID, let fleetMembers, !membershipCurrent() || !fleetMembers.contains(member) { return }
         connections[connection] = Connection(person: person, listener: listener)
         listener.changed(states())
         for notice in pendingNotices.removeValue(forKey: person.key) ?? [] {
@@ -361,8 +367,14 @@ public actor DeviceSessions {
         }
     }
 
+    private func activeConnection(_ id: UUID) -> Connection? {
+        guard let entry = connections[id],
+              entry.person.memberID == nil || fleetMembers == nil || membershipCurrent() else { return nil }
+        return entry
+    }
+
     func resume(_ connection: UUID, _ deviceID: String, sessionID: String) -> SessionRefusal? {
-        guard var entry = connections[connection], entry.person.memberID != nil,
+        guard var entry = activeConnection(connection), entry.person.memberID != nil,
               entry.resumed == nil, entry.shown.isEmpty, entry.touched.isEmpty,
               acceptsDevice(deviceID), let expected = UUID(uuidString: sessionID) else { return .notHeld }
         entry.resumed = (deviceID, expected)
@@ -378,7 +390,7 @@ public actor DeviceSessions {
     /// free device it newly shows becomes the person's; one they hold that no connection of
     /// theirs shows any more starts to wait.
     public func show(_ connection: UUID, devices shown: Set<String>) {
-        guard var entry = connections[connection] else { return }
+        guard var entry = activeConnection(connection) else { return }
         guard !fleetAgentsOnly else { return }
         let shown = shown.filter { acceptsDevice($0) && entry.accepts($0, hold: holds[$0], now: clock.now) }
         let added = shown.subtracting(entry.shown)
@@ -398,7 +410,7 @@ public actor DeviceSessions {
     /// `control` for anything else. A free device becomes the person's.
     public func open(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> SessionRefusal? {
         guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
-        guard var entry = connections[connection] else { return .notHeld }
+        guard var entry = activeConnection(connection) else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         if let refusal = cleanupRefusal(deviceID) { return refusal }
         switch holds[deviceID] {
@@ -426,7 +438,7 @@ public actor DeviceSessions {
 
     /// The person ends their session: the device is free at once.
     public func endSession(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
-        guard let entry = connections[connection], let hold = holds[deviceID], hold.holder.key == entry.person.key,
+        guard let entry = activeConnection(connection), let hold = holds[deviceID], hold.holder.key == entry.person.key,
               entry.accepts(deviceID, hold: hold, now: clock.now) else {
             return .notHeld
         }
@@ -445,7 +457,7 @@ public actor DeviceSessions {
     /// connected and shows the device keeps it.
     public func takeOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
         guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
-        guard var entry = connections[connection] else { return .notHeld }
+        guard var entry = activeConnection(connection) else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         if let refusal = cleanupRefusal(deviceID) { return refusal }
         let me = SessionHolder.person(entry.person)
@@ -463,7 +475,7 @@ public actor DeviceSessions {
                 tell(previous, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: .takenOver(by: me), at: now))
             }
             hold.accessGrant.revoke()
-            hold.accessGrant = SessionAccessGrant()
+            hold.accessGrant = accessGrant(for: entry.person)
             for grant in hold.observers.values { grant.revoke() }
             hold.observers.removeAll()
             hold.holder = me
@@ -503,7 +515,7 @@ public actor DeviceSessions {
             connections[id]?.touched.remove(deviceID)
         }
         hold.accessGrant.revoke()
-        hold.accessGrant = SessionAccessGrant()
+        hold.accessGrant = accessGrant(for: administrator)
         hold.holder = .person(administrator)
         hold.sessionID = replacement
         hold.installation = nil
@@ -614,7 +626,7 @@ public actor DeviceSessions {
     nonisolated static let managementTools: Set<String> = ["create_simulator", "duplicate_emulator", "delete_simulator", deleteFree]
 
     func mayManageDevices(_ connection: UUID) -> Bool {
-        guard let person = connections[connection]?.person else { return false }
+        guard let person = activeConnection(connection)?.person else { return false }
         guard let member = person.memberID else { return true }
         return isCurrentAdministrator(member)
     }
@@ -627,6 +639,14 @@ public actor DeviceSessions {
     public func endSessions(
         ofMembersNotIn members: Set<String>, administrators: Set<String> = [], current: @escaping @Sendable () -> Bool = { true }
     ) async {
+        // A replacement link can carry the same roster. Detach the old
+        // sockets before accepting it, retaining the ordinary resume window.
+        if fleetMembers != nil, !membershipCurrent() {
+            for (id, entry) in connections where entry.person.memberID != nil {
+                connections[id] = nil
+                revokeObservation(id)
+            }
+        }
         fleetMembers = members
         self.administrators = administrators.intersection(members)
         membershipCurrent = current
@@ -699,10 +719,16 @@ public actor DeviceSessions {
 
     // MARK: Inside
 
+    private func accessGrant(for person: SessionPerson?) -> SessionAccessGrant {
+        guard person?.memberID != nil, fleetMembers != nil else { return SessionAccessGrant() }
+        return SessionAccessGrant(current: membershipCurrent)
+    }
+
     private func newHold(for holder: SessionHolder, on deviceID: String) -> Hold {
         let now = clock.now
         return Hold(
-            holder: holder, since: now, agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,
+            holder: holder, accessGrant: accessGrant(for: holder.person), since: now,
+            agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,
             offWhenTaken: devices[deviceID]?.isRunning == false, lastCall: holder.isAgent ? now : nil
         )
     }
@@ -812,11 +838,13 @@ public actor DeviceSessions {
                 $0.person.key == person.key && $0.shows(deviceID) && $0.accepts(deviceID, hold: hold, now: now)
             }
             if shown, hold.waitingUntil != nil {
+                // A waiting hold may have outlived its original hub link.
+                if !hold.accessGrant.isValid { hold.accessGrant = accessGrant(for: person) }
                 hold.awaitingHandoff = false
                 hold.waitingUntil = nil
             } else if !shown, hold.waitingUntil == nil {
                 hold.accessGrant.revoke()
-                hold.accessGrant = SessionAccessGrant()
+                hold.accessGrant = accessGrant(for: person)
                 let interval = person.memberID == nil ? grace : disconnectGrace ?? grace
                 hold.waitingUntil = now.addingTimeInterval(interval)
             } else {

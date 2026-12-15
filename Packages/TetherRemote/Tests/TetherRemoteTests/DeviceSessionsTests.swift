@@ -17,6 +17,58 @@ final class Shared<Value: Sendable>: Sendable {
 /// The rules of `DeviceSessions`, on a clock moved by hand.
 @Suite("Device sessions")
 struct DeviceSessionsTests {
+    @Test func replacedHubConnectionCannotGrantOldBrowserAccessAgain() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let live = Shared(true)
+        await sessions.endSessions(ofMembersNotIn: ["member-a"], current: { live.withLock { $0 } })
+        let tab = await fixture.connect(Self.ana)
+        let local = await fixture.connect(Self.atMac)
+        let admitted = await sessions.admit(tab, Self.phone, for: .control)
+        let grant = try #require(admitted.grant)
+        let session = try #require(await sessions.state(of: Self.phone)?.sessionID)
+        live.withLock { $0 = false }
+        #expect(!grant.isValid)
+        #expect(await sessions.openSound(tab, Self.phone) == nil)
+        #expect(await sessions.takeOver(tab, Self.tablet) != nil)
+        await sessions.show(tab, devices: [Self.phone, Self.tablet])
+        #expect(await sessions.state(of: Self.tablet) == nil)
+        let late = await fixture.connect(Self.ana)
+        await sessions.endSessions(ofMembersNotIn: ["member-a"])
+        #expect(await sessions.open(tab, Self.phone, for: .control) != nil)
+        #expect(await sessions.endSession(late, Self.phone) != nil)
+        #expect(await sessions.open(local, Self.tablet, for: .control) == nil)
+        let fresh = await fixture.connect(Self.ana)
+        #expect(await sessions.resume(fresh, Self.phone, sessionID: session.uuidString) == nil)
+        #expect(await sessions.currentAccess(fresh, Self.phone)?.isValid == true)
+        #expect(!grant.isValid)
+    }
+
+    @Test func staleSpectatorCannotReceiveFramesOrDisplaceTheAgent() async throws {
+        let fixture = Fixture()
+        await fixture.devices()
+        let sessions = fixture.sessions
+        let live = Shared(true)
+        await sessions.endSessions(ofMembersNotIn: ["member-a"], current: { live.withLock { $0 } })
+        try #require(await sessions.agentCall(Self.phone) == nil)
+        let tab = await fixture.connect(Self.ana)
+        let local = await fixture.connect(Self.atMac)
+        let remoteView = await sessions.admit(tab, Self.phone, for: .view)
+        let localView = await sessions.admit(local, Self.phone, for: .view)
+        let grant = try #require(remoteView.grant)
+        var frames = 0
+        grant.whileValid { frames += 1 }
+        live.withLock { $0 = false }
+        grant.whileValid { frames += 1 }
+        #expect(frames == 1)
+        #expect(await sessions.takeOver(tab, Self.phone) != nil)
+        await sessions.endSessions(ofMembersNotIn: ["member-a"])
+        #expect(await sessions.admit(tab, Self.phone, for: .view).grant == nil)
+        #expect(localView.grant?.isValid == true)
+        #expect(await sessions.agentDone(Self.phone))
+    }
+
     @Test func automationHostRefusesBrowserAndLocalAgentsEvenDuringARemoteHold() async throws {
         let sessions = DeviceSessions(fleetAgentsOnly: true) { _ in }
         await sessions.update(devices: [
