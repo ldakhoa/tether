@@ -18,6 +18,19 @@ use crate::flow::{
 };
 use crate::{http_client::HttpClient, spec::Parsed};
 
+const DEADLINE: &str = "External command exceeded its time limit.";
+const PROOF_WAIT: Duration = Duration::from_secs(5);
+
+fn command_limit(value: Option<&str>) -> Result<Duration, &'static str> {
+    value
+        .unwrap_or("3600")
+        .parse::<u64>()
+        .ok()
+        .filter(|s| (1..=86400).contains(s))
+        .map(Duration::from_secs)
+        .ok_or("--command-timeout needs 1 to 86400 whole seconds")
+}
+
 const MISMATCH: &str = "No unique local device matches this lease. Run on the joined Mac as the same user, with an updated host.";
 
 fn identify(
@@ -36,10 +49,20 @@ fn identify(
 }
 
 impl Device {
-    fn local_tag(&mut self, check: &str, nonce: &str) -> Result<String, &'static str> {
+    fn local_tag(
+        &mut self,
+        check: &str,
+        nonce: &str,
+        limit: Duration,
+    ) -> Result<String, &'static str> {
         let check = request(check, json!({"nonce":nonce}));
         let connection = self.connection.as_mut().ok_or(LOST)?;
-        match wait(&self.runtime, &self.stop, 5, connection.request(&check)) {
+        match wait(
+            &self.runtime,
+            &self.stop,
+            limit.min(PROOF_WAIT),
+            connection.request(&check),
+        ) {
             Ok(Reply::Done { text }) => Ok(text),
             Ok(_) => Err(MISMATCH),
             Err(message) => {
@@ -87,11 +110,13 @@ impl Drop for Guard {
 fn supervise(
     mut command: Command,
     stop: &CancellationToken,
-    mut verify: impl FnMut() -> Result<(), &'static str>,
+    limit: Duration,
+    mut verify: impl FnMut(Duration) -> Result<(), &'static str>,
 ) -> Result<i32, &'static str> {
     if stop.is_cancelled() {
         return Err("Run cancelled.");
     }
+    let deadline = Instant::now() + limit;
     let child = command
         .process_group(0)
         .spawn()
@@ -101,6 +126,9 @@ fn supervise(
     loop {
         if stop.is_cancelled() {
             return Err("Run cancelled.");
+        }
+        if Instant::now() >= deadline {
+            return Err(DEADLINE);
         }
         if let Some(status) = guard
             .0
@@ -115,10 +143,16 @@ fn supervise(
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
         }
         if last.elapsed() >= Duration::from_secs(1) {
-            verify()?;
+            let result = verify(deadline.saturating_duration_since(Instant::now()));
+            if Instant::now() >= deadline {
+                return Err(DEADLINE);
+            }
+            result?;
             last = Instant::now();
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 
@@ -170,6 +204,7 @@ pub fn external(
     {
         return Err("Use a new --junit output path to avoid reporting stale results.".into());
     }
+    let limit = command_limit(parsed.value("command-timeout"))?;
     let origin = parsed.value("hub").ok_or("Missing Fleet origin.")?;
     let writer = writer
         .filter(|v| !v.is_empty())
@@ -191,7 +226,7 @@ pub fn external(
         let mut boot_id = None;
         let mut device = Device::hold(&fleet, &selection, "External suite", &drained, |device| {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce)?;
+            let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce, PROOF_WAIT)?;
             let (id, _) = identify(&candidates, &nonce, &proof)?;
             if boot_id.get_or_insert(id.clone()) != &id {
                 return Err(MISMATCH);
@@ -200,7 +235,7 @@ pub fn external(
         })?
         .ok_or(LOST)?;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let tag = device.local_tag(local::CHECK, &nonce)?;
+        let tag = device.local_tag(local::CHECK, &nonce, PROOF_WAIT)?;
         let (held, _) = identify(&candidates, &nonce, &tag)?;
         if boot_id.is_some_and(|id| id != held) {
             return Err(MISMATCH.into());
@@ -218,9 +253,9 @@ pub fn external(
                 diagnostic!("Watch the device: {url}");
             }
         }
-        let verify = |device: &mut Device| {
+        let verify = |device: &mut Device, remaining: Duration| {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let actual = device.local_tag(local::CHECK, &nonce)?;
+            let actual = device.local_tag(local::CHECK, &nonce, remaining)?;
             if local::proof(&id, &nonce).as_ref() != Some(&actual) {
                 return Err(MISMATCH);
             }
@@ -235,13 +270,16 @@ pub fn external(
         )?;
         let start = Instant::now();
         let status = (|| {
-            verify(&mut device)?;
+            verify(&mut device, PROOF_WAIT)?;
             if parsed.has("share-video") {
                 device.record_command()?;
             }
-            supervise(driver(&parsed.rest, &native, row), &fleet.stop, || {
-                verify(&mut device)
-            })
+            supervise(
+                driver(&parsed.rest, &native, row),
+                &fleet.stop,
+                limit,
+                |remaining| verify(&mut device, remaining),
+            )
         })();
         let duration = start.elapsed().as_millis() as u64;
         if let Err(error) = status {
@@ -252,7 +290,13 @@ pub fn external(
         if parsed.has("share-video") && video.is_none() {
             diagnostic!("No complete video was available.");
         }
-        let release = device.release();
+        // Losing the channel during a proof or final video fetch leaves no way to
+        // confirm release. A successful child alone must not make that a green run.
+        let release = if device.connection.is_some() {
+            device.release()
+        } else {
+            Err("Device connection lost. Release was not confirmed.")
+        };
         drop(device);
         if let Err(message) = release {
             diagnostic!("{message}");
@@ -264,7 +308,7 @@ pub fn external(
                 row,
                 code,
                 duration,
-                aborted: status.is_err() || release.is_err(),
+                interruption: status.err().or(release.err()),
                 video,
             },
         );
@@ -309,6 +353,51 @@ mod tests {
     }
 
     #[test]
+    fn deadline_is_finite_and_stops_a_stubborn_command() {
+        assert_eq!(command_limit(None), Ok(Duration::from_secs(3600)));
+        for bad in ["", "NaN", "-1", "0", "0.5", "86401", "18446744073709551616"] {
+            assert!(command_limit(Some(bad)).is_err());
+        }
+        assert_eq!(command_limit(Some("86400")), Ok(Duration::from_secs(86400)));
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "trap '' TERM; sleep 5"]);
+        let started = Instant::now();
+        assert_eq!(
+            supervise(
+                command,
+                &CancellationToken::new(),
+                Duration::from_millis(100),
+                |_| Ok(())
+            ),
+            Err(DEADLINE)
+        );
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn heartbeat_cannot_extend_the_deadline_or_turn_timeout_into_success() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 5"]);
+        let limit = Duration::from_millis(1500);
+        let result = supervise(command, &CancellationToken::new(), limit, |remaining| {
+            assert!(remaining <= Duration::from_millis(500));
+            std::thread::sleep(remaining);
+            Err(LOST)
+        });
+        assert_eq!(result, Err(DEADLINE));
+    }
+
+    #[test]
+    fn a_completed_child_keeps_its_exit_code() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 7"]);
+        assert_eq!(
+            supervise(command, &CancellationToken::new(), PROOF_WAIT, |_| Ok(())),
+            Ok(7)
+        );
+    }
+
+    #[test]
     fn cancellation_before_start_and_loss_while_running_stop_the_process_group() {
         let root = tempfile::tempdir().unwrap();
         let launch = || {
@@ -320,10 +409,12 @@ mod tests {
         };
         let stop = CancellationToken::new();
         stop.cancel();
-        assert!(supervise(launch(), &stop, || Ok(())).is_err());
+        assert!(supervise(launch(), &stop, PROOF_WAIT, |_| Ok(())).is_err());
         assert!(!root.path().join("began").exists());
         assert_eq!(
-            supervise(launch(), &CancellationToken::new(), || Err(LOST)),
+            supervise(launch(), &CancellationToken::new(), PROOF_WAIT, |_| Err(
+                LOST
+            )),
             Err(LOST)
         );
         assert!(root.path().join("began").exists());

@@ -32,14 +32,14 @@ const REFUSED: &str = "Cannot hold this device. Check availability and the devic
 fn wait<Output>(
     runtime: &Runtime,
     stop: &CancellationToken,
-    seconds: u64,
+    limit: Duration,
     operation: impl Future<Output = Result<Output, impl Sized>>,
 ) -> Result<Output, &'static str> {
     runtime.block_on(async {
         tokio::select! {
             biased;
             _ = stop.cancelled() => Err(CANCELLED),
-            result = tokio::time::timeout(Duration::from_secs(seconds), operation) => result.map_err(|_| LOST)?.map_err(|_| LOST),
+            result = tokio::time::timeout(limit, operation) => result.map_err(|_| LOST)?.map_err(|_| LOST),
         }
     })
 }
@@ -179,7 +179,7 @@ impl Device {
         let result = wait(
             &self.runtime,
             &self.stop,
-            seconds,
+            Duration::from_secs(seconds),
             connection.replay_observing(request, |reply| {
                 if let (Some(video), Some(time)) = (&mut self.video, time) {
                     video.gesture(request, reply, time);
@@ -254,7 +254,7 @@ impl Device {
         let (id, url) = wait(
             &self.runtime,
             &self.stop,
-            15,
+            Duration::from_secs(15),
             connection.share(&fleet.dialer),
         )
         .map_err(|_| {
@@ -272,7 +272,7 @@ impl Device {
                 wait(
                     &self.runtime,
                     &CancellationToken::new(),
-                    5,
+                    Duration::from_secs(5),
                     connection.request(&disconnect)
                 ),
                 Ok(Reply::Released)

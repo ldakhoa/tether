@@ -10,6 +10,11 @@ pub const OPTIONS: &[Opt] = &[
         "ios|android",
         "Choose a free simulator or emulator, preferring a booted device.",
     ),
+    Opt::value(
+        "command-timeout",
+        "seconds",
+        "Stop the foreground command after 1 to 86400 seconds (default 3600).",
+    ),
     Opt::value("mac", "name", "Fleet name of the local Mac."),
     Opt::value("device", "name", "Exact Fleet device name."),
     Opt::value(

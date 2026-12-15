@@ -69,6 +69,16 @@ fn session(
     sharing: bool,
     boot: Option<Reply>,
 ) -> Vec<String> {
+    session_with_report(listener, wrong_mac, sharing, boot, sharing)
+}
+
+fn session_with_report(
+    listener: &TcpListener,
+    wrong_mac: bool,
+    sharing: bool,
+    boot: Option<Reply>,
+    deferred_cases: bool,
+) -> Vec<String> {
     let cold = boot.is_some();
     let mut boot = boot;
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -141,7 +151,7 @@ fn session(
                     );
                     let body: Value = serde_json::from_slice(&create).unwrap();
                     assert_eq!(body["flows"], json!([{"name":"External command"}]));
-                    assert_eq!(body["deferredCases"] == true, sharing);
+                    assert_eq!(body["deferredCases"] == true, deferred_cases);
                     let device = http(listener, &format!("/api/v1/runs/{ID}/device"), "200 OK", OK);
                     let device: Value = serde_json::from_slice(&device).unwrap();
                     assert_eq!(device["cold"], cold);
@@ -276,6 +286,7 @@ fn command_with_no_report_preserves_exit_status_and_interruptions() {
         ("exit 23", 23, "failed"),
         ("kill -KILL $$", 137, "failed"),
         ("touch started; sleep 20", 143, "aborted"),
+        ("echo partial > partial.xml; sleep 20", 2, "aborted"),
     ] {
         let root = tempdir().unwrap();
         fake_adb(root.path());
@@ -284,7 +295,7 @@ fn command_with_no_report_preserves_exit_status_and_interruptions() {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             listing(&listener);
-            let actions = agent_session(&listener, false, false);
+            let actions = session_with_report(&listener, false, false, None, code == 2);
             assert_eq!(actions.last().unwrap(), "disconnect_device");
             let result = http(
                 &listener,
@@ -297,6 +308,13 @@ fn command_with_no_report_preserves_exit_status_and_interruptions() {
                 result["status"],
                 if code == 0 { "passed" } else { "failed" }
             );
+            if code == 2 {
+                assert_eq!(result["failureKind"], "environment");
+                assert_eq!(
+                    result["failureMessage"],
+                    "External command exceeded its time limit."
+                );
+            }
             let finish = http(
                 &listener,
                 &format!("/api/v1/runs/{ID}/finish"),
@@ -309,9 +327,13 @@ fn command_with_no_report_preserves_exit_status_and_interruptions() {
         });
         let mut child = cli(root.path())
             .env("ANDROID_HOME", root.path())
-            .args([
-                "run", "--hub", &origin, "--device", "Phone", "--", "/bin/sh", "-ec", script,
-            ])
+            .args(["run", "--hub", &origin, "--device", "Phone"])
+            .args(if code == 2 {
+                &["--command-timeout", "1", "--junit", "partial.xml"][..]
+            } else {
+                &[]
+            })
+            .args(["--", "/bin/sh", "-ec", script])
             .spawn()
             .unwrap();
         if code == 143 {
@@ -333,6 +355,8 @@ fn old_reports_and_invalid_arguments_never_connect_or_launch() {
     fs::write(root.path().join("existing.xml"), "earlier report").unwrap();
     for opts in [
         vec!["--junit", "existing.xml"],
+        vec!["--command-timeout", "0"],
+        vec!["--command-timeout", "86401"],
         vec!["--share-messages"],
         vec!["--json"],
         vec!["--platform", "invalid"],

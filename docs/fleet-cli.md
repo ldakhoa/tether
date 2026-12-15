@@ -329,7 +329,8 @@ specify the local Mac with `--mac` or select a session ID.
 Before requesting a boot, the CLI checks the held device against local simctl or AVD
 configuration. Normal Mac approval and capacity rules apply. The CLI checks the identity
 again after boot and resolves the running UDID or adb serial before starting the command.
-Releasing the hold does not request a shutdown.
+On release the host shuts down a device started by this session and leaves a previously
+running device on. Reusing a device can expose state from earlier jobs.
 
 ```sh
 tether-fleet run --mac "QA Mac" --platform android --junit results.xml -- \
@@ -348,6 +349,14 @@ Fleet verifies the Mac, user and device before installation. `--build` installs 
 the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
 Fleet sends no test input or app resets. On lost ownership, SIGINT or SIGTERM, it stops the
 command's process group. The CLI releases the device before uploading results.
+
+Use `--command-timeout SECONDS` before `--` to limit the command to 1–86400 whole
+seconds (default 3600). This clock starts at command launch, after admission, boot and
+installation. Verification of continued ownership uses the remaining time. At expiry
+Fleet terminates the process group, escalates to a kill after 250 ms, discards partial
+JUnit results and reports an interrupted run with exit code 2. Device release, video
+collection and reporting can take additional time. Processes that detach into another
+group are outside this guarantee.
 
 Open **Runs** to follow the external command from startup. If live sharing is enabled,
 the device and write tokens must belong to the same member for the watch link to appear.

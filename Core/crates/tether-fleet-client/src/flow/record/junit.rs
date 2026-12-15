@@ -254,7 +254,7 @@ pub(in crate::flow) struct CommandResult<'a> {
     pub row: &'a Row,
     pub code: i32,
     pub duration: u64,
-    pub aborted: bool,
+    pub interruption: Option<&'static str>,
     pub video: Option<Clip>,
 }
 
@@ -263,7 +263,10 @@ pub(in crate::flow) fn publish_command(
     parsed: &Parsed,
     mut command: CommandResult<'_>,
 ) -> Result<Value, String> {
-    let tests = if let Some(path) = parsed.value("junit").filter(|_| !command.aborted) {
+    let tests = if let Some(path) = parsed
+        .value("junit")
+        .filter(|_| command.interruption.is_none())
+    {
         match read(path, parsed.has("share-messages")) {
             Ok(cases) => {
                 run.post("cases", json!({"flows":names(&cases)}))
@@ -272,7 +275,7 @@ pub(in crate::flow) fn publish_command(
             }
             Err(message) => {
                 diagnostic!("Cannot publish test cases: {message}");
-                command.aborted = true;
+                command.interruption = Some("External suite report unavailable.");
                 None
             }
         }
@@ -281,15 +284,15 @@ pub(in crate::flow) fn publish_command(
     };
     let tests = tests.unwrap_or_else(|| {
         let mut result = json!({"status":"passed","durationMs":command.duration,"steps":[]});
-        if command.aborted || command.code != 0 {
+        if command.interruption.is_some() || command.code != 0 {
             result["status"] = json!("failed");
-            result["failureKind"] = json!(if command.aborted {
+            result["failureKind"] = json!(if command.interruption.is_some() {
                 "environment"
             } else {
                 "product"
             });
-            result["failureMessage"] = json!(if command.aborted {
-                "External suite interrupted or report unavailable.".to_owned()
+            result["failureMessage"] = json!(if let Some(reason) = command.interruption {
+                reason.to_owned()
             } else {
                 format!("Command exited with status {}.", command.code)
             });
@@ -351,7 +354,7 @@ fn publish(
                 crate::flow::video::warning(error)
             );
         }
-        if cmd.aborted || skipped == tests.len() {
+        if cmd.interruption.is_some() || skipped == tests.len() {
             ("aborted", if cmd.code == 0 { 2 } else { cmd.code })
         } else if cmd.code != 0 || failed > 0 {
             ("failed", cmd.code)
