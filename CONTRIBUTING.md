@@ -58,6 +58,11 @@ starts a loopback hub, connects through Fleet MCP and waits up to 12 seconds for
 PNG on an authenticated watch WebSocket. It then disconnects and checks that the hold clears.
 This exercises the read-only watch feed. It doesn't measure interactive video latency.
 
+The **Fleet simulator frame** workflow runs the iPhone frame check on GitHub-hosted
+macOS runners for pull requests into `main` that change Core, Packages, Scripts,
+the Makefile or the workflow. It selects the newest installed iOS runtime (26 or
+later) that supports iPhone 17 and fails if none match. You can also run it manually.
+
 The **Fleet virtual devices** workflow runs the live checks on manual dispatch from the
 default branch only. It is off unless the repository variable `TETHER_DEVICE_CI` is `1`. Use
 only a dedicated, disposable Apple silicon Mac runner in the `tether-virtual-devices` group, with
