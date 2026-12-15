@@ -38,8 +38,12 @@ test('rotation and folding fit the first canvas; white touch marks follow the sc
   assert.deepEqual(recordingSize({ width: 1440, height: 2880 }), { width: 960, height: 1920 });
   assert.deepEqual(recordingSize({ width: 2048, height: 2732 }, true), { width: 2048, height: 2732 });
   assert.deepEqual(recordingSize({ width: 2723, height: 1307 }, true), { width: 2724, height: 1308 });
-  assert.throws(() => recordingSize({ width: 4098, height: 800 }, true), /too large/);
-  assert.throws(() => recordingSize({ width: 4096, height: 4096 }, true), /too large/);
+  assert.deepEqual(recordingSize({ width: 4098, height: 800 }, true), { width: 4096, height: 800 });
+  assert.deepEqual(recordingSize({ width: 4096, height: 4096 }, true), { width: 2896, height: 2896 });
+  assert.deepEqual(recordingSize({ width: 3840, height: 2160 }, true), { width: 3840, height: 2160 });
+  for (const width of [0, -1, 1.5, NaN, Infinity]) {
+    assert.throws(() => recordingSize({ width, height: 100 }, true), /live picture/);
+  }
   const { context, calls, canvas } = drawing();
   const image = { width: 400, height: 800 } as HTMLCanvasElement;
   const touches = [{ id: 1, x: 120, y: 110 }, { id: 2, x: 120, y: 110, hover: true }, { id: 3, x: 0, y: 0 }];
@@ -71,6 +75,49 @@ test('native iPhone recordings place pixels and touches inside the bezel across 
     assert.deepEqual(calls.find(([name]) => name === 'drawImage'), ['drawImage', image, 51, 51, width, height]);
     assert.deepEqual(calls.find(([name]) => name === 'arc')?.slice(1, 3), [51 + width / 4, 51 + height / 2]);
   }
+});
+
+test('odd Pixel bezel dimensions pad without blurring the screen or displacing touches', () => {
+  const phone = { name: 'Pixel 9', modelName: 'Pixel 9', platform: 'android', kind: 'emulator' };
+  const shape = shapeForDevice(phone as never, 360, 808, false);
+  for (const turns of [0, 1, 2, 3]) {
+    const { context, calls, canvas } = drawing();
+    const landscape = turns % 2 === 1;
+    Object.assign(canvas, landscape ? { width: 2532, height: 1198 } : { width: 1198, height: 2532 });
+    const image = (landscape ? { width: 2424, height: 1080 } : { width: 1080, height: 2424 }) as HTMLCanvasElement;
+    const frame = { shape, pointWidth: 360, pointHeight: 808, turns };
+    paintRecording(context, { ...source, image, frame }, [{ id: 1, x: 120, y: 110 }], DEFAULT_FRAME_COLORS);
+    const translation = calls.find(([name]) => name === 'translate')!;
+    const drawn = calls.find(([name]) => name === 'drawImage')!;
+    assert.deepEqual(calls.find(([name]) => name === 'scale'), ['scale', 1, 1]);
+    assert.deepEqual(drawn.slice(4), [image.width, image.height]);
+    for (const axis of [1, 2]) assert.ok(Number.isInteger(Number(translation[axis]) + Number(drawn[axis + 1])));
+    assert.deepEqual(calls.find(([name]) => name === 'arc')?.slice(1, 3),
+      [Number(drawn[2]) + image.width / 4, Number(drawn[3]) + image.height / 2]);
+  }
+});
+
+test('size fitting respects encoder limits in both orientations around block boundaries', () => {
+  for (const width of [1, 719, 2049, 2896, 2897, 3840, 4095, 4096, 4097, 8192, Number.MAX_SAFE_INTEGER]) {
+    for (const height of [1, 2160, 2896, 2897, 4096, 8193]) {
+      const size = recordingSize({ width, height }, true);
+      assert.deepEqual(recordingSize({ width: height, height: width }, true), { width: size.height, height: size.width });
+      for (const side of Object.values(size)) assert.ok(side >= 2 && side <= 4096 && side % 2 === 0);
+      assert.ok(Math.ceil(size.width / 16) * Math.ceil(size.height / 16) * 30 <= 983_040);
+    }
+  }
+});
+
+test('large square displays start at the capped bitrate', async context => {
+  const capture = browser(context);
+  const image = { width: 4096, height: 4096 } as HTMLCanvasElement;
+  const session = capture.prepare(async () => true, () => ({ ...source, image }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(capture.canvas.width, 2896);
+  assert.equal(capture.canvas.height, 2896);
+  assert.deepEqual(capture.rates, [24_000_000]);
+  session.stop();
+  capture.flush();
 });
 
 function browser(context: TestContext, mp4 = true) {

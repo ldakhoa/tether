@@ -7,6 +7,7 @@ import type { Mirror } from './mirror.ts';
 import { captureName, saveBlob } from './saving.ts';
 
 const FPS = 30;
+const AVC_LEVEL_51_MACROBLOCKS_PER_SECOND = 983_040;
 const SAVE_AT_BYTES = 512 * 1024 * 1024;
 const PREPARATION_TIMEOUT_MS = 10_000;
 const FORMATS = [
@@ -25,12 +26,22 @@ function macroblocks({ width, height }: Size) {
 }
 
 export function recordingSize({ width, height }: Size, fullSize = false): Size {
-  if (fullSize && (Math.max(width, height) > 4096 || macroblocks({ width, height }) > 36_864)) {
-    throw new Error('The picture is too large to record. Try hiding the device frame or lowering the stream size on the Mac.');
+  if (![width, height].every(value => Number.isSafeInteger(value) && value > 0)) {
+    throw new Error('Wait for a live picture before recording.');
   }
-  const scale = fullSize ? 1 : Math.min(1, 1920 / Math.max(width, height));
-  const even = (value: number) => Math.max(2, Math.round(value * scale / 2) * 2);
-  return { width: even(width), height: even(height) };
+  const longest = Math.max(width, height);
+  const fit = (limit: number) => {
+    const scale = Math.min(1, limit / longest);
+    const even = (value: number) => Math.max(2, Math.round(value * scale / 2) * 2);
+    return { width: even(width), height: even(height) };
+  };
+  let limit = fullSize ? 4096 : 1920;
+  let size = fit(limit);
+  while (macroblocks(size) * FPS > AVC_LEVEL_51_MACROBLOCKS_PER_SECOND) {
+    limit = Math.floor((Math.max(size.width, size.height) - 1) / 16) * 16;
+    size = fit(limit);
+  }
+  return size;
 }
 
 export function paintRecording(
@@ -40,15 +51,17 @@ export function paintRecording(
   const framed = picture(source);
   const { width, height } = framed ?? image;
   const canvas = context.canvas;
-  const scale = Math.min(canvas.width / width, canvas.height / height);
+  const padded = [canvas.width - width, canvas.height - height].every(extra => extra === 0 || extra === 1);
+  const scale = padded ? 1 : Math.min(canvas.width / width, canvas.height / height);
+  const screen = framed?.layout.screen ?? { x: 0, y: 0, width, height };
+  const align = (offset: number, origin: number) => scale === 1 ? Math.round(offset + origin) - origin : offset;
   context.fillStyle = '#000';
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.save();
-  context.translate((canvas.width - width * scale) / 2, (canvas.height - height * scale) / 2);
+  context.translate(align((canvas.width - width * scale) / 2, screen.x), align((canvas.height - height * scale) / 2, screen.y));
   context.scale(scale, scale);
   if (framed) drawFramedScreenshot(context, image, framed, colors);
   else context.drawImage(image, 0, 0);
-  const screen = framed?.layout.screen ?? { x: 0, y: 0, width, height };
   const radius = Math.max(6, Math.min(screen.width, screen.height) * 0.027);
   for (const touch of touches) {
     if (touch.hover) continue;
