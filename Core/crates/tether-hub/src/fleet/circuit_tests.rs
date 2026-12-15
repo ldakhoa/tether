@@ -584,7 +584,15 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     }
     tokio::time::sleep(Duration::from_millis(60)).await;
     drop(held);
+    // An expired task may not run immediately. New arrivals must already
+    // see the device as free and late cleanup must preserve its new lease.
+    let successor = shared.reserve_agent("one", "b", &one["b"]).unwrap();
     assert!(matches!(late.await, Err(CircuitError::QueueExpired)));
+    assert!(matches!(
+        shared.reserve_agent("one", "b", &one["b"]),
+        Err(CircuitError::Busy)
+    ));
+    drop(successor);
     drop(shared.reserve_agent("one", "b", &one["b"]).unwrap());
 
     let barrier = std::sync::Barrier::new(8);
@@ -1206,4 +1214,46 @@ async fn replaced_device_drops_stale_tickets_before_their_tasks_resume() {
     ));
     drop(next);
     assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn expired_waiters_free_account_budget_and_do_not_absorb_release() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "one");
+    let revision = &revisions["a"];
+    let held = shared.reserve_agent("one", "a", revision).unwrap();
+    let early = tokio::time::Instant::now() + Duration::from_millis(100);
+    let later = early + Duration::from_secs(5);
+    let enqueue = |deadline| Box::pin(shared.wait_agent("one", "a", revision, "qa", deadline));
+    let mut tickets = [
+        enqueue(early),
+        enqueue(later),
+        enqueue(later),
+        enqueue(later),
+    ];
+    for ticket in &mut tickets {
+        tokio::select! {
+            biased;
+            _ = ticket => panic!("unexpected ticket result"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    assert!(matches!(enqueue(later).await, Err(CircuitError::Busy)));
+    tokio::time::sleep_until(early).await;
+    let mut replacement = enqueue(later);
+    tokio::select! {
+        biased;
+        _ = &mut replacement => panic!("expired ticket counted against account"),
+        _ = std::future::ready(()) => {}
+    }
+    drop(held);
+    let [stale, first, second, third] = tickets;
+    for mut next in [first, second, third, replacement] {
+        tokio::select! {
+            biased;
+            result = &mut next => drop(result.unwrap()),
+            _ = std::future::ready(()) => panic!("expired ticket blocked a valid waiter"),
+        }
+    }
+    assert!(matches!(stale.await, Err(CircuitError::QueueExpired)));
 }

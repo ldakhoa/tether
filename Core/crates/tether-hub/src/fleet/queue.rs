@@ -10,17 +10,27 @@ pub(super) struct Queue(Vec<Entry>);
 struct Entry {
     device: String,
     revision: String,
+    deadline: Instant,
     principal: String,
     ready: Arc<Notify>,
 }
 
 impl Queue {
+    // The task driving timeout_at may not have resumed yet. Admission,
+    // discovery and wakeups must agree on the first unexpired ticket.
+    fn head(&self, device: &str) -> Option<&Entry> {
+        let now = Instant::now();
+        self.0
+            .iter()
+            .find(|entry| entry.device == device && entry.deadline > now)
+    }
+
     pub(super) fn pending(&self, device: &str) -> bool {
-        self.0.iter().any(|entry| entry.device == device)
+        self.head(device).is_some()
     }
 
     pub(super) fn wake(&self, device: &str) {
-        if let Some(entry) = self.0.iter().find(|entry| entry.device == device) {
+        if let Some(entry) = self.head(device) {
             entry.ready.notify_one();
         }
     }
@@ -66,9 +76,7 @@ impl LiveHost {
             && !self.agent_leases.contains_key(device)
             && self
                 .queue
-                .0
-                .iter()
-                .find(|e| e.device == device)
+                .head(device)
                 .is_some_and(|e| Arc::ptr_eq(&e.ready, ready))
             && self.agent_cold(device).is_some()
     }
@@ -195,6 +203,8 @@ impl Shared {
                 Err(CircuitError::Busy | CircuitError::Overloaded) => {}
                 result => return result,
             }
+            let now = Instant::now();
+            host.queue.0.retain(|entry| entry.deadline > now);
             if host.queue.0.len() >= 32
                 || host
                     .queue
@@ -209,6 +219,7 @@ impl Shared {
             host.queue.0.push(Entry {
                 device: device.into(),
                 revision: revision.into(),
+                deadline,
                 principal: principal.into(),
                 ready: ready.clone(),
             });
