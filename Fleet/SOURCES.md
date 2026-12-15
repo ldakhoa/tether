@@ -25,7 +25,9 @@ frame delivery after integrating Tether main a7c20280 in E45, queued input in E4
 in E47. L4 covers pressure changes before allocation in E48. E49 and E55 cover hosted iOS smoke tests for CI and VID.
 E50–53 cover L5–6 private worker provisioning, retirement and local
 Android turnover. E54 tests L3 saturation on a single simulated host.
-The frozen reference and individual upstream issue statuses remain unchanged.
+E56 covers L3 and FLOW during real Android replenishment. E57 covers
+L4 transport capacity with synthetic Macs. The frozen reference and
+individual upstream issue statuses remain unchanged.
 
 ## Product documentation
 
