@@ -666,13 +666,11 @@ async fn live_run_views_are_bounded_ephemeral_and_never_forward_input() {
     assert_eq!(details["watchSessionIds"].as_array().unwrap().len(), 2);
     assert_eq!(details["watchDevices"][1]["slot"], 1);
     assert!(!fleet.get("/api/v1/runs", &cookie).await.text().contains(id));
+    let live = Message::text(json!({"state":"live", "runId":run["id"]}).to_string());
     let mut viewers = Vec::new();
     for _ in 0..4 {
         let mut socket = fleet.socket(&view, Some(&cookie), None).await.unwrap();
-        assert_eq!(
-            watch_message(&mut socket).await,
-            Message::text(r#"{"state":"live"}"#)
-        );
+        assert_eq!(watch_message(&mut socket).await, live);
         viewers.push(socket);
     }
     let mut extra = fleet.socket(&view, Some(&cookie), None).await.unwrap();
@@ -698,10 +696,7 @@ async fn live_run_views_are_bounded_ephemeral_and_never_forward_input() {
         .await
         .unwrap();
     let mut again = fleet.socket(&view, Some(&cookie), None).await.unwrap();
-    assert_eq!(
-        watch_message(&mut again).await,
-        Message::text(r#"{"state":"live"}"#)
-    );
+    assert_eq!(watch_message(&mut again).await, live);
     assert_eq!(watch_message(&mut again).await, frame);
     let mut unsafe_action = activity;
     unsafe_action["text"] = json!("never forward this");
@@ -721,10 +716,7 @@ async fn live_run_views_are_bounded_ephemeral_and_never_forward_input() {
         .socket(&format!("/api/watch/{second_id}"), Some(&cookie), None)
         .await
         .unwrap();
-    assert_eq!(
-        watch_message(&mut other).await,
-        Message::text(r#"{"state":"live"}"#)
-    );
+    assert_eq!(watch_message(&mut other).await, live);
     post(
         &format!("{path}/finish"),
         json!({"status":"aborted","exitCode":2}),

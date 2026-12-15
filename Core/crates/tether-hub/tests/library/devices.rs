@@ -624,6 +624,14 @@ async fn only_the_run_writer_can_link_its_own_held_device_once() {
     let path = format!("/api/v1/runs/{run}");
     let details = async || ok(fleet.get(&path, &cookie).await);
     assert_eq!(details().await["watchDevices"], json!([]));
+    let mut early = fleet
+        .socket(&format!("/api/watch/{id}"), Some(&cookie), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        watch_message(&mut early).await,
+        Message::text(r#"{"state":"live"}"#)
+    );
     assert_eq!(
         ok(attach(&writer, &run, 15, &session).await)["watchLinked"],
         true
@@ -640,10 +648,15 @@ async fn only_the_run_writer_can_link_its_own_held_device_once() {
         .socket(&format!("/api/watch/{id}"), Some(&cookie), None)
         .await
         .unwrap();
-    assert_eq!(
-        watch_message(&mut viewer).await,
-        Message::text(r#"{"state":"live"}"#)
-    );
+    let linked = Message::text(json!({"state":"live","runId":run}).to_string());
+    assert_eq!(watch_message(&mut viewer).await, linked);
+    loop {
+        let message = watch_message(&mut early).await;
+        if !matches!(message, Message::Binary(_)) {
+            assert_eq!(message, linked);
+            break;
+        }
+    }
     ok(post(
         &writer,
         &format!("{path}/flows/0"),

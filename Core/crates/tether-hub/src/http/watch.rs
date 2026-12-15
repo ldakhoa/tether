@@ -46,6 +46,7 @@ enum Source {
 
 struct Subscription {
     _permit: OwnedSemaphorePermit,
+    live: Message,
     frames: watch::Receiver<Option<Bytes>>,
     actions: broadcast::Receiver<Message>,
 }
@@ -138,6 +139,7 @@ impl Watches {
         feed.run = Some(run.to_owned());
         feed.slot = slot;
         *writer = Some(writer_hash);
+        let _ = feed.activity.send(watch_state("live", feed.run.as_deref()));
         Some(())
     }
 
@@ -145,6 +147,7 @@ impl Watches {
         let feeds = self.feeds();
         let feed = feeds.get(&id).ok_or("ended")?;
         Ok(Subscription {
+            live: watch_state("live", feed.run.as_deref()),
             _permit: feed
                 .viewers
                 .clone()
@@ -339,7 +342,15 @@ async fn send(socket: &mut Socket, message: Message) -> bool {
 }
 
 fn state(label: &str) -> Message {
-    Message::text(json!({"state":label}).to_string())
+    watch_state(label, None)
+}
+
+fn watch_state(label: &str, run: Option<&str>) -> Message {
+    let mut event = json!({"state":label});
+    if let Some(run) = run {
+        event["runId"] = json!(run);
+    }
+    Message::text(event.to_string())
 }
 
 pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) -> Response<Body> {
@@ -385,7 +396,7 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         let mut check = tokio::time::interval(Duration::from_secs(10));
         let mut actions_open = true;
         let mut last_reply = tokio::time::Instant::now();
-        if !send(&mut socket, state("live")).await {
+        if !send(&mut socket, viewer.live).await {
             return;
         }
         loop {
@@ -406,7 +417,10 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
                 },
                 action = viewer.actions.recv(), if actions_open => match action {
                     Ok(action) => action,
-                    Err(broadcast::error::RecvError::Lagged(_)) => state("lagged"),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let feeds = shared.watches.feeds();
+                        watch_state("lagged", feeds.get(&id).and_then(|feed| feed.run.as_deref()))
+                    }
                     Err(_) => {
                         actions_open = false;
                         continue;
