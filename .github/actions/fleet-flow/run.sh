@@ -15,6 +15,14 @@ https_origin() {
 
 [[ -n $CONTROL_TOKEN && -n $WRITER_TOKEN && $CONTROL_TOKEN != "$WRITER_TOKEN" && -n $FLEET_ORIGIN ]] || fail 'Supply a hub and separate control and writer tokens.'
 [[ $PARALLEL =~ ^([1-9]|1[0-6])$ ]] || fail 'parallel must be 1 through 16.'
+# Validate worker requirements before uploading or selecting a build.
+policy=${WORKER_POLICY-any}
+queue=${QUEUE_SECONDS-0}
+case "$policy" in
+  any|agents_only|single_use) ;;
+  *) fail 'worker-policy must be any, agents_only or single_use.' ;;
+esac
+[[ $queue =~ ^(0|[1-9][0-9]?|[12][0-9]{2}|300)$ ]] || fail 'queue-seconds must be 0 through 300.'
 [[ $RETRIES =~ ^[0-3]$ ]] || fail 'retries must be 0 through 3.'
 [[ -z $APP_ID ]] || positive "$APP_ID" || fail 'Invalid app-id.'
 [[ -n $FLOWS && -e $FLOWS && ! -L $FLOWS ]] || fail 'Choose a flow file or directory.'
@@ -61,6 +69,8 @@ printf 'build-id=%s\n' "$id" >> "$GITHUB_OUTPUT"
 if [[ $FLOWS == -* ]]; then FLOWS="./$FLOWS"; fi
 args=(flow run "$FLOWS" --build "$id" --parallel "$PARALLEL" --ci-provider github --ci-commit "$GITHUB_SHA"
       --summary "$GITHUB_STEP_SUMMARY" --junit "$xml" --json)
+if [[ $policy != any ]]; then args+=(--capabilities "$policy"); fi
+if [[ $queue != 0 ]]; then args+=(--queue-seconds "$queue"); fi
 if [[ $RETRIES != 0 ]]; then args+=(--retries "$RETRIES"); fi
 if [[ -n $DASHBOARD_ORIGIN ]]; then args+=(--dashboard-origin "$DASHBOARD_ORIGIN"); fi
 if [[ -n $workflow_url ]]; then args+=(--ci-job-url "$workflow_url"); fi

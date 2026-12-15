@@ -31,10 +31,17 @@ class Hub(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         self.server.calls.append((url.path, self.headers['Authorization']))
+        if url.path.startswith('/api/v1/devices/'):
+            self.server.claims.append((url.path, parse_qs(url.query)))
         build = dict(id=42, app_id=7, platform='ios', version_label='release/main',
                      bundle_id='com.example.notes', bytes=500, status_label=None)
         if url.path == '/api/v1/builds/42':
             self.reply(200, build)
+        elif url.path == '/api/v1/devices':
+            self.reply(200, dict(items=self.server.devices))
+            if self.server.arrival:
+                self.server.devices = [*self.server.devices, self.server.arrival]
+                self.server.arrival = None
         elif url.path == '/api/v1/builds':
             query = parse_qs(url.query)
             if query.get('page') == ['0']:
@@ -69,6 +76,9 @@ class Action(unittest.TestCase):
         (self.root / 'App.app.zip').write_bytes(b'fake archive')
         self.server = HTTPServer(('127.0.0.1', 0), Hub)
         self.server.calls = []
+        self.server.devices = []
+        self.server.claims = []
+        self.server.arrival = None
         self.addCleanup(self.server.server_close)
         threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.server.shutdown)
@@ -94,8 +104,8 @@ class Action(unittest.TestCase):
             self.assertNotIn(private, public)
         self.assertEqual(result.returncode, expected, public)
         for route, auth in self.server.calls:
-            token = CONTROL if route == '/api/v1/builds/42' else WRITER
-            self.assertEqual(auth, 'Bearer ' + token)
+            token = CONTROL if route == '/api/v1/builds/42' or route.startswith('/api/v1/devices') else WRITER
+            self.assertEqual(auth, 'Bearer ' + token, route)
         return dict(line.split('=', 1) for line in output.read_text().splitlines())
 
     def test_skipped_suite_keeps_reports_and_exit_status_for_each_build_source(self):
@@ -117,6 +127,76 @@ class Action(unittest.TestCase):
                 self.assertEqual(json.loads(Path(outputs['results']).read_text())['exit_code'], 2)
                 self.assertIn('https://review.example.com/?run=' + RUN, (self.root / 'summary').read_text())
                 self.assertEqual(sum(route == '/api/v1/builds' for route, _ in self.server.calls), requests)
+
+    def test_invalid_worker_options_fail_before_upload(self):
+        for field, values in [
+            ('WORKER_POLICY', ['', 'shared', 'single-use', 'single_use --no-record', 'agents_only\n']),
+            ('QUEUE_SECONDS', ['', '-1', '01', '301', '1.0', '2 --no-record', '1\n']),
+        ]:
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.assertEqual(self.invoke(UPLOAD='App.app.zip', LABEL='release/main', **{field: value}), {})
+                    self.assertEqual(self.server.calls, [])
+
+    def test_worker_policy_never_falls_back_to_shared_or_unversioned_devices(self):
+        (self.root / '-suite.yml').write_text('steps: [{launch: com.example.notes}]')
+        shared = dict(name='Phone', displayName='Phone', sessionId='a' * 43, revision='b' * 43,
+                      platform='iOS', kind='simulator', busy=False, hidden=False, state='booted')
+        for policy in ('agents_only', 'single_use'):
+            with self.subTest(policy=policy):
+                self.server.calls.clear()
+                self.server.devices = [shared, dict(shared, sessionId='c' * 43, revision=None,
+                                                   capabilities=['agents_only', 'single_use'])]
+                if policy == 'single_use':
+                    self.server.devices.append(dict(shared, sessionId='d' * 43, capabilities=['agents_only']))
+                outputs = self.invoke(BUILD='42', WORKER_POLICY=policy)
+                self.assertEqual(outputs['run-id'], RUN)
+                self.assertIn('no matching fleet device available', Path(outputs['results']).read_text())
+                self.assertEqual([path for path, _ in self.server.calls if 'devices' in path], ['/api/v1/devices'])
+
+    def test_only_eligible_devices_receive_a_claim(self):
+        # This HTTP fixture stops at the WebSocket upgrade. The CLI must report
+        # the failed connection without trying the adjacent shared device.
+        (self.root / '-suite.yml').write_text('steps: [{launch: com.example.notes}]')
+        shared = dict(name='Phone', displayName='Phone', sessionId='a' * 43, revision='b' * 43,
+                      platform='iOS', kind='simulator', busy=False, hidden=False, state='booted')
+        for policy, features, queued in [('any', [], False), ('agents_only', ['agents_only'], False),
+                                         ('single_use', ['agents_only', 'single_use'], False),
+                                         ('single_use', ['agents_only', 'single_use'], True)]:
+            with self.subTest(policy=policy):
+                self.server.calls.clear()
+                self.server.claims.clear()
+                self.server.devices = [shared]
+                eligible = dict(shared, sessionId='e' * 43, revision='f' * 43, capabilities=features)
+                if queued:
+                    self.server.arrival = eligible
+                elif features:
+                    self.server.devices.append(eligible)
+                outputs = self.invoke(BUILD='42', WORKER_POLICY=policy, QUEUE_SECONDS='3' if queued else '0')
+                self.assertEqual(outputs['exit-code'], '2')
+                routes = [path for path, _ in self.server.calls]
+                self.assertEqual(routes.count('/api/v1/devices'), 2 if queued else 1)
+                self.assertEqual(len(self.server.claims), 1)
+                path, query = self.server.claims[0]
+                if queued:
+                    self.assertEqual(path, '/api/v1/devices/any')
+                    self.assertEqual(query['candidate'], [eligible['sessionId'] + '.' + eligible['revision']])
+                    self.assertIn(query['wait'], [['1'], ['2'], ['3']])
+                else:
+                    selected = eligible if features else shared
+                    self.assertEqual(path, '/api/v1/devices/' + selected['sessionId'])
+                    self.assertEqual(query, {'revision': [selected['revision']]})
+
+    def test_queue_expiry_does_not_relax_worker_policy(self):
+        (self.root / '-suite.yml').write_text('steps: [{launch: com.example.notes}]')
+        self.server.devices = [dict(name='Shared', displayName='Shared', sessionId='a' * 43, revision='b' * 43,
+                                    platform='iOS', kind='simulator', busy=False, hidden=False, state='booted')]
+        outputs = self.invoke(BUILD='42', WORKER_POLICY='single_use', QUEUE_SECONDS='2')
+        self.assertEqual(outputs['run-id'], RUN)
+        self.assertIn('fleet admission timed out', Path(outputs['results']).read_text().lower())
+        routes = [path for path, _ in self.server.calls if 'devices' in path]
+        self.assertGreaterEqual(len(routes), 2)
+        self.assertEqual(set(routes), {'/api/v1/devices'})
 
     def test_workflow_link_and_public_dashboard_are_independent(self):
         outputs = self.invoke(BUILD='42', LINK_WORKFLOW='true', GITHUB_SERVER_URL='https://github.example.com:8443/')
