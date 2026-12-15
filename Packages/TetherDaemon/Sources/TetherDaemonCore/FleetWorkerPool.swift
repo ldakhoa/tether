@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 
 /// Each numbered directory is one operator-provisioned local worker slot.
-/// A successful mkdirat is the reservation. Closing a descriptor or losing
+/// An exclusive rename publishes the reservation. Closing a descriptor or losing
 /// the process never frees capacity while its guest might still be running.
 final class FleetWorkerPool: Sendable {
     static let marker = ".tether-occupied"
@@ -102,13 +102,21 @@ final class FleetWorkerPool: Sendable {
                 if errno == EWOULDBLOCK { continue }
                 throw DaemonOptionError(message: "Cannot lock the Fleet worker slot.")
             }
-            if mkdirat(candidate.fileDescriptor, Self.marker, 0o700) != 0 {
-                if errno == EEXIST { continue }
-                throw DaemonOptionError(message: "Cannot reserve Fleet worker capacity.")
+            let fd = candidate.fileDescriptor
+            var existing = stat()
+            if fstatat(fd, Self.marker, &existing, AT_SYMLINK_NOFOLLOW) == 0 { continue }
+            guard errno == ENOENT else {
+                throw DaemonOptionError(message: "Cannot inspect Fleet worker capacity.")
+            }
+            // A crash before publication must never strand an anonymous
+            // occupancy marker. No provider can start from a staging directory.
+            let staging = ".tether-preparing-" + generation
+            guard mkdirat(fd, staging, 0o700) == 0 else {
+                throw DaemonOptionError(message: "Cannot prepare Fleet worker capacity.")
             }
             number = index
             slot = candidate
-            marker = try Self.openDirectory(candidate.fileDescriptor, Self.marker)
+            marker = try Self.openDirectory(fd, staging)
             let identities = try [stateDirectory, slot, marker].map(Self.identity)
             record = Array(([generation, name] + identities).joined(separator: ":").utf8)
             let saved = record.withUnsafeBytes {
@@ -116,6 +124,10 @@ final class FleetWorkerPool: Sendable {
             }
             guard saved == 0 else {
                 throw DaemonOptionError(message: "Cannot record the Fleet worker generation. Inspect the slot and extended attribute support.")
+            }
+            try checkRecord()
+            guard renameatx_np(fd, staging, fd, Self.marker, UInt32(RENAME_EXCL)) == 0 else {
+                throw DaemonOptionError(message: "Cannot publish Fleet worker capacity. Inspect the slot before retrying.")
             }
             try verify()
             return

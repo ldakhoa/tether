@@ -57,6 +57,26 @@ struct FleetWorkerPoolTests {
         for other in winners.dropFirst() { try other.release() }
     }
 
+    @Test func interruptedPreparationDoesNotPublishOrDestroyCapacity() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let slot = root.appending(path: "1")
+        let staging = slot.appending(path: ".tether-preparing-" + UUID().uuidString)
+        try create(slot)
+        try create(staging)
+        let active = try FleetWorkerPool(root, state: root)
+        let names = try manager.contentsOfDirectory(atPath: slot.path)
+        #expect(Set(names) == [FleetWorkerPool.marker, staging.lastPathComponent])
+        try active.verify()
+        try active.release()
+        #expect(try manager.contentsOfDirectory(atPath: slot.path) == [staging.lastPathComponent])
+        // A marker with unknown ownership must never be overwritten.
+        let marker = slot.appending(path: FleetWorkerPool.marker)
+        try create(marker)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
+        #expect(manager.fileExists(atPath: marker.path))
+    }
+
     @Test func orphanBeforeGuestCreationBlocksOnlyItsOriginalState() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
