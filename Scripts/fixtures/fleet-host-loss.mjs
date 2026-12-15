@@ -30,7 +30,7 @@ export function gone(pid) {
     }
 }
 
-export async function crashWorker({ daemon, target, directory, captureAgent, devices, inventoryRows,
+export async function crashWorker({ daemon, target, directory, captureAgent, devices, inventoryRows, start,
     assertWatchEnded, startDaemon, until, warm, retireLoss, watchFrame, progress }) {
     assert.equal(target.state, warm ? 'booted' : 'shutdown')
     assert.match(target.name, /^Fleet-CI-[a-f0-9-]{36}$/i)
@@ -60,7 +60,7 @@ export async function crashWorker({ daemon, target, directory, captureAgent, dev
         assert.ok(!gone(pid), 'missed guest shutdown window')
         assert.deepEqual(identity(), before)
     }
-    const start = performance.now()
+    const killedAt = performance.now()
     assert.ok(daemon.kill('SIGKILL'))
     await daemon.done
     assert.equal(daemon.signalCode, 'SIGKILL')
@@ -71,6 +71,16 @@ export async function crashWorker({ daemon, target, directory, captureAgent, dev
     await until('failed host excluded', async () => (await inventoryRows()).length === 0)
     await assertWatchEnded(session.watchUrl)
     await call(target.sessionId, 'query_ui_tree', {}, true)
+    const inspect = async fenced => {
+        const child = start('tether-fleet', ['doctor', 'worker', '--state-dir', join(directory, 'daemon'), '--json'])
+        await child.done
+        assert.equal(child.exitCode, fenced ? 1 : 0)
+        assert.ok(!child.output.includes(target.name) && !child.output.includes(directory))
+        const report = JSON.parse(child.output)
+        assert.equal(report.ok, !fenced)
+        assert.equal(report.common.find(check => check.id === 'emulator_cleanup')?.status, fenced ? 'fail' : 'ok')
+    }
+    await inspect(true)
     const restart = startDaemon()
     await until('restart refuses existing AVD home', () => restart.exitCode !== null)
     await restart.done
@@ -80,12 +90,13 @@ export async function crashWorker({ daemon, target, directory, captureAgent, dev
     assert.deepEqual(await inventoryRows(), [])
     if (warm) {
         await until('abandoned emulator exit', () => gone(pid), 2750)
-        progress('Observed abandoned emulator exit within ' + Math.ceil(performance.now() - start) + ' ms')
+        progress('Observed abandoned emulator exit within ' + Math.ceil(performance.now() - killedAt) + ' ms')
     }
     assert.deepEqual(identity(), before)
     // Simulate operator isolation only after both test processes exited.
     // The harness removes the entire disposable root after the suite.
     renameSync(home, join(directory, 'quarantined-' + target.name))
+    await inspect(false)
     return async replacement => {
         assert.notEqual(replacement.sessionId, target.sessionId)
         assert.notEqual(replacement.name, target.name)

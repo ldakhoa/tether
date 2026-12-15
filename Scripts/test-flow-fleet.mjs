@@ -409,7 +409,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             if (hostLoss) {
                 const { crashWorker } = await import('./fixtures/fleet-host-loss.mjs')
                 verifyReplacement = await crashWorker({
-                    daemon, target: await liveTarget(), directory, captureAgent, devices, inventoryRows,
+                    daemon, target: await liveTarget(), directory, captureAgent, devices, inventoryRows, start,
                     assertWatchEnded, startDaemon, until, warm, retireLoss, watchFrame, progress,
                 })
                 daemon = startDaemon()
