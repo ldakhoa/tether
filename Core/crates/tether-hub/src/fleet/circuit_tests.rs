@@ -1257,3 +1257,42 @@ async fn expired_waiters_free_account_budget_and_do_not_absorb_release() {
     }
     assert!(matches!(stale.await, Err(CircuitError::QueueExpired)));
 }
+
+#[tokio::test]
+async fn release_before_head_expiry_does_not_require_polling_the_stalled_owner() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "one");
+    let revision = &revisions["a"];
+    let held = shared.reserve_agent("one", "a", revision).unwrap();
+    let early = tokio::time::Instant::now() + Duration::from_millis(100);
+    let enqueue = |deadline| Box::pin(shared.wait_agent("one", "a", revision, "qa", deadline));
+    let mut stalled = enqueue(early);
+    let mut next = enqueue(early + Duration::from_secs(5));
+    for ticket in [&mut stalled, &mut next] {
+        tokio::select! {
+            biased;
+            _ = ticket => panic!("unexpected grant during contention"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    drop(held);
+    // The owner of the oldest ticket received its wakeup but its task is
+    // stalled. The next ticket must respect FIFO, then advance on its own.
+    tokio::select! {
+        biased;
+        _ = &mut next => panic!("bypassed the first ticket"),
+        _ = std::future::ready(()) => {}
+    }
+    let lease = tokio::time::timeout_at(early + Duration::from_secs(1), next)
+        .await
+        .expect("unused device stranded behind expired queue head")
+        .unwrap();
+    assert!(tokio::time::Instant::now() >= early);
+    assert!(matches!(stalled.await, Err(CircuitError::QueueExpired)));
+    assert!(matches!(
+        shared.reserve_agent("one", "a", revision),
+        Err(CircuitError::Busy)
+    ));
+    drop(lease);
+    assert!(shared.reserve_agent("one", "a", revision).is_ok());
+}

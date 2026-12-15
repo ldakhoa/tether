@@ -30,8 +30,13 @@ impl Queue {
     }
 
     pub(super) fn wake(&self, device: &str) {
-        if let Some(entry) = self.head(device) {
-            entry.ready.notify_one();
+        // Let followers arm a timer for the current head, too. The first
+        // task can stall after receiving a release but before its expiry.
+        let now = Instant::now();
+        for entry in &self.0 {
+            if entry.device == device && entry.deadline > now {
+                entry.ready.notify_one();
+            }
         }
     }
 
@@ -71,13 +76,9 @@ impl Drop for Ticket<'_> {
 }
 
 impl LiveHost {
-    fn free_for(&self, device: &str, ready: &Arc<Notify>) -> bool {
+    fn available_for_queue(&self, device: &str) -> bool {
         self.pending_circuits < super::MAX_PENDING_CIRCUITS
             && !self.agent_leases.contains_key(device)
-            && self
-                .queue
-                .head(device)
-                .is_some_and(|e| Arc::ptr_eq(&e.ready, ready))
             && self.agent_cold(device).is_some()
     }
 }
@@ -249,19 +250,28 @@ impl Shared {
                     if Instant::now() >= deadline {
                         return Err(CircuitError::QueueExpired);
                     }
-                    let pressure = host.overloaded_until(self.load_limit);
-                    if pressure.is_none() && host.free_for(device, &ticket.ready) {
-                        // Under the grant lock, give already waiting accounts
-                        // their turn before this account wins again. Stable
-                        // partition preserves each account's arrival order and
-                        // the order for every unrelated device. The winning
-                        // ticket drops before the lease reaches its caller.
-                        host.queue.0.sort_by_key(|entry| {
-                            entry.device == device && entry.principal == principal
-                        });
-                        return Ok(self.grant_locked(host, id, device, revision));
+                    if let Some(until) = host.overloaded_until(self.load_limit) {
+                        Some(Instant::from_std(until))
+                    } else if !host.available_for_queue(device) {
+                        None
+                    } else {
+                        let first = host.queue.head(device).ok_or(CircuitError::QueueExpired)?;
+                        if !Arc::ptr_eq(&first.ready, &ticket.ready) {
+                            // Do not depend on the previous waiter's timeout
+                            // future being polled to free an idle device.
+                            Some(first.deadline)
+                        } else {
+                            // Under the grant lock, give already waiting accounts
+                            // their turn before this account wins again. Stable
+                            // partition preserves each account's arrival order and
+                            // the order for every unrelated device. The winning
+                            // ticket drops before the lease reaches its caller.
+                            host.queue.0.sort_by_key(|entry| {
+                                entry.device == device && entry.principal == principal
+                            });
+                            return Ok(self.grant_locked(host, id, device, revision));
+                        }
                     }
-                    pressure.map(Instant::from_std)
                 };
                 tokio::select! {
                     _ = tokio::time::sleep_until(blocked_until.unwrap_or(deadline)), if blocked_until.is_some() => {}
