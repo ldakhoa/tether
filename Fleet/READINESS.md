@@ -332,7 +332,7 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   limit. All five helper tests passed on three unchanged retries. Dedicated
   simulator directory reopening failed intermittently in local Swift tests.
   [Hosted simulator job](https://github.com/ldakhoa/tether/actions/runs/49508492226/job/152416757949)
-  pending. A successful build alone cannot close P0-02.
+  built successfully. Both runtime checks failed. See E25.
 
 - E23 · Local 507bab11, 2026-12-15. On 6c92bf90 immediate reacquisition
   failed in two daemon runs and once in twelve additional runs. In a separate
@@ -363,6 +363,21 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   [image](https://github.com/ldakhoa/tether/actions/runs/49508492010)
   and [dashboard](https://github.com/ldakhoa/tether/actions/runs/49508492054) passed.
   These jobs predate follow-up local changes.
+
+- E25 · Hosted 6c92bf90, local 50c1b9ce and 99b3b608, 2026-12-15.
+  Both hosted iOS steps reported zero simulators, one connected agent host
+  and “Xcode is not installed”. That message meant no candidate passed the
+  SimulatorKit location check. The hosted framework location remains unknown.
+  Discovery and loading now use the same resolver. The workflow reports the
+  selected Xcode and framework directories. Local XcodeLocatorTests passed
+  two tests including three fixture layouts, app paths and symlinks. Node syntax
+  and actionlint passed. Hosted frame and cold job remain open.
+  For SAFE, local `swift test --package-path Packages/TetherRemote -j 4
+  -Xswiftc -warnings-as-errors` passed 363 tests both before and after
+  filtering temporary entries by name before allocating paths. With about
+  185,000 entries, the startup cleanup test took 12.274 s before and 1.127 s
+  after. One observation each on a shared Mac with varying load. No controlled
+  performance conclusion or multi-host density measurement.
 
 ## Measurement and release protocol
 
