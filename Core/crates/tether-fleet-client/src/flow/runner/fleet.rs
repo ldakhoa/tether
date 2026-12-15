@@ -19,7 +19,7 @@ use super::{Case, Driver, Flow, Options, Problem, Recording, Runner, Step};
 use crate::devices::Row;
 use crate::fleet_mcp::devices::{Connection, valid_image};
 use crate::flow::{
-    fleet::Fleet,
+    fleet::{Fleet, Selection},
     live, replay,
     video::{Capture, Publisher},
 };
@@ -63,11 +63,12 @@ struct Device {
 impl Device {
     fn hold(
         fleet: &Fleet,
-        row: &Row,
+        selection: &Selection,
         label: &str,
         drained: &CancellationToken,
         mut before_boot: impl FnMut(&mut Self) -> Result<(), &'static str>,
     ) -> Result<Option<Self>, &'static str> {
+        let row = &selection.row;
         let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
@@ -91,7 +92,12 @@ impl Device {
                             return Err(EXPIRED);
                         }
                     }
-                    let open = Connection::open(&fleet.dialer, &fleet.token, &row.id);
+                    let open = Connection::open_selected(
+                        &fleet.dialer,
+                        &fleet.token,
+                        &row.id,
+                        selection.revision.as_deref(),
+                    );
                     timeout(Duration::from_secs(25), open)
                         .await
                         .map(Some)
@@ -383,16 +389,18 @@ pub(in crate::flow) fn run_fleet(
     let drained = CancellationToken::new();
     let failure = Mutex::new("No available fleet device remained to run this flow.");
     std::thread::scope(|scope| {
-        for (slot, row) in devices.into_iter().enumerate() {
+        for (slot, selection) in devices.into_iter().enumerate() {
             let (fleet, queue, recording, failure) = (&fleet, &queue, &recording, &failure);
             let drained = &drained;
             scope.spawn(move || {
+                let row = &selection.row;
                 let mut label = format!("Device {}", slot + 1);
                 if !options.private {
                     label.push_str(&format!(" ({})", row.name));
                 }
                 let prepare = || {
-                    let Some(mut device) = Device::hold(fleet, &row, &label, drained, |_| Ok(()))?
+                    let Some(mut device) =
+                        Device::hold(fleet, &selection, &label, drained, |_| Ok(()))?
                     else {
                         return Ok(None);
                     };
@@ -431,7 +439,7 @@ pub(in crate::flow) fn run_fleet(
                 recording
                     .lock()
                     .unwrap()
-                    .device(slot, &row, runner.driver.watch_id.as_deref());
+                    .device(slot, row, runner.driver.watch_id.as_deref());
                 while !fleet.stop.is_cancelled() {
                     let (index, flow, case) = {
                         let mut pending = queue.lock().unwrap();
@@ -449,7 +457,7 @@ pub(in crate::flow) fn run_fleet(
                     }
                     let (share, video) = {
                         let mut report = recording.lock().unwrap();
-                        report.start(index, slot, &row);
+                        report.start(index, slot, row);
                         (report.capture_screen(), report.video())
                     };
                     if row.is_emulator()
@@ -467,7 +475,7 @@ pub(in crate::flow) fn run_fleet(
                         recording
                             .lock()
                             .unwrap()
-                            .result(index, case, Some(&row), None);
+                            .result(index, case, Some(row), None);
                         *failure.lock().unwrap() = reason;
                         break;
                     }
@@ -481,7 +489,7 @@ pub(in crate::flow) fn run_fleet(
                     let publisher = {
                         let mut report = recording.lock().unwrap();
                         case.video_pending = stopped.is_some();
-                        report.result(index, case, Some(&row), screenshot.as_ref());
+                        report.result(index, case, Some(row), screenshot.as_ref());
                         report.video()
                     };
                     if let (Some((clip, bytes, limited)), Some(publisher)) = (stopped, publisher)

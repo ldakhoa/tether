@@ -181,14 +181,15 @@ pub fn external(
         Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
     let execute = || -> Result<i32, String> {
-        let row = fleet.devices(1)?.remove(0);
+        let selection = fleet.devices(1)?.remove(0);
+        let row = &selection.row;
         let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
         if candidates.is_empty() {
             return Err(MISMATCH.into());
         }
         let drained = CancellationToken::new();
         let mut boot_id = None;
-        let mut device = Device::hold(&fleet, &row, "External suite", &drained, |device| {
+        let mut device = Device::hold(&fleet, &selection, "External suite", &drained, |device| {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce)?;
             let (id, _) = identify(&candidates, &nonce, &proof)?;
@@ -229,7 +230,7 @@ pub fn external(
             client,
             body,
             parsed.value("junit").is_some(),
-            &row,
+            row,
             device.watch_id.as_deref(),
         )?;
         let start = Instant::now();
@@ -238,7 +239,7 @@ pub fn external(
             if parsed.has("share-video") {
                 device.record_command()?;
             }
-            supervise(driver(&parsed.rest, &native, &row), &fleet.stop, || {
+            supervise(driver(&parsed.rest, &native, row), &fleet.stop, || {
                 verify(&mut device)
             })
         })();
@@ -260,7 +261,7 @@ pub fn external(
             run,
             parsed,
             CommandResult {
-                row: &row,
+                row,
                 code,
                 duration,
                 aborted: status.is_err() || release.is_err(),

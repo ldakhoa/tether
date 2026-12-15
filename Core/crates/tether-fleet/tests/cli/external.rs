@@ -42,6 +42,9 @@ fn listing(listener: &TcpListener) {
 
 fn list_devices(listener: &TcpListener, warm: bool) {
     let mut phone = json!({"host":"Lab","sessionId":"a".repeat(43),"name":"Phone","displayName":"Test Phone","kind":"emulator","platform":"android","state":"shutdown","busy":false,"hidden":false});
+    if !warm {
+        phone["revision"] = json!("r".repeat(43));
+    }
     phone["model"] = json!("Pixel 9");
     phone["osVersion"] = json!("15.1");
     phone["capabilities"] = json!(["end_session"]);
@@ -76,8 +79,16 @@ fn session(
         tokio::time::timeout(Duration::from_secs(10), async {
             let server = tokio::net::TcpListener::from_std(listener.try_clone().unwrap()).unwrap();
             let (socket, _) = server.accept().await.unwrap();
-            let mut stream =
-                WsByteStream::new(tokio_tungstenite::accept_async(socket).await.unwrap());
+            use tokio_tungstenite::tungstenite::handshake::server::Request as Handshake;
+            let mut stream = WsByteStream::new(
+                tokio_tungstenite::accept_hdr_async(socket, |request: &Handshake, response| {
+                    let query = cold.then(|| format!("revision={}", "r".repeat(43)));
+                    assert_eq!(request.uri().query(), query.as_deref());
+                    Ok(response)
+                })
+                .await
+                .unwrap(),
+            );
             agent::send(&mut stream, &Reply::Ready, agent::MAX_REPLY)
                 .await
                 .unwrap();

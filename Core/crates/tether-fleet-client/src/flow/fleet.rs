@@ -64,6 +64,11 @@ impl Build {
     }
 }
 
+pub(super) struct Selection {
+    pub row: Row,
+    pub revision: Option<String>,
+}
+
 pub(super) struct Fleet {
     pub stop: CancellationToken,
     pub dialer: Dialer,
@@ -344,7 +349,7 @@ impl Fleet {
         replay::validate_fleet(flow, secrets)
     }
 
-    pub fn devices(&self, count: usize) -> Result<Vec<Row>, String> {
+    pub fn devices(&self, count: usize) -> Result<Vec<Selection>, String> {
         if self.stop.is_cancelled() {
             return Err("Fleet run cancelled.".into());
         }
@@ -364,6 +369,10 @@ impl Fleet {
         let mut named = false;
         for entry in listing.items {
             if !valid_session(&entry.session_id)
+                || entry
+                    .revision
+                    .as_deref()
+                    .is_some_and(|value| !valid_session(value))
                 || !ids.insert(entry.session_id.clone())
                 || !safe_name(&entry.name)
                 || !safe_name(&entry.display_name)
@@ -442,18 +451,21 @@ impl Fleet {
         }
         Ok(candidates
             .into_iter()
-            .map(|entry| Row {
-                id: entry.session_id,
-                name: entry.display_name,
-                kind: entry.kind,
-                platform: if entry.platform == "Android" {
-                    "android".into()
-                } else {
-                    entry.platform
+            .map(|entry| Selection {
+                revision: entry.revision,
+                row: Row {
+                    id: entry.session_id,
+                    name: entry.display_name,
+                    kind: entry.kind,
+                    platform: if entry.platform == "Android" {
+                        "android".into()
+                    } else {
+                        entry.platform
+                    },
+                    os: entry.os_version.unwrap_or_default(),
+                    state: entry.state,
+                    reason: None,
                 },
-                os: entry.os_version.unwrap_or_default(),
-                state: entry.state,
-                reason: None,
             })
             .collect())
     }
@@ -470,6 +482,7 @@ struct Device {
     #[serde(default)]
     host: String,
     session_id: String,
+    revision: Option<String>,
     name: String,
     display_name: String,
     kind: String,
