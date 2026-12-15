@@ -926,3 +926,48 @@ async fn releasing_slot_survives_inventory_withdrawal_but_not_host_replacement()
     drop(lease);
     assert!(successor.begin_release());
 }
+
+#[tokio::test]
+async fn dispatched_agent_stops_when_the_mac_reports_another_owner() {
+    for (observed, successor) in [
+        (false, Some("member")),
+        (true, Some("member")),
+        (true, Some("local")),
+        (true, Some("agent")),
+        (true, None),
+    ] {
+        let (_folder, shared) = agent_hub();
+        let (mut receiver, revisions) = agent_host(&shared, "one");
+        let lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+        let mut open = Box::pin(lease.open());
+        tokio::select! {
+            _ = &mut open => panic!("waiting for circuit"),
+            message = receiver.recv() => assert!(matches!(message, Some(HubMessage::OpenAgentCircuit { .. }))),
+        }
+        let mut rows = lock(&shared.hosts)["one"].devices.clone();
+        let session = |holder: &str, id: &str| tether_hub_link::protocol::SessionSummary {
+            installation: None,
+            id: Some(id.into()),
+            holder: holder.into(),
+            state: "held".into(),
+            member: None,
+            since: now(),
+            until: None,
+        };
+        assert!(matches!(
+            lease.open().await,
+            Err(CircuitError::NotConnected)
+        ));
+        assert!(receiver.try_recv().is_err());
+        if observed {
+            rows[0].session = Some(session("agent", "first"));
+            shared.set_devices("one", lease.connection, rows.clone());
+            shared.set_devices("one", lease.connection, rows.clone());
+            assert!(!lease.disconnected.is_cancelled());
+        }
+        rows[0].session = successor.map(|holder| session(holder, "second"));
+        shared.set_devices("one", lease.connection, rows);
+        assert!(lease.disconnected.is_cancelled(), "{successor:?}");
+        assert!(!lease.begin_release());
+    }
+}

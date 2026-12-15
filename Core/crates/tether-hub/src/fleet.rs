@@ -18,8 +18,8 @@ use hyper::upgrade::Upgraded;
 use hyper_util::rt::TokioIo;
 use tether_hub_link::admission;
 use tether_hub_link::protocol::{
-    CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL, LoadReport,
-    MemberRef,
+    CIRCUIT_CLAIM_TIMEOUT, DeviceSummary, HOLDER_AGENT, HOLDER_MEMBER, HubMessage, LOAD_INTERVAL,
+    LoadReport, MemberRef,
 };
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
@@ -164,9 +164,16 @@ pub struct LiveHost {
     agent_revisions: HashMap<String, String>,
 }
 
+enum AgentPhase {
+    Reserved,
+    Dispatched,
+    Observed(Option<String>),
+}
+
 enum AgentSlot {
     Active {
         revision: String,
+        phase: AgentPhase,
         cancelled: CancellationToken,
     },
     Releasing,
@@ -845,10 +852,31 @@ impl Shared {
                 if let AgentSlot::Active {
                     revision,
                     cancelled,
+                    ..
                 } = slot
                     && !host.matches_agent(device, revision)
                 {
                     cancelled.cancel();
+                }
+            }
+            // A human takeover can precede the first agent report. Once
+            // observed, the original Mac hold must also keep its session ID.
+            // A pre-dispatch conflict still goes through candidate selection.
+            for row in &devices {
+                let Some(AgentSlot::Active {
+                    phase, cancelled, ..
+                }) = host.agent_leases.get_mut(&row.id)
+                else {
+                    continue;
+                };
+                match (&*phase, &row.session) {
+                    (AgentPhase::Reserved, _) | (AgentPhase::Dispatched, None) => {}
+                    (AgentPhase::Dispatched, Some(session)) if session.holder == HOLDER_AGENT => {
+                        *phase = AgentPhase::Observed(session.id.clone());
+                    }
+                    (AgentPhase::Observed(id), Some(session))
+                        if session.holder == HOLDER_AGENT && *id == session.id => {}
+                    _ => cancelled.cancel(),
                 }
             }
             host.devices = devices;
@@ -1283,6 +1311,7 @@ impl Shared {
             device.to_owned(),
             AgentSlot::Active {
                 revision: revision.to_owned(),
+                phase: AgentPhase::Reserved,
                 cancelled: disconnected.clone(),
             },
         );
@@ -1337,9 +1366,26 @@ impl Shared {
             // Dispatch under the same lock as identity, ownership and load
             // checks. claim_circuit takes this lock before reading circuits,
             // so even an immediate response sees the registered request.
+            let dispatch = if let Some((device, _)) = agent {
+                let Some(AgentSlot::Active {
+                    phase, cancelled, ..
+                }) = host.agent_leases.get_mut(device)
+                else {
+                    return Err(CircuitError::NotConnected);
+                };
+                if !matches!(phase, AgentPhase::Reserved) || cancelled.is_cancelled() {
+                    return Err(CircuitError::NotConnected);
+                }
+                Some(phase)
+            } else {
+                None
+            };
             host.sender
                 .try_send(message)
                 .map_err(|_| CircuitError::Busy)?;
+            if let Some(phase) = dispatch {
+                *phase = AgentPhase::Dispatched;
+            }
             host.pending_circuits += 1;
             lock(&self.circuits).insert(
                 circuit.clone(),
