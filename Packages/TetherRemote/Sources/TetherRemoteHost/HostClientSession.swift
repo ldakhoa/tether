@@ -93,7 +93,7 @@ actor HostClientSession {
     func run(handshakeTimeout: Duration, silenceLimit: Duration? = nil) async {
         let input = self.input
         inputTask = Task { [weak self] in
-            await input.run { [weak self] message in await self?.applyInput(message) }
+            await input.run { [weak self] message, grant in await self?.applyInput(message, grant: grant) }
         }
         let closings = registry.sessionClosings()
         closingTask = Task { [weak self] in
@@ -275,13 +275,13 @@ actor HostClientSession {
             // starts from there at the speed it had.
             newestFold[deviceID] = requestID
             runningFolds[deviceID]?.cancel()
-            input.send(message, to: deviceID)
+            input.send(message, to: deviceID, grant: grant)
         case .touches(let deviceID, _), .button(let deviceID, _), .text(let deviceID, _), .key(let deviceID, _),
              .setOrientation(_, let deviceID, _), .screenshot(_, let deviceID):
-            input.send(message, to: deviceID)
+            input.send(message, to: deviceID, grant: grant)
         case .foldableTouches(let streamID, _, _):
             guard let stream = streams[streamID] else { return }
-            input.send(message, to: stream.deviceID)
+            input.send(message, to: stream.deviceID, grant: grant)
         case .listTools(let requestID):
             listTools(requestID: requestID)
         case .callTool(let requestID, let deviceID, let tool, let argumentsJSON):
@@ -953,7 +953,19 @@ actor HostClientSession {
 
     // MARK: Input, in order
 
-    private func applyInput(_ message: ClientMessage) async {
+    /// Never reacquire a hold for queued work. The same person may already have a new session.
+    private func checkInput(_ grant: SessionAccessGrant?) throws {
+        guard !closed, grant?.isValid != false else { throw DeviceError.operationFailed("The device session ended.") }
+    }
+
+    private func inputSession(_ deviceID: String, grant: SessionAccessGrant?) async throws -> any DeviceSession {
+        try checkInput(grant)
+        let session = try await deviceSession(deviceID)
+        try checkInput(grant)
+        return session
+    }
+
+    private func applyInput(_ message: ClientMessage, grant: SessionAccessGrant?) async {
         guard !closed else { return }
         switch message {
         case .stopStream(let streamID):
@@ -961,7 +973,7 @@ actor HostClientSession {
         case .touches(let deviceID, let touches):
             let session: any DeviceSession
             do {
-                session = try await deviceSession(deviceID)
+                session = try await inputSession(deviceID, grant: grant)
             } catch {
                 refuse("touches", on: deviceID, error)
                 return
@@ -969,33 +981,34 @@ actor HostClientSession {
             await sendTouches(touches, to: session, deviceID: deviceID, size: session.display?.info.pointSize ?? .zero)
         case .foldableTouches(let streamID, let revision, let touches):
             guard let stream = streams[streamID], let size = await stream.touchSize(displayRevision: revision),
-                  let session = sessions[stream.deviceID], let display = session.display, display === size.display
+                  grant?.isValid != false, let session = sessions[stream.deviceID], let display = session.display, display === size.display
             else { return }
             await sendTouches(touches, to: session, deviceID: stream.deviceID, size: size.points)
         case .button(let deviceID, let button):
             for stream in streams.values where stream.deviceID == deviceID {
                 await stream.didPressButton(button)
             }
-            await attempt("button \(button)", on: deviceID) { try await self.deviceSession(deviceID).pressButton(button.hardwareButton) }
+            await attempt("button \(button)", on: deviceID) { try await self.inputSession(deviceID, grant: grant).pressButton(button.hardwareButton) }
         case .text(let deviceID, let text):
-            await attempt("text of \(text.count) characters", on: deviceID) { try await self.deviceSession(deviceID).typeText(text) }
+            await attempt("text of \(text.count) characters", on: deviceID) { try await self.inputSession(deviceID, grant: grant).typeText(text) }
         case .key(let deviceID, let key):
             let stroke = Keystroke(key: HIDKey(key.usage), modifiers: KeyModifiers(rawValue: key.modifiers))
-            await attempt("key \(key.usage)", on: deviceID) { try await self.deviceSession(deviceID).press(stroke) }
+            await attempt("key \(key.usage)", on: deviceID) { try await self.inputSession(deviceID, grant: grant).press(stroke) }
         case .setOrientation(let requestID, let deviceID, let orientation):
             do {
-                try await deviceSession(deviceID).setOrientation(orientation.deviceOrientation)
+                try await inputSession(deviceID, grant: grant).setOrientation(orientation.deviceOrientation)
                 link.send(.reply(requestId: requestID, result: .done))
             } catch {
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
             }
         case .setPosture(let requestID, let deviceID, let target):
-            link.send(.reply(requestId: requestID, result: await fold(deviceID, to: target, requestID: requestID)))
+            link.send(.reply(requestId: requestID, result: await fold(deviceID, to: target, requestID: requestID, grant: grant)))
         case .screenshot(let requestID, let deviceID):
             do {
-                let session = try await deviceSession(deviceID)
+                let session = try await inputSession(deviceID, grant: grant)
                 let orientation = session.orientation
                 let png = try ScreenshotEncoding.uprightPNG(try await session.screenshot(), orientation: orientation)
+                try checkInput(grant)
                 guard !session.remoteAccessEnded else { throw DeviceError.operationFailed("The Mac stopped sharing this device.") }
                 link.send(.reply(requestId: requestID, result: .screenshot(png: png, orientation: RemoteOrientation(orientation))))
             } catch {
@@ -1009,9 +1022,9 @@ actor HostClientSession {
     /// Applies one fold in its turn and answers when the device is there, or at once when a
     /// newer request for the same device has taken its place: that one carries the hinge on, so
     /// the request it replaced is done as far as its sender is concerned.
-    private func fold(_ deviceID: String, to target: RemoteFoldTarget, requestID: UInt32) async -> ReplyResult {
+    private func fold(_ deviceID: String, to target: RemoteFoldTarget, requestID: UInt32, grant: SessionAccessGrant?) async -> ReplyResult {
         guard newestFold[deviceID] == requestID else { return .done }
-        let task = Task { try await foldDevice(deviceID, to: target) }
+        let task = Task { try await foldDevice(deviceID, to: target, grant: grant) }
         runningFolds[deviceID] = task
         defer {
             runningFolds[deviceID] = nil
@@ -1024,8 +1037,8 @@ actor HostClientSession {
         }
     }
 
-    private func foldDevice(_ deviceID: String, to target: RemoteFoldTarget) async throws -> ReplyResult {
-        let session = try await deviceSession(deviceID)
+    private func foldDevice(_ deviceID: String, to target: RemoteFoldTarget, grant: SessionAccessGrant?) async throws -> ReplyResult {
+        let session = try await inputSession(deviceID, grant: grant)
         guard session.capabilities.contains(.foldable) else {
             return .failed(RemoteError(code: .unsupported, message: "This device does not fold."))
         }
@@ -1053,6 +1066,7 @@ actor HostClientSession {
             await stream.willFold(to: target)
         }
         do {
+            try checkInput(grant)
             try await session.fold(request)
         } catch {
             // Stopped for a newer fold: the shell and the posture are that fold's to settle.

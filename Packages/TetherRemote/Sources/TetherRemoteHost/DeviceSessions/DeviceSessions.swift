@@ -214,9 +214,9 @@ public actor DeviceSessions {
     }
 
     /// Capture the exact hold in the same actor turn as admission, including agent spectators.
-    func openStream(_ connection: UUID, _ deviceID: String) -> (SessionRefusal?, SessionAccessGrant?) {
+    func admit(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> (refusal: SessionRefusal?, grant: SessionAccessGrant?) {
         guard connections[connection] != nil else { return (.notHeld, nil) }
-        if let refusal = open(connection, deviceID, for: .view) { return (refusal, nil) }
+        if let refusal = open(connection, deviceID, for: access) { return (refusal, nil) }
         guard let hold = holds[deviceID] else { return (.notHeld, nil) }
         return (nil, hold.accessGrant)
     }

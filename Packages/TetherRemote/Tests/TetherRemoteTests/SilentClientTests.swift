@@ -56,6 +56,49 @@ struct SilentClientTests {
         guard case .failed = try await pending.value else { throw TestFailure("published a stream after the session ended") }
     }
 
+    @Test func endedHoldCannotRotateTypeOrReadTheNextSessionsScreen() async throws {
+        let backend = SlowStartBackend()
+        let sessions = DeviceSessions(shutDown: { _ in })
+        let loop = try await BrowserLoopback(deviceSessions: sessions, backend: backend)
+        defer { loop.cleanUp() }
+        let client = try await browserSession(loop)
+        defer {
+            client.close(.closedByClient)
+            backend.gate.continuation.finish()
+        }
+        let rotation = Task.immediate {
+            try await client.request { .setOrientation(requestId: $0, deviceId: "SLOW", orientation: .landscapeLeft) }
+        }
+        try await eventually("rotation waiting on open") { backend.opening.withLock { $0 } }
+        client.send(.text(deviceId: "SLOW", text: "a"))
+        let capture = Task.immediate {
+            try await client.request { .screenshot(requestId: $0, deviceId: "SLOW") }
+        }
+        // A reply from the independent device proves the preceding messages reached the host.
+        let barrier = try await client.request {
+            .setOrientation(requestId: $0, deviceId: "FAKE-IPHONE", orientation: .landscapeLeft)
+        }
+        #expect(barrier == .done)
+        let old = try #require(await sessions.state(of: "SLOW")?.sessionID)
+        await sessions.endAll()
+        let fresh = Task.immediate {
+            try await client.request { .screenshot(requestId: $0, deviceId: "SLOW") }
+        }
+        let next = try await client.request {
+            .setOrientation(requestId: $0, deviceId: "FAKE-IPHONE", orientation: .portrait)
+        }
+        #expect(next == .done)
+        let new = try #require(await sessions.state(of: "SLOW")?.sessionID)
+        #expect(old != new)
+        backend.gate.continuation.finish()
+        guard case .failed = try await rotation.value else { throw TestFailure("old rotation succeeded") }
+        guard case .failed = try await capture.value else { throw TestFailure("old capture succeeded") }
+        guard case .screenshot = try await fresh.value else { throw TestFailure("fresh capture refused") }
+        let fake = try #require(try await loop.registry.session(for: "SLOW") as? FakeSession)
+        #expect(fake.orientation == .portrait)
+        #expect(!fake.events.contains(.key(HIDKey(0x04), .down)))
+    }
+
     @Test func aSlowStreamStartDoesNotBlockPingsOrAnotherDevice() async throws {
         let backend = SlowStartBackend()
         let loop = try await BrowserLoopback(backend: backend)

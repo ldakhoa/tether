@@ -69,13 +69,8 @@ extension HostClientSession {
             }
             return .allowed(nil)
         }
-        let decision: (SessionRefusal?, SessionAccessGrant?)
-        if case .startStream = message {
-            decision = await sessions.openStream(id, target.deviceID)
-        } else {
-            decision = (await sessions.open(id, target.deviceID, for: target.access), nil)
-        }
-        guard let refusal = decision.0 else { return .allowed(decision.1) }
+        let decision = await sessions.admit(id, target.deviceID, for: target.access)
+        guard let refusal = decision.refusal else { return .allowed(decision.grant) }
         let sentence = SessionWording.refusal(
             refusal, deviceName: await sessions.deviceName(target.deviceID), canTakeOver: version >= 10, now: sessions.clock.now
         )
