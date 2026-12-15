@@ -1,0 +1,146 @@
+use super::{AgentLease, CircuitError, LiveHost, Shared, lock};
+use std::sync::Arc;
+use tokio::sync::Notify;
+use tokio::time::{Duration, timeout};
+
+/// Per connected Mac. Waiters for unrelated devices never block one another.
+#[derive(Default)]
+pub(super) struct Queue(Vec<Entry>);
+
+struct Entry {
+    device: String,
+    principal: String,
+    ready: Arc<Notify>,
+}
+
+impl Queue {
+    pub(super) fn pending(&self, device: &str) -> bool {
+        self.0.iter().any(|entry| entry.device == device)
+    }
+
+    pub(super) fn wake(&self, device: &str) {
+        if let Some(entry) = self.0.iter().find(|entry| entry.device == device) {
+            entry.ready.notify_one();
+        }
+    }
+
+    pub(super) fn refresh(&self) {
+        // Also wake non-head tickets to reject disappeared or replaced devices.
+        for entry in &self.0 {
+            entry.ready.notify_one();
+        }
+    }
+}
+
+struct Ticket<'a> {
+    shared: &'a Shared,
+    host: &'a str,
+    device: &'a str,
+    connection: u64,
+    ready: Arc<Notify>,
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        if let Some(host) = lock(&self.shared.hosts).get_mut(self.host)
+            && host.connection == self.connection
+        {
+            host.queue.0.retain(|e| !Arc::ptr_eq(&e.ready, &self.ready));
+            host.queue.wake(self.device);
+        }
+    }
+}
+
+impl LiveHost {
+    fn free_for(&self, device: &str, ready: &Arc<Notify>) -> bool {
+        !self.agent_leases.contains(device)
+            && self
+                .queue
+                .0
+                .iter()
+                .find(|e| e.device == device)
+                .is_some_and(|e| Arc::ptr_eq(&e.ready, ready))
+            && self.devices.iter().any(|row| {
+                row.id == device
+                    && row.session.is_none()
+                    && matches!(row.state.as_str(), "booted" | "shutdown")
+            })
+    }
+}
+
+impl Shared {
+    pub(crate) async fn wait_agent<'a>(
+        &'a self,
+        id: &'a str,
+        device: &'a str,
+        revision: &str,
+        principal: &str,
+        wait: Duration,
+    ) -> Result<AgentLease<'a>, CircuitError> {
+        let ready = Arc::new(Notify::new());
+        let (ticket, disconnected) = {
+            let mut hosts = lock(&self.hosts);
+            let host = hosts
+                .get_mut(id)
+                .filter(|h| h.matches_agent(device, revision))
+                .ok_or(CircuitError::NotConnected)?;
+            if host.queue.0.len() >= 32
+                || host
+                    .queue
+                    .0
+                    .iter()
+                    .filter(|e| e.principal == principal)
+                    .count()
+                    >= 4
+            {
+                return Err(CircuitError::Busy);
+            }
+            host.queue.0.push(Entry {
+                device: device.into(),
+                principal: principal.into(),
+                ready: ready.clone(),
+            });
+            (
+                Ticket {
+                    shared: self,
+                    host: id,
+                    device,
+                    connection: host.connection,
+                    ready,
+                },
+                host.cancel.clone(),
+            )
+        };
+        let acquire = async {
+            loop {
+                {
+                    let mut hosts = lock(&self.hosts);
+                    let host = hosts
+                        .get_mut(id)
+                        .filter(|h| {
+                            h.connection == ticket.connection && h.matches_agent(device, revision)
+                        })
+                        .ok_or(CircuitError::NotConnected)?;
+                    if host.free_for(device, &ticket.ready) {
+                        host.agent_leases.insert(device.to_owned());
+                        return Ok(AgentLease {
+                            shared: self,
+                            host: id,
+                            device,
+                            revision: revision.to_owned(),
+                            connection: ticket.connection,
+                            disconnected: disconnected.clone(),
+                        });
+                    }
+                }
+                tokio::select! {
+                    _ = disconnected.cancelled() => return Err(CircuitError::NotConnected),
+                    _ = ticket.ready.notified() => {}
+                }
+            }
+        };
+        timeout(wait, acquire)
+            .await
+            .map_err(|_| CircuitError::TimedOut)?
+    }
+}

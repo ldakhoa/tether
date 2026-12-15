@@ -146,6 +146,7 @@ pub struct LiveHost {
     ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
     pending_circuits: usize,
     agent_leases: HashSet<String>,
+    queue: queue::Queue,
     agent_revisions: HashMap<String, String>,
 }
 
@@ -184,6 +185,7 @@ impl Drop for AgentLease<'_> {
             && host.connection == self.connection
         {
             host.agent_leases.remove(self.device);
+            host.queue.wake(self.device);
         }
     }
 }
@@ -247,6 +249,7 @@ struct CircuitWait<'a> {
 
 #[cfg(test)]
 mod circuit_tests;
+mod queue;
 
 impl Drop for CircuitWait<'_> {
     fn drop(&mut self) {
@@ -608,6 +611,7 @@ impl Shared {
             ends: HashMap::new(),
             pending_circuits: 0,
             agent_leases: HashSet::new(),
+            queue: queue::Queue::default(),
             agent_revisions: HashMap::new(),
         };
         if let Some(previous) = lock(&self.hosts).insert(record.id.clone(), live) {
@@ -704,6 +708,7 @@ impl Shared {
             }
             host.refresh_agent_revisions(&devices);
             host.devices = devices;
+            host.queue.refresh();
         }
     }
 
@@ -854,7 +859,7 @@ impl Shared {
                         if let Some(revision) = host.agent_revisions.get(&device.id) {
                             row["devices"][index]["revision"] = revision.clone().into();
                         }
-                        if host.agent_leases.contains(&device.id) {
+                        if host.agent_leases.contains(&device.id) || host.queue.pending(&device.id) {
                             row["devices"][index]["reserved"] = true.into();
                         }
                     }
@@ -1062,7 +1067,7 @@ impl Shared {
         if !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
-        if !host.agent_leases.insert(device.to_owned()) {
+        if host.queue.pending(device) || !host.agent_leases.insert(device.to_owned()) {
             return Err(CircuitError::Busy);
         }
         Ok(AgentLease {

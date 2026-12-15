@@ -149,6 +149,29 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         assert_eq!(winners.len(), 1);
         winners.pop().unwrap()
     });
+    // Enqueue in a deterministic order while the first grant is still live.
+    let wait = Duration::from_secs(5);
+    let enqueue = |owner| shared.wait_agent("one", "a", &one["a"], owner, wait);
+    let mut cancelled = Box::pin(enqueue("p"));
+    let mut first = Box::pin(enqueue("p"));
+    let mut second = Box::pin(enqueue("p"));
+    let mut fourth = Box::pin(enqueue("p"));
+    for queued in [&mut cancelled, &mut first, &mut second, &mut fourth] {
+        tokio::select! {
+            biased;
+            _ = queued => panic!("granted while held"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    assert!(matches!(enqueue("p").await, Err(CircuitError::Busy)));
+    drop(fourth);
+    drop(cancelled);
+    assert!(matches!(
+        shared
+            .wait_agent("one", "a", &one["a"], "other", Duration::from_millis(1))
+            .await,
+        Err(CircuitError::TimedOut)
+    ));
     let _neighbor = shared.reserve_agent("one", "b", &one["b"]).unwrap();
     let _other_mac = shared.reserve_agent("two", "a", &two["a"]).unwrap();
     {
@@ -163,6 +186,25 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         ));
     }
     assert!(lock(&shared.circuits).is_empty());
+    drop(old);
+    // Immediate inspections cannot jump ahead, even before the waiter wakes.
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &one["a"]),
+        Err(CircuitError::Busy)
+    ));
+    tokio::select! {
+        biased;
+        _ = &mut second => panic!("younger ticket won"),
+        _ = std::future::ready(()) => {}
+    }
+    drop(first.await.unwrap());
+    let old = second.await.unwrap();
+    let mut stale = Box::pin(enqueue("other"));
+    tokio::select! {
+        biased;
+        _ = &mut stale => panic!("the second lease still owns the device"),
+        _ = std::future::ready(()) => {}
+    }
     let (mut replacement, new) = connect("one");
     assert!(matches!(
         shared.reserve_agent("one", "a", &one["a"]),
@@ -170,6 +212,7 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     ));
     assert!(old.disconnected.is_cancelled());
     let current = shared.reserve_agent("one", "a", &new["a"]).unwrap();
+    assert!(matches!(stale.await, Err(CircuitError::NotConnected)));
     assert!(matches!(old.open().await, Err(CircuitError::NotConnected)));
     assert!(replacement.try_recv().is_err());
     drop(old);

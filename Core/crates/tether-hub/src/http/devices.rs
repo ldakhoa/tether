@@ -85,6 +85,29 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
     Some(targets)
 }
 
+/// A queue request always pins the discovery revision. Reject ambiguous or
+/// unknown fields before upgrading so old clients keep immediate admission.
+fn wait_budget(query: Option<&str>, revision: &str) -> Option<Duration> {
+    let Some(query) = query else {
+        return Some(Duration::ZERO);
+    };
+    let mut parts = query.split('&');
+    if parts.next()?.strip_prefix("revision=")? != revision {
+        return None;
+    }
+    let Some(wait) = parts.next() else {
+        return Some(Duration::ZERO);
+    };
+    let digits = wait.strip_prefix("wait=")?;
+    if parts.next().is_some() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let seconds = digits.parse::<u64>().ok()?;
+    (1..=300)
+        .contains(&seconds)
+        .then(|| Duration::from_secs(seconds))
+}
+
 pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
     let headers = request.headers();
     let Some(token) = bearer(headers).filter(|token| {
@@ -156,15 +179,13 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     if let Some(action) = inspection {
         return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
     }
-    if let Some(query) = request.uri().query()
-        && query.strip_prefix("revision=") != Some(&target.revision)
-    {
+    let Some(wait) = wait_budget(request.uri().query(), &target.revision) else {
         return error(
             &shared,
             StatusCode::CONFLICT,
-            "Device inventory changed. List devices again.",
+            "Check the revision and queue wait. List devices again.",
         );
-    }
+    };
     let Some(accept) = websocket_accept(headers) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
     };
@@ -184,11 +205,33 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         )
         .await;
         let mut client = Circuit::new(client);
-        let lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
+        let admission = if wait.is_zero() {
+            shared.reserve_agent(&target.host, &target.device, &target.revision)
+        } else {
+            tokio::select! {
+                biased;
+                _ = shared.shutdown.cancelled() => return,
+                _ = revoked(&shared, &hash) => return,
+                _ = client.read_u8() => return,
+                result = shared.wait_agent(&target.host, &target.device, &target.revision, &hash, wait) => result,
+            }
+        };
+        if !shared.allows_device_agent(&hash) {
+            return;
+        }
+        let lease = match admission {
             Ok(lease) => lease,
-            Err(crate::fleet::CircuitError::Busy) => {
+            Err(
+                reason @ (crate::fleet::CircuitError::Busy | crate::fleet::CircuitError::TimedOut),
+            ) => {
                 let reply = Reply::Failed {
-                    message: "Device already in use.".into(),
+                    message: if reason == crate::fleet::CircuitError::TimedOut {
+                        "Device queue wait expired.".into()
+                    } else if wait.is_zero() {
+                        "Device already in use.".into()
+                    } else {
+                        "Device queue is full.".into()
+                    },
                 };
                 let _ = timeout(
                     Duration::from_secs(5),
@@ -488,4 +531,28 @@ async fn transfer_build(
     host.write_all(&digest).await?;
     host.flush().await?;
     Ok(None)
+}
+
+#[test]
+fn queue_wait_is_bounded_and_requires_the_exact_revision() {
+    assert_eq!(wait_budget(None, "new"), Some(Duration::ZERO));
+    assert_eq!(
+        wait_budget(Some("revision=new"), "new"),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(
+        wait_budget(Some("revision=new&wait=300"), "new"),
+        Some(Duration::from_secs(300))
+    );
+    for query in [
+        "wait=1",
+        "revision=old&wait=2",
+        "revision=new&wait=0",
+        "revision=new&wait=301",
+        "revision=new&wait=+2",
+        "revision=new&wait=2&wait=3",
+        "revision=new&other=1",
+    ] {
+        assert!(wait_budget(Some(query), "new").is_none());
+    }
 }
