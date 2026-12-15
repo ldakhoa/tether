@@ -397,10 +397,10 @@ TETHER_TEST_FLEET_WORKER=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh an
 
 This reuses the test hub and daemon state directory. Only the first private AVD gets
 an app data marker, a background execution AppOps override and airplane mode. The second lease uses
-a new device and control token on the same account. It checks for a fresh install
+a new device and a separate QA account with its own control and reporting tokens. It checks for a fresh install
 and the absence of those overrides. Both workers must exit and remove their AVDs.
 If cleanup is uncertain, inspect the reported directory before retrying. This test
-does not verify account separation, clipboard isolation or access to saved credentials.
+does not verify clipboard isolation, runtime permissions or access to saved credentials.
 
 ### Publish a JUnit report
 

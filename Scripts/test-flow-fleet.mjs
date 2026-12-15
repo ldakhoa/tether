@@ -102,7 +102,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     }
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
-    const control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
+    let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     progress('Test credentials issued')
     const deviceEnv = liveName ? Object.fromEntries(['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_AVD_HOME', 'TMPDIR']
         .filter(key => process.env[key]).map(key => [key, process.env[key]])) : {}
@@ -221,6 +221,11 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             const first = await externalSuite(target)
             if (!worker) return
             for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
+            const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+            cookie = ''
+            await account({ action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
+            assert.ok(cookie)
+            control = await account({ action: 'token', name: 'QA control', host: false, write: false, devices: true })
             daemon = startDaemon()
             const second = await liveTarget()
             assert.notEqual(second.name, target.name)
@@ -317,10 +322,6 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
         const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
         if (worker) env.ANDROID_AVD_HOME = privateAVDs
-        if (worker && previousRun) {
-            const second = await account({ action: 'token', name: 'Second worker', host: false, write: false, devices: true })
-            env.TETHER_HUB_API_TOKEN = second.token
-        }
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS,
