@@ -259,8 +259,8 @@ tether-fleet flow run flows/*.yaml --parallel 2 --platform android --capabilitie
 Both filters require an updated Mac and hub that advertise the policy and
 a device revision. A Mac switching modes must reconnect, invalidating the
 old revision. These are operator-reported policies. They do not attest to
-the Mac's integrity or restrict who can claim a worker. Without a filter,
-compatible shared and dedicated targets remain eligible. A single lease
+the Mac's integrity or restrict who can claim a worker. Configure [device pools](fleet.md#restrict-device-control-by-pool) to limit
+each credential. Without a filter, all compatible targets permitted by the hub remain eligible. A single lease
 can run several files. Use separate invocations for isolation between files.
 
 Both `tether-fleet flow run` and `tether-fleet run` accept `--kind`, `--model`,

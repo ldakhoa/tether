@@ -556,6 +556,46 @@ simulator's background work. Use `--keep push,photos` for features a suite needs
 `--service-tier stock` for a normal boot. Changing the selection restarts a running simulator.
 The device list marks reduced services until the next restart; **Runs** shows what was requested.
 
+### Restrict device control by pool
+
+By default a device-control token can request any eligible virtual device.
+To separate CI and developer credentials, create a regular file named
+`device-pools.json` in the hub state directory. Begin with `[]` to deny all
+agent access. Set `TETHER_HUB_REQUIRE_DEVICE_POOLS=1` in the hub service
+environment so a missing file after a restore prevents startup. Any value,
+including an empty string, requires the file.
+
+In **Settings → Tokens**, expand **Token ID for device pools** on each Mac
+and device-control token. Each issuer can share their IDs with the operator.
+Keep the actual bearer tokens private. Replace the example IDs below.
+
+```json
+[
+  {"mac":"AAAAAAAAAAAAAAAAAAAAAA","mode":"single_use","tokens":["BBBBBBBBBBBBBBBBBBBBBB"]},
+  {"mac":"CCCCCCCCCCCCCCCCCCCCCC","mode":"shared","tokens":["DDDDDDDDDDDDDDDDDDDDDD"]}
+]
+```
+
+Each row binds one Mac token ID to an exact mode and a list of device-control
+token IDs. Repeat a control ID across Macs to form a pool. Use `shared` for
+developer hosts, `agents_only` for reusable automation hosts and `single_use`
+for disposable workers. The hub trusts the host's reported mode. Use updated
+connectors on dedicated hosts. Older hosts without mode reporting count as shared.
+Only Mac tokens issued through an account have IDs for this policy.
+
+Restart the hub after changing the file. Invalid JSON, duplicate Macs, unknown
+fields, symbolic links or files over 64 KiB prevent startup. Omitted credentials,
+rotated IDs and mode mismatches grant no agent targets. Check discovery with
+each token and confirm that a known out-of-pool session returns HTTP 404.
+The same check covers queued requests and screenshot and UI tree inspection.
+Existing role, expiry, Mac approval and ownership checks still apply.
+
+This policy governs agent device access. Browser access, team Watch links,
+library reads and local processes keep their existing permissions. Use
+automation-only hosts to disable browser pairing and local MCP. Back up the
+policy with the state directory. Removing the file and unsetting the environment
+variable restores unrestricted pool selection after restart.
+
 ### Control a virtual device from an agent
 
 Use a trusted hub and a test account. The hub relays unredacted screen contents and input. Your

@@ -72,6 +72,10 @@ function TokenDetails({ token, now, role }: { token: TokenInfo; now: number; rol
     <p className="detail">{token.created && `Created ${date.format(token.created * 1000)} · `}
       <span className={state === 'soon' ? 'text-warning' : state === 'expired' ? 'text-error' : undefined}>{expiry}</span>
     </p>
+    {(token.host || token.devices) && <details className="detail">
+      <summary className="cursor-pointer">Token ID for device pools</summary>
+      <code className="select-all break-all">{token.id}</code>
+    </details>}
     {token.write && role === 'viewer' && <p className="detail">Build writes are suspended while you’re a Viewer.</p>}
   </div>;
 }
