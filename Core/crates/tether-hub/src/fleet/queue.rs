@@ -125,6 +125,14 @@ impl Shared {
                     }
                     if host.free_for(device, &ticket.ready) {
                         host.agent_leases.insert(device.to_owned());
+                        // Under the grant lock, give already waiting accounts
+                        // their turn before this account wins again. Stable
+                        // partition preserves each account's arrival order and
+                        // the order for every unrelated device. The winning
+                        // ticket drops before the lease reaches its caller.
+                        host.queue.0.sort_by_key(|entry| {
+                            entry.device == device && entry.principal == principal
+                        });
                         return Ok(AgentLease {
                             shared: self,
                             host: id,

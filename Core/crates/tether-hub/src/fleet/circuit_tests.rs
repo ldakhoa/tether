@@ -248,6 +248,18 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             .await,
         Err(CircuitError::TimedOut)
     ));
+    // Three principals arrive in bursts. Each gets a turn before the
+    // oldest principal's second ticket, with FIFO inside each principal.
+    let mut third = Box::pin(enqueue("q"));
+    let mut fourth = Box::pin(enqueue("q"));
+    let mut fifth = Box::pin(enqueue("r"));
+    for queued in [&mut third, &mut fourth, &mut fifth] {
+        tokio::select! {
+            biased;
+            _ = queued => panic!("granted while held"),
+            _ = std::future::ready(()) => {}
+        }
+    }
     let _neighbor = shared.reserve_agent("one", "b", &one["b"]).unwrap();
     let _other_mac = shared.reserve_agent("two", "a", &two["a"]).unwrap();
     {
@@ -274,7 +286,19 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         _ = std::future::ready(()) => {}
     }
     drop(first.await.unwrap());
-    let old = second.await.unwrap();
+    macro_rules! expect_turn {
+        ($next:ident, $later:ident) => {{
+            tokio::select! {
+                biased;
+                _ = &mut $later => panic!("a burst of tickets skipped another account"),
+                result = &mut $next => drop(result.unwrap()),
+            }
+        }};
+    }
+    expect_turn!(third, second);
+    expect_turn!(fifth, fourth);
+    expect_turn!(second, fourth);
+    let old = fourth.await.unwrap();
     let mut stale = Box::pin(enqueue("other"));
     tokio::select! {
         biased;
