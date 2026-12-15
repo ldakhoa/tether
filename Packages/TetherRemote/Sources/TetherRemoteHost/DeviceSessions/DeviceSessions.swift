@@ -171,9 +171,19 @@ public actor DeviceSessions {
 
     // MARK: What everyone sees
 
-    /// Every device that has a session, by device. A device missing from it is free.
+    /// Every device with a holder. A device without a holder may still be shutting down.
     public func states() -> [DeviceSessionState] {
         holds.map { $0.value.state(for: $0.key) }.sorted { $0.deviceID < $1.deviceID }
+    }
+
+    /// Snapshot both in one actor turn so the hub cannot see a gap between a hold and cleanup.
+    public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String]) {
+        var unavailable: [String: String] = [:]
+        for id in failedShutdowns.union(shutdowns.keys) {
+            guard let refusal = cleanupRefusal(id) else { continue }
+            unavailable[id] = SessionWording.refusal(refusal, deviceName: name(of: id), canTakeOver: false, now: clock.now)
+        }
+        return (states(), unavailable)
     }
 
     public func state(of deviceID: String) -> DeviceSessionState? {
@@ -205,7 +215,7 @@ public actor DeviceSessions {
         return hold.accessGrant
     }
 
-    /// The sessions now and after every change.
+    /// The sessions now and after every change, including completion of a shutdown.
     public func updates() -> AsyncStream<[DeviceSessionState]> {
         let (stream, continuation) = AsyncStream<[DeviceSessionState]>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
@@ -616,6 +626,9 @@ public actor DeviceSessions {
                     failedShutdowns.insert(deviceID)
                 }
                 shutdowns[deviceID] = nil
+                // Cleanup can finish without a registry event, especially on failure.
+                let snapshot = states()
+                for observer in observers.values { observer.yield(snapshot) }
             }
         }
     }

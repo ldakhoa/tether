@@ -796,6 +796,21 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
   stops, every session ends and what the sessions started is shut down; a daemon killed outright
   cannot, so what its sessions started keeps running.
+- **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
+  device. Fleet reports it as unavailable. Other devices continue working. If shutdown
+  fails, the Mac keeps refusing requests for that device for the lifetime of its session
+  manager. An operator should check the underlying simulator or emulator, confirm it
+  has stopped and resolve the failure before restarting remote access. This quarantine
+  does not survive a process restart.
+
+**Shared devices retain state.** Resuming a session continues the same hold. A new
+hold changes who can control the device. Neither ending a session nor reinstalling
+a build guarantees a signed-out app. A shutdown can preserve files, permissions and
+credentials. An approved app reset only targets app data.
+For tests requiring a clean environment, provision a fresh disposable virtual device
+per job on an isolated Mac account, disable clipboard sync and retire it afterwards.
+Fleet does not currently guarantee this isolation on a shared Mac. Never erase a
+developer device as part of automatic cleanup.
 
 Simulator.app and the person sitting at the Mac can still use any device; sessions keep the
 fleet's holders apart, not the Mac's own user.

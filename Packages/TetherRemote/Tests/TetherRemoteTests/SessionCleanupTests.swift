@@ -28,6 +28,9 @@ struct SessionCleanupTests {
                 try await sessions.withFreeDevice("one", administrator: requester) {}
             }
         }
+        let inventory = await sessions.fleetInventory()
+        #expect(inventory.held.isEmpty)
+        #expect(inventory.unavailable["one"]?.contains("shutting down") == true)
         #expect(await sessions.agentCall("one") == .shuttingDown)
         await sessions.show(browser, devices: ["one"])
         #expect(await sessions.open(browser, "one", for: .view) != nil)
@@ -39,6 +42,7 @@ struct SessionCleanupTests {
         }
         release.finish()
         await sessions.finishShutdowns()
+        #expect(await sessions.fleetInventory().unavailable.isEmpty)
         #expect(await sessions.claimAgent("one", owner: "next") == .granted)
     }
 
@@ -60,6 +64,7 @@ struct SessionCleanupTests {
         try await releaseStartedDevice(sessions)
         await sessions.finishShutdowns()
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        #expect(await sessions.fleetInventory().unavailable["one"]?.contains("could not shut down") == true)
         #expect(await sessions.agentCall("one") == .shutdownFailed)
         #expect(await sessions.agentRefusal("one")?.contains("could not shut down") == true)
         #expect(await sessions.agentCall("two") == nil)

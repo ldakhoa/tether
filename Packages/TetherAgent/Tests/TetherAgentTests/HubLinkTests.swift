@@ -283,6 +283,10 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         #expect(hubDevice(running, session: nil, start: nil).serviceTier == "reduced")
         running.serviceTier = SimulatorServiceTier(.slim, keep: [.contacts])
         #expect(hubDevice(running, session: nil, start: nil).serviceTier == "slim")
+        let cleaning = hubDevice(running, session: nil, start: nil, cleanup: "Shutting down")
+        #expect(cleaning.state == "unavailable")
+        #expect(cleaning.unavailableReason == "Shutting down")
+        #expect(cleaning.serviceTier == nil)
         running.state = .shutdown
         #expect(hubDevice(running, session: nil, start: nil).serviceTier == nil)
     }

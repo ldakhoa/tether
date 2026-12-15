@@ -378,7 +378,8 @@ private final class LinkHost: FfiHubLinkHost {
     }
 
     func devices() async -> [FfiHubDevice] {
-        let held = await sessions?.states() ?? []
+        let inventory = await sessions?.fleetInventory()
+        let held = inventory?.held ?? []
         let waits = await sessions?.startWaits() ?? [:]
         let byDevice = Dictionary(held.map { ($0.deviceID, $0) }, uniquingKeysWith: { first, _ in first })
         return await desk.devices().map { device in
@@ -387,7 +388,8 @@ private final class LinkHost: FfiHubLinkHost {
                 session: byDevice[device.id.rawValue].map { Self.summary(HubSessionReport($0)) },
                 start: waits[device.id.rawValue].map {
                     FfiHubStartWait(reason: $0.reason.rawValue, until: Int64($0.until.timeIntervalSince1970.rounded(.up)))
-                }
+                },
+                cleanup: inventory?.unavailable[device.id.rawValue]
             )
         }
     }
@@ -505,7 +507,12 @@ func hubRuntimes(_ catalogs: [BackendCatalog]) -> FfiRuntimeInventory? {
 
 /// What the hub is told about `device`: what the fleet page shows and finds it by. Its model, and
 /// why it is unavailable only while it is, are left out when the Mac knows none.
-func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHubStartWait?) -> FfiHubDevice {
+func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHubStartWait?, cleanup: String? = nil) -> FfiHubDevice {
+    var device = device
+    if let cleanup {
+        device.state = .unavailable
+        device.unavailabilityReason = cleanup
+    }
     let reason = device.unavailabilityReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     return FfiHubDevice(
         id: device.id.rawValue, name: device.name, kind: device.kind.rawValue,
