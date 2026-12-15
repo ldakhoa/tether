@@ -576,7 +576,10 @@ the MCP client each opt in separately:
    offered by the CLI, not what the token itself permits.
 
 Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
-pass its `sessionId` to `connect_device` and all subsequent device calls. One stdio connection
+pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
+includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
+disappear, its reported identity change or the Mac reconnect, a stale revision prevents
+a new claim. List devices again and review the new choice. One stdio connection
 holds one device at a time. Hidden devices are still eligible. Boot a stopped device with
 `boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
 Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a

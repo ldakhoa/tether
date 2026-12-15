@@ -250,8 +250,11 @@ does not grant permission to use it. Use `--json` to see model and capabilities.
 Both `tether-fleet flow run` and `tether-fleet run` accept `--kind`, `--model`,
 `--min-os`, `--max-os` and `--capabilities` as additional constraints on the
 initial selection. Other selection rules still apply. A mismatched `--session`
-fails even if another device qualifies. Filters do not follow subsequent
-inventory changes during admission.
+fails even if another device qualifies. On hubs that report a device
+`revision`, both runners send it on each claim attempt. A change to the
+reported device name, kind, model, platform or OS, a reported removal, or
+a Mac reconnect invalidates the selection. A power-state change alone does
+not. Older hubs lack this check. The hub can only detect changes it observes.
 
 The MCP tool `list_devices` and HTTP `GET /api/v1/devices` accept the string
 fields `platform`, `kind`, `model`, `minOs`, `maxOs` and `capabilities`. The list
