@@ -630,7 +630,7 @@ a new claim. List devices again and review the new choice.
 To wait for a pinned device, pass its revision and `waitSeconds` (1–300) to MCP
 `connect_device`. Omit it for immediate admission. The hub orders waiters by arrival
 for that device on the current Mac connection. A different device can proceed.
-Each Mac accepts up to 32 queued requests, including up to four per token.
+Each Mac accepts up to 32 queued requests, including up to four per account across all its tokens.
 A disconnect cancels the wait. A replacement Mac or changed device requires
 new discovery. The Mac still decides ownership and may refuse a grant.
 

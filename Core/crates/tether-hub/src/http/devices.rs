@@ -208,12 +208,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         let admission = if wait.is_zero() {
             shared.reserve_agent(&target.host, &target.device, &target.revision)
         } else {
+            // One wait budget per account, even when CI rotates credentials.
+            let Some(principal) = shared.device_principal(&hash) else {
+                return;
+            };
             tokio::select! {
                 biased;
                 _ = shared.shutdown.cancelled() => return,
                 _ = revoked(&shared, &hash) => return,
                 _ = client.read_u8() => return,
-                result = shared.wait_agent(&target.host, &target.device, &target.revision, &hash, wait) => result,
+                result = shared.wait_agent(&target.host, &target.device, &target.revision, &principal, wait) => result,
             }
         };
         if !shared.allows_device_agent(&hash) {
@@ -228,7 +232,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                     message: if reason == crate::fleet::CircuitError::TimedOut {
                         "Device queue wait expired.".into()
                     } else if wait.is_zero() {
-                        "Device already in use.".into()
+                        agent::RESERVED.into()
                     } else {
                         "Device queue is full.".into()
                     },

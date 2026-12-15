@@ -1,7 +1,7 @@
 use super::{AgentLease, CircuitError, LiveHost, Shared, lock};
 use std::sync::Arc;
 use tokio::sync::Notify;
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout_at};
 
 /// Per connected Mac. Waiters for unrelated devices never block one another.
 #[derive(Default)]
@@ -77,6 +77,7 @@ impl Shared {
         principal: &str,
         wait: Duration,
     ) -> Result<AgentLease<'a>, CircuitError> {
+        let deadline = Instant::now() + wait;
         let ready = Arc::new(Notify::new());
         let (ticket, disconnected) = {
             let mut hosts = lock(&self.hosts);
@@ -121,6 +122,11 @@ impl Shared {
                             h.connection == ticket.connection && h.matches_agent(device, revision)
                         })
                         .ok_or(CircuitError::NotConnected)?;
+                    // timeout_at polls its inner future before the timer.
+                    // A release and the deadline may both be ready on wake.
+                    if Instant::now() >= deadline {
+                        return Err(CircuitError::TimedOut);
+                    }
                     if host.free_for(device, &ticket.ready) {
                         host.agent_leases.insert(device.to_owned());
                         return Ok(AgentLease {
@@ -139,7 +145,7 @@ impl Shared {
                 }
             }
         };
-        timeout(wait, acquire)
+        timeout_at(deadline, acquire)
             .await
             .map_err(|_| CircuitError::TimedOut)?
     }

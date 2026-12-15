@@ -562,6 +562,14 @@ impl Shared {
         lock(&self.registry).fleet.team.device_key(hash).is_some()
     }
 
+    pub(crate) fn device_principal(&self, hash: &str) -> Option<String> {
+        lock(&self.registry)
+            .fleet
+            .team
+            .device_key(hash)
+            .map(secrets::member_id)
+    }
+
     // MARK: Macs
 
     /// The Mac a host token belongs to.

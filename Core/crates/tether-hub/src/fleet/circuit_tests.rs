@@ -128,6 +128,21 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             Err(CircuitError::NotConnected)
         ));
     }
+    // Poll the waiter again only after BOTH release and expiry. The order
+    // in which the executor notices these events must not revive the ticket.
+    let held = shared.reserve_agent("one", "b", &one["b"]).unwrap();
+    let mut late =
+        Box::pin(shared.wait_agent("one", "b", &one["b"], "late", Duration::from_millis(50)));
+    tokio::select! {
+        biased;
+        _ = &mut late => panic!("device is held"),
+        _ = std::future::ready(()) => {}
+    }
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    drop(held);
+    assert!(matches!(late.await, Err(CircuitError::TimedOut)));
+    drop(shared.reserve_agent("one", "b", &one["b"]).unwrap());
+
     let barrier = std::sync::Barrier::new(8);
     let old = std::thread::scope(|scope| {
         let attempts: Vec<_> = (0..8)
