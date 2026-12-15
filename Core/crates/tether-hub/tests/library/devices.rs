@@ -7,7 +7,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{self, DeviceAgent, MAX_REPLY, MAX_REQUEST, Reply, Request};
-use tether_hub_link::dial::Dialer;
+use tether_hub_link::dial::{Dialer, QueueMode};
 use tether_hub_link::{DeviceSummary, HostActions, HubAddress, MemberRef, WsByteStream};
 use tokio::io::AsyncWriteExt;
 use tokio::time::{sleep, timeout};
@@ -1473,6 +1473,33 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     .await;
     assert!(probe.reading.swap(false, Ordering::SeqCst));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    // A discovery revision can disappear before the upgrade. Only an
+    // automatic request may proceed with a still-authorized sibling.
+    let absent = "x".repeat(43);
+    let choices =
+        format!("/api/v1/devices/any?wait=2&candidate={absent}.{rev}&candidate={session}.{rev}");
+    assert!(dial.open(&choices, &allowed).await.is_err());
+    assert!(
+        dial.open_queue(&choices, &other, QueueMode::Automatic)
+            .await
+            .is_err()
+    );
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    let mut automatic = WsByteStream::new(
+        dial.open_queue(&choices, &allowed, QueueMode::Automatic)
+            .await
+            .unwrap(),
+    );
+    assert!(matches!(
+        agent::receive(&mut automatic, MAX_REPLY).await.unwrap(),
+        Reply::Selected { session: selected, revision, .. } if selected == session && revision == rev
+    ));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 2);
+    drop(automatic);
+    eventually("automatic release", async || {
+        !actions.held.load(Ordering::SeqCst)
+    })
+    .await;
     let mut successor = WsByteStream::new(dial.open(&channel, &allowed).await.unwrap());
     assert!(matches!(
         agent::receive(&mut successor, MAX_REPLY).await.unwrap(),

@@ -223,6 +223,16 @@ pub struct Dialer {
     tls: Option<TlsConnector>,
 }
 
+/// Automatic parallel jobs can use the surviving subset of an inventory
+/// snapshot. Explicit lists require every revision to remain valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueMode {
+    Explicit,
+    Automatic,
+}
+
+pub const AUTOMATIC_QUEUE_HEADER: &str = "tether-automatic-queue";
+
 impl Dialer {
     pub fn new(address: HubAddress) -> Result<Self, DialError> {
         let tls = if address.secure {
@@ -253,6 +263,25 @@ impl Dialer {
         path: &str,
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        self.connect(path, token, config, QueueMode::Explicit).await
+    }
+
+    pub async fn open_queue(
+        &self,
+        path: &str,
+        token: &str,
+        mode: QueueMode,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        self.connect(path, token, websocket_config(), mode).await
+    }
+
+    async fn connect(
+        &self,
+        path: &str,
+        token: &str,
+        config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
+        mode: QueueMode,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
         let failed = |error: io::Error| {
             DialError::Failed(format!(
@@ -307,9 +336,13 @@ impl Dialer {
             .header(
                 http::header::USER_AGENT,
                 concat!("tether-hub-link/", env!("CARGO_PKG_VERSION")),
-            )
-            .body(())
-            .map_err(|error| DialError::Failed(error.to_string()))?;
+            );
+        let request = match mode {
+            QueueMode::Automatic => request.header(AUTOMATIC_QUEUE_HEADER, "1"),
+            QueueMode::Explicit => request,
+        }
+        .body(())
+        .map_err(|error| DialError::Failed(error.to_string()))?;
         match tokio_tungstenite::client_async_with_config(request, stream, Some(config)).await {
             Ok((socket, _)) => Ok(socket),
             Err(WsError::Http(response)) => {

@@ -10,6 +10,7 @@ use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
 use tether_hub_link::device_filter::DeviceFilter;
+use tether_hub_link::dial::{AUTOMATIC_QUEUE_HEADER, QueueMode};
 use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -128,19 +129,37 @@ fn wait_duration(field: &str) -> Option<Duration> {
 
 /// The order is the caller's preference. Never expand the candidate set
 /// beyond explicit, currently authorized discovery revisions.
-fn choices(mut devices: Vec<Target>, query: &str) -> Option<(Vec<Target>, Duration)> {
+fn choices(
+    mut devices: Vec<Target>,
+    query: &str,
+    mode: QueueMode,
+) -> Option<(Vec<Target>, Duration)> {
     let mut fields = query.split('&');
     let wait = wait_duration(fields.next()?)?;
     let mut targets = Vec::new();
+    let mut seen = Vec::new();
     for field in fields {
-        if targets.len() == 4 {
+        let (session, revision) = field.strip_prefix("candidate=")?.split_once('.')?;
+        if seen.len() >= 4 || seen.contains(&session) {
             return None;
         }
-        let (session, revision) = field.strip_prefix("candidate=")?.split_once('.')?;
-        let index = devices.iter().position(|device| {
+        seen.push(session);
+        // Even discarded candidates count towards the limit. Never accept
+        // malformed fields or allow the same session at two revisions.
+        if mode == QueueMode::Automatic
+            && ![session, revision]
+                .iter()
+                .all(|id| id.len() == 43 && secrets::well_formed(id))
+        {
+            return None;
+        }
+        if let Some(index) = devices.iter().position(|device| {
             device.summary["sessionId"] == session && device.revision == revision
-        })?;
-        targets.push(devices.swap_remove(index));
+        }) {
+            targets.push(devices.swap_remove(index));
+        } else if mode == QueueMode::Explicit {
+            return None;
+        }
     }
     (!targets.is_empty()).then_some((targets, wait))
 }
@@ -209,7 +228,14 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     };
     let flexible = inspection.is_none() && session == "any";
     let (targets, wait) = if flexible {
-        let Some(selection) = choices(devices, request.uri().query().unwrap_or_default()) else {
+        let mut modes = headers.get_all(AUTOMATIC_QUEUE_HEADER).iter();
+        let mode = match (modes.next(), modes.next()) {
+            (None, _) => QueueMode::Explicit,
+            (Some(value), None) if value == "1" => QueueMode::Automatic,
+            _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue mode."),
+        };
+        let Some(selection) = choices(devices, request.uri().query().unwrap_or_default(), mode)
+        else {
             return error(
                 &shared,
                 StatusCode::CONFLICT,
@@ -691,7 +717,12 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
             })
             .collect()
     };
-    let (rows, wait) = choices(devices(), "wait=5&candidate=2.rev&candidate=0.rev").unwrap();
+    let (rows, wait) = choices(
+        devices(),
+        "wait=5&candidate=2.rev&candidate=0.rev",
+        QueueMode::Explicit,
+    )
+    .unwrap();
     assert_eq!(rows[0].host, "host2");
     assert_eq!(rows[1].host, "host0");
     assert_eq!(wait, Duration::from_secs(5));
@@ -704,6 +735,49 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
         "wait=1&candidate=1.rev&wait=2",
         "wait=1&candidate=1.rev&candidate=2.rev&candidate=3.rev&candidate=4.rev&candidate=0.rev",
     ] {
-        assert!(choices(devices(), query).is_none());
+        assert!(choices(devices(), query, QueueMode::Explicit).is_none());
+    }
+}
+
+#[test]
+fn automatic_queue_preserves_survivor_order_and_bounds_the_original_request() {
+    let ids: Vec<_> = (0..6).map(|_| secrets::random_secret()).collect();
+    let rev = secrets::random_secret();
+    let stale = secrets::random_secret();
+    let pick = |query: &str| {
+        let devices = (0..3)
+            .map(|i| Target {
+                host: format!("host{i}"),
+                lease_limit: None,
+                device: "same".into(),
+                revision: rev.clone(),
+                summary: json!({"sessionId":ids[i]}),
+            })
+            .collect();
+        choices(devices, query, QueueMode::Automatic)
+    };
+    let candidate = |i: usize| format!("&candidate={}.{rev}", ids[i]);
+    let old = format!("&candidate={}.{stale}", ids[0]);
+    let query = format!(
+        "wait=3{old}{}{}{}",
+        candidate(2),
+        candidate(3),
+        candidate(1)
+    );
+    let (rows, wait) = pick(&query).unwrap();
+    assert_eq!(wait, Duration::from_secs(3));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].host, "host2");
+    assert_eq!(rows[1].host, "host1");
+    for invalid in [
+        format!("wait=3{old}{}", candidate(3)),
+        format!("wait=3{old}{}", candidate(0)),
+        format!("wait=3{old}{old}{}", candidate(1)),
+        format!("{query}{}", candidate(4)),
+        format!("wait=3&candidate=typo.{rev}{}", candidate(1)),
+        format!("wait=3&candidate={}.bad{}", ids[0], candidate(1)),
+        format!("wait=3{}&wait=4", candidate(1)),
+    ] {
+        assert!(pick(&invalid).is_none());
     }
 }
