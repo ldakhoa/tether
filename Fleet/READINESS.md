@@ -36,8 +36,9 @@ source entry. A matching screen, endpoint or tool name alone cannot close a case
 
 Humans, MCP and CI can contend for one device. H/src/http/devices.rs currently builds
 a permission-filtered snapshot with a stable target ID derived from host and device.
-C/src/flow/fleet.rs filters and truncates candidates on the client. The worker in
-C/src/flow/runner/fleet.rs waits by retrying the same target. The hub now reserves a
+C/src/flow/fleet.rs ranks the initial inventory. Parallel workers share a bounded
+set of alternates. C/src/flow/runner/fleet.rs can switch after explicit contention
+before a grant. An ambiguous response cannot redirect an action. The hub reserves a
 virtual target before contacting the Mac for agent control or an HTTP inspection.
 The reservation ends with that request. Browser control and final ownership remain
 with the Mac. A snapshot and a stable device ID do not confer an exclusive lease.
@@ -49,7 +50,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. Open scheduling across interchangeable devices, fairness across accounts, starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E15 checks the load age boundary. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
 | L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. Add pool-specific credentials, provisioning provenance, limits, cleanup and cross-pool denial. |
-| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9 and E17 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
+| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
 | L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
 | AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
 | SAFE · U4 R1 #1202 | Slow readers, oversized messages, disk reserve, memory pressure and shutdown preserve service and bounded resources. No orphan streams, workers or helper processes. | Partial · H/src/fleet.rs, H/src/runs, R transport | H/src/fleet/circuit_tests.rs and H/tests/library/videos.rs. Stress many clients, interrupted downloads, upload exhaustion, disconnect storms and actual process termination. |
@@ -112,7 +113,7 @@ No virtual device workflow result established at that SHA. Request independent r
 | P0-04 L6 | Delay shutdown, deny browser and agent claims until completion. Expose failure and prevent unsafe reuse | Race reproduced locally on d28e9a94 using a gated shutdown in SessionCleanupTests. Agent claim, browser view and takeover succeeded during cleanup. 0af5b508 guards grants, starts and removal, quarantines failed stops for the actor lifetime and reports the reason. Local swift test --package-path Packages/TetherRemote passed 357 tests including delayed shutdown, failure, sibling access and reuse before inventory refresh. 4083591b reports cleanup as unavailable to the hub and refreshes observers at completion. Local filters passed 66 session and 14 HubLink tests. 85ce1c47 and E11 fence named Fleet starts during release. Outstanding live delayed cleanup, restart persistence, operator recovery and native boot cancellation. |
 | P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Local 87e0dd14 and E10 reproduce byte retention after reinstall on both platforms. AndroidSession install -r and SimulatorSession install preserve developer state. capture/verify.rs resets one app only. Cross-user login, keychain, permissions, clipboard and network remain unverified against pinned docs/testing/qa-session.md and docs/automation/flows.md. |
 | P1-01 L1–4 | With A now busy, auto-select B before action. Honor pins and never replay uncertain dispatch | Partial. E4–E7 through b46b405d fence agent admission. E13 adds load preference and pinned MCP waits. E14 verifies parallel fallback against a stub hub. Live two-host races, stale inventory and capacity changes still need evidence. |
-| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9 and E17 bound external commands and fail on unconfirmed release. Other Drop paths log release trouble and H/src/runs.rs can retain running for 24 hours. No restart or crash recovery proof. |
+| P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. Other Drop paths log release trouble and H/src/runs.rs can retain running for 24 hours. No restart or crash recovery proof. |
 | P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks locally, H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. End-to-end proof missing. |
 | P1-05 NET | Block new and pooled connections and WebSockets, isolate siblings and restore after exit | Partial. SimulatorFilter.handleNewFlow and docs/simulator-network.md leave open sockets at risk. Exercise established traffic. |
 | P2-01 UX2 | Explain Done build Test restriction and next action visibly, via keyboard, touch and screen reader | Static issue in W/Builds.tsx disabled title. Assistive checks outstanding. |
@@ -304,6 +305,34 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   host inventory counts, filtered backend diagnostics and comparison with
   the browser inventory for the hosted discovery failure. The local debug
   daemon built and the Node syntax check passed. Hosted retest pending.
+
+- E21 · Local development checkout during the 0e9dcf4e integration, 2026-12-15.
+  With the 7d65cec2 harness run `TETHER_TEST_SUITE_TIMEOUT=1 JOBS=4 bash
+  Scripts/test-flow-live.sh android-suite`. An isolated Pixel 5 on Android 15
+  API 35 passed in 31.86 s. The first cold job established native identity,
+  delivered a Watch frame, refused a competing command, reported JUnit and
+  retired Watch. The second job exceeded its one-second command timeout, exited
+  2, preserved the partial file and reported aborted. Both returned to shutdown
+  with no holder. The f89d018c discovery probe in `ios-frame` reported 46 local
+  simulators, one matching target and a successful frame test in 3.06 s.
+  These are individual test durations from local builds during integration.
+  Repeat on the release SHA. Neither hosted discovery nor cross-user data
+  isolation is established by these results.
+
+- E22 · Integration at 2ce21b7f and 6c92bf90, 2026-12-15. Standalone
+  session pairing stays separate from Fleet credentials. Browser app data
+  resets still require fresh Mac approval on an exact virtual target. Hosts
+  advertising both erase tools show a single device erase action. Simulator
+  overlay and replay checks share native coordinate conversion and reject
+  mid-check display changes. Verify landscape and rotation live under INPUT.
+  Local Web Remote typecheck and 772 Node tests passed. From Core, cargo fmt
+  and workspace Clippy with warnings denied passed. The locked workspace
+  run recorded 2,156 passes, one ignored benchmark and one failure.
+  The tether-mcp helper took 2.137 s to report server off against a 1.8 s
+  limit. All five helper tests passed on three unchanged retries. Dedicated
+  simulator directory reopening failed intermittently in local Swift tests.
+  [Hosted simulator job](https://github.com/ldakhoa/tether/actions/runs/49508492226/job/152416757949)
+  pending. A successful build alone cannot close P0-02.
 
 ## Measurement and release protocol
 
