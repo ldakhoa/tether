@@ -334,6 +334,19 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   [Hosted simulator job](https://github.com/ldakhoa/tether/actions/runs/49508492226/job/152416757949)
   pending. A successful build alone cannot close P0-02.
 
+- E23 · Local 507bab11, 2026-12-15. On 6c92bf90 immediate reacquisition
+  failed in two daemon runs and once in twelve additional runs. In a separate
+  Swift probe using the same implementation with descriptor visibility changed,
+  `dup` retained the lock after dropping the owner until the duplicate closed.
+  Explicit unlock allowed immediate reacquisition while a live owner still
+  excluded another worker. This reproduces one mechanism for the failure.
+  The original failing test did not trace child file descriptors. Run
+  `swift test --package-path Packages/TetherDaemon --filter
+  'HubOptionsTests|theDaemonOffersEveryToolButThoseThatNeedTheApp|FleetSimulatorSlot'`.
+  All 20 tests passed in 25 consecutive runs, including process death with
+  pending cleanup. This does not establish recovery during native boot.
+  All 259 local TetherAgent tests also passed with warnings treated as errors.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
