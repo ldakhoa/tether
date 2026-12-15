@@ -36,6 +36,7 @@ if [[ "$mode" != --web-only ]]; then
         Scripts/build-remote-core.sh --native-only "${binding_flags[@]+${binding_flags[@]}}"
     fi
     Scripts/build-sim-camera.sh
+    Scripts/build-view-probe.sh
     Scripts/build-duo-angle-watcher.sh
     Scripts/build-android-agent.sh --optional
 
@@ -54,8 +55,9 @@ if [[ "$mode" != --web-only ]]; then
     fi
     cp Core/build/{tether,tether-mcp} "$daemon_bin/tether-daemon" "$recording_bin/tether-recording-inspect" "$staging/bin/"
     cp Packages/TetherSimulator/SimCamera/build/TetherSimCamera.dylib \
+       Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib \
        Packages/TetherSimulator/DuoAngleWatcher/build/TetherDuoAngleWatcher "$staging/bin/"
-    for helper in tether tether-mcp tether-daemon tether-recording-inspect TetherSimCamera.dylib TetherDuoAngleWatcher; do
+    for helper in tether tether-mcp tether-daemon tether-recording-inspect TetherSimCamera.dylib TetherViewProbe.dylib TetherDuoAngleWatcher; do
         lipo -verify_arch "$MAC_ARCH" "$staging/bin/$helper" || {
             echo "Missing $MAC_ARCH slice in $helper." >&2
             exit 1

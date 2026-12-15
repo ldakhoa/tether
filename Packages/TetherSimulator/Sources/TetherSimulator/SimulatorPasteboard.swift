@@ -2,6 +2,7 @@ import Foundation
 import TetherCore
 
 struct PasteField: Equatable, Sendable {
+    static let typingWarning = "The focused field did not change after typing. Check the field before trying again."
     let display: UInt32
     let pid: Int32
     let identifier: String
@@ -20,7 +21,7 @@ struct PasteField: Equatable, Sendable {
         try Task.checkCancellation()
         try await send()
         try await before?.confirmChange(after: text, focusedField: focusedField,
-            warning: "The focused field did not change after typing. Check the field before trying again.")
+            warning: typingWarning)
     }
 
     func confirmChange(after text: String, focusedField: @Sendable () async -> PasteField?, warning: String) async throws {

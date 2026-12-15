@@ -156,7 +156,7 @@ keys (the bar says **Device**):
 | Device | Copy and cut to your computer | Paste |
 | --- | --- | --- |
 | Android emulator that Tether controls over gRPC | Yes, 32 KiB at most | Any text |
-| iOS or iPadOS simulator | Yes | What a US keyboard types; other text while the Mac does not sync pasteboards (below), 256 KiB at most |
+| iOS or iPadOS simulator | Yes | US keyboard text, plus up to 256 KiB of other text with sync off or [direct typing](#direct-unicode-typing) enabled |
 | watchOS or visionOS simulator | No | What a US keyboard types |
 | Real iPhone or iPad, real Android device, emulator without gRPC | No | What the device can type |
 
@@ -170,7 +170,7 @@ refuses the rest, as a simulator does while the Mac syncs pasteboards.
 
 Simulator's **Edit ▸ Automatically Sync Pasteboard**, on the Mac, keeps every simulator's
 pasteboard and the Mac's clipboard the same. A simulator's pasteboard is then the Mac's clipboard,
-so Tether does not write it: text a US keyboard cannot type is refused, with that reason. Turn the
+so Tether does not write it. By default, text a US keyboard cannot type is refused. Turn the
 setting off in Simulator, or with
 `defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false`, to paste it. Tether
 reads the setting each time and never changes it. A Mac that serves several people should have it
@@ -189,6 +189,22 @@ every character arrived.
 
 Agents and the `tether` command can copy the selection too, and read and set a device's clipboard;
 reading it asks you first ([The `tether` command](cli.md)).
+
+#### Direct Unicode typing
+
+On iOS and iPadOS 17 or later, the Mac operator can enable direct typing for trusted test apps.
+Set `TETHER_SIMULATOR_TEXT_APPS=dev.example.one,dev.example.two` in the environment of the
+Tether host before starting it. Use exact bundle IDs. System apps and wildcards are excluded.
+Quit the test app and launch it through that host so it loads the bundled typing helper.
+Repeat after restarting the host. Launching with View Inspector takes precedence and requires
+a separate launch for direct typing.
+
+With this setting, text outside the US layout goes directly to the focused UIKit text field
+(including secure fields) or text view. UIKit checks the edit as a single insertion. This
+doesn't simulate individual keys. Neither clipboard is used. Tether refuses this input in
+other apps, web views, or when it cannot identify the foreground app or active field.
+If delivery is uncertain, check the field before retrying. Tether never resends the text
+automatically. US keyboard input and explicit clipboard actions are unchanged.
 
 ### Sound
 

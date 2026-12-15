@@ -10,6 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "../TetherCore"),
+        .package(path: "../TetherViewProbe"),
     ],
     targets: [
         // Every call into CoreSimulator, SimulatorKit and AccessibilityPlatformTranslation lives here.
@@ -32,6 +33,7 @@ let package = Package(
             dependencies: [
                 "TetherSimulatorBridge",
                 "TetherCameraFeed",
+                .product(name: "TetherViewProbe", package: "TetherViewProbe"),
                 .product(name: "TetherCore", package: "TetherCore"),
             ]
         ),

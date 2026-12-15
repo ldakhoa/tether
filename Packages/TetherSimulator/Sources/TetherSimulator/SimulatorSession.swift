@@ -3,6 +3,7 @@ import Foundation
 import Synchronization
 import TetherCore
 import TetherSimulatorBridge
+import TetherViewProbe
 
 /// An open connection to one booted simulator.
 ///
@@ -627,7 +628,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// Types with the hardware keyboard, one keystroke per character, so it works for any text
     /// the US layout can produce, at any length, with newlines and tabs.
     ///
-    /// Text outside the US layout (accents, emoji, CJK) goes on the pasteboard and is pasted, but
+    /// With direct typing enabled, text outside the US layout goes only to opted-in UIKit apps.
+    /// Otherwise it goes on the pasteboard and is pasted, but
     /// only while Simulator's "Automatically Sync Pasteboard" preference is off. While it is on
     /// (the default) CoreSimulatorService copies a simulator's pasteboard to the Mac's clipboard,
     /// even when Simulator.app is not running, and Tether never touches the Mac clipboard: the
@@ -643,6 +645,20 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     public func typeText(_ text: String) async throws {
         guard capabilities.contains(.keyboard) else { throw DeviceError.unsupported("keyboard input") }
         guard let strokes = USKeyboardLayout.keystrokes(for: text) else {
+            if let policy = directTyping {
+                try checkOpen()
+                try Task.checkCancellation()
+                _ = await GuestPreparation.passwordAutoFill.prepare(guest)
+                guard let app = try? await foregroundApp(), policy.allows(app), let pid = app.processID else {
+                    try Task.checkCancellation()
+                    throw DeviceError.operationFailed("Focus a field in an app enabled for direct typing on this Mac.")
+                }
+                try checkOpen()
+                try Task.checkCancellation()
+                let outcome = await SimulatorTextInput.insert(text, simulator: device.id.rawValue, bundleID: app.bundleID, processID: pid)
+                try Task.checkCancellation()
+                return try DirectTyping.confirm(outcome)
+            }
             try await typeThroughPasteboard(text)
             return
         }
@@ -658,6 +674,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         } else {
             try await type(strokes, checkPasswordSheet: turnedOffNow)
         }
+    }
+
+    var directTyping: DirectTyping? {
+        guard device.platform == .iOS || device.platform == .iPadOS else { return nil }
+        return DirectTyping(ProcessInfo.processInfo.environment["TETHER_SIMULATOR_TEXT_APPS"])
     }
 
     private func type(_ strokes: [Keystroke], checkPasswordSheet turnedOffNow: Bool) async throws {
@@ -1074,8 +1095,18 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         var arguments = ["launch"]
         if options.terminateRunning { arguments.append("--terminate-running-process") }
         arguments += [device.id.rawValue, bundleID] + options.arguments
+        var environment = options.environment
+        if let policy = directTyping, policy.bundles.contains(bundleID),
+           environment[ViewProbeEnvironment.socketDirectory] == nil,
+           policy.allows(SimulatorMapping.appInfo(bundleID: bundleID, properties: try await installedApp(bundleID))) {
+            guard let library = ViewProbeLibrary.locate() else {
+                throw DeviceError.operationFailed("Install the simulator text input library on this Mac before launching the app.")
+            }
+            environment = try SimulatorTextInput.launchEnvironment(
+                simulator: device.id.rawValue, bundleID: bundleID, library: library, merging: environment)
+        }
         let output = try await simctl.check(
-            arguments, environment: SimulatorMapping.launchEnvironment(options.environment), operation: "to launch \(bundleID)")
+            arguments, environment: SimulatorMapping.launchEnvironment(environment), operation: "to launch \(bundleID)")
         return SimulatorMapping.processID(fromLaunchOutput: output.standardOutput)
     }
 
