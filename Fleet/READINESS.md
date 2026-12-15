@@ -1687,6 +1687,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E227 · 3cfbfdfa extends P1-02. Dropping the channel after boot dispatch reproduced a generic connection error and an aborted preparation with cleanup unconfirmed. The CLI now identifies the unknown boot outcome explicitly, and the hosted harness recognizes the exact redacted label. A second test withholds a proof reply during a live child command. The driver PID disappears, one start is recorded, no video is collected, the run is aborted as an environment failure and release remains unconfirmed. Seven external CLI tests and 35 Node fixture tests passed locally, plus fmt and strict Clippy. Fake hub and ADB only. The hosted fault source and real device retirement still require separate proof.
 
+- E228 · Rebuilt debug standalone and fleet-cli with JOBS=4 at fa7bb791. TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite passed 1/1 in 37.262 s, no skips. Seed launch 1.296 s and terminate 0.268 s. App sandbox, Keychain and camera checked fresh and persisted across reinstall within the lease. Shutdown confirmed with no pending marker and simulator removal verified. This default-set test cannot prove two private users are isolated. Separately 23d288c3 hosted [dashboard](https://github.com/ldakhoa/tether/actions/runs/49670749518), [image](https://github.com/ldakhoa/tether/actions/runs/49670749636) and both [Linux jobs](https://github.com/ldakhoa/tether/actions/runs/49670749521) passed. macOS jobs still queued at observation.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
