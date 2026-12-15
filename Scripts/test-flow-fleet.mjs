@@ -44,6 +44,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     if (parallel) assert.ok(worker && !replenish, 'two workers require Android without replenishment')
     const storage = process.env.TETHER_TEST_WORKER_STORAGE === '1'
     if (storage) assert.ok(worker && !warm, 'storage test requires a cold Android worker')
+    const hostLoss = process.env.TETHER_TEST_WORKER_HOST_LOSS === '1'
+    if (hostLoss) assert.ok(worker && !warm && !parallel && !storage, 'host loss requires one isolated cold worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
     if (offlineRetirement) assert.ok(warm && !replenish, 'hub loss requires a single warm Android worker')
     if (worker) {
@@ -332,9 +334,22 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 progress('Termination before admission retired the private worker')
                 daemon = startDaemon()
             }
-            // Leave the first worker unclaimed. The next two must survive the
+            let verifyReplacement
+            if (hostLoss) {
+                const { crashColdWorker } = await import('./fixtures/fleet-host-loss.mjs')
+                verifyReplacement = await crashColdWorker({
+                    daemon, target: await liveTarget(), directory, captureAgent, devices, inventoryRows,
+                    assertWatchEnded, startDaemon, until,
+                })
+                daemon = startDaemon()
+            }
+            // Leave one worker unclaimed. The next two must survive the
             // same idle deadline once a suite has taken the lease.
-            await liveTarget()
+            const idle = await liveTarget()
+            if (verifyReplacement) {
+                await verifyReplacement(idle)
+                progress('Cold host loss retired Watch, blocked restart and fenced stale claims')
+            }
             await confirmRetirement()
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
             assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)

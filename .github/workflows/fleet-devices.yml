@@ -53,8 +53,9 @@ jobs:
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify clipboard isolation across fresh headless Android workers
         run: bash Scripts/test-flow-live.sh android-clipboard
-      - name: Check isolation between disposable Android jobs
+      - name: Check stopped worker crash quarantine and disposable Android job isolation
         env:
+          TETHER_TEST_WORKER_HOST_LOSS: '1'
           TETHER_TEST_FLEET_WORKER: '1'
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify bounded Android replenishment and idle retirement

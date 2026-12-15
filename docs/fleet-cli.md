@@ -497,6 +497,26 @@ following pair of jobs. This case requires a single worker without
 automatic replenishment. A crash of the daemon itself still requires
 inspection of its private storage.
 
+For daemon loss with a leased but stopped Android device, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_WORKER_HOST_LOSS=1 \
+  FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+The harness kills only its own worker after confirming a busy, stopped
+device. It checks that inventory and Watch retire, then restarts against
+the same state directory. The restart must refuse the old home and
+preserve the original directory, AVD and pointer file identities. After
+both processes exit, the harness moves that stopped test home aside,
+checks that the original session and revision cannot claim the replacement
+and runs the normal cold suites. The dedicated CI workflow includes this case.
+
+The test uses disposable storage and never boots the interrupted AVD.
+For an operational worker, follow the [private AVD recovery guidance](fleet.md)
+before restarting. A missing hub entry alone cannot establish that a running
+emulator has stopped.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run
