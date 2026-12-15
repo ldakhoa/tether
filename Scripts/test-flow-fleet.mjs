@@ -195,7 +195,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
-    async function watchFrame(link, sample, duringWatch) {
+    async function watchFrame(link, sample, duringWatch, receive) {
         const url = new URL(link)
         assert.equal(url.origin, publicOrigin ?? origin)
         assert.equal(url.pathname, '/watch')
@@ -209,8 +209,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         socket.onmessage = event => {
             if (!(event.data instanceof ArrayBuffer)) return
             frames++
+            if (!frame && sample) sample.received = performance.now()
+            receive?.(event.data)
             if (frame) return
-            if (sample) sample.received = performance.now()
             frame = Buffer.from(event.data)
         }
         try {
@@ -492,7 +493,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { target, devices, watchFrame, recoverHub, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { directory, target, devices, watchFrame, recoverHub, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -847,7 +848,16 @@ if (process.env.TETHER_LIVE_FRAME) {
             deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon, raceClaims, recoverHub } = await fleet(context, { android, liveName, deviceSet, suite })
+        const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon, raceClaims, recoverHub } = await fleet(context, { android, liveName, deviceSet, suite })
+        let input
+        if (process.env.TETHER_TEST_FLEET_INPUT === '1') {
+            assert.ok(!suite && !process.env.TETHER_FRAME_SAMPLES)
+            for (const flag of ['TETHER_TEST_HUB_RESTART', 'TETHER_TEST_FLEET_RACE', 'TETHER_WATCH_RESOURCES']) {
+                assert.notEqual(process.env[flag], '1', flag)
+            }
+            const { prepare, probe } = await import('./fixtures/fleet-input/timing.mjs')
+            input = probe(prepare(directory, platform, liveName))
+        }
         if (process.env.TETHER_TEST_HUB_RESTART === '1') {
             assert.ok(!suite, 'hub restart needs a booted frame target')
             assert.notEqual(process.env.TETHER_TEST_FLEET_RACE, '1', 'run the owner and hub loss cases separately')
@@ -880,8 +890,11 @@ if (process.env.TETHER_LIVE_FRAME) {
             const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
             const granted = performance.now()
             try {
-                assert.ok(await watchFrame(session.watchUrl, sample, measure && (check => measure('watch', attempt, check))) > 0)
-                if (measure) {
+                const observe = input ? async check => {
+                    sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }))
+                } : measure && (check => measure('watch', attempt, check))
+                assert.ok(await watchFrame(session.watchUrl, sample, observe, input?.receive) > 0)
+                if (measure || input) {
                     assert.ok((await devices()).some(device => device.sessionId === target.sessionId
                         && device.revision === target.revision && device.busy), 'Watch lost its reservation')
                 }
@@ -895,7 +908,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             if (measure) await measure('released', attempt)
             context.diagnostic('Fleet Watch ' + JSON.stringify({
                 transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
-                platform, attempt, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
+                platform, attempt, inputMs: sample.inputMs, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),
             }))

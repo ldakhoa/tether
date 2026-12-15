@@ -4,12 +4,17 @@ set -euo pipefail
 umask 077
 src="$(cd "$(dirname "$0")" && pwd)"
 out="$1"
+case "${2:-login}" in
+    login) name=SessionProbe; package=sessionprobe ;;
+    pulse) name=Pulse; package=pulse; src="$src/../fleet-input" ;;
+    *) exit 64 ;;
+esac
 jar="$ANDROID_HOME/platforms/android-35/android.jar"
 tools="$ANDROID_HOME/build-tools/35.0.0"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-javac --release 11 -classpath "$jar" -d "$tmp" "$src/SessionProbe.java"
-"$tools/d8" --lib "$jar" --output "$tmp" "$tmp/dev/tether/sessionprobe/SessionProbe.class"
+javac --release 11 -classpath "$jar" -d "$tmp" "$src/$name.java"
+"$tools/d8" --min-api 28 --lib "$jar" --output "$tmp" "$tmp/dev/tether/$package/$name.class"
 "$tools/aapt2" link -I "$jar" --manifest "$src/AndroidManifest.xml" -o "$tmp/base.apk"
 (cd "$tmp" && zip -q base.apk classes.dex)
 keytool -genkeypair -keystore "$tmp/debug.p12" -storepass testonly -alias probe \

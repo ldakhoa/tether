@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { prepare, probe } from './timing.mjs'
+
+const name = 'TetherTest-Flow-abcdef12-123'
+const env = {
+    TETHER_ISOLATED_TEST_DEVICES: '1', TETHER_SIM_HELD: '1', TETHER_FRAME_MODE: 'frame',
+    TETHER_EMULATOR_AVD: name, TETHER_EMULATOR_SERIAL: 'emulator-5554', TETHER_EMULATOR_PID: '123',
+    ANDROID_HOME: '/tmp/sdk', TETHER_SIM_UDIDS: '12345678-1234-1234-1234-123456789abc',
+}
+
+test('requires isolated frame mode before any command', () => {
+    for (const key of ['TETHER_ISOLATED_TEST_DEVICES', 'TETHER_SIM_HELD', 'TETHER_FRAME_MODE']) {
+        let commands = 0
+        assert.throws(() => prepare('/', 'android', name, { ...env, [key]: '' }, () => commands++))
+        assert.equal(commands, 0)
+    }
+})
+
+test('refuses mismatched virtual devices before installation', () => {
+    for (const platform of ['ios', 'android']) {
+        const commands = []
+        assert.throws(() => prepare('/', platform, name, env, (_, args) => {
+            commands.push(args)
+            return platform === 'ios' ? JSON.stringify({ devices: { os: [{ name, udid: 'different' }] } }) : 'different'
+        }))
+        assert.equal(commands.length, 2)
+        assert.ok(!commands.flat().includes('install'))
+    }
+})
+
+test('rechecks Android identity after install before launch', () => {
+    let reads = 0
+    let launch = false
+    assert.throws(() => prepare('/', 'android', name, env, (_, args) => {
+        if (args.includes('emu')) return ++reads === 1 ? name : 'changed'
+        if (args.includes('shell')) launch = true
+        return 'Success'
+    }))
+    assert.equal(reads, 2)
+    assert.equal(launch, false)
+})
+
+function fake() {
+    let ms = 0
+    const advance = step => { ms += step }
+    const timing = probe(data => { advance(5); return data.toString() }, () => ms, advance)
+    return { advance, ...timing, receive: value => timing.receive(Buffer.from(value)) }
+}
+const check = () => {}
+
+test('uses first matching arrival before decode or acknowledgement', async () => {
+    const { receive, measure, advance } = fake()
+    receive('blue')
+    let i = 0
+    const samples = await measure(check, () => {
+        advance(11)
+        receive('other')
+        const expected = i++ % 2 ? 'blue' : 'red'
+        receive(expected)
+        advance(2)
+        receive(expected)
+        advance(90)
+    })
+    assert.deepEqual(samples, Array(10).fill(16))
+})
+
+test('no replay on missing color, closed Watch, invalid frame or ambiguous reply', async () => {
+    for (const reason of ['missing', 'closed', 'invalid', 'ambiguous']) {
+        const { receive, measure } = fake()
+        receive('blue')
+        let calls = 0
+        await assert.rejects(measure(() => {
+            if (calls && reason === 'closed') throw Error('closed')
+        }, () => {
+            calls++
+            if (reason === 'invalid') receive(Buffer.alloc(1024 * 1024 + 1))
+            else if (reason === 'ambiguous') { receive('red'); throw Error('ambiguous') }
+            else receive('blue')
+        }), new RegExp(reason, 'i'))
+        assert.equal(calls, 1)
+    }
+})
