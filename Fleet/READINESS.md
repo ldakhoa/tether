@@ -1,0 +1,133 @@
+# Fleet production readiness
+
+**Release blocked.** Baseline assessment on 2026-12-15 against Fleet `149ea404`.
+This file is the persistent checklist. Update it and the [source register](SOURCES.md)
+at each milestone, including when work resumes in a new context. Keep later upstream
+work in a separate section. No release percentage until all underlying cases have evidence.
+
+## Scope and decision rules
+
+Build a self-hosted mobile development and QA platform for people, AI agents and CI.
+Cover every shipped Tapflow behavior and unfinished roadmap item through Phase 5+
+at [6995cc7](https://github.com/jo-duchan/tapflow/tree/6995cc7a31d84f8fe309b9af5795ea4504fed495),
+including v0.34.0 and changes already in that tree. Preserve Tether's stronger local
+tools, remote control, explicit approvals, scoped credentials and privacy defaults.
+Keep Fleet's React/shadcn dashboard, Tether identity and existing Web Remote canvas.
+Use Linear's approach to hierarchy, keyboard use and progressive disclosure. Reopen
+completed UI only for an observed problem. Defer commercial providers and billing.
+Work in small reviewed commits on `fleet`. Merging into main requires user approval.
+
+Each row is a release gate. Source IDs refer to the register, R1–R5+ to ROADMAP phases,
+U to the revised user brief, S to [Simlock](https://github.com/callstackincubator/simlock)
+(exclusive leases, provisioning and queues) and D to [DeviceRouter](https://agent-device.dev/docs/device-clouds#devicerouter)
+(provider-independent selection and different capabilities). Acceptance cases below
+are proposed where the brief gives no numeric target. Review thresholds before release.
+**Open** means missing work or proof. **Partial** means some behavior exists.
+**Local** covers only the stated local check. A named suite without a recorded result
+is a test target. No status implies hosted success. Resolve every discrepancy explicitly.
+
+Paths below use H = Core/crates/tether-hub, C = Core/crates/tether-fleet-client,
+F = Core/crates/tether-fleet, W = Fleet/Web/src, R = Packages/TetherRemote.
+Test paths relative to the same crate use tests/. UI tests live in Fleet/Tests
+and R/Tests/Web. Read the implementation and evidence columns together with each
+source entry. A matching screen, endpoint or tool name alone cannot close a case.
+
+## P0 — ownership, isolation and recovery
+
+Humans, MCP and CI can contend for one device. H/src/http/devices.rs currently builds
+a permission-filtered snapshot with a stable target ID derived from host and device.
+C/src/flow/fleet.rs filters and truncates candidates on the client. The worker in
+C/src/flow/runner/fleet.rs waits by retrying the same target. A Mac can reject a
+conflict, but a snapshot and a stable device ID do not confer an exclusive lease.
+
+| ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
+|---|---|---|---|
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Open · H/src/fleet.rs registry, http/devices/live.rs, Mac holds | H/tests/sessions.rs covers member sessions. Add atomic reservation, authenticated claim, revocation and concurrent race tests. Mac remains final authority. |
+| L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, C/src/flow/fleet.rs | Existing client filters platform/name/state. Publish trustworthy model and capabilities, test missing values, aliases, duplicate names, numeric OS ordering and hidden hardware. |
+| L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Open · worker polls a fixed device | No hub queue evidence. Test noisy clients, starvation, simultaneous cancellation and wakeup, quotas and bounded memory. |
+| L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2. Test stale telemetry, failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
+| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Open · F/src/external.rs, C/src/flow/runner/fleet/external.rs | E2 verifies local identity only. Add pool policies, provenance, limits, creation failure rollback and cross-pool denial. |
+| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Open · R host disconnect grace and explicit flow reset | No crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
+| L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
+| AUTH · U4 R3 #1378 #1252 | Exercise admin, tester, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
+| SAFE · U4 R1 #1202 | Slow readers, oversized messages, disk reserve, memory pressure and shutdown preserve service and bounded resources. No orphan streams, workers or helper processes. | Partial · H/src/fleet.rs, H/src/runs, R transport | H/src/fleet/circuit_tests.rs and H/tests/library/videos.rs. Stress many clients, interrupted downloads, upload exhaustion, disconnect storms and actual process termination. |
+| CI · U4 R4 #44 #1209 #1211 | Run disposable iOS and Android jobs locally and on hosted CI. Verify cold start, contention, parallel isolation, watch retirement, cancellation and cleanup even after failure. | Partial · .github/workflows/fleet-{devices,frame,web}.yml, .github/actions/fleet-flow | E2 is local only. Archive hosted job URLs, exact images, JUnit and cleanup evidence. Check untrusted PRs cannot receive secrets. |
+
+## P1 — deploy and use the product
+
+| ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
+|---|---|---|---|
+| SET · U4 R2 R4 #1335 #851 | On a clean supported host install, configure, diagnose in JSON, join, pause, leave and upgrade. Diagnose wrong port, missing SDK, running hub and failed migration without losing data. | Partial · F/src/{setup,doctor}.rs, docs/fleet-cli.md, Mac Remote settings | F/tests/{setup,cli}.rs. Verify nondefault locations, signed and ad hoc persistence, unattended setup and Windows Android setup from 0.34. Linux/macOS CLI support alone leaves Windows open. |
+| OPS · U4 R4 #351 #284 #1318 | A second teammate reaches the hub over valid HTTPS/WSS from LAN and remotely. Renew certs, rotate access, restore a backup and roll back a failed upgrade. | Partial · Tools/tether-distribution/hub/Dockerfile, docs/fleet.md, docs/fleet-proxy.md | H/tests/proxy.rs. Exercise Docker volume permissions, DNS-01 including Route53, Linux tunnel lifecycle, direct TLS, cert expiry, logs and restore drill. Document differences from rathole and Litestream. |
+| DEV · R4 #1085 #797 | Discover new runtimes, create and organize devices, hide, favorite, rename, boot, restart, reset and remove. External changes appear. No actions hit a stale target. | Partial · W/DeviceSelection.tsx, DeviceViews.tsx, H/web/fleet.js | web-fleet-hub, E2. Verify each lifecycle action on both platforms, admin constraints, duplicates, disconnect and capacity explanations. |
+| SES · R4 #1087 | Open, resume and safely transfer an exact session. Expired links never claim a replacement. Other users see only authorized controls. | Partial · W/Sessions.tsx, H/web/fleet.js, H/src/fleet.rs | E1 covers navigation. H/tests/sessions.rs. Test live transfer, old clients, grace deadlines, stale bookmarks and reconnect on different browsers. |
+| VID · R3 R4 #156 #265 #266 #813 | Stream on LAN/WAN, rotate and reconnect with slow viewers. Verify adaptive quality, fallback decoding, bounded backlog and keyframe recovery. Record WebTransport evaluation. | Partial · R/Web, docs/remote.md, docs/fleet-proxy.md | web-fleet-quality, web-software-video, E2. Measure codec/browser matrix, H.264/WebCodecs/WASM and JPEG behavior, Android rotation gaps and WebTransport tradeoffs. |
+| INPUT · R4 #914 #430 #421 #1404 | Touch, multi-touch, hold, swipe, hardware keys, keyboard, clipboard both ways, deep links, location and orientation work with no duplicate input. Uncertain delivery is visible. | Partial · R/Web, Packages/TetherSimulator, TetherAndroid | R/Tests/Web, E3. Retest secure fields, clipboard contention, Firefox, native, RN, Flutter, WebView and landscape/fold transitions on actual runtimes. |
+| AUDIO · R4 R5+ #334 | Hear only owned device audio. Denial, mute, handoff and revoke stop packets. Browser mic reaches selected target and stops on leave. | Partial · R, docs/remote.md | web-microphone and E3. Verify real host silence, permissions, Android gRPC, latency and no audio leakage to recordings. |
+| NET · R4 #799 #705 #676 | Explain installation and approval. Offline blocks fresh and established connections on only the selected device. Recovery restores prior connectivity. | Partial · docs/simulator-network.md, R | web-network tests. Verify actual filter signing, update and uninstall, denied permissions, offline sockets, agent loss and other-device isolation. |
+| LOG · R4 #153 #1241 #1234 | Open app logs, filter noisy sources, copy and close. Restore keyboard focus. Never expose another session's output. | Partial · R/Web, docs/remote.md | web-log-reader. Exercise native logs and development servers on both systems, reconnect, rotation and high volume. |
+| MEDIA · R4 #202 #1065 | Save screenshots and silent recordings with correct dimensions, touches and rotation. Review and expire shared media. Support headless capture. | Partial · R/Web, C/src/flow/video.rs, H/src/runs, docs/run-videos.md | web-session-recording, H/tests/library/videos.rs. Check native pixel dimensions on iOS, browser encoding, background tabs, broken chunks, retention and MCP parity. |
+| BUILD · R3 R4 #435 #1254 | Upload from CI and browser, identify app, group/split builds, install a compatible build after approval, review and schedule/cancel deletion. Reject bad platforms and unsafe archives. | Partial · H/src/archive.rs, library.rs, W/Builds.tsx and TestBuild.tsx | H/tests/library.rs and web-fleet-build. Validate APK metadata, legacy Mach-O, large progress, cancellation, unknown IDs and deletion cascades on Linux and Mac. |
+| REVIEW · R4 | A teammate can discuss a build, add image-only comments, remove attachments, change status and receive a signed webhook once per transition with safe retries. | Partial · H/src/webhooks.rs, W/Webhooks.tsx, R review | H/tests/webhooks.rs, web-fleet-hooks and web-fleet-review. Operator allowlist required. Exercise receiver outage, duplicates, deleted authors and attachment cleanup. |
+| MCP · R5 #133 #1119 #1250 | Authenticated screenshot, tree, reach and actions target the right app. Map tree frames to displayed pixels in portrait, landscape, split windows and multiple displays. | Partial · H/src/http/devices/inspect.rs, C/src/fleet_mcp, Packages/TetherAgent | H/tests/library/devices.rs, E2. Test stale app identity, multi-display, timeout classification, SDK versions and coordinate errors across devices. |
+| WATCH · R5 | Observe agent actions and Verify live in order with read-only controls. Retire links, redact secrets and avoid durable action history. | Partial · W/WatchActivity.tsx, H/web/watch.js, H/src/http/watch.rs | E2 covers frames and retirement. Verify late join, no storage, action ordering, verified flow downloads and access loss. |
+| FLOW · R5 #1212 #1210 | Deterministic YAML replay on CLI and MCP includes reset, waits, assertions, variables, secret handling, tags, retry classification, screenshots and JUnit. No inference call during replay. | Partial · C/src/flow, docs/flows.md | C flow tests, Scripts/test-flow-fleet.mjs. Compare every action and failure mode, flaky retry visibility, parallel ordering and safe CI links. |
+| IMPORT · R5 #1095 | Import Maestro suites with diagnostics. Review code suites and run supported drivers without changing target. Report any unsupported conversion explicitly. | Partial · C/src/flow/import, F/src/external.rs | F/tests/cli/external.rs and E2. Validate Appium, Espresso, XCUITest fixtures and distinguish external execution from full conversion. |
+| CAP · R5 #1125 #1148 #1138 #436 | From manual or MCP exploration select range, edit steps and expectations, preserve usable selectors, identify fragile coordinates, verify by replay and export only successful flows. Explain reset scope. | Partial · R/Web, C/src/fleet_mcp, docs/flows.md | web-flow-* tests. Check redaction, permission prompts, rotation, scrolling, pause/resume, cross-client snapshots, thumbnail APIs and replay after reset. |
+| RUN · R5 | Show live and historic runs with build, steps, product vs environment first, failure image, video and validated selector patch. Filter, read via MCP and delete with build. | Partial · H/src/runs.rs, C/src/flow/patch.rs, W/Runs.tsx | E1 suite, web-fleet-selector-review, H/tests/library/videos.rs. Exercise real CI uploads, missing media, patch uniqueness, privacy opt-ins, interrupted streams and cascade. |
+| HW · R5+ #150 #151 #152 #464 | Explicitly opt in USB iOS and Android, stream and control alongside virtual devices, revoke on unplug. Exercise Intel Mac helpers and clean macOS/Xcode 27 plus foldables. | Partial · Packages/TetherPhysical, TetherAndroid, docs/fleet.md | Physical unit tests only as targets. No live hardware or Intel proof. H device-agent targets currently restrict to simulators/emulators. Retain hardware consent and reset restrictions. |
+
+## P1 — journey and release checks
+
+Run UX checks on desktop with keyboard and pointer and on a 320 CSS pixel viewport
+with touch. Include narrow landscape, light/dark, screen reader, 200% zoom,
+disabled character shortcuts, empty, loading, unauthorized, stale and error states.
+No horizontal page overflow, inaccessible actions, surprising mutation or lost focus.
+Show the primary next action first. Keep less common controls discoverable on demand.
+
+| ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
+|---|---|---|---|
+| UX1 · U3 #979 | Join → choose eligible device → inspect → resume → disconnect → recover. Search, keyboard, URL and Back preserve context. Explain busy devices and provide a way out. | Partial · W/main.tsx, DeviceViews.tsx, Sessions.tsx, ShortcutGuide.tsx | E1 covers one segment. Run the full matrix including mobile dialogs, queues and expired links. |
+| UX2 · U3 | Build → install → review → failed run → patch → return. Primary failure and owner are visible before raw logs. Deep links and focus survive live updates. | Partial · W/Builds.tsx, Runs.tsx and PreviewDialog.tsx | web-fleet-hub, web-fleet-list-keys. Verify cross-page browsing, missing artifacts and deleted builds in a deployed hub. |
+| UX3 · U3 | Invite → adjust roles → revoke → diagnose a busy Mac. Watch → inspect verification → return. Confirm destructive actions and announce errors. | Partial · W/Members.tsx, Overview.tsx, WatchActivity.tsx | E1 suite only. Complete real multi-user and assistive technology checks. |
+| PERF · U4 R4 #1450 #1444 | Reproduce input-to-picture latency, CPU, RAM, density, allocation and cold/warm boot distributions on both systems. Include degraded links and contention. | Open · Scripts/bench-web.sh, H/src/history.rs | E2 durations include test harness time. No qualifying measurements. Execute protocol below, publish raw results and agree budgets. |
+| BASE · R1–3 U1 | Clean shutdown, typed failures, leveled logs, invalid config rejection, atomic schema upgrades, CLI smoke, input protocol and transform tests, platform registration, lint and build gates. | Partial · H/src/store.rs, F, Packages/TetherSimulator, .github/workflows/core.yml | F/tests/cli.rs, E3. Check each foundation bullet, fault-inject migrations, inventory platform-specific assumptions and document equivalent tooling. |
+| CONTRACT · U1 R1–5+ | Map every documented CLI verb, API operation, error, flag, default and shortcut to a tested Fleet outcome. Include historical release regressions and open work. | Open · H/src/http, F/src/main.rs, C/src/spec.rs, docs/fleet-cli.md | Source register is an inventory. No wire compatibility claim. Test request shapes, privileges, malformed input, equivalent alternatives and remaining gaps individually. |
+
+## Evidence ledger
+
+- E1 · Local 2026-12-15, Sessions change in 149ea404. Fleet/Web production build
+  and 143/143 tests passed, including expiry boundary, replacement, legacy IDs and
+  filtering. Production assets with a loopback fake fleet in Chrome 149. Desktop
+  J/K and Escape retained Waiting for you, removing a focused session restored
+  its back link. At 320 × 680, next, modal Escape, disabled shortcuts and filtered
+  return worked with no width overflow. Zero POSTs observed. No real pairing tested.
+- E2 · Local prior runs at 2625ca99 / 3032fb63. iOS 26.3 simulator and Android 15
+  emulator each passed one live watch frame test and one cold external suite test.
+  The latter exercised driver identity, authenticated watch, contention, JUnit,
+  release and retired links. Repeat using the two fleet device workflows. These
+  local logs do not establish hosted CI, multi-host fairness or boot performance.
+- E3 · Prior local regression record at f922ee21 reported 757 Web Remote and
+  12 FramePacer tests passing. Re-run on release candidate. No hosted result recorded.
+
+## Measurement and release protocol
+
+Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
+browser/codec, resolution, FPS, video and audio settings, topology, RTT, loss and bandwidth.
+Separate idle, warm and clean cold samples. Report sample count, raw timings, p50/p95/p99,
+failures and cancellations. Time request → grant, grant → first usable frame and input →
+visible response separately with a monotonic clock. Sample per-process and host CPU, RSS,
+memory pressure, dropped frames and queue wait at steady load. Increase concurrent sessions
+one at a time until an agreed budget or safety limit is reached. Include at least two Macs,
+same-device races, unrelated parallel devices and loss during boot, dispatch and cleanup.
+Stop before host exhaustion. Record tested density and teardown leaks, including failed trials.
+
+At each milestone attach commit, environments, reproducible commands, actual results,
+negative cases, limitations and next gate. Before release publish a report covering the
+source register, reviewed differences, hosted and local results, measurements, documentation,
+rollback, residual risks and unresolved blockers. No release while a required case lacks proof.
+
+## Later upstream changes
+
+None assessed. Append separately with date, source SHA and scope decision.
+

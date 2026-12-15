@@ -407,6 +407,8 @@ machine.
 - [Inspecting views and web pages](docs/inspecting.md): the View Inspector, the Web Inspector and
   visual reviews.
 - [Remote control](docs/remote.md): the browser page and the companion app.
+- [Share simulators with your team](docs/team-simulators.md): set up a fleet, invite teammates,
+  and test a build in a browser.
 - [Tether without the Mac app](docs/standalone.md): the standalone host, CLI and MCP server.
 - [URLSession metrics](Packages/TetherNetworkMetrics/README.md): an app's requests in the Network
   tab without a proxy.

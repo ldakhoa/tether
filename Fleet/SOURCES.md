@@ -1,0 +1,301 @@
+# Frozen Tapflow source register
+
+Use with [the production checklist](READINESS.md). Snapshot date 2026-12-15.
+Git tree [`6995cc7a31d84f8fe309b9af5795ea4504fed495`](https://github.com/jo-duchan/tapflow/tree/6995cc7a31d84f8fe309b9af5795ea4504fed495).
+The [v0.34.0 tag](https://github.com/jo-duchan/tapflow/tree/027f66887b9f4731db86c36f056692ee7b2537ff) resolves to
+`027f66887b9f4731db86c36f056692ee7b2537ff`. Use the later pinned tree for
+[ROADMAP.md](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md), [VISION.md](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/VISION.md), [CHANGELOG.md](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md) and documentation.
+Read [the historical releases](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L131) for earlier shipped behavior.
+English documentation defines the inventory. Translation and behavioral differences
+remain open under CONTRACT. No upstream code or dependencies are imported.
+
+Each entry below is **open for individual verification** unless explicitly closed
+with evidence. Its gate ID joins it to the observable acceptance criteria, Tether
+implementation, test targets and remaining work in READINESS. For each documented
+operation reproduce the success result and error behavior, check denied and invalid
+requests leave state unchanged, and record any intentionally different interface.
+For a bug reproduce the stated trigger and confirm the undesired effect is absent.
+For a platform-specific mechanism document the equivalent safety property and proof.
+No umbrella result closes an individual case automatically.
+
+## Product documentation
+
+| Source | Gates | Sections to check |
+|---|---|---|
+| [get-started/introduction](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/get-started/introduction.md) | SET | 5 |
+| [get-started/quick-start](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/get-started/quick-start.md) | SET | 10 |
+| [get-started/teammates](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/get-started/teammates.md) | AUTH | 7 |
+| [ai-agents/agent-flow-capture](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/ai-agents/agent-flow-capture.md) | CAP | 9 |
+| [ai-agents/exploratory-runs](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/ai-agents/exploratory-runs.md) | WATCH | 4 |
+| [ai-agents/mcp-server](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/ai-agents/mcp-server.md) | MCP | 12 |
+| [automation/ci](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/automation/ci.md) | CI | 3 |
+| [automation/flows](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/automation/flows.md) | FLOW | 6 |
+| [automation/runs](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/automation/runs.md) | RUN | 4 |
+| [operate/agents](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/agents.md) | DEV | 8 |
+| [operate/ci-distribution](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/ci-distribution.md) | BUILD | 7 |
+| [operate/configure](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/configure.md) | SET | 11 |
+| [operate/deployment](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/deployment.md) | OPS | 7 |
+| [operate/docker](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/docker.md) | OPS | 7 |
+| [operate/environment-setup](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/environment-setup.md) | SET | 3 |
+| [operate/external-access](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/external-access.md) | OPS | 3 |
+| [operate/https](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/https.md) | OPS | 7 |
+| [operate/network-extension](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/network-extension.md) | NET | 4 |
+| [operate/relay-operations](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/relay-operations.md) | OPS | 5 |
+| [operate/requirements](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/requirements.md) | SET | 3 |
+| [operate/scaling](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/scaling.md) | L4 | 5 |
+| [operate/streaming-quality](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/streaming-quality.md) | VID | 5 |
+| [operate/team-and-roles](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/team-and-roles.md) | AUTH | 6 |
+| [operate/webhooks](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/operate/webhooks.md) | REVIEW | 6 |
+| [reference/api](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md) | CONTRACT | 25 |
+| [reference/cli](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md) | CONTRACT | 22 |
+| [reference/configuration](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/configuration.md) | SET | 12 |
+| [reference/keyboard-shortcuts](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/keyboard-shortcuts.md) | UX1 | 5 |
+| [reference/performance](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/performance.md) | PERF | 8 |
+| [reference/security](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/security.md) | AUTH | 7 |
+| [reference/sustainability](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/sustainability.md) | BASE | 6 |
+| [testing/app-center](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/app-center.md) | BUILD | 10 |
+| [testing/audio](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/audio.md) | AUDIO | 7 |
+| [testing/comments](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/comments.md) | REVIEW | 6 |
+| [testing/deep-links](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/deep-links.md) | INPUT | 5 |
+| [testing/device-controls](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/device-controls.md) | INPUT | 13 |
+| [testing/flow-capture](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/flow-capture.md) | CAP | 9 |
+| [testing/network-control](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/network-control.md) | NET | 8 |
+| [testing/qa-session](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/qa-session.md) | SES | 9 |
+| [testing/screenshots-and-recordings](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing/screenshots-and-recordings.md) | MEDIA | 6 |
+| [troubleshooting/accounts](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting/accounts.md) | AUTH | 8 |
+| [troubleshooting/android-emulator](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting/android-emulator.md) | DEV | 3 |
+| [troubleshooting/builds](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting/builds.md) | BUILD | 4 |
+| [troubleshooting/install-and-agents](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting/install-and-agents.md) | SET | 5 |
+| [troubleshooting/ios-simulator](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting/ios-simulator.md) | DEV | 4 |
+| [troubleshooting/streaming](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting/streaming.md) | VID | 3 |
+| [ai-agents](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/ai-agents.md) | CONTRACT | 5 |
+| [automation](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/automation.md) | CONTRACT | 4 |
+| [contributing](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/contributing.md) | CONTRACT | 3 |
+| [index](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/index.md) | CONTRACT | 0 |
+| [testing](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/testing.md) | CONTRACT | 6 |
+| [troubleshooting](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/troubleshooting.md) | CONTRACT | 3 |
+
+## Reference operations
+
+A separate line for each REST heading and CLI command. Descriptions, subcommands,
+defaults and examples at the linked lines remain in scope.
+
+| Pinned operation | Gate |
+|---|---|
+| [`GET /api/v1/auth/status`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L81) | AUTH |
+| [`POST /api/v1/auth/init`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L97) | AUTH |
+| [`POST /api/v1/auth/login`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L125) | AUTH |
+| [`POST /api/v1/auth/logout`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L147) | AUTH |
+| [`GET /api/v1/auth/me`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L161) | AUTH |
+| [`POST /api/v1/auth/change-password`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L182) | AUTH |
+| [`GET /api/v1/invitations/verify`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L206) | AUTH |
+| [`POST /api/v1/invitations/accept`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L225) | AUTH |
+| [`GET /api/v1/auth/reset-password/verify`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L254) | AUTH |
+| [`POST /api/v1/auth/reset-password`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L273) | AUTH |
+| [`POST /api/v1/team/members/:id/send-reset`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L295) | AUTH |
+| [`GET /api/v1/apps`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L313) | BUILD |
+| [`POST /api/v1/apps`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L348) | BUILD |
+| [`PATCH /api/v1/apps/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L371) | BUILD |
+| [`DELETE /api/v1/apps/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L390) | BUILD |
+| [`POST /api/v1/apps/:id/merge`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L404) | BUILD |
+| [`POST /api/v1/apps/:id/split`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L433) | BUILD |
+| [`POST /api/v1/builds`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L464) | BUILD |
+| [`GET /api/v1/builds`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L531) | BUILD |
+| [`GET /api/v1/builds/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L579) | BUILD |
+| [`PATCH /api/v1/builds/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L607) | BUILD |
+| [`POST /api/v1/builds/:id/schedule-deletion`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L633) | BUILD |
+| [`DELETE /api/v1/builds/:id/schedule-deletion`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L647) | BUILD |
+| [`GET /api/v1/webhooks`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L665) | REVIEW |
+| [`POST /api/v1/webhooks`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L683) | REVIEW |
+| [`PATCH /api/v1/webhooks/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L704) | REVIEW |
+| [`DELETE /api/v1/webhooks/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L725) | REVIEW |
+| [`GET /api/v1/comments`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L741) | REVIEW |
+| [`POST /api/v1/comments`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L771) | REVIEW |
+| [`DELETE /api/v1/comments/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L808) | REVIEW |
+| [`GET /api/v1/team/members`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L820) | AUTH |
+| [`POST /api/v1/team/invite`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L842) | AUTH |
+| [`PATCH /api/v1/team/members/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L866) | AUTH |
+| [`DELETE /api/v1/team/members/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L885) | AUTH |
+| [`GET /api/v1/tokens`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L897) | AUTH |
+| [`POST /api/v1/tokens`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L920) | AUTH |
+| [`DELETE /api/v1/tokens/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L945) | AUTH |
+| [`PATCH /api/v1/profile`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L957) | AUTH |
+| [`PATCH /api/v1/me/preferences`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L982) | AUTH |
+| [`GET /api/v1/settings`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1005) | SET |
+| [`PATCH /api/v1/settings`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1026) | SET |
+| [`POST /api/v1/recordings/upload`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1055) | MEDIA |
+| [`GET /api/v1/recordings`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1086) | MEDIA |
+| [`GET /api/v1/recordings/:filename`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1115) | MEDIA |
+| [`POST /api/v1/runs`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1141) | RUN |
+| [`POST /api/v1/runs/:id/device`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1167) | RUN |
+| [`POST /api/v1/runs/:id/flows/:idx/start`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1189) | RUN |
+| [`POST /api/v1/runs/:id/flows/:idx`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1209) | RUN |
+| [`POST /api/v1/runs/:id/flows/:idx/screenshot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1246) | RUN |
+| [`POST /api/v1/runs/:id/finish`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1262) | RUN |
+| [`GET /api/v1/runs`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1284) | RUN |
+| [`GET /api/v1/runs/:id`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1338) | RUN |
+| [`GET /api/v1/runs/:id/flows/:idx/screenshot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1358) | RUN |
+| [`POST /api/v1/runs/:id/flows/:idx/video/open`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1383) | MEDIA |
+| [`POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1399) | MEDIA |
+| [`POST /api/v1/runs/:id/flows/:idx/video/end`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1431) | MEDIA |
+| [`GET /api/v1/runs/:id/flows/:idx/video/index`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1451) | MEDIA |
+| [`GET /api/v1/runs/:id/flows/:idx/video`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1475) | MEDIA |
+| [`GET /api/v1/agents`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1487) | DEV |
+| [`GET /api/v1/agents/:name/resources`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1501) | DEV |
+| [`PUT /api/v1/device-prefs`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1526) | DEV |
+| [`PUT /api/v1/device-favourites`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1548) | DEV |
+| [`DELETE /api/v1/device-favourites`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1568) | DEV |
+| [`GET /api/v1/sessions/:sessionId/screenshot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1587) | MCP |
+| [`GET /api/v1/sessions/:sessionId/ui-tree`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1602) | MCP |
+| [`POST /api/v1/sessions/:sessionId/reach`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1640) | MCP |
+| [`POST /api/v1/sessions/:sessionId/capture/snapshot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1682) | CAP |
+| [`GET /api/v1/sessions/:sessionId/capture/snapshot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1698) | CAP |
+| [`DELETE /api/v1/sessions/:sessionId/capture/snapshot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1706) | CAP |
+| [`PUT /api/v1/sessions/:sessionId/capture/thumbnails/:requestId`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1720) | CAP |
+| [`GET /api/v1/sessions/:sessionId/capture/snapshot/thumbnails/:requestId`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1743) | CAP |
+| [`PUT /api/v1/sessions/:sessionId/capture/pause`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1753) | CAP |
+| [`DELETE /api/v1/sessions/:sessionId/capture/pause`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1767) | CAP |
+| [`GET /api/v1/relay/host`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1783) | OPS |
+| [`GET /api/v1/logs`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/api.md#L1808) | LOG |
+| [`tapflow doctor`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L47) | SET |
+| [`tapflow setup`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L77) | SET |
+| [`tapflow init`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L106) | SET |
+| [`tapflow admin init`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L153) | AUTH |
+| [`tapflow start`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L189) | SET |
+| [`tapflow relay start`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L209) | OPS |
+| [`tapflow agent start`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L231) | DEV |
+| [`tapflow devices`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L258) | DEV |
+| [`tapflow boot`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L267) | DEV |
+| [`tapflow reset`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L285) | DEV |
+| [`tapflow status`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L296) | DEV |
+| [`tapflow logs`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L325) | LOG |
+| [`tapflow flow run`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L340) | FLOW |
+| [`tapflow flow import`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L400) | IMPORT |
+| [`tapflow token set`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L429) | AUTH |
+| [`tapflow token status`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L446) | AUTH |
+| [`tapflow migrate`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L458) | SET |
+| [`tapflow migrate data-dir`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L477) | SET |
+| [`tapflow migrate net-filter`](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/docs/reference/cli.md#L495) | NET |
+
+## Changelog regression cases
+
+Each line number opens a single change in the pinned file. Lines 8–52 cover work
+already present beyond the tag. Lines 53–130 cover v0.34.0.
+
+| Gate | Changelog lines |
+|---|---|
+| MCP | [12](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L12), [35](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L35), [36](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L36), [37](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L37), [51](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L51), [99](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L99), [103](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L103), [106](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L106), [109](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L109), [120](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L120) |
+| CAP | [13](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L13), [21](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L21), [29](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L29), [30](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L30), [31](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L31), [32](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L32), [43](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L43), [48](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L48), [58](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L58), [65](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L65), [72](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L72), [73](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L73), [74](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L74), [104](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L104), [111](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L111), [112](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L112), [113](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L113), [114](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L114), [115](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L115), [116](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L116), [117](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L117), [118](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L118), [119](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L119) |
+| WATCH | [14](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L14), [22](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L22), [49](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L49), [64](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L64), [67](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L67), [68](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L68), [69](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L69), [71](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L71) |
+| VID | [18](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L18), [19](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L19), [27](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L27) |
+| INPUT | [20](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L20), [23](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L23), [28](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L28), [47](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L47), [100](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L100), [105](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L105) |
+| L6 | [33](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L33), [40](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L40) |
+| LOG | [34](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L34), [59](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L59) |
+| DEV | [38](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L38), [50](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L50), [94](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L94) |
+| OPS | [42](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L42), [86](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L86), [91](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L91), [95](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L95), [97](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L97), [129](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L129) |
+| UX3 | [44](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L44), [46](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L46), [92](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L92), [93](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L93), [107](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L107) |
+| AUTH | [45](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L45), [96](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L96), [125](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L125), [127](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L127) |
+| IMPORT | [57](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L57) |
+| SET | [60](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L60), [84](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L84), [89](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L89), [90](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L90), [110](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L110) |
+| RUN | [66](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L66), [70](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L70) |
+| REVIEW | [78](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L78), [101](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L101) |
+| UX1 | [79](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L79) |
+| MEDIA | [80](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L80), [81](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L81), [85](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L85) |
+| BUILD | [82](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L82), [88](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L88), [121](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L121) |
+| CONTRACT | [83](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L83), [87](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L87), [108](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L108) |
+| NET | [98](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L98) |
+| SAFE | [102](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L102), [128](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L128) |
+
+## Linked work and open issue inventory
+
+Git does not freeze issue bodies, labels or project boards. The register captures
+IDs, titles and last-update timestamps from the 15 Dec GitHub snapshot, including
+all numbered ROADMAP links and the cached open issue list. PRs are contextual
+proposals only. The links themselves remain mutable. Reconcile issue edits, nested
+tasks and private project fields before closing CONTRACT. Keep subsequent work separate.
+
+| Source | Snapshot title | Updated UTC | Gate |
+|---|---|---|---|
+| [#1454](https://github.com/jo-duchan/tapflow/issues/1454) | iOS: inputText into a WKWebView field passes while the field stays empty | 2026-12-15T00:57:07Z | INPUT |
+| [#1453](https://github.com/jo-duchan/tapflow/issues/1453) | iOS: React Native text fields likely fall back to paste instead of the in-app insert | 2026-12-15T00:57:05Z | INPUT |
+| [PR 1452](https://github.com/jo-duchan/tapflow/pull/1452) | feat(ios-agent): type through the app observer instead of the pasteboard (#1404) | 2026-12-14T19:15:36Z | INPUT |
+| [PR 1451](https://github.com/jo-duchan/tapflow/pull/1451) | fix(mcp-server): align query_ui_tree frames with the screenshot on iOS landscape | 2026-12-14T18:00:53Z | MCP |
+| [#1450](https://github.com/jo-duchan/tapflow/issues/1450) | Run the streaming benchmark on maintainer-labelled PRs (Mac mini) | 2026-12-14T17:30:07Z | PERF |
+| [#1448](https://github.com/jo-duchan/tapflow/issues/1448) | iOS screenshots fail on the iPhone Duo: `simctl io screenshot` needs `--display` on a two-panel device | 2026-12-14T18:20:21Z | MCP |
+| [#1444](https://github.com/jo-duchan/tapflow/issues/1444) | iOS stream: shorten the encode stage of a tap's answer (VideoToolbox latency, 1280 downscale) | 2026-12-13T17:20:59Z | PERF |
+| [#1443](https://github.com/jo-duchan/tapflow/issues/1443) | iOS: a browser paste into a field that refuses paste answers done while nothing lands | 2026-12-13T16:11:03Z | INPUT |
+| [PR 1440](https://github.com/jo-duchan/tapflow/pull/1440) | fix(ios-agent): verify UI-tree response matches the requested running app (#432) | 2026-12-15T00:21:28Z | MCP |
+| [PR 1439](https://github.com/jo-duchan/tapflow/pull/1439) | fix(clipboard): press fallback copy/cut chord inside per-device queue | 2026-12-13T22:15:36Z | INPUT |
+| [PR 1438](https://github.com/jo-duchan/tapflow/pull/1438) | fix(cli): support Linux relay hosts for rathole tunnel | 2026-12-15T00:23:58Z | OPS |
+| [PR 1430](https://github.com/jo-duchan/tapflow/pull/1430) | chore: P2 housekeeping — static dir stat guard, .next clean script, large-upload progress UX | 2026-12-15T00:20:10Z | BUILD |
+| [#1404](https://github.com/jo-duchan/tapflow/issues/1404) | iOS: type text through the app observer (insertText:) instead of the pasteboard | 2026-12-14T19:32:48Z | INPUT |
+| [PR 1396](https://github.com/jo-duchan/tapflow/pull/1396) | fix(dashboard): name the overloaded Mac card and say why it cannot be picked (#979) | 2026-12-10T13:24:11Z | L4 |
+| [#1378](https://github.com/jo-duchan/tapflow/issues/1378) | Hash invitation and password-reset tokens at rest | 2026-12-09T08:14:49Z | AUTH |
+| [PR 1356](https://github.com/jo-duchan/tapflow/pull/1356) | fix(relay): warn when data-dir .env cannot be read | 2026-12-11T23:32:53Z | OPS |
+| [#1349](https://github.com/jo-duchan/tapflow/issues/1349) | Relay silently skips a data-dir .env it cannot read (Docker, file not owned by node) | 2026-12-10T13:24:23Z | OPS |
+| [PR 1343](https://github.com/jo-duchan/tapflow/pull/1343) | fix(cli): doctor checks the configured port and recognises a running relay | 2026-12-08T14:49:41Z | SET |
+| [#1335](https://github.com/jo-duchan/tapflow/issues/1335) | tapflow doctor checks port 4000 only and fails (with a kill hint) when the relay is running | 2026-12-10T13:24:18Z | SET |
+| [PR 1328](https://github.com/jo-duchan/tapflow/pull/1328) | test(ios-agent): capture observer requests in the fake app | 2026-12-04T18:08:42Z | MCP |
+| [#1324](https://github.com/jo-duchan/tapflow/issues/1324) | Flaky test: AppObserver 'names the app it asks about' misses the request on CI | 2026-12-08T12:56:54Z | MCP |
+| [#1318](https://github.com/jo-duchan/tapflow/issues/1318) | rathole tunnel cannot start on a Linux relay host | 2026-12-12T20:25:51Z | OPS |
+| [#1292](https://github.com/jo-duchan/tapflow/issues/1292) | Raise the Node.js floor from 22 to 24 before Node 22 reaches EOL (2027-04-30) | 2026-12-01T13:31:19Z | BASE |
+| [#1284](https://github.com/jo-duchan/tapflow/issues/1284) | test: cover translate.mjs brief() slices and its marker guard | 2026-11-29T17:53:50Z | BASE |
+| [#1254](https://github.com/jo-duchan/tapflow/issues/1254) | Tapflow Relay Docker does not come with aapt installed | 2026-11-27T12:22:29Z | BUILD |
+| [#1252](https://github.com/jo-duchan/tapflow/issues/1252) | relay: pending invitations can't be listed or revoked, and outlive the Admin who created them | 2026-11-27T08:57:03Z | AUTH |
+| [#1250](https://github.com/jo-duchan/tapflow/issues/1250) | mcp-server: screenshot, UI tree and reach classify the same session state differently | 2026-11-27T07:50:03Z | MCP |
+| [#1241](https://github.com/jo-duchan/tapflow/issues/1241) | App logs: investigate and reduce noise in the QA session log box | 2026-11-24T14:45:27Z | LOG |
+| [#1234](https://github.com/jo-duchan/tapflow/issues/1234) | App log viewer: focus falls to the page when the log box closes under it | 2026-12-12T04:53:41Z | LOG |
+| [#1212](https://github.com/jo-duchan/tapflow/issues/1212) | flow run: re-run failed flows and mark them flaky | 2026-11-22T06:21:17Z | FLOW |
+| [#1211](https://github.com/jo-duchan/tapflow/issues/1211) | Ship an official GitHub Action for flow runs and a complete CI recipe | 2026-11-22T06:21:15Z | CI |
+| [#1210](https://github.com/jo-duchan/tapflow/issues/1210) | flow run: link a CI run to its Flow Runs page without exposing the relay's address | 2026-11-22T06:21:13Z | FLOW |
+| [#1209](https://github.com/jo-duchan/tapflow/issues/1209) | Flow runner in CI: close the gaps to a PR-first workflow | 2026-11-22T06:21:10Z | CI |
+| [#1202](https://github.com/jo-duchan/tapflow/issues/1202) | relay: set a WebSocket `maxPayload` sized to the largest message an agent or browser sends | 2026-11-22T06:21:24Z | SAFE |
+| [#1148](https://github.com/jo-duchan/tapflow/issues/1148) | Flow Capture: let a person remove or relax an expect anchor, in Edit and when a run fails on one | 2026-11-22T06:21:07Z | CAP |
+| [#1138](https://github.com/jo-duchan/tapflow/issues/1138) | Measure Flow Capture's field reads and set-text on React Native and Flutter | 2026-11-22T06:21:09Z | CAP |
+| [#1125](https://github.com/jo-duchan/tapflow/issues/1125) | Flow Capture: save a QA session as a replayable flow | 2026-12-09T15:16:21Z | CAP |
+| [#1119](https://github.com/jo-duchan/tapflow/issues/1119) | MCP: query_ui_tree frames do not match the screenshot on an iOS app drawn in landscape | 2026-12-14T18:02:32Z | MCP |
+| [#1118](https://github.com/jo-duchan/tapflow/issues/1118) | Android: screencap on a multi-display device prepends a warning, so screenshots are corrupt | 2026-11-30T06:40:32Z | MCP |
+| [#1117](https://github.com/jo-duchan/tapflow/issues/1117) | iOS: tree normalization assumes the app's window fills the screen (iPad windowed apps) | 2026-11-22T06:21:20Z | MCP |
+| [#1116](https://github.com/jo-duchan/tapflow/issues/1116) | iOS: taps placed from the UI tree miss on iPhone Duo, growing to the right | 2026-11-22T06:21:22Z | MCP |
+| [#1095](https://github.com/jo-duchan/tapflow/issues/1095) | Migrate code-based test suites (Appium, Espresso, XCUITest) into tapflow flows | 2026-11-22T06:21:42Z | IMPORT |
+| [#1087](https://github.com/jo-duchan/tapflow/issues/1087) | Sessions panel + stateful session URLs: resume, take over or kill active sessions | 2026-11-22T06:21:46Z | SES |
+| [#1085](https://github.com/jo-duchan/tapflow/issues/1085) | Device management in the dashboard: add, remove, organise simulators and emulators | 2026-11-22T06:21:48Z | DEV |
+| [#1065](https://github.com/jo-duchan/tapflow/issues/1065) | Video recording through mcp | 2026-10-27T05:31:40Z | MEDIA |
+| [#979](https://github.com/jo-duchan/tapflow/issues/979) | Accessibility gaps found while writing component specs | 2026-12-11T05:43:13Z | UX1 |
+| [#914](https://github.com/jo-duchan/tapflow/issues/914) | Toolbar ⋯ menu for hardware buttons on both platforms (blocked on toolbar design) | 2026-10-04T04:57:55Z | INPUT |
+| [#851](https://github.com/jo-duchan/tapflow/issues/851) | config: relay and agent Macs share one file name but not one scope | 2026-11-22T06:21:32Z | SET |
+| [#813](https://github.com/jo-duchan/tapflow/issues/813) | Android: rotate hides the picture for 400ms on the scrcpy backend | 2026-09-18T20:36:27Z | VID |
+| [#799](https://github.com/jo-duchan/tapflow/issues/799) | Network control setup and offline behaviour mislead: silent install, missed approval, filter left off, open connections not cut | 2026-09-16T19:13:04Z | NET |
+| [#797](https://github.com/jo-duchan/tapflow/issues/797) | Support macOS 27 / Xcode 27, then foldables (iPhone Duo, Android) | 2026-09-19T10:55:06Z | HW |
+| [#762](https://github.com/jo-duchan/tapflow/issues/762) | The extension version bumps on comments, because it is decided from a source hash rather than from the binary | 2026-11-22T06:22:00Z | NET |
+| [#731](https://github.com/jo-duchan/tapflow/issues/731) | Confirmation deadline is sized from n=5, and migrate now exits non-zero on it | 2026-11-22T06:22:02Z | NET |
+| [#711](https://github.com/jo-duchan/tapflow/issues/711) | Shell hook halves grep raw text where the parser is already loaded | 2026-08-31T07:42:23Z | BASE |
+| [#705](https://github.com/jo-duchan/tapflow/issues/705) | iOS network control: the surface left open after #607 | 2026-11-22T06:21:34Z | NET |
+| [#676](https://github.com/jo-duchan/tapflow/issues/676) | The netfilter XPC listener accepts any local process without validating the peer | 2026-11-22T06:21:36Z | NET |
+| [#674](https://github.com/jo-duchan/tapflow/issues/674) | netfilter shipped.json records no property of the signature it depends on | 2026-11-22T06:21:38Z | NET |
+| [#670](https://github.com/jo-duchan/tapflow/issues/670) | Decide what happens to installed netfilter copies if the Developer ID certificate is revoked or rotated | 2026-11-22T06:21:40Z | NET |
+| [#588](https://github.com/jo-duchan/tapflow/issues/588) | agents: no total boot ceiling exists, so the clients' margin is an allowance rather than a bound | 2026-11-22T06:21:29Z | L4 |
+| [#585](https://github.com/jo-duchan/tapflow/issues/585) | agents: answer a relay-lost boot at the bump, while the socket is still open | 2026-11-22T06:21:31Z | L4 |
+| [#577](https://github.com/jo-duchan/tapflow/issues/577) | scripts: clientInboundDisposition certifies a settles claim from a log-only comparison | 2026-11-22T06:22:04Z | BASE |
+| [#551](https://github.com/jo-duchan/tapflow/issues/551) | ios-agent: observing the agent's socket after a reconnect never resolves, and it may not be a test problem | 2026-11-09T14:21:20Z | BASE |
+| [#464](https://github.com/jo-duchan/tapflow/issues/464) | native helper binaries are arm64-only — Intel (x86_64) Macs fail with "spawn unknown error" (EBADARCH) | 2026-08-19T06:41:09Z | HW |
+| [#436](https://github.com/jo-duchan/tapflow/issues/436) | mcp-server: authoring a flow means re-explaining the whole workflow every time | 2026-11-22T06:21:50Z | CAP |
+| [#435](https://github.com/jo-duchan/tapflow/issues/435) | relay: no way to delete a single build — only a TTL or the whole app | 2026-07-27T23:36:14Z | BUILD |
+| [#432](https://github.com/jo-duchan/tapflow/issues/432) | ios-agent: the UI-tree empty guard passes a well-formed response for the wrong app | 2026-12-13T01:26:31Z | MCP |
+| [#430](https://github.com/jo-duchan/tapflow/issues/430) | Clipboard paste on Firefox is unverified — it may do nothing at all | 2026-08-19T06:41:11Z | INPUT |
+| [#421](https://github.com/jo-duchan/tapflow/issues/421) | Clipboard: the fallback chord bypasses the per-device queue | 2026-12-12T20:55:55Z | INPUT |
+| [#351](https://github.com/jo-duchan/tapflow/issues/351) | Verify LAN HTTPS cert issuance against Let's Encrypt production | 2026-08-19T06:41:14Z | OPS |
+| [#334](https://github.com/jo-duchan/tapflow/issues/334) | feat: audio input (browser → device, mic injection) for simulator/emulator | 2026-11-22T06:21:52Z | AUDIO |
+| [#284](https://github.com/jo-duchan/tapflow/issues/284) | Add Route53 DNS-01 provider (hand-rolled SigV4, zero deps) | 2026-08-19T06:41:16Z | OPS |
+| [#266](https://github.com/jo-duchan/tapflow/issues/266) | perf(streaming): adaptive bitrate/fps/resolution control loop (ABR) | 2026-11-22T06:21:56Z | VID |
+| [#265](https://github.com/jo-duchan/tapflow/issues/265) | perf(streaming): external-profile bitrate/fps caps + XFF-based external detection (S2+S5) | 2026-11-22T06:21:58Z | VID |
+| [#264](https://github.com/jo-duchan/tapflow/issues/264) | chore: P2 housekeeping — async static stat, .next leftover cleanup, large-upload progress UX | 2026-12-12T04:23:39Z | SAFE |
+| [#261](https://github.com/jo-duchan/tapflow/issues/261) | chore(build): replace manual && build chain with a topological graph (turbo / pnpm --topological) | 2026-08-19T06:41:20Z | BASE |
+| [#202](https://github.com/jo-duchan/tapflow/issues/202) | iOS simulator recording resolution is much lower than Android — record at native frame resolution | 2026-08-19T06:41:18Z | MEDIA |
+| [#156](https://github.com/jo-duchan/tapflow/issues/156) | feat: evaluate WebTransport as transport layer for relay→browser streaming | 2026-09-28T07:22:43Z | VID |
+| [#153](https://github.com/jo-duchan/tapflow/issues/153) | feat(dashboard): app log viewer in QA session | 2026-11-23T17:02:58Z | LOG |
+| [#152](https://github.com/jo-duchan/tapflow/issues/152) | feat: physical device connection support | 2026-11-22T06:21:54Z | HW |
+| [#151](https://github.com/jo-duchan/tapflow/issues/151) | feat: physical device connection — Android | 2026-09-28T07:22:09Z | HW |
+| [#150](https://github.com/jo-duchan/tapflow/issues/150) | feat: physical device connection — iOS | 2026-09-28T07:22:06Z | HW |
+| [#133](https://github.com/jo-duchan/tapflow/issues/133) | feat: UI accessibility tree query for LLM agents (Issue #123 Item 3) | 2026-07-05T10:08:41Z | MCP |
+| [#44](https://github.com/jo-duchan/tapflow/issues/44) | Tier 2 integration tests: real simulator/emulator smoke tests in CI | 2026-08-19T06:41:22Z | CI |

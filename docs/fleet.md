@@ -1,5 +1,8 @@
 # A fleet: one address for a team, many Macs behind it
 
+For your first fleet or an invitation to an existing one, start with
+[Share simulators with your team](team-simulators.md).
+
 A fleet hub is a small server a team runs for itself. Each Mac running Tether connects out to it,
 and the people on the team open one address to see every Mac and its devices, then open a device
 in Tether's browser page, which the hub serves. Nobody needs to reach a Mac directly: the Macs

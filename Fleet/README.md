@@ -1,5 +1,7 @@
 # Fleet dashboard
 
+
+See the [production readiness checklist](READINESS.md) for scope, evidence and remaining work.
 From the repository root, run `make test-fleet-web` with Node.js 22.18 or newer.
 It installs the locked dependencies, type-checks the dashboard, builds it into
 `Fleet/Web/dist/` and runs the tests in `Fleet/Tests/`. This works without Xcode,
