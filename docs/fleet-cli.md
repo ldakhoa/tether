@@ -68,7 +68,14 @@ occupancy marker or the private pool or slot cannot be verified. This
 can catch an interrupted startup even before guest creation. Other
 slots are ignored. A slot can be reused by a later generation, so check
 the current logs and verify the state directory belongs to that worker.
-Without the option, doctor checks only the state directory.
+When the marker metadata matches the state directory, slot number and
+original slot and marker directories, `pool_slot_cleanup.worker_generation`
+identifies the recorded generation in the corresponding JSON check.
+The check still fails while the marker exists. A mismatched state directory,
+old marker, changed filesystem identity or unreadable attribute leaves the
+generation unknown. Keep the slot closed until you can establish ownership
+and guest exit independently. Without the option, doctor checks only the
+state directory.
 
 The check reads directory metadata and simulator entry names only.
 It does not contact the hub, take a lock or invoke device tools. Exit 0

@@ -703,7 +703,8 @@ jobs. The check reserves no space and does not coordinate multiple daemons.
 #### Limit simultaneous disposable workers
 
 On one Mac, run participating workers under the same dedicated account.
-Create a private directory on local storage and one numbered subdirectory
+Use local storage with extended attribute support. Create a private
+directory and one numbered subdirectory
 per simultaneous worker. This example allows two workers.
 
 ```sh
@@ -729,7 +730,11 @@ disk space, enforce hub access policy or cover daemons outside the pool.
 Keep private JSON logs. Match `pool_reserved`, `provisioned` and `retired`
 by `worker_generation` and `pool_slot`. A crash or startup failure after
 reservation can leave an empty `.tether-occupied` directory even before
-`provisioned`. The daemon only removes it after confirmed retirement.
+`provisioned`. The marker carries a private extended attribute containing
+the generation UUID, slot number and filesystem identities of the state,
+slot and marker directories. The daemon verifies the record before warmup,
+admission and release. It removes the marker only after confirmed retirement.
+Changing or stripping the record prevents normal reuse.
 Use [doctor worker](fleet-cli.md#check-a-host-locally) with
 `--pool-slot "$pool/1"` for slot 1 to check both the marker and guest state.
 If cleanup is uncertain, stop automatic restarts and keep the slot closed.
