@@ -1512,6 +1512,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E140 · Hosted da3bc73e only. [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49604428836/job/152756309625) built with CoreDevice preview unavailable and devicectl fallback. Pinned contention, owner loss, Watch retirement and authenticated frame passed. One loopback sample 589×1280, request to grant 129.11 ms, grant to PNG 977.23 ms. Cold suite failed after the ios fresh install log marker, before the camera grant. The exact failing operation is unknown. [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49604428780), [image](https://github.com/ldakhoa/tether/actions/runs/49604428772) and [Linux CLI](https://github.com/ldakhoa/tether/actions/runs/49604428791/job/152756311072) passed. Mac Core failed per E135. Separately, local 8dd4d664 passed all 26 demo integrations including Chrome and role demotion in 56.00 s on disposable 2 GiB APFS storage.
 
+- E141 · Local P0-03, 257d8df6. TETHER_TEST_IOS_LOGIN=1 bash Scripts/test-flow-live.sh ios-suite on iOS 26.3 passed in 32.13 s with sandbox, Keychain, camera, reinstall, Watch and native reporting. Three Node probe tests passed including simulated bootstatus, install and container failures. The probe waits on its pinned simulator without booting it again or retrying the installation. E140 remains unresolved until hosted verification. Shared cold simulator evidence does not establish clean dedicated iOS turnover.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
