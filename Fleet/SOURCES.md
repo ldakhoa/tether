@@ -154,6 +154,7 @@ E199 271c96c6 Swift Testing exit fixture with real SIGKILL before guest creation
 E200 Shared device shutdown restart and hosted runner evidence from SessionCleanupTests, FleetHost, Daemon and Actions at 9dbeda96.
 E201 Local shared daemon recovery and CLI admission evidence from Scripts/test-flow-fleet.mjs at 4ede03dd.
 E202 Local iOS cold release and timeout through CoreSimulator at 57b2a2fb. Demo video reruns on an isolated temporary volume.
+E203 Live shared shutdown contention from Scripts/test-flow-fleet.mjs and docs/fleet-cli.md at f8088012.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
