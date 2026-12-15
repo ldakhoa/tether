@@ -344,7 +344,11 @@ impl Device {
                     if let Some(tier) = tier {
                         boot.arguments.insert("serviceTier".into(), json!(tier));
                     }
-                    match device.exchange(&boot)? {
+                    // An absent reply cannot distinguish a lost request from a
+                    // completed boot. Only an explicit Waiting permits retry.
+                    match device.exchange(&boot).inspect_err(|_| {
+                        diagnostic!("Boot result unknown. Release was not confirmed.");
+                    })? {
                         Reply::Done { .. } => return Ok(Some(device)),
                         Reply::Waiting { reason } => {
                             device.release()?;

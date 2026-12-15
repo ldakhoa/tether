@@ -72,6 +72,12 @@ fn session(
     session_with_report(listener, wrong_mac, sharing, boot, sharing, true, None)
 }
 
+enum Fault<'a> {
+    Revoke(&'a Path),
+    LoseBootReply,
+    StallProof(&'a Path),
+}
+
 fn session_with_report(
     listener: &TcpListener,
     wrong_mac: bool,
@@ -79,7 +85,7 @@ fn session_with_report(
     boot: Option<Reply>,
     deferred_cases: bool,
     first_lease: bool,
-    revoked: Option<&Path>,
+    fault: Option<Fault<'_>>,
 ) -> Vec<String> {
     let cold = boot.is_some();
     let mut reserve = first_lease && !wrong_mac;
@@ -111,11 +117,21 @@ fn session_with_report(
                     .await
                     .unwrap();
                 let reply = match cmd.tool.as_str() {
+                    "boot_device" if matches!(fault, Some(Fault::LoseBootReply)) => {
+                        actions.push(cmd.tool);
+                        break;
+                    }
+                    local::CHECK if matches!(fault, Some(Fault::StallProof(path)) if path.exists()) => {
+                        actions.push(cmd.tool);
+                        // Wait for the client to abandon the channel. Never acknowledge release.
+                        assert!(agent::receive::<agent::Request>(&mut stream, agent::MAX_REQUEST).await.is_err());
+                        break;
+                    }
                     "boot_device" => {
                         assert_eq!(cmd.arguments["admission"], "immediate");
                         boot.take().expect("unexpected boot")
                     }
-                    local::CHECK if revoked.is_some_and(Path::exists) => Reply::Failed {
+                    local::CHECK if matches!(fault, Some(Fault::Revoke(path)) if path.exists()) => Reply::Failed {
                         message: "private-response".into(),
                     },
                     local::CHECK | local::CHECK_SHUTDOWN => {
@@ -413,7 +429,7 @@ fn fake_avd(dir: &Path) {
 
 #[test]
 fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
-    for case in ["wrong", "denied", "missing", "retry"] {
+    for case in ["wrong", "denied", "missing", "retry", "lost"] {
         let root = tempdir().unwrap();
         let dir = root.path();
         fake_avd(dir);
@@ -453,12 +469,13 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 Some(reply),
                 false,
                 case != "retry",
-                None,
+                (case == "lost").then_some(Fault::LoseBootReply),
             );
-            if matches!(case, "missing" | "denied") {
+            if matches!(case, "missing" | "denied" | "lost") {
                 interrupted(&listener, 2);
             }
             match case {
+                "lost" => assert_eq!(actions, [check, boot]),
                 "wrong" => assert_eq!(actions, [check, release]),
                 "denied" => assert_eq!(actions, [check, boot, release]),
                 "missing" => {
@@ -483,7 +500,7 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 }
             }
         });
-        invoke(
+        let output = invoke(
             cli(dir)
                 .env("ANDROID_HOME", dir)
                 .env("ANDROID_AVD_HOME", dir)
@@ -500,6 +517,12 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 ]),
             if case == "retry" { 0 } else { 2 },
         );
+        if case == "lost" {
+            assert!(
+                output.contains("Boot result unknown. Release was not confirmed."),
+                "{output}"
+            );
+        }
         assert_eq!(dir.join("began").exists(), case == "retry", "{case}");
         server.join().unwrap();
     }
@@ -604,12 +627,18 @@ fn shutdown_selection_requires_an_explicit_target_and_unambiguous_host() {
 }
 
 #[test]
-fn revoked_short_command_cannot_pass_on_a_release_acknowledgement() {
-    for (script, expected) in [
-        ("echo once >> revoked; exit 0", 2),
+fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
+    for (script, expected, stall) in [
+        ("echo once >> revoked; exit 0", 2, false),
+        (
+            "echo $$ > driver.pid; echo once >> revoked; exec sleep 30",
+            2,
+            true,
+        ),
         (
             r#"echo '<testsuite><testcase name="private-response"/></testsuite>' > output.xml; echo once >> revoked; exit 17"#,
             17,
+            false,
         ),
     ] {
         let root = tempdir().unwrap();
@@ -627,7 +656,11 @@ fn revoked_short_command_cannot_pass_on_a_release_acknowledgement() {
                 None,
                 expected == 17,
                 true,
-                Some(&marker),
+                Some(if stall {
+                    Fault::StallProof(&marker)
+                } else {
+                    Fault::Revoke(&marker)
+                }),
             );
             let base = format!("/api/v1/runs/{ID}");
             let read = |suffix: &str| -> Value {
@@ -650,8 +683,12 @@ fn revoked_short_command_cannot_pass_on_a_release_acknowledgement() {
             );
             assert_eq!(finish["status"], "aborted");
             assert_eq!(finish["exitCode"], expected);
-            assert_eq!(actions.last().unwrap(), "disconnect_device");
-            assert_eq!(actions[actions.len() - 2], local::CHECK);
+            if stall {
+                assert_eq!(actions.last().unwrap(), local::CHECK);
+            } else {
+                assert_eq!(actions.last().unwrap(), "disconnect_device");
+                assert_eq!(actions[actions.len() - 2], local::CHECK);
+            }
             assert!(
                 actions
                     .iter()
@@ -660,7 +697,7 @@ fn revoked_short_command_cannot_pass_on_a_release_acknowledgement() {
                     >= 3
             );
         });
-        invoke(
+        let output = invoke(
             cli(root.path())
                 .env("ANDROID_HOME", root.path())
                 .args(["run", "--hub", &origin, "--device", "Phone"])
@@ -673,6 +710,19 @@ fn revoked_short_command_cannot_pass_on_a_release_acknowledgement() {
             expected,
         );
         server.join().unwrap();
+        if stall {
+            assert!(
+                output.contains("Device ownership check timed out."),
+                "{output}"
+            );
+            assert!(output.contains("Release was not confirmed."), "{output}");
+            let pid = fs::read_to_string(root.path().join("driver.pid")).unwrap();
+            let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+            assert_eq!(
+                rustix::process::test_kill_process(pid),
+                Err(rustix::io::Errno::SRCH)
+            );
+        }
         assert_eq!(
             fs::read_to_string(root.path().join("revoked")).unwrap(),
             "once\n"
