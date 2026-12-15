@@ -11,7 +11,7 @@ package=Packages/TetherAgent
 expected=1
 export TETHER_ISOLATED_TEST_DEVICES=1
 case "$1" in
-    ios|services|keyboard)
+    ios|ios-frame|services|keyboard)
         suite=TouchReachLiveTests
         if [[ $1 == services ]]; then
             suite=SimulatorServiceTierLiveTests
@@ -26,7 +26,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    android|display|network)
+    android|android-frame|display|network)
         suite=AndroidScrollLiveTests
         if [[ $1 == network ]]; then
             package=Packages/TetherDaemon
@@ -42,19 +42,25 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, android, network or display.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, android, network, display, ios-frame or android-frame.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
-if [[ $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then
+if [[ $1 != *-frame && $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then
     echo 'Run make bindings first.' >&2
     exit 66
 fi
-if [[ $1 == android || $1 == display || $1 == network ]]; then
+if [[ $1 == android || $1 == android-frame || $1 == display || $1 == network ]]; then
     Scripts/heavy.sh Scripts/build-android-agent.sh
     Scripts/heavy.sh swift build --package-path Packages/TetherAndroid -j "$jobs" --product tether-android
 fi
-Scripts/heavy.sh swift build --build-tests --package-path "$package" -j "$jobs" -Xswiftc -warnings-as-errors
+if [[ $1 == *-frame ]]; then
+    for binary in build/standalone/bin/{tether,tether-daemon} build/fleet/bin/tether-fleet; do
+        [[ -x $binary ]] || { echo 'Run make standalone-cli fleet-cli first.' >&2; exit 66; }
+    done
+else
+    Scripts/heavy.sh swift build --build-tests --package-path "$package" -j "$jobs" -Xswiftc -warnings-as-errors
+fi
 
 scratch="$(mktemp -d -t tether-live-flow)"
 simulator=''
@@ -68,7 +74,13 @@ trap 'exit 143' TERM
 name="TetherTest-Flow-$(uuidgen | cut -c1-12)"
 test_command=(Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs"
     --filter "$suite" --xunit-output "$scratch/results.xml")
-if [[ $1 == ios || $1 == services || $1 == keyboard ]]; then
+if [[ $1 == *-frame ]]; then
+    export TETHER_LIVE_FRAME="${1%-frame}" TETHER_FRAME_NAME="$name"
+    test_command=(Scripts/heavy.sh node --test --test-name-pattern='^live device sends'
+        --test-reporter=spec --test-reporter-destination=stdout
+        --test-reporter=junit --test-reporter-destination="$scratch/results.xml" Scripts/test-flow-fleet.mjs)
+fi
+if [[ $1 == ios || $1 == ios-frame || $1 == services || $1 == keyboard ]]; then
     booted="$(xcrun simctl list devices booted)"
     if [[ $booted == *TetherTest-* ]]; then
         echo 'Another test simulator is already running.' >&2
@@ -110,6 +122,11 @@ else
         fi
         TETHER_SCROLL_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
     fi
+fi
+if [[ $1 == *-frame ]]; then
+    completed="$(xmllint --xpath "count(//testcase[starts-with(@name, 'live device sends') and not(skipped or failure or error)])" "$scratch/results.xml")"
+    [[ $completed == 1 ]] || { echo 'Expected one completed live frame test.' >&2; exit 1; }
+    exit 0
 fi
 for report in "$scratch"/results*.xml; do
     [[ -f $report ]] || continue

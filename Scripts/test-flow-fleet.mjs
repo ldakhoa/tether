@@ -8,8 +8,8 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
-async function until(description, check) {
-    for (let attempt = 0; attempt < 120; attempt++) {
+async function until(description, check, attempts = 120) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
         const result = await check()
         if (result) return result
         await delay(100)
@@ -17,7 +17,7 @@ async function until(description, check) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, cap = 2, videoSettings = {} } = {}) {
+async function fleet(context, { android = false, mixed = false, cap = 2, videoSettings = {}, liveName } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const children = []
@@ -79,12 +79,14 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     const control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
+    const deviceEnv = liveName ? Object.fromEntries(['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_AVD_HOME', 'TMPDIR']
+        .filter(key => process.env[key]).map(key => [key, process.env[key]])) : {}
     const daemon = start('tether-daemon', [
-        '--demo', '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
+        ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
-        '--fleet-agent-access', '--allow', 'boot_device', ...(android ? ['--android-only'] : []),
+        '--fleet-agent-access', ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
-    ], { TETHER_HUB_TOKEN: host.token, ...videoSettings })
+    ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
     async function watchFrame(link) {
         const url = new URL(link)
         assert.equal(url.origin, origin)
@@ -102,19 +104,31 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
             })
             assert.ok(frame.length <= 1024 * 1024)
             assert.equal(frame.toString('hex', 0, 8), '89504e470d0a1a0a')
+            assert.equal(frame.toString('ascii', 12, 16), 'IHDR')
+            assert.ok(frame.readUInt32BE(16) > 0 && frame.readUInt32BE(20) > 0)
+            assert.equal(frame.subarray(-12).toString('hex'), '0000000049454e44ae426082')
             return Math.max(frame.readUInt32BE(16), frame.readUInt32BE(20))
         } finally {
             socket.close()
         }
     }
     async function devices() {
-        assert.equal(daemon.exitCode, null, 'demo host exited')
+        assert.equal(daemon.exitCode, null, 'device host exited')
         const response = await fetch(`${origin}/api/v1/devices`, {
             headers: { authorization: `Bearer ${control.token}` },
             signal: AbortSignal.timeout(5000), redirect: 'error',
         })
         assert.ok(response.ok, `listing: ${response.status}`)
         return (await response.json()).items
+    }
+    if (liveName) {
+        const target = await until('booted test device', async () => {
+            const matches = (await devices()).filter(device => device.name === liveName
+                && device.kind === (android ? 'emulator' : 'simulator'))
+            assert.ok(matches.length <= 1, 'duplicate test device')
+            if (matches[0]?.state === 'booted' && !matches[0].busy) return matches[0]
+        }, 1200)
+        return { target, devices, watchFrame, captureAgent }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -151,15 +165,18 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
         return execFileSync('/usr/bin/zip', ['-qr', '-', 'Notes.app'], { cwd: directory, env: {} })
     }
     async function captureAgent() {
-        const bytes = archive()
-        const body = new FormData()
-        body.append('file', new Blob([bytes]), 'Notes.app.zip')
-        const upload = await fetch(`${origin}/api/v1/builds`, {
-            method: 'POST', headers: { cookie, origin }, body, signal: AbortSignal.timeout(5000), redirect: 'error',
-        })
-        assert.ok(upload.ok, `upload: ${upload.status}`)
-        const { id: buildId } = await upload.json()
-        const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--allow-clear-state', '--share-live', '--share-verified-flows'], {
+        let buildId
+        if (!liveName) {
+            const body = new FormData()
+            body.append('file', new Blob([archive()]), 'Notes.app.zip')
+            const upload = await fetch(`${origin}/api/v1/builds`, {
+                method: 'POST', headers: { cookie, origin }, body, signal: AbortSignal.timeout(5000), redirect: 'error',
+            })
+            assert.ok(upload.ok, `upload: ${upload.status}`)
+            buildId = (await upload.json()).id
+        }
+        const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
+            ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
             TETHER_HUB_API_TOKEN: control.token,
         })
         let sequence = 0
@@ -205,6 +222,35 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
         }
     }
     return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+}
+
+if (process.env.TETHER_LIVE_FRAME) {
+    test('live device sends its first watch frame through the hub', { timeout: 180_000 }, async context => {
+        const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
+        assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
+        assert.equal(process.env.TETHER_SIM_HELD, '1')
+        assert.match(liveName, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
+        assert.ok(['ios', 'android'].includes(platform))
+        const android = platform === 'android'
+        if (android) {
+            assert.equal(process.env.TETHER_EMULATOR_AVD, liveName)
+            assert.ok(process.env.ANDROID_AVD_HOME && process.env.TETHER_EMULATOR_PID)
+        } else {
+            const listing = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j']))
+            const matches = Object.values(listing.devices).flat().filter(device => device.name === liveName)
+            assert.deepEqual(matches.map(device => device.udid), [process.env.TETHER_SIM_UDIDS])
+        }
+        const { target, devices, captureAgent, watchFrame } = await fleet(context, { android, liveName })
+        const { call } = await captureAgent()
+        const session = await call(target.sessionId, 'connect_device')
+        try {
+            assert.ok(await watchFrame(session.watchUrl) > 0)
+        } finally {
+            await call(target.sessionId, 'disconnect_device')
+        }
+        await until('device release', async () => (await devices()).some(device =>
+            device.sessionId === target.sessionId && !device.busy))
+    })
 }
 
 test('standalone CLI uses the hub exclusively, separates scopes and records a parallel run', async context => {
