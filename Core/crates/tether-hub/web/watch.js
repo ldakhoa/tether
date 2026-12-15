@@ -56,13 +56,30 @@ const connectWatchDashboard = (() => {
     return result;
   }
 
+  function interrupt() {
+    missed = true;
+    for (const group of sections.values()) {
+      if (group.result?.status === 'running') group.interrupted = true;
+      for (const [key, row] of group.rows) {
+        if (row.status === 'running') group.rows.set(key, { ...row, status: 'unknown', outcome: 'Unknown' });
+      }
+    }
+    render();
+  }
+
   function render() {
     const groups = Array.from(sections.values(), section => {
-      const result = section.result?.status === 'running' && finished
-        ? { status: 'unknown', label: 'Session ended · No result received' } : section.result;
-      return { ...section, result, rows: [...section.rows.values()] };
+      const result = section.result?.status === 'running' && (finished || section.interrupted)
+        ? { status: 'unknown', label: finished ? 'Session ended · No result received' : 'Verification status unknown' } : section.result;
+      const closed = finished || result?.status === 'passed' || result?.status === 'failed';
+      const rows = Array.from(section.rows.values(), row => {
+        if (!closed || (row.status !== 'running' && row.status !== 'unknown')) return row;
+        if (result?.status === 'failed' && result.step === row.step) return { ...row, status: 'failed', outcome: 'Failed' };
+        return { ...row, status: 'unknown', outcome: 'No result' };
+      });
+      return { ...section, result, rows };
     });
-    const note = missed ? 'Some steps were missed while disconnected.' : 'Up to 100 steps · Not saved';
+    const note = missed ? 'Some updates may be missing · Not saved' : 'Up to 100 steps · Not saved';
     if (draw) {
       let failure;
       for (const group of groups) {
@@ -296,8 +313,7 @@ const connectWatchDashboard = (() => {
       backoff = 1000;
       state('live');
     } else if (event.state === 'lagged') {
-      missed = true;
-      render();
+      interrupt();
     } else if (event.state === 'ended' || event.state === 'full') {
       finished = event.state === 'ended';
       state(event.state);
@@ -316,10 +332,7 @@ const connectWatchDashboard = (() => {
   }
 
   async function reconnect(previous) {
-    if (sections.size) {
-      missed = true;
-      render();
-    }
+    if (sections.size) interrupt();
     state('retrying');
     try {
       const reply = await fetch('/api/account', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
@@ -347,7 +360,12 @@ const connectWatchDashboard = (() => {
 
   retry.onclick = openSocket;
   addEventListener('pagehide', () => { paused = true; closeSocket(); });
-  addEventListener('pageshow', () => { if (paused) { paused = false; openSocket(); } });
+  addEventListener('pageshow', () => {
+    if (!paused) return;
+    paused = false;
+    if (!finished && sections.size) interrupt();
+    openSocket();
+  });
   addEventListener('hashchange', () => location.reload());
   render();
   openSocket();

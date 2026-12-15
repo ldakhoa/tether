@@ -1354,6 +1354,10 @@ and during selector polling. An unchanged image or a blocking device call can le
 still for a while. This is not continuous video. A watch failure stops sharing for that device
 without retrying the action or changing the test result.
 
+If Watch loses updates, **Unknown** marks steps that were running when the gap began.
+A later result replaces that label. **No result** means the session or verification ended
+without a final update for that step. Neither label counts as a failure.
+
 The Watch feed for a flow or agent uses PNG images up to 1,280 pixels on the longer side
 (640 with an older hub). If an image exceeds 1 MiB, the sender tries a smaller size, down to
 480 pixels, and keeps the smaller size for subsequent frames. This never repeats a device

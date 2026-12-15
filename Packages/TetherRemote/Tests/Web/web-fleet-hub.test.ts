@@ -1376,11 +1376,13 @@ function watchPage() {
     emit(message: unknown) { this.onmessage!({ data: JSON.stringify(message) }); }
   }
   const timers = new Map<number, () => void>();
+  const lifecycle = new Map<string, () => void>();
   const context = vm.createContext({
     document: { getElementById: get, createElement: node }, URL, Blob, WebSocket: WatchSocket, AbortSignal,
     location: { href: `https://fleet.example.com/watch#${id}`, protocol: 'https:', hash: `#${id}` },
     setTimeout: (task: () => void, delay: number) => { timers.set(delay, task); return delay; },
-    clearTimeout: (delay: number) => timers.delete(delay), addEventListener() {},
+    clearTimeout: (delay: number) => timers.delete(delay),
+    addEventListener(name: string, handler: () => void) { lifecycle.set(name, handler); },
     createImageBitmap: async () => ({ width: 100, height: 200, close() {} }),
     fetch: async () => ({ ok: true, json: async () => ({ profile: {} }) }),
   });
@@ -1388,7 +1390,7 @@ function watchPage() {
   vm.runInContext(readFileSync(script, 'utf8'), context);
   const socket = sockets[0];
   socket.emit({ state: 'live' });
-  return { context, socket, sockets, canvas, line, timers, get };
+  return { context, socket, sockets, canvas, line, timers, get, lifecycle };
 }
 
 test('watch is receive-only, coalesces steps, draws gestures and keeps the last screen on reconnect', async () => {
@@ -1434,6 +1436,75 @@ test('watch is receive-only, coalesces steps, draws gestures and keeps the last 
 
 const verification = { flow: 3, attempt: 2, steps: 3, refined: false };
 const verifiedSource = '# MCP capture verified on try 2 (2 recorded steps).\nname: Demo\nsteps: [clear_state, launch, back]\n';
+
+test('Watch distinguishes missing outcomes from actual failures and accepts late results after a gap', () => {
+  const { context, socket, get } = watchPage();
+  const event = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  socket.emit(event);
+  socket.emit({ ...event, step: 2, status: 'passed' });
+  socket.emit({ state: 'lagged' });
+  const labels = texts(get('watch-activity'));
+  assert.ok(labels.includes('Unknown') && labels.includes('Passed') && !labels.includes('Running'));
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const rows = () => context.latest.groups[0].rows.map((row: { outcome: string }) => row.outcome).join(',');
+  assert.equal(rows(), 'Unknown,Passed');
+  assert.equal(context.latest.failure, undefined);
+  socket.emit({ ...event, status: 'failed' });
+  socket.emit({ ...event, step: 3 });
+  assert.equal(rows(), 'Failed,Passed,Running');
+  socket.emit({ state: 'ended' });
+  assert.equal(rows(), 'Failed,Passed,No result');
+  assert.equal(context.latest.failure.step, 1);
+  assert.equal(context.latest.received, 3);
+});
+
+test('Watch tracks a retry at the same flow and step even when its result goes missing', () => {
+  const { context, socket } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const event = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  socket.emit({ ...event, status: 'failed' });
+  assert.equal(context.latest.failure.step, 1);
+  socket.emit(event);
+  assert.equal(context.latest.groups[0].rows[0].status, 'running');
+  socket.emit({ state: 'ended' });
+  assert.equal(context.latest.groups[0].rows[0].outcome, 'No result');
+  assert.equal(context.latest.failure, undefined);
+  assert.equal(context.latest.received, 1);
+});
+
+test('Watch accepts a verification result after restoring the page and preserves explicit failure locations', () => {
+  const { context, socket, sockets, lifecycle } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const event = { verification, flow: verification.flow, step: 1, action: 'clear_state', status: 'running' };
+  socket.emit(event);
+  lifecycle.get('pagehide')!();
+  lifecycle.get('pageshow')!();
+  const group = () => context.latest.groups[0];
+  assert.equal(group().result.status, 'unknown');
+  assert.equal(group().rows[0].status, 'unknown');
+  sockets[1].emit({ ...event, step: 2, action: 'tap' });
+  sockets[1].emit({ verification, result: { status: 'failed', step: 2 } });
+  assert.equal(group().result.status, 'failed');
+  assert.equal(group().rows[0].outcome, 'No result');
+  assert.equal(group().rows[1].outcome, 'Failed');
+  assert.equal(context.latest.failure.step, 2);
+  assert.equal(context.latest.received, 2);
+});
+
+test('Watch reconnect marks an interrupted step unknown without confusing it with new activity', async () => {
+  const { context, socket, sockets, timers } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const event = { flow: 1, step: 1, action: 'tap', status: 'running' };
+  socket.emit(event);
+  socket.onclose!({ target: socket });
+  await settle();
+  assert.equal(context.latest.groups[0].rows[0].status, 'unknown');
+  timers.get(1000)!();
+  sockets[1].emit({ ...event, status: 'passed' });
+  assert.equal(context.latest.groups[0].rows[0].status, 'passed');
+  assert.equal(context.latest.received, 1);
+  assert.equal(context.latest.failure, undefined);
+});
 
 test('watch groups captured actions, preserves distinct flow steps and closes Test on verification', () => {
   const { context, socket, get } = watchPage();

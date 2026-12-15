@@ -1,5 +1,5 @@
 import { Button } from './components/ui/button.tsx';
-import { Activity, ArrowDownToLine, CircleCheck, CircleDashed, CircleX, Copy, Download } from 'lucide-react';
+import { Activity, ArrowDownToLine, CircleCheck, CircleDashed, CircleHelp, CircleX, Copy, Download } from 'lucide-react';
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LiveStore } from '../lib/liveStore.ts';
@@ -15,7 +15,7 @@ interface Timeline {
     result?: { status: 'running' | 'passed' | 'failed' | 'unknown'; label: string };
     file?: { copy: () => Promise<void>; download: () => void };
     notice?: string;
-    rows: Array<{ step: number; label: string; status: 'running' | 'passed' | 'failed'; outcome: string }>;
+    rows: Array<{ step: number; label: string; status: 'running' | 'passed' | 'failed' | 'unknown'; outcome: string }>;
   }>;
 }
 
@@ -74,7 +74,7 @@ function WatchActivity({ store, container }: { store: LiveStore<Timeline>; conta
     {groups.map(({ id, title, rows, collapsed, result, file, notice }) => <details key={id} data-flow={id} open={!collapsed}>
       <summary>{title}{result && <span className="watch-result" data-status={result.status}>{result.label}</span>}</summary>
       {rows.map(row => {
-        const Symbol = row.status === 'failed' ? CircleX : row.status === 'passed' ? CircleCheck : CircleDashed;
+        const Symbol = { failed: CircleX, passed: CircleCheck, unknown: CircleHelp, running: CircleDashed }[row.status];
         return <div key={row.step} className="watch-step" data-step={row.step} data-status={row.status} tabIndex={-1}>
           <span className="min-w-5 text-right text-xs text-secondary tabular-nums">{row.step}.</span>
           <span>{row.label}</span>
