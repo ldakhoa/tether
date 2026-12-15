@@ -1568,6 +1568,10 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E168 · Local 6c2f267e harness with 0823f94b binaries. Two starts refused at warning pressure after idle retirement. Added a bounded pre-start wait for warning pressure with immediate critical and unknown refusal. All 22 Node fixture tests passed. Third run passed in 155.77 s with no wait. Two Android 15 guests held separate pool slots, pinned contention selected the allowed alternative, the second Watch survived first retirement and both private homes and markers cleared. Signed login and replacement checks passed. [Three windows](WATCH-MEASUREMENTS.md#two-local-pool-slots-16-december-2026) all showed warning pressure. One Mac only.
 
+- E169 · Hosted [iOS 26.5 at cec6c761](https://github.com/ldakhoa/tether/actions/runs/49623067533/job/152823342627). Six fixture tests, build with devicectl fallback, pinned contention, owner loss and frame passed. One 589×1280 loopback PNG took 47.58 ms request to grant and 522.95 ms grant to PNG. The signed cold suite failed at 277.25 s. Launch completed in 115.685 s. CLI exited 2 during seed termination without reporting its result or a command timeout. Cause unknown. Stopped simulator provisioning and retirement passed in 6.75 s. Recheck on hosted macOS.
+
+- E170 · Local 3c8c3bca and 39127439. Strict Clippy and 143 Rust CLI/client tests passed including proof timeout, transport loss and cancellation. All 24 Node fixture tests passed including redaction. Ownership deadline remains 5 s with no replay. CLI diagnostic categories now accompany the last probe phase. Rebuilt Fleet CLI passed the signed iOS 26.3 suite in 37.42 s with first launch 1.44 s, seed termination 257 ms and verified simulator deletion. This does not explain or resolve E169.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
