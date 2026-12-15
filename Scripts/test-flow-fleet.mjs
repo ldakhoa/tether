@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -1218,7 +1218,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, query, stopAgent, queueCI })
     }
-    return { qaAccess, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { directory, qaAccess, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1490,6 +1490,43 @@ test('hub process loss fences the prior owner and generation on the surviving Ma
 test('simultaneous pinned claims recover after killing the winning MCP process', async context => {
     const { devices, raceClaims } = await fleet(context)
     await raceClaims((await devices()).find(row => row.state === 'booted'))
+})
+
+test('a shared shutdown marker blocks only its device through Mac restart until operator recovery', async context => {
+    const { directory, devices, cold, stopDemoMac, captureAgent, run, finish } = await fleet(context)
+    assert.equal(cold.name, 'Fake iPad')
+    const tablet = async () => (await devices()).find(row => row.sessionId === cold.sessionId)
+    // Seed only the interrupted shutdown record. The Swift exit test covers its creation during SIGKILL.
+    const restart = await stopDemoMac()
+    const marker = join(directory, 'daemon', 'FleetShutdown', createHash('sha256').update('FAKE-IPAD').digest('hex'))
+    mkdirSync(marker, { mode: 0o700 })
+    const phone = await restart()
+    const blocked = await tablet()
+    assert.equal(blocked.state, 'unavailable')
+    assert.notEqual(blocked.revision, cold.revision)
+    const pinned = run('smoke.yml', '--session', blocked.sessionId)
+    await finish(pinned, 2, blocked, 'unavailable')
+    assert.match(pinned.output, /no matching fleet device available/)
+    const { call } = await captureAgent({ uploadBuild: false })
+    await call(blocked.sessionId, 'connect_device', { revision: blocked.revision }, true)
+    await call(phone.sessionId, 'connect_device', { revision: phone.revision })
+    await call(phone.sessionId, 'query_ui_tree')
+    await call(phone.sessionId, 'disconnect_device')
+    assert.equal((await tablet()).state, 'unavailable')
+
+    const recover = await stopDemoMac()
+    rmdirSync(marker)
+    await recover()
+    const restored = await tablet()
+    assert.equal(restored.state, 'shutdown')
+    assert.notEqual(restored.revision, blocked.revision)
+    await call(restored.sessionId, 'connect_device', { revision: blocked.revision }, true)
+    const flows = await finish(run('smoke.yml', '--session', restored.sessionId), 0)
+    assert.equal(flows[0].status, 'passed')
+    await until('confirmed shutdown after recovery', async () => {
+        const row = await tablet()
+        return row?.state === 'shutdown' && !row.busy && !existsSync(marker)
+    })
 })
 
 test('reconnecting a Mac fences old MCP actions and preserves its neighbor', async context => {
