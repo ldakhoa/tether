@@ -50,7 +50,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. Open scheduling across interchangeable devices, fairness across accounts, starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
 | L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. Add pool-specific credentials, provisioning provenance, limits, cleanup and cross-pool denial. |
-| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. E30 covers unused worker expiry. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
+| L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. E30 and E31 cover unused worker expiry. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
 | L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
 | AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
 | SAFE · U4 R1 #1202 | Slow readers, oversized messages, disk reserve, memory pressure and shutdown preserve service and bounded resources. No orphan streams, workers or helper processes. | Partial · H/src/fleet.rs, H/src/runs, R transport | H/src/fleet/circuit_tests.rs and H/tests/library/videos.rs. Stress many clients, interrupted downloads, upload exhaustion, disconnect storms and actual process termination. |
@@ -460,6 +460,18 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   The daemon filter passed 26 with one private iOS skip. CLI passed 351
   unit and 196 integration tests and Clippy. Active lease expiry, orphan
   recovery and automated replenishment require separate proof.
+
+- E31 · Local 15a46944 and 8f816991, 2026-12-15. The E27 Android
+  command with d367395c binaries now checks three private workers. With
+  `--fleet-worker-idle 10s` the first appeared at 1.49 s and retired
+  unclaimed by 14.05 s from test start. Both subsequent jobs held their
+  devices past the initial idle window and completed the E29 checks.
+  52.75 s for one complete test on a shared Mac. Each daemon reported
+  retirement, exited zero, removed its private directory and left empty
+  hub inventory. This does not test active owner death or a host crash.
+  Merged main 3afb265b into fleet. The Toolbar resolution keeps narrow
+  wrapping and adopts main's CSS for padding and overflow. Local web
+  build and 774 Remote and 143 Fleet dashboard tests passed with no skips.
 
 ## Measurement and release protocol
 
