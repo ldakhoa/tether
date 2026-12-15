@@ -1119,9 +1119,13 @@ impl Shared {
                     } else {
                         pools::Mode::Shared
                     };
-                    if !self.pools.allows(macs.get(host.token_hash.as_str()).copied(), token, mode) {
+                    let mac = macs.get(host.token_hash.as_str()).copied();
+                    if !self.pools.allows(mac, token, mode) {
                         row["device_agent"] = false.into();
                         return row;
+                    }
+                    if let Some(limit) = self.pools.max_lease_seconds(mac) {
+                        row["agent_max_lease_seconds"] = limit.get().into();
                     }
                     row["agents_only"] = host.agents_only.into();
                     row["single_use"] = (host.single_use && devices.len() == 1).into();

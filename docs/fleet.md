@@ -598,7 +598,7 @@ Keep the actual bearer tokens private. Replace the example IDs below.
 
 ```json
 [
-  {"mac":"AAAAAAAAAAAAAAAAAAAAAA","mode":"single_use","tokens":["BBBBBBBBBBBBBBBBBBBBBB"]},
+  {"mac":"AAAAAAAAAAAAAAAAAAAAAA","mode":"single_use","tokens":["BBBBBBBBBBBBBBBBBBBBBB"],"max_lease_seconds":3600},
   {"mac":"CCCCCCCCCCCCCCCCCCCCCC","mode":"shared","tokens":["DDDDDDDDDDDDDDDDDDDDDD"]}
 ]
 ```
@@ -609,6 +609,22 @@ developer hosts, `agents_only` for reusable automation hosts and `single_use`
 for disposable workers. The hub trusts the host's reported mode. Use updated
 connectors on dedicated hosts. Older hosts without mode reporting count as shared.
 Only Mac tokens issued through an account have IDs for this policy.
+
+Optionally set `max_lease_seconds` to a positive integer (1–4294967295)
+on a Mac entry. Omit it to keep the usual idle and operation timeouts
+without an additional lifetime cap. The device API advertises configured
+limits as `maxLeaseSeconds`. Choose enough time for boot, setup, the full
+suite and release. The selected Mac's clock budget begins when the hub
+opens its agent circuit, before the Mac confirms the hold. Queue time
+does not count. Heartbeats, commands and Watch activity cannot extend
+the limit. One-shot inspections use the shorter of this cap and their own
+timeout. Browser control is separate.
+
+At expiry the hub closes both sides of the agent connection and ends
+live Watch. Treat a missing reply as an unknown outcome. Never replay
+a dispatched action automatically. Check Mac ownership and cleanup
+before trying again. The cap cannot certify guest shutdown or stop an
+unrelated command running outside Fleet.
 
 Restart the hub after changing the file. Invalid JSON, duplicate Macs, unknown
 fields, symbolic links or files over 64 KiB prevent startup. Omitted credentials,

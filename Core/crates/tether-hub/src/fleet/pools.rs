@@ -2,6 +2,7 @@
 //! token IDs. A replacement Mac with the same display name gets no grants.
 use std::collections::HashMap;
 use std::io::{self, Read};
+use std::num::NonZeroU32;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, serde::Deserialize, Eq, PartialEq)]
@@ -18,6 +19,14 @@ struct Grant {
     mac: String,
     mode: Mode,
     tokens: Vec<String>,
+    #[serde(default, deserialize_with = "limit")]
+    max_lease_seconds: Option<NonZeroU32>,
+}
+
+// Only omission disables the cap. Never silently turn a null, zero or
+// malformed limit into an unlimited lease.
+fn limit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<NonZeroU32>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
 }
 
 pub(super) struct Pools(Option<HashMap<String, Grant>>);
@@ -53,6 +62,10 @@ impl Pools {
         Ok(Self(Some(grants)))
     }
 
+    pub(super) fn max_lease_seconds(&self, mac: Option<&str>) -> Option<NonZeroU32> {
+        self.0.as_ref()?.get(mac?)?.max_lease_seconds
+    }
+
     pub(super) fn allows(&self, mac: Option<&str>, token: &str, mode: Mode) -> bool {
         let Some(grants) = &self.0 else { return true };
         mac.and_then(|id| grants.get(id))
@@ -70,7 +83,7 @@ fn valid(id: &str) -> bool {
 fn invalid() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "Invalid device-pools.json. Check Mac IDs, modes and device token IDs.",
+        "Invalid device-pools.json. Check Mac IDs, modes, device token IDs and optional positive lease limits.",
     )
 }
 
@@ -104,4 +117,22 @@ fn absent_policy_preserves_access_but_empty_and_malformed_never_open_it() {
     assert!(!pools.allows(mac, id, Mode::Shared));
     assert!(!pools.allows(None, id, Mode::SingleUse));
     assert!(!pools.allows(mac, "other", Mode::SingleUse));
+}
+
+#[test]
+fn only_omission_permits_unlimited_leases() {
+    let dir = tempfile::tempdir().unwrap();
+    let mac = "0123456789012345678901";
+    let load = |extra: &str| {
+        let data = format!(r#"[{{"mac":"{mac}","tokens":[],"mode":"shared"{extra}}}]"#);
+        std::fs::write(dir.path().join("device-pools.json"), data).unwrap();
+        Pools::load(dir.path(), true)
+    };
+    assert_eq!(load("").unwrap().max_lease_seconds(Some(mac)), None);
+    for value in ["0", "-1", "1.5", "null", "false", "4294967296", r#""1""#] {
+        assert!(load(&format!(r#","max_lease_seconds":{value}"#)).is_err());
+    }
+    let pools = load(r#","max_lease_seconds":3600"#).unwrap();
+    assert_eq!(pools.max_lease_seconds(Some(mac)), NonZeroU32::new(3600));
+    assert_eq!(pools.max_lease_seconds(None), None);
 }

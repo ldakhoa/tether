@@ -1372,14 +1372,18 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     let configure = |mode: &str| {
         std::fs::write(
             &policy,
-            json!([{"mac":id("Worker"),"mode":mode,"tokens":[id("Allowed")]}]).to_string(),
+            json!([{"mac":id("Worker"),"mode":mode,"tokens":[id("Allowed")],"max_lease_seconds":2}]).to_string(),
         )
         .unwrap()
     };
     configure("shared");
     fleet.restart().await;
     let page = PageServer::start("mac").await;
-    let actions = Arc::new(TestMac::default());
+    let probe = Arc::new(Inspection::default());
+    let actions = Arc::new(TestMac {
+        inspection: Some(probe.clone()),
+        ..TestMac::default()
+    });
     let mac = fleet
         .connect_actions(&host, &page, actions.clone(), true)
         .await;
@@ -1398,8 +1402,14 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
     })
     .await;
     let snapshot = list(&fleet, &allowed).await;
-    let session = snapshot["items"][0]["sessionId"].as_str().unwrap();
-    let rev = snapshot["items"][0]["revision"].as_str().unwrap();
+    let target = snapshot["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "simulator")
+        .unwrap();
+    let session = target["sessionId"].as_str().unwrap();
+    let rev = target["revision"].as_str().unwrap();
     assert_eq!(list(&fleet, &other).await["items"], json!([]));
     for path in [
         format!("/api/v1/devices/{session}"),
@@ -1419,6 +1429,79 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
             StatusCode::NOT_FOUND
         );
     }
+    assert_eq!(target["maxLeaseSeconds"], 2);
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let channel = format!("/api/v1/devices/{session}?revision={rev}");
+    let mut stream = WsByteStream::new(dial.open(&channel, &allowed).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    // Activity extends the normal idle timer, but cannot move this cutoff.
+    sleep(Duration::from_millis(1000)).await;
+    agent::send(
+        &mut stream,
+        &json!({"tool":"query_ui_tree","arguments":{}}),
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        agent::receive(&mut stream, MAX_REPLY).await.unwrap(),
+        Reply::Done { .. }
+    ));
+    probe.stall.store(true, Ordering::SeqCst);
+    agent::send(
+        &mut stream,
+        &json!({"tool":"query_ui_tree","arguments":{}}),
+        MAX_REQUEST,
+    )
+    .await
+    .unwrap();
+    assert!(
+        timeout(
+            Duration::from_millis(1750),
+            agent::receive::<Reply>(&mut stream, MAX_REPLY)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    eventually("expired host hold", async || {
+        !actions.held.load(Ordering::SeqCst)
+    })
+    .await;
+    assert!(probe.reading.swap(false, Ordering::SeqCst));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    let mut successor = WsByteStream::new(dial.open(&channel, &allowed).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut successor, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    drop(stream);
+    assert!(actions.held.load(Ordering::SeqCst));
+    drop(successor);
+    eventually("successor release", async || {
+        !actions.held.load(Ordering::SeqCst)
+    })
+    .await;
+    let response = timeout(
+        Duration::from_secs(5),
+        fleet.send(
+            "GET",
+            &format!("/api/v1/sessions/{session}/screenshot"),
+            &[("authorization", &format!("Bearer {allowed}"))],
+            "",
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status, StatusCode::GATEWAY_TIMEOUT);
+    assert!(probe.reading.load(Ordering::SeqCst));
+    eventually("expired inspection", async || {
+        !actions.held.load(Ordering::SeqCst)
+    })
+    .await;
     mac.stop().await;
     configure("single_use");
     fleet.restart().await;

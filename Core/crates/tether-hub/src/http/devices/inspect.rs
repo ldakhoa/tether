@@ -303,6 +303,7 @@ pub(super) async fn read(
         Read::Tree => Duration::from_secs(15),
         Read::Reach(targets) => Duration::from_millis(15_000 + 300 * targets.len() as u64),
     };
+    let limit = target.lease_limit.map_or(limit, |cap| cap.min(limit));
     let result = tokio::select! {
         biased;
         _ = shared.shutdown.cancelled() => Err(LOST),

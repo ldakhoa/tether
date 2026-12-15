@@ -31,6 +31,7 @@ struct Target {
     revision: String,
     device: String,
     summary: Value,
+    lease_limit: Option<Duration>,
 }
 
 fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
@@ -66,7 +67,7 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
             {
                 continue;
             }
-            let summary = json!({
+            let mut summary = json!({
                 "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
                 "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
                 "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
@@ -76,7 +77,15 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
                 "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
             });
+            let lease_limit = match host.get("agent_max_lease_seconds") {
+                Some(value) => {
+                    summary["maxLeaseSeconds"] = value.clone();
+                    Some(Duration::from_secs(value.as_u64()?))
+                }
+                None => None,
+            };
             targets.push(Target {
+                lease_limit,
                 host: id.to_owned(),
                 revision: revision.to_owned(),
                 device: device.to_owned(),
@@ -303,10 +312,20 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         let target = &targets[index];
         let _host_permit = circuit.permit;
+        // Charge the selected host only, after queueing and any safe
+        // reselection. Expiry drops both streams, even during an action.
+        // A missing reply never authorizes retry or confirms cleanup.
+        let expiry = async {
+            match target.lease_limit {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => {}
             _ = lease.disconnected.cancelled() => {}
+            _ = expiry => {}
             _ = revoked(&shared, &hash) => {}
             _ = relay(&shared, &hash, target, cold, &lease, client, Circuit::new(circuit.socket)) => {}
         }
@@ -661,6 +680,7 @@ fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
         (0..5)
             .map(|i| Target {
                 host: format!("host{i}"),
+                lease_limit: None,
                 device: "same".into(),
                 revision: "rev".into(),
                 summary: json!({"sessionId":i.to_string()}),
