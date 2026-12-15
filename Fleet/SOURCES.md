@@ -41,6 +41,7 @@ E73 extends L1 and AUTH over HTTPS. E74 checks L4 dispatch under contention.
 E75 covers L3 and L4 on identity loss before dispatch.
 E76 records hosted PR checks for 6378d7c3. E77 covers release during worker retirement.
 E78 records the local Android replenishment retest after the release fix.
+E79 and E80 cover L6 and L7 using the [provider contract](PROVIDERS.md).
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
