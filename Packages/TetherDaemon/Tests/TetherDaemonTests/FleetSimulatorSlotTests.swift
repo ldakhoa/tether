@@ -178,7 +178,7 @@ struct FleetSimulatorSlotTests {
         #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: state) }
     }
 
-    @Test func unavailableSimulatorAndReplacedSetBlockRecovery() throws {
+    @Test func unavailableSimulatorAndReplacedSetBlockRecovery() async throws {
         let manager = FileManager.default
         let state = manager.temporaryDirectory.appending(path: "FleetPending-" + UUID().uuidString)
         try manager.createDirectory(at: state, withIntermediateDirectories: false)
@@ -187,6 +187,14 @@ struct FleetSimulatorSlotTests {
         let unavailable = worker.directory.appending(path: UUID().uuidString)
         try manager.createDirectory(at: unavailable, withIntermediateDirectories: false)
         #expect(throws: DaemonOptionError.self) { try worker.beginProvisioning() }
+        let source = FakeBackend(devices: [])
+        await #expect(throws: DaemonOptionError.self) {
+            _ = try await FleetSimulatorSlot.create(
+                on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: worker,
+                beforeProvisioning: { Issue.record("Unavailable simulator consumed capacity") }
+            )
+        }
+        #expect(try await source.devices().isEmpty)
         try manager.removeItem(at: unavailable)
         try worker.beginProvisioning()
         try manager.createDirectory(at: unavailable, withIntermediateDirectories: false)
@@ -260,7 +268,10 @@ struct FleetSimulatorSlotTests {
             ("pixel-9", "system-images/android-36/google_apis/arm64-v8a/"),
         ] {
             await #expect(throws: DeviceError.self) {
-                _ = try await FleetSimulatorSlot.create(on: source, templateID: model, runtimeID: runtime)
+                _ = try await FleetSimulatorSlot.create(
+                    on: source, templateID: model, runtimeID: runtime,
+                    beforeProvisioning: { Issue.record("Invalid catalog selection consumed capacity") }
+                )
             }
         }
         #expect(try await source.devices() == original)

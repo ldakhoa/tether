@@ -11,13 +11,23 @@ final class FleetAVDHome: Sendable {
     private let home: Int32
     private static let component = "FleetAVDs"
 
-    init(state: URL) throws {
+    init(state: URL, beforeProvisioning: () throws -> Void = {}) throws {
         directory = state.appending(path: Self.component, directoryHint: .isDirectory)
         guard !directory.path.contains(where: \.isNewline) else {
             throw DaemonOptionError(message: "The Fleet Android state path cannot contain a newline.")
         }
         let root = open(state.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw DaemonOptionError(message: "Cannot open the Fleet state directory.") }
+        do {
+            var existing = stat()
+            guard fstatat(root, Self.component, &existing, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT else {
+                throw DaemonOptionError(message: "Cannot create a fresh Android home. Inspect \(directory.path).")
+            }
+            try beforeProvisioning()
+        } catch {
+            close(root)
+            throw error
+        }
         guard mkdirat(root, Self.component, 0o700) == 0 else {
             close(root)
             throw DaemonOptionError(message: "Cannot create a fresh Android home. Inspect \(directory.path).")

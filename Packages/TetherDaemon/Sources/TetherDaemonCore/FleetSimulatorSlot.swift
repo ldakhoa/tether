@@ -31,7 +31,7 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     static func create(
         on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
-        deviceSet: FleetDeviceSet? = nil,
+        deviceSet: FleetDeviceSet? = nil, beforeProvisioning: () throws -> Void = {},
         syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
     ) async throws -> FleetSimulatorSlot {
         let catalog = try await source.catalog()
@@ -47,6 +47,8 @@ actor FleetSimulatorSlot: DeviceBackend {
         }
         try Task.checkCancellation()
         if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
+        try deviceSet?.requireEmptySet()
+        try beforeProvisioning()
         try deviceSet?.beginProvisioning()
         let device = try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
         guard !previous.contains(where: { $0.id == device.id }), !device.id.rawValue.isEmpty,

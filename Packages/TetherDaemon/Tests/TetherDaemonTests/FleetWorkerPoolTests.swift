@@ -178,5 +178,19 @@ struct FleetWorkerPoolLiveTests {
         // A prior occupant used the same slot with a different state directory.
         checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: true)
         try await expectFull("d")
+        let spare = pool.appending(path: "2")
+        try manager.createDirectory(at: spare, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let retry = try launch("c")
+        _ = try await retry.event("error")
+        #expect(retry.output.contains("Cannot create a fresh Android home"))
+        #expect(!retry.output.contains("pool_reserved"))
+        #expect(try manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        let other = try launch("e")
+        _ = try await other.event("started")
+        let second = try await other.event("pool_reserved")
+        #expect(second["pool_slot"] == "2")
+        try await other.stop()
+        #expect(try manager.contentsOfDirectory(atPath: spare.path).isEmpty)
+        checkWorkerDoctor(state: root.appending(path: "c"), slot: slot, occupied: true, generation: replacement)
     }
 }

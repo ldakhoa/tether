@@ -47,7 +47,9 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     private var retired = false
     private var deleted = false
 
-    static func create(in state: URL, template: String, runtime: String) async throws -> FleetEmulatorSlot {
+    static func create(
+        in state: URL, template: String, runtime: String, beforeProvisioning: () throws -> Void = {}
+    ) async throws -> FleetEmulatorSlot {
         // Validate the catalog before creating the directory that fences a
         // failed or interrupted worker.
         let catalog = try await AndroidBackend().catalog()
@@ -58,7 +60,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         }
         try Task.checkCancellation()
         try FleetWorkerCapacity.check(at: state)
-        let home = try FleetAVDHome(state: state)
+        let home = try FleetAVDHome(state: state, beforeProvisioning: beforeProvisioning)
         let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
         let source = AndroidBackend(sdk: sdk)
         let device = try source.createWorker(name: home.name, templateID: template, runtimeID: runtime)

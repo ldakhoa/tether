@@ -94,20 +94,24 @@ public enum Daemon {
         let settings = DaemonAppControl(file: state.appending(path: "Settings.json"))
         let physical = options.demo || options.androidOnly || !options.realDevices
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
-        let reservation = try reserveWorker(
-            pool: options.fleetWorkerPool, state: state, simulator: options.fleetSimulator != nil
-        )
-        // The generation identifies a reservation but grants no access.
-        let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
-        var generation = dedicated ? ["worker_generation": reservation?.generation ?? UUID().uuidString] : [:]
-        if let reservation {
+        // Providers check the catalog and private state before consuming a
+        // slot. From the first mutation onward, only retirement can free it.
+        var pending: FleetWorkerPool?
+        var generation = ["worker_generation": UUID().uuidString]
+        func reserve() throws {
+            try Task.checkCancellation()
+            guard let reservation = try reserveWorker(
+                pool: options.fleetWorkerPool, state: state, simulator: options.fleetSimulator != nil
+            ) else { return }
+            pending = reservation
+            generation["worker_generation"] = reservation.generation
             generation["pool_slot"] = String(reservation.number)
             output.emit("pool_reserved", "Reserved local worker capacity.", fields: generation)
         }
         var retired = false
         var provisioned = false
         defer {
-            if !retired && (reservation != nil || provisioned) {
+            if !retired && (pending != nil || provisioned) {
                 output.emit("cleanup_unconfirmed", "Worker retirement unconfirmed. Inspect private state and any pool slot.", fields: generation)
             }
         }
@@ -128,16 +132,20 @@ public enum Daemon {
                 throw DaemonOptionError(message: "Inspect leftover simulators in \(isolated.directory.path) before restarting.")
             }
             let simulator = try await FleetSimulatorSlot.create(
-                on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated
+                on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated,
+                beforeProvisioning: reserve
             )
             slot = simulator
         } else if let spec = options.fleetEmulator {
             privateSet = nil
-            slot = try await FleetEmulatorSlot.create(in: state, template: spec.template, runtime: spec.runtime)
+            slot = try await FleetEmulatorSlot.create(
+                in: state, template: spec.template, runtime: spec.runtime, beforeProvisioning: reserve
+            )
         } else {
             privateSet = nil
             slot = nil
         }
+        let reservation = pending
         if let slot {
             provisioned = true
             registry = DeviceRegistry(backends: [slot])

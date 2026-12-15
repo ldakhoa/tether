@@ -69,7 +69,7 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
 
     // CoreSimulator omits devices with missing runtimes from the usable
     // inventory. Refuse their UUID directories too, including symlinks.
-    private func requireEmptySet() throws {
+    func requireEmptySet() throws {
         try verifyDirectory()
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         guard !names.contains(where: { UUID(uuidString: $0) != nil }) else {
