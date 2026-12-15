@@ -333,6 +333,24 @@ Only use `--share-live` or `--share-video` when teammates may see the entire scr
 The live view is read-only. The silent recording covers the command. Choose **Play suite video**
 above the flows, even when filtering to failures. A report with only skipped tests has no clip. Treat test names as public to the team.
 
+#### Test the external runner on a Mac
+
+From a source checkout, build both CLIs and the daemon with
+`make standalone-cli fleet-cli DEBUG=1`. With Node 26 and the relevant device tools installed,
+run either check from the repository root.
+
+```sh
+FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
+FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+The iOS check uses an installed iPhone 17 runtime. Android uses the Google APIs arm64
+image for the selected API. Each check creates its own virtual device and loopback hub,
+starts the suite with the device shut down, and verifies the driver's UDID or adb serial.
+It waits for a PNG frame through the authenticated watch connection, checks that a second
+runner cannot take the device, then verifies the JUnit cases and release. The test removes
+the temporary device and hub state on exit.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run

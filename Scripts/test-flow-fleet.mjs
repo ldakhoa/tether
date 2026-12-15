@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
@@ -17,7 +17,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, cap = 2, videoSettings = {}, liveName } = {}) {
+async function fleet(context, { android = false, mixed = false, cap = 2, videoSettings = {}, liveName, suite = false } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const children = []
@@ -81,6 +81,13 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
     const control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const deviceEnv = liveName ? Object.fromEntries(['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_AVD_HOME', 'TMPDIR']
         .filter(key => process.env[key]).map(key => [key, process.env[key]])) : {}
+    // The SDK, local adb server and daemon need the same Android user and
+    // console identity. Keep the AVD, Fleet state, sockets and reports isolated.
+    if (liveName && android) {
+        for (const key of ['HOME', 'ANDROID_USER_HOME', 'ANDROID_SDK_HOME']) {
+            if (process.env[key]) deviceEnv[key] = process.env[key]
+        }
+    }
     const daemon = start('tether-daemon', [
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
@@ -122,13 +129,14 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
         return (await response.json()).items
     }
     if (liveName) {
-        const target = await until('booted test device', async () => {
+        const expected = suite ? 'shutdown' : 'booted'
+        const target = await until(`${expected} test device`, async () => {
             const matches = (await devices()).filter(device => device.name === liveName
                 && device.kind === (android ? 'emulator' : 'simulator'))
             assert.ok(matches.length <= 1, 'duplicate test device')
-            if (matches[0]?.state === 'booted' && !matches[0].busy) return matches[0]
+            if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
-        return { target, devices, watchFrame, captureAgent }
+        return { target, devices, watchFrame, captureAgent, externalSuite }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -200,6 +208,50 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
         }
         return { agent, call, buildId }
     }
+    async function externalSuite(target) {
+        const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
+        const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
+        const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
+        const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
+        const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
+            process.execPath, driver, android ? 'android' : 'ios', android ? liveName : process.env.TETHER_SIM_UDIDS], env)
+        await until('suite driver to confirm its native device', () => {
+            assert.equal(child.exitCode, null, 'suite ended before checking the assigned device')
+            return existsSync(join(directory, 'ready'))
+        }, 2200)
+        const { items } = await (await read('runs')).json()
+        assert.equal(items.length, 1)
+        const report = async () => (await read(`runs/${items[0].id}`)).json()
+        const active = await report()
+        assert.equal(active.status, 'running')
+        assert.equal(active.flows[0].status, 'running')
+        assert.equal(active.deviceReset.devices[0].cold, true)
+        assert.equal(active.watchSessionIds.length, 1)
+        assert.ok(await watchFrame(`${origin}/watch#${active.watchSessionIds[0]}`) > 0)
+        const held = () => devices().then(list => list.find(device => device.sessionId === target.sessionId))
+        await until('exclusive suite hold', async () => (await held())?.busy)
+        const contender = start('tether-fleet', [...args, '--', '/usr/bin/touch', 'conflict'], env)
+        await until('competing runner refusal', () => contender.exitCode !== null)
+        assert.equal(contender.exitCode, 2)
+        assert.ok(!existsSync(join(directory, 'conflict')))
+        writeFileSync(join(directory, 'finish'), '')
+        await until('suite completion', () => child.exitCode !== null, 300)
+        assert.equal(child.exitCode, 0)
+        const completed = await report()
+        assert.equal(completed.status, 'passed')
+        assert.deepEqual(completed.flows.map(flow => [flow.name, flow.status]), [
+            ['Native identity', 'passed'], ['Optional check', 'skipped'],
+        ])
+        await until('suite hold release', async () => (await held())?.busy === false)
+        assert.equal(completed.watchSessionIds, undefined)
+        const retired = new WebSocket(`ws://${address}/api/watch/${active.watchSessionIds[0]}`, { headers: { origin, cookie } })
+        try {
+            const [message] = await once(retired, 'message', { signal: AbortSignal.timeout(5000) })
+            assert.equal(JSON.parse(message.data).state, 'ended')
+        } finally {
+            retired.close()
+        }
+    }
     async function standalone() {
         const writer = await account({ action: 'token', name: 'Writer', host: false, write: true })
         writeFileSync(join(directory, 'Notes.app.zip'), archive())
@@ -225,7 +277,10 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
-    test('live device sends its first watch frame through the hub', { timeout: 180_000 }, async context => {
+    const suite = process.env.TETHER_FRAME_MODE === 'suite'
+    const title = suite ? 'live device sends a watch frame during a cold external suite'
+        : 'live device sends its first watch frame through the hub'
+    test(title, { timeout: suite ? 330_000 : 180_000 }, async context => {
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -234,13 +289,16 @@ if (process.env.TETHER_LIVE_FRAME) {
         const android = platform === 'android'
         if (android) {
             assert.equal(process.env.TETHER_EMULATOR_AVD, liveName)
-            assert.ok(process.env.ANDROID_AVD_HOME && process.env.TETHER_EMULATOR_PID)
+            assert.ok(process.env.ANDROID_AVD_HOME)
+            assert.equal(Boolean(process.env.TETHER_EMULATOR_PID), !suite)
         } else {
             const listing = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j']))
             const matches = Object.values(listing.devices).flat().filter(device => device.name === liveName)
             assert.deepEqual(matches.map(device => device.udid), [process.env.TETHER_SIM_UDIDS])
+            if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame } = await fleet(context, { android, liveName })
+        const { target, devices, captureAgent, watchFrame, externalSuite } = await fleet(context, { android, liveName, suite })
+        if (suite) return externalSuite(target)
         const { call } = await captureAgent()
         const session = await call(target.sessionId, 'connect_device')
         try {

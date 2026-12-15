@@ -11,7 +11,7 @@ package=Packages/TetherAgent
 expected=1
 export TETHER_ISOLATED_TEST_DEVICES=1
 case "$1" in
-    ios|ios-frame|services|keyboard|flutter|react-native)
+    ios|ios-frame|ios-suite|services|keyboard|flutter|react-native)
         platform=ios
         suite=TouchReachLiveTests
         if [[ $1 == flutter || $1 == react-native ]]; then
@@ -31,7 +31,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    android|flutter-android|react-native-android|android-frame|display|network)
+    android|flutter-android|react-native-android|android-frame|android-suite|display|network)
         platform=android
         suite=AndroidScrollLiveTests
         if [[ $1 == flutter-android || $1 == react-native-android ]]; then
@@ -51,7 +51,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, ios-frame or android-frame.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, ios-frame, android-frame, ios-suite or android-suite.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -61,7 +61,7 @@ if [[ $1 == keyboard ]]; then
     export TETHER_SIMULATOR_WEB_TEXT_APPS=dev.tether.webfixture
     export TETHER_VIEWPROBE_LIBRARY="$PWD/Packages/TetherViewProbe/Probe/build/TetherViewProbe.dylib"
 fi
-if [[ $1 != *-frame && $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then
+if [[ $1 != *-frame && $1 != *-suite && $package == Packages/TetherAgent && ! -x $TETHER_REACH_LIVE_CLI ]]; then
     echo 'Run make bindings first.' >&2
     exit 66
 fi
@@ -69,7 +69,7 @@ if [[ $platform == android ]]; then
     Scripts/heavy.sh Scripts/build-android-agent.sh
     Scripts/heavy.sh swift build --package-path Packages/TetherAndroid -j "$jobs" --product tether-android
 fi
-if [[ $1 == *-frame ]]; then
+if [[ $1 == *-frame || $1 == *-suite ]]; then
     for binary in build/standalone/bin/{tether,tether-daemon} build/fleet/bin/tether-fleet; do
         [[ -x $binary ]] || { echo 'Run make standalone-cli fleet-cli first.' >&2; exit 66; }
     done
@@ -89,8 +89,8 @@ trap 'exit 143' TERM
 name="TetherTest-Flow-$(uuidgen | cut -c1-12)"
 test_command=(Scripts/heavy.sh swift test --package-path "$package" --skip-build -j "$jobs"
     --filter "$suite" --xunit-output "$scratch/results.xml")
-if [[ $1 == *-frame ]]; then
-    export TETHER_LIVE_FRAME="${1%-frame}" TETHER_FRAME_NAME="$name"
+if [[ $1 == *-frame || $1 == *-suite ]]; then
+    export TETHER_LIVE_FRAME="$platform" TETHER_FRAME_NAME="$name" TETHER_FRAME_MODE="${1#*-}"
     test_command=(Scripts/heavy.sh node --test --test-name-pattern='^live device sends'
         --test-reporter=spec --test-reporter-destination=stdout
         --test-reporter=junit --test-reporter-destination="$scratch/results.xml" Scripts/test-flow-fleet.mjs)
@@ -134,19 +134,13 @@ if [[ $platform == ios ]]; then
         TETHER_REACH_LIVE_UDID="$simulator" Scripts/with-simulator.sh "$simulator" "${test_command[@]}"
     fi
 else
-    for file in "$HOME/Library/Caches/TemporaryItems/avd/running"/pid_*.ini "${TMPDIR:-/tmp}/avd/running"/pid_*.ini; do
-        [[ -f $file ]] || continue
-        pid="${file##*/pid_}"
-        pid="${pid%.ini}"
-        if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && { [[ $1 == network ]] || grep -q '^avd.name=TetherTest-' "$file"; }; then
-            echo 'Another emulator is already running.' >&2
-            exit 1
-        fi
-    done
     export ANDROID_AVD_HOME="$scratch/avd"
     mkdir "$ANDROID_AVD_HOME"
     Scripts/heavy.sh Packages/TetherAndroid/.build/debug/tether-android create "$name" phone "system-images/android-$version/google_apis/arm64-v8a/"
-    if [[ $suite == AndroidFrameworkFieldTests ]]; then
+    if [[ $1 == android-suite ]]; then
+        export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+        Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
+    elif [[ $suite == AndroidFrameworkFieldTests ]]; then
         sed -i '' 's/^hw\.keyboard=yes$/hw.keyboard=no/' "$ANDROID_AVD_HOME/$name.avd/config.ini"
         Scripts/with-emulator.sh "$name" "${test_command[@]}"
     elif [[ $1 == network ]]; then
@@ -160,8 +154,10 @@ else
         TETHER_SCROLL_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
     fi
 fi
-if [[ $1 == *-frame ]]; then
-    completed="$(xmllint --xpath "count(//testcase[starts-with(@name, 'live device sends') and not(skipped or failure or error)])" "$scratch/results.xml")"
+if [[ $1 == *-frame || $1 == *-suite ]]; then
+    title='live device sends its first watch frame through the hub'
+    if [[ $1 == *-suite ]]; then title='live device sends a watch frame during a cold external suite'; fi
+    completed="$(xmllint --xpath "count(//testcase[@name='$title' and not(skipped or failure or error)])" "$scratch/results.xml")"
     [[ $completed == 1 ]] || { echo 'Expected one completed live frame test.' >&2; exit 1; }
     exit 0
 fi
