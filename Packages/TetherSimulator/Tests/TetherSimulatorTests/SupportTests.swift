@@ -92,6 +92,28 @@ struct AwaitBridgeTests {
 }
 
 struct XcodeLocatorTests {
+    @Test(arguments: ["SharedFrameworks/SimulatorKit.framework/SimulatorKit",
+                      "Developer/Library/PrivateFrameworks/SimulatorKit.framework/Versions/A/SimulatorKit",
+                      "Developer/Applications/Simulator.app/Contents/Frameworks/SimulatorKit.framework/SimulatorKit"])
+    func findsSimulatorKitInTheSelectedBundle(relative: String) throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let app = root.appending(path: "Xcode Test.app")
+        let developer = app.appending(path: "Contents/Developer")
+        let executable = app.appending(path: "Contents").appending(path: relative)
+        try manager.createDirectory(at: developer, withIntermediateDirectories: true)
+        try manager.createDirectory(at: executable, withIntermediateDirectories: true)
+        #expect(!XcodeLocator.hasSimulatorKit(developer))
+        try manager.removeItem(at: executable)
+        try Data().write(to: executable)
+        let alias = root.appending(path: "Selected.app")
+        try manager.createSymbolicLink(at: alias, withDestinationURL: app)
+        for path in [developer, app, alias] {
+            #expect(XcodeLocator.hasSimulatorKit(XcodeLocator.normalizedDeveloperDirectory(path)))
+        }
+    }
+
     @Test func missingXcodeHasNoSimulatorKit() {
         let missing = URL(filePath: "/nonexistent/Xcode.app/Contents/Developer")
         #expect(!XcodeLocator.hasSimulatorKit(missing))

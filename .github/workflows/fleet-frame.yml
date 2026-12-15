@@ -39,6 +39,10 @@ jobs:
       - name: Select the newest installed runtime for iPhone 17
         run: |
           set -eo pipefail
+          developer="$(xcode-select -p)"
+          xcodebuild -version
+          echo "Selected developer directory: $developer"
+          find -H "$developer/.." -name SimulatorKit.framework -print -prune
           version="$(xcrun simctl list runtimes -j | jq -er '
             [.runtimes[] | select(.isAvailable == true)
               | select(any(.supportedDeviceTypes[]?; .identifier == "com.apple.CoreSimulator.SimDeviceType.iPhone-17"))

@@ -24,6 +24,9 @@ typedef NS_ERROR_ENUM(TSBErrorDomain, TSBErrorCode) {
     TSBErrorInvalidated = 6,
 };
 
+/// The same Xcode-local executable is used by discovery and loading.
+FOUNDATION_EXPORT NSString *_Nullable TSBSimulatorKitPath(NSString *developerDirectory);
+
 /// Loads CoreSimulator, SimulatorKit and AccessibilityPlatformTranslation with dlopen. Safe to
 /// call repeatedly and from any thread; only the first call does work.
 FOUNDATION_EXPORT BOOL TSBLoadFrameworks(NSString *developerDirectory, NSError **error);

@@ -251,7 +251,14 @@ enum XcodeLocator {
         }
         candidates.append(URL(filePath: "/Applications/Xcode.app/Contents/Developer"))
 
-        guard let developerDirectory = candidates.first(where: hasSimulatorKit) else {
+        let directories = candidates.map(normalizedDeveloperDirectory)
+        guard let developerDirectory = directories.first(where: hasSimulatorKit) else {
+            if directories.contains(where: { FileManager.default.fileExists(atPath: $0.appending(path: "usr/bin/xcodebuild").path) }) {
+                return .failure(SetupFailure(
+                    reason: "SimulatorKit is missing from the selected Xcode.",
+                    recovery: "Choose a full Xcode installation with iOS Simulator support using DEVELOPER_DIR."
+                ))
+            }
             return .failure(
                 SetupFailure(
                     reason: "Xcode is not installed, so iOS simulators are not available.",
@@ -270,10 +277,13 @@ enum XcodeLocator {
         return .success(developerDirectory)
     }
 
+    static func normalizedDeveloperDirectory(_ candidate: URL) -> URL {
+        let directory = candidate.resolvingSymlinksInPath()
+        return directory.pathExtension == "app" ? directory.appending(path: "Contents/Developer") : directory
+    }
+
     static func hasSimulatorKit(_ developerDirectory: URL) -> Bool {
-        let simulatorKit = developerDirectory.deletingLastPathComponent()
-            .appending(path: "SharedFrameworks/SimulatorKit.framework/SimulatorKit")
-        return FileManager.default.fileExists(atPath: simulatorKit.path)
+        TSBSimulatorKitPath(developerDirectory.path) != nil
     }
 }
 

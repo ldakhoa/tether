@@ -87,6 +87,24 @@ static void *TSBOpen(NSString *path, NSError **error) {
     return handle;
 }
 
+NSString *TSBSimulatorKitPath(NSString *developerDirectory) {
+    NSString *contents = [developerDirectory stringByDeletingLastPathComponent];
+    for (NSString *container in @[@"SharedFrameworks", @"Frameworks", @"PrivateFrameworks",
+                                   @"Developer/Library/PrivateFrameworks", @"Developer/Library/Frameworks",
+                                   @"Developer/Applications/Simulator.app/Contents/Frameworks"]) {
+        NSString *directory = [contents stringByAppendingPathComponent:container];
+        NSString *framework = [directory stringByAppendingPathComponent:@"SimulatorKit.framework"];
+        for (NSString *binary in @[@"SimulatorKit", @"Versions/Current/SimulatorKit", @"Versions/A/SimulatorKit"]) {
+            NSString *path = [framework stringByAppendingPathComponent:binary];
+            BOOL isDirectory = NO;
+            if ([NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&isDirectory] && !isDirectory) {
+                return path;
+            }
+        }
+    }
+    return nil;
+}
+
 BOOL TSBLoadFrameworks(NSString *developerDirectory, NSError **error) {
     os_unfair_lock_lock(&gLoadLock);
     BOOL loaded = gLoaded;
@@ -99,8 +117,12 @@ BOOL TSBLoadFrameworks(NSString *developerDirectory, NSError **error) {
     if (!TSBOpen(@"/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator", error)) {
         return NO;
     }
-    NSString *shared = [[developerDirectory stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"SharedFrameworks"];
-    void *simulatorKit = TSBOpen([shared stringByAppendingPathComponent:@"SimulatorKit.framework/SimulatorKit"], error);
+    NSString *path = TSBSimulatorKitPath(developerDirectory);
+    if (!path) {
+        if (error) *error = TSBMakeError(TSBErrorFrameworkUnavailable, @"SimulatorKit is missing from the selected Xcode.", nil);
+        return NO;
+    }
+    void *simulatorKit = TSBOpen(path, error);
     if (!simulatorKit) {
         return NO;
     }

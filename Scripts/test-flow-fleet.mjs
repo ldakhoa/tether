@@ -170,7 +170,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 if (event === 'simulator_inventory' && /^\d+$/.test(count)) events.add('simulators=' + count)
                 if (event === 'backend_unavailable' && backend === 'Simulators') {
                     // Never print raw framework errors, filesystem paths or identifiers in CI.
-                    const reason = ['Xcode is not installed', 'components are not installed', 'Could not load SimulatorKit',
+                    const reason = ['Xcode is not installed', 'SimulatorKit is missing', 'components are not installed', 'Could not load SimulatorKit',
                         'Could not load CoreSimulator', 'device set', 'CoreSimulator could not be loaded']
                         .find(hint => message?.includes(hint))
                     events.add('unavailable=' + (reason ?? 'unknown'))
