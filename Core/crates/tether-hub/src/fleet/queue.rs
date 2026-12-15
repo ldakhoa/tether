@@ -65,6 +65,54 @@ impl LiveHost {
     }
 }
 
+impl<'a> AgentLease<'a> {
+    /// A load update or a full transport can invalidate a reservation before
+    /// the Mac sees it. Only try unused, immediately available alternatives
+    /// from the original authorized list. Never requeue or retry a sent open.
+    pub(crate) async fn open_selected(
+        self,
+        selected: usize,
+        candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+        flexible_until: Option<Instant>,
+    ) -> Result<(usize, Self, super::Circuit, Option<bool>), CircuitError> {
+        let shared = self.shared;
+        let mut remaining = candidates.enumerate().filter(|(i, _)| *i != selected);
+        let (mut index, mut lease) = (selected, self);
+        loop {
+            let cold = if flexible_until.is_some() {
+                Some(lease.cold().ok_or(CircuitError::NotConnected)?)
+            } else {
+                None
+            };
+            let opened = tokio::select! {
+                biased;
+                _ = lease.disconnected.cancelled() => return Err(CircuitError::NotConnected),
+                result = lease.open() => result,
+            };
+            let reason = match opened {
+                Ok(circuit) => return Ok((index, lease, circuit, cold)),
+                Err(reason @ (CircuitError::Busy | CircuitError::Overloaded)) => reason,
+                Err(reason) => return Err(reason),
+            };
+            drop(lease);
+            let Some(deadline) = flexible_until else {
+                return Err(reason);
+            };
+            (index, lease) = remaining
+                .find_map(|(i, (host, device, revision))| {
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    shared
+                        .reserve_agent(host, device, revision)
+                        .ok()
+                        .map(|next| (i, next))
+                })
+                .ok_or(reason)?;
+        }
+    }
+}
+
 impl Shared {
     /// Poll tickets in this task only. Dropping the losing futures removes
     /// all their tickets before the caller can dispatch to the selected Mac.

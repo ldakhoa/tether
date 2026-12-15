@@ -246,6 +246,12 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         )
         .await;
         let mut client = Circuit::new(client);
+        let flexible_until = flexible.then(|| tokio::time::Instant::now() + wait);
+        let candidates = || {
+            targets
+                .iter()
+                .map(|t| (t.host.as_str(), t.device.as_str(), t.revision.as_str()))
+        };
         let admission = if wait.is_zero() {
             let target = &targets[0];
             shared
@@ -261,7 +267,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 _ = shared.shutdown.cancelled() => return,
                 _ = revoked(&shared, &hash) => return,
                 _ = client.read_u8() => return,
-                result = shared.wait_any(targets.iter().map(|t| (t.host.as_str(), t.device.as_str(), t.revision.as_str())), &principal, wait) => result,
+                result = shared.wait_any(candidates(), &principal, wait) => result,
             }
         };
         if !shared.allows_device_agent(&hash) {
@@ -274,25 +280,16 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 return;
             }
         };
-        let target = &targets[index];
-        let cold = if flexible {
-            let Some(cold) = lease.cold() else { return };
-            Some(cold)
-        } else {
-            None
-        };
         let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
-            _ = lease.disconnected.cancelled() => return,
             _ = revoked(&shared, &hash) => return,
             _ = client.read_u8() => return,
-            result = lease.open() => result,
+            result = lease.open_selected(index, candidates(), flexible_until) => result,
         };
-        let circuit = match opened {
-            Ok(circuit) => circuit,
+        let (index, lease, circuit, cold) = match opened {
+            Ok(selected) => selected,
             Err(reason) => {
-                drop(lease);
                 // A circuit timeout has an ambiguous outcome. Only explicit
                 // pre-dispatch failures may prompt another attempt.
                 if matches!(reason, CircuitError::Busy | CircuitError::Overloaded) {
@@ -301,6 +298,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 return;
             }
         };
+        let target = &targets[index];
         let _host_permit = circuit.permit;
         let platform = if target.summary["kind"] == "simulator" {
             Platform::Ios

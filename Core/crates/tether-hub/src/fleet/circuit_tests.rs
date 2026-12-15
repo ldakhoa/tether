@@ -175,6 +175,66 @@ async fn saturated_waiting_list_still_allows_idle_siblings() {
 }
 
 #[tokio::test]
+async fn only_unsent_flexible_opens_can_change_macs() {
+    let (_folder, shared) = agent_hub();
+    let (mut left, one) = agent_host(&shared, "one");
+    let (mut right, two) = agent_host(&shared, "two");
+    let (mut last, three) = agent_host(&shared, "three");
+    let choices = || {
+        [
+            ("one", "a", one["a"].as_str()),
+            ("two", "a", two["a"].as_str()),
+            ("three", "a", three["a"].as_str()),
+        ]
+        .into_iter()
+    };
+    let connection = lock(&shared.hosts)["one"].connection;
+    for flexible in [None, Some(0), Some(3)] {
+        let load = |cpu| {
+            shared.set_load(
+                "one",
+                connection,
+                LoadReport {
+                    cpu_percent: cpu,
+                    memory_percent: 10.0,
+                    memory_total_bytes: 1024,
+                    starting_device: false,
+                },
+            )
+        };
+        load(10.0);
+        let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        load(99.0);
+        let deadline = flexible.map(|s| tokio::time::Instant::now() + Duration::from_secs(s));
+        let mut opened = Box::pin(lease.open_selected(0, choices(), deadline));
+        if flexible == Some(3) {
+            let message = tokio::select! {
+                _ = &mut opened => panic!("second Mac should receive the open"),
+                message = right.recv() => message.unwrap(),
+            };
+            let HubMessage::OpenAgentCircuit { circuit, .. } = message else {
+                panic!("unexpected message");
+            };
+            assert!(shared.reserve_agent("one", "b", &one["b"]).is_err());
+            assert!(!lock(&shared.hosts)["one"].agent_leases.contains("a"));
+            assert!(lock(&shared.hosts)["two"].agent_leases.contains("a"));
+            // The second Mac received the request but lost its reply.
+            drop(shared.claim_circuit(&circuit, "two").unwrap());
+            assert!(matches!(opened.await, Err(CircuitError::NotConnected)));
+        } else {
+            assert!(matches!(opened.await, Err(CircuitError::Overloaded)));
+        }
+        assert!(left.try_recv().is_err() && right.try_recv().is_err() && last.try_recv().is_err());
+        assert!(
+            lock(&shared.hosts)
+                .values()
+                .all(|h| h.agent_leases.is_empty())
+        );
+        assert!(lock(&shared.circuits).is_empty());
+    }
+}
+
+#[tokio::test]
 async fn saturated_transport_redirects_flexible_requests_and_wakes_pins() {
     let (_folder, shared) = agent_hub();
     let (mut receiver, one) = agent_host(&shared, "one");

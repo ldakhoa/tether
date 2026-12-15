@@ -777,8 +777,12 @@ alternatives for a pinned request.
 
 The hub validates the entire list against the token's current pool grants
 before queueing. It tries the primary first, then candidates in list order.
-Each ticket counts toward its Mac's queue limits. Unrelated devices can
-proceed. The first reservation removes all sibling tickets before dispatch.
+Only waiting tickets count toward the Mac's queue limits. Unrelated idle
+devices remain available. The first reservation removes all sibling tickets.
+If a new load report or a full connection queue prevents the hub from
+sending the request, it can still choose an immediately available alternative
+from the original list within the remaining wait. It checks the revision again
+and respects earlier tickets. This never moves a pinned request.
 If the Mac refuses, the connection drops or the outcome is uncertain, the
 hub never repeats the claim on a different Mac after dispatch. Use the
 **returned** `sessionId` for actions, capture and disconnection. An older
