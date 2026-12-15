@@ -45,6 +45,7 @@ if (platform === 'android') {
         }
         assert.equal(camera(), false)
         const files = (...args) => shell('run-as', app, ...args)
+        const proxy = () => shell('settings', 'get', 'global', 'http_proxy')
         const airplane = () => shell('cmd', 'connectivity', 'airplane-mode')
         const ops = () => {
             const result = shell('cmd', 'appops', 'get', app, 'RUN_IN_BACKGROUND')
@@ -55,6 +56,8 @@ if (platform === 'android') {
         }
         console.error('worker check: initial state')
         assert.equal(airplane(), 'disabled')
+        console.error('worker check: no inherited proxy')
+        assert.ok(['null', ':0', ''].includes(proxy()))
         console.error('worker check: initial background')
         assert.ok(!ops().includes('ignore'))
         console.error('worker check: private storage')
@@ -69,6 +72,9 @@ if (platform === 'android') {
             console.error('worker check: background policy')
             shell('cmd', 'appops', 'set', app, 'RUN_IN_BACKGROUND', 'ignore')
             assert.ok(ops().includes('ignore'))
+            console.error('worker check: local proxy')
+            shell('settings', 'put', 'global', 'http_proxy', '127.0.0.1:9')
+            assert.ok(proxy() === '127.0.0.1:9')
             console.error('worker check: airplane mode')
             shell('cmd', 'connectivity', 'airplane-mode', 'enable')
             assert.equal(airplane(), 'enabled')

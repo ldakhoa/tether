@@ -440,7 +440,7 @@ In the hub test above, the first worker must retire unclaimed. Two jobs then reu
 daemon state directory. The harness uses Python 3 and OpenSSL to sign one
 temporary APK for both jobs. It declares camera access and has no executable
 code. Only the first job gets a camera permission grant, an app data marker,
-a background execution AppOps override and airplane mode. The second lease uses
+a background execution AppOps override, a loopback HTTP proxy and airplane mode. The second lease uses
 a new device and a separate QA account with its own control and reporting tokens.
 Between jobs the test restarts its loopback hub with a required pool policy
 granting only the QA token access. The first token must see an empty list and
