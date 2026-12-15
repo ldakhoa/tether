@@ -306,6 +306,31 @@ export function reviewFailures(flows: RunFlow[]) {
   });
 }
 
+export function failureReview(flows: RunFlow[], filter: string | null) {
+  const all = reviewFailures(flows);
+  const causes = (['product', 'flaky', 'environment', 'unknown'] as const).flatMap(value => {
+    const matches = all.filter(item => item.cause === value);
+    if (!matches.length) return [];
+    const label = { product: 'Product', flaky: 'Flaky', environment: 'Environment', unknown: 'Unclassified' }[value];
+    return [{ value, label, count: matches.length, first: matches[0] }];
+  });
+  const cause = causes.find(item => item.value === filter)?.value ?? '';
+  const failures = cause ? all.filter(item => item.cause === cause) : all;
+  const positions = new Map(failures.map((failure, index) => [failure.flow, index]));
+  const visible = filter !== null && failures.length ? flows.filter(flow => positions.has(flow.idx)) : flows;
+  return { causes, cause, failures, positions, visible };
+}
+
+export function adjacentFailure(failures: { flow: number; target: string }[], current: number | null, key: string) {
+  if (key === 'j') return failures.find(item => current === null || item.flow > current)?.target;
+  if (key === 'k') {
+    for (let index = failures.length - 1; index >= 0; index--) {
+      if (current === null || failures[index].flow < current) return failures[index].target;
+    }
+  }
+  return undefined;
+}
+
 export function outcomeLabel(result: Outcome): string {
   const cause = failureCause(result);
   if (cause === 'environment') return 'Environment problem';

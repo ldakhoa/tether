@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { commands, destinations, elapsed, expectationEdit, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
@@ -1230,6 +1230,48 @@ test('review jumps to the first failed step, preserving sparse flow IDs and mixe
     { flow: 8, cause: 'environment', target: 'flow-8-step-0', label: 'Login · Tap' },
     { flow: 9, cause: 'unknown', target: 'flow-9', label: 'Checkout' },
   ]);
+});
+
+test('failure review keeps navigation and counts scoped to the selected cause across retries and missing steps', () => {
+  const flows = [
+    { idx: 0, name: 'Retry', status: 'failed', failureKind: 'product', flaky: true },
+    { idx: 1, name: 'Checkout', status: 'failed', failureKind: 'product' },
+    { idx: 3, name: 'Device', status: 'aborted', failureKind: 'environment' },
+    { idx: 4, name: 'Passed', status: 'passed' },
+    { idx: 8, name: 'Checkout', status: 'failed', steps: [{ name: 'Tap', status: 'failed', failureKind: 'product', durationMs: 1 }] },
+    { idx: 10, name: 'Stopped', status: 'failed' },
+  ];
+  const { visible, failures, positions, causes } = failureReview(flows, 'product');
+  assert.deepEqual(visible.map(flow => flow.idx), [1, 8]);
+  assert.deepEqual([...positions], [[1, 0], [8, 1]]);
+  assert.deepEqual(causes.map(item => [item.value, item.count, item.first.flow]),
+    [['product', 2, 1], ['flaky', 1, 0], ['environment', 1, 3], ['unknown', 1, 10]]);
+  assert.equal(adjacentFailure(failures, null, 'j'), 'flow-1');
+  assert.equal(adjacentFailure(failures, null, 'k'), 'flow-8-step-0');
+  assert.equal(adjacentFailure(failures, 1, 'j'), 'flow-8-step-0');
+  assert.equal(adjacentFailure(failures, 8, 'k'), 'flow-1');
+  assert.equal(adjacentFailure(failures, 1, 'k'), undefined);
+  assert.equal(adjacentFailure(failures, 8, 'j'), undefined);
+  assert.equal(adjacentFailure(failures, null, 'g'), undefined);
+  assert.equal(adjacentFailure([], null, 'k'), undefined);
+  assert.equal(failureReview(flows, null).visible.length, 6);
+  assert.equal(failureReview(flows, '').visible.length, 5);
+  assert.equal(failureReview(flows, 'flaky').visible[0].idx, 0);
+  assert.equal(failureReview(flows, 'unknown').visible[0].idx, 10);
+});
+
+test('a live run stays readable when the selected cause disappears and navigation skips passed flows', () => {
+  const flows = [
+    { idx: 0, name: 'Checkout', status: 'failed', failureKind: 'product' },
+    { idx: 3, name: 'Device', status: 'passed' },
+    { idx: 8, name: 'Retry', status: 'failed' },
+  ];
+  const review = failureReview(flows, 'environment');
+  assert.equal(review.cause, '');
+  assert.deepEqual(review.visible.map(flow => flow.idx), [0, 8]);
+  assert.equal(adjacentFailure(review.failures, 3, 'j'), 'flow-8');
+  assert.equal(adjacentFailure(review.failures, 3, 'k'), 'flow-0');
+  assert.deepEqual(failureReview([flows[1]], '').visible, [flows[1]]);
 });
 
 test('review ignores stale causes, unfinished flows and ordinary cancellations', () => {
