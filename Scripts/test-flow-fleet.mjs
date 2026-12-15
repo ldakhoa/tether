@@ -372,6 +372,19 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                     assert.ok(existsSync(join(state, 'FleetAVDs', row.name + '.ini')))
                     const { agent, call } = await captureAgent()
                     const claim = failure => call(row.sessionId, 'connect_device', { revision: row.revision }, failure)
+                    // Healthy volume, but private storage changed since
+                    // discovery. Only the harness removes its own sentinel.
+                    const sentinel = join(state, 'FleetAVDs', 'unexpected-' + randomUUID())
+                    writeFileSync(sentinel, 'fixture', { flag: 'wx' })
+                    try {
+                        assert.match(await claim(true), /could not confirm this worker is ready/)
+                        assert.equal(readFileSync(sentinel, 'utf8'), 'fixture')
+                    } finally {
+                        rmSync(sentinel)
+                    }
+                    assert.ok((await devices()).some(device => device.sessionId === row.sessionId
+                        && device.revision === row.revision && !device.busy))
+                    progress('Changed private AVD home refused at grant without consuming the lease')
                     const { before, low } = await pressure(async () => {
                         assert.match(await claim(true), /free disk space and memory/)
                     })
