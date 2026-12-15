@@ -138,6 +138,7 @@ fn tools(screenshots: bool) -> Vec<Tool> {
                 "context":{"type":"string","minLength":1,"maxLength":500,"description":"Part of the branch, commit, app name, author or run ID."},
                 "buildId":positive,"flow":{"type":"string","minLength":1,"maxLength":500},
                 "ci":{"type":"boolean","description":"true for CI, false for local; omit for both"},
+                "hasSelectorPatch":{"type":"boolean","description":"Whether a matching failed flow has a selector patch. With flaky=true and hasSelectorPatch=true the same flow must match both."},
                 "flaky":{"type":"boolean","description":"Whether any matching flow passed on retry. Flaky flows still count as failures."},
                 "limit":limit,"before":positive,"after":positive
             }),

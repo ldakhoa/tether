@@ -92,7 +92,7 @@ pub(crate) fn page_path(endpoint: &str, args: &Map<String, Value>) -> Result<Str
             {
                 (key.as_str(), value.as_str().unwrap().to_owned())
             }
-            ("runs", "ci" | "flaky") if value.is_boolean() => {
+            ("runs", "ci" | "flaky" | "hasSelectorPatch") if value.is_boolean() => {
                 (key.as_str(), if value == true { "1" } else { "0" }.into())
             }
             ("runs", "status")

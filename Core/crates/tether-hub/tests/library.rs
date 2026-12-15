@@ -1131,19 +1131,64 @@ async fn selector_patches_are_scoped_to_the_failed_touch_and_built_from_safe_map
             false,
         ),
     ];
-    let flows = vec![json!({"name":"review"}); cases.len()];
+    let flows: Vec<_> = (0..cases.len())
+        .map(|n| json!({"name":format!("review {n}")}))
+        .collect();
     let body = json!({"client":"test","flows":flows});
     let created = ok(send(&fleet, &admin, "POST", "/api/v1/runs", body).await);
     let run = format!("/api/v1/runs/{}", created["id"].as_str().unwrap());
     for (index, (name, path, value, _)) in cases.iter().enumerate() {
-        let body = json!({"status":"failed","durationMs":2,"failureKind":"product","steps":[
+        let mut body = json!({"status":"failed","durationMs":2,"failureKind":"product","steps":[
             {"name":"tap","status":"passed","durationMs":1},
             {"name":name,"status":"failed","durationMs":1,"selectorPath":path,
              "suggestions":[{"yaml":value.to_string(),"patch":[{"op":"remove","path":"/steps"}]}]}
         ]});
+        if index == 1 {
+            body["durationMs"] = json!(4);
+            body["attempts"] = json!([{"outcome":"product","durationMs":2,"steps":2},
+                {"outcome":"passed","durationMs":2,"steps":2}]);
+        }
         let route = format!("{run}/flows/{index}");
         ok(send(&fleet, &admin, "POST", &route, body).await);
     }
+    for (query, found) in [
+        ("hasSelectorPatch=1&status=running&limit=1", true),
+        ("hasSelectorPatch=1&flow=REVIEW%201", true),
+        ("hasSelectorPatch=0", false),
+        ("hasSelectorPatch=1&flow=review%203", false),
+        ("hasSelectorPatch=0&flow=review%203", true),
+        ("hasSelectorPatch=1&flowFailureKind=environment", false),
+        ("hasSelectorPatch=1&flowFailureKind=product&flaky=0", false),
+        (
+            "hasSelectorPatch=1&flowFailureKind=product&flaky=0&flow=review%200",
+            true,
+        ),
+        ("hasSelectorPatch=1&flaky=1", true),
+    ] {
+        let list = ok(fleet.get(&format!("/api/v1/runs?{query}"), &admin).await);
+        assert_eq!(
+            list["items"].as_array().unwrap().len(),
+            usize::from(found),
+            "{query}"
+        );
+        assert!(!list.to_string().contains("save"));
+        if found && query.starts_with("hasSelectorPatch=1") {
+            let expected = usize::from(query.contains("REVIEW%201") || query.contains("flaky=1"));
+            assert_eq!(
+                list["items"][0]["selectorPatchTarget"],
+                json!({"flow":expected,"step":1})
+            );
+        } else if found {
+            assert!(list["items"][0].get("selectorPatchTarget").is_none());
+        }
+    }
+    assert_eq!(
+        fleet
+            .get("/api/v1/runs?hasSelectorPatch=yes", &admin)
+            .await
+            .status,
+        400
+    );
     let report = ok(fleet.get(&run, &admin).await);
     for (index, (_, path, value, valid)) in cases.iter().enumerate() {
         let suggestion = &report["flows"][index]["steps"][1]["suggestions"][0];
@@ -1185,6 +1230,11 @@ async fn flow_causes_uncover_mixed_failures_without_changing_the_run_outcome() {
         let status = if index == 5 { "passed" } else { "failed" };
         let mut result = json!({"status":status,"failureKind":kind,"durationMs":2,
             "steps":[{"name":"tap","status":status,"durationMs":1}]});
+        if index == 1 {
+            result["steps"][0]["selectorPath"] = json!("/steps/0/tap");
+            result["steps"][0]["suggestions"] =
+                json!([{"yaml":"legacy"}, {"yaml":"{\"id\":\"login\"}"}]);
+        }
         if index == 2 {
             result["attempts"] = json!([{"outcome":"product","durationMs":1,"steps":1},
                 {"outcome":"passed","durationMs":1,"steps":1}]);
@@ -1220,6 +1270,7 @@ async fn flow_causes_uncover_mixed_failures_without_changing_the_run_outcome() {
     assert_eq!(report["failureGroups"], groups);
     assert_eq!(report["flakyCount"], 1);
     for filter in [
+        "hasSelectorPatch=1&flow=Login",
         "failureKind=product&flowFailureKind=environment&flow=CHECK",
         "flowFailureKind=environment&flow=Checkout&flaky=0",
         "flowFailureKind=product&flow=Checkout&flaky=1",
@@ -1229,6 +1280,8 @@ async fn flow_causes_uncover_mixed_failures_without_changing_the_run_outcome() {
     }
     for filter in [
         "failureKind=environment",
+        "hasSelectorPatch=1&flaky=1",
+        "hasSelectorPatch=1&flow=Checkout",
         "flowFailureKind=environment&flow=Login",
         "flowFailureKind=environment&flow=Passed",
         "flowFailureKind=environment&flaky=1",

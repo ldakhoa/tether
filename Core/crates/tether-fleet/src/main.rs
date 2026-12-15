@@ -100,6 +100,11 @@ const RUNS: &[Opt] = &[
     ),
     Opt::value("ci", "boolean", "true for CI or false for manual runs."),
     Opt::value(
+        "has-selector-patch",
+        "boolean",
+        "Whether a matching failed flow has a selector patch to review.",
+    ),
+    Opt::value(
         "flaky",
         "boolean",
         "Whether any matching flow passed on retry.",
@@ -455,6 +460,7 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
             "build" => "buildId",
             "failure-kind" => "failureKind",
             "flow-failure-kind" => "flowFailureKind",
+            "has-selector-patch" => "hasSelectorPatch",
             "status" | "version-name" | "build-number" | "label" | "comment"
                 if name == "builds" =>
             {
@@ -468,10 +474,10 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
                     .parse::<i64>()
                     .map_err(|_| format!("--{} requires an integer", flag.long))?
             ),
-            "ci" | "flaky" => json!(
+            "ci" | "flaky" | "hasSelectorPatch" => json!(
                 value
                     .parse::<bool>()
-                    .map_err(|_| format!("--{key} requires true or false"))?
+                    .map_err(|_| format!("--{} requires true or false", flag.long))?
             ),
             _ => json!(value),
         };

@@ -1119,6 +1119,7 @@ fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
             ("list_runs", json!({"status":"unknown"})),
             ("list_runs", json!({"failureKind":"unknown"})),
             ("list_runs", json!({"flowFailureKind":"failed"})),
+            ("list_runs", json!({"hasSelectorPatch":1})),
             ("list_runs", json!({"context":" " })),
             ("list_runs", json!({"context":"x".repeat(501)})),
             ("list_builds", json!({"appId":-1})),
@@ -1133,7 +1134,7 @@ fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
             ),
             (
                 "list_runs",
-                json!({"buildId":5,"flow":"A & B","ci":false,"before":3,"status":"failed","failureKind":"product","flowFailureKind":"environment","context":"fix/#1"}),
+                json!({"buildId":5,"flow":"A & B","ci":false,"before":3,"status":"failed","failureKind":"product","flowFailureKind":"environment","hasSelectorPatch":false,"context":"fix/#1"}),
             ),
         ] {
             let data = agent.tool(name, args);
@@ -1177,7 +1178,7 @@ fn fleet_reader_scopes_tools_filters_links_and_screenshots() {
         );
         assert_eq!(
             paths[1],
-            "/api/v1/runs?limit=10&before=3&build=5&ci=0&context=fix%2F%231&failureKind=product&flow=A+%26+B&flowFailureKind=environment&status=failed"
+            "/api/v1/runs?limit=10&before=3&build=5&ci=0&context=fix%2F%231&failureKind=product&flow=A+%26+B&flowFailureKind=environment&hasSelectorPatch=0&status=failed"
         );
         assert_eq!(paths[2], "/api/v1/runs?limit=10&status=running");
         assert_eq!(paths[3], format!("/api/v1/runs/{RUN}"));

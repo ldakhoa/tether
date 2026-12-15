@@ -389,6 +389,8 @@ fn explicit_and_environment_hubs_override_but_never_rewrite_the_profile() {
                 "A & B",
                 "--limit",
                 "5",
+                "--has-selector-patch",
+                "true",
                 "--flaky",
                 "true",
                 "--flow-failure-kind",
@@ -404,8 +406,15 @@ fn explicit_and_environment_hubs_override_but_never_rewrite_the_profile() {
             .join()
             .unwrap()
             .headers
-            .starts_with("GET /api/v1/runs?ci=0&context=fix%2Fqa&flaky=1&flow=A+%26+B&flowFailureKind=product&limit=5 ")
+            .starts_with("GET /api/v1/runs?ci=0&context=fix%2Fqa&flaky=1&flow=A+%26+B&flowFailureKind=product&hasSelectorPatch=1&limit=5 ")
     );
+    let invalid = invoke(
+        cli(home.path())
+            .env("TETHER_HUB_URL", "http://127.0.0.1:1")
+            .args(["runs", "list", "--has-selector-patch", "yes"]),
+        2,
+    );
+    assert!(invalid.contains("--has-selector-patch requires true or false"));
     let (origin, server) = hub("200 OK", r#"{"items":[{"name":"Demo\u001b[2J\nname"}]}"#);
     let output = invoke(
         cli(home.path())

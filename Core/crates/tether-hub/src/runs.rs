@@ -565,8 +565,9 @@ const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_nam
                 WHEN json_extract(result,'$.failureKind') IN ('product','environment') THEN json_extract(result,'$.failureKind')
                 ELSE 'unknown' END AS cause,COUNT(*) AS amount,MIN(idx) AS first_idx
          FROM flow_cases WHERE run_id=r.id AND status='failed' GROUP BY cause)) AS failure_groups,
-    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='skipped') AS skipped
-    FROM flow_runs r LEFT JOIN builds b ON b.id=r.build_id LEFT JOIN apps a ON a.id=b.app_id";
+    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='skipped') AS skipped";
+const FROM: &str =
+    "FROM flow_runs r LEFT JOIN builds b ON b.id=r.build_id LEFT JOIN apps a ON a.id=b.app_id";
 
 fn summary(row: &Row) -> rusqlite::Result<Value> {
     let string = |key: &str| row.get::<_, Option<String>>(key);
@@ -619,6 +620,12 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
         Some("0") => Some(false),
         _ => return Err(invalid("Choose 1 or 0 for flaky.")),
     };
+    let patch = match query["hasSelectorPatch"].as_str() {
+        None | Some("") => None,
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => return Err(invalid("Choose 1 or 0 for hasSelectorPatch.")),
+    };
     let context = query["context"]
         .as_str()
         .map(str::trim)
@@ -626,8 +633,21 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
     if context.is_some_and(|value| value.contains('\0') || value.chars().count() > 500) {
         return Err(invalid("Enter up to 500 characters to find a run."));
     }
+    // Only the hub can add a patch, on the last failed step. Inspect the stored
+    // suggestions so older reports work without indexing selector text or returning it.
+    // Two positive filters must match one flow. A negative excludes any match in scope.
     let order = if after.is_some() { "ASC" } else { "DESC" };
-    let sql = format!("{SELECT} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
+    let sql = format!("{SELECT},
+        CASE WHEN ?12 IS NOT NULL THEN (
+            SELECT json_object('flow',idx,'step',json_array_length(result,'$.steps')-1)
+            FROM flow_cases WHERE run_id=r.id
+            AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
+            AND (?12=0 OR ?8 IS NOT 1 OR json_extract(result,'$.flaky')=1)
+            AND EXISTS(SELECT 1 FROM json_each(result,'$.steps[#-1].suggestions')
+                WHERE json_extract(value,'$.patch[0].op')='replace')
+            ORDER BY idx LIMIT 1) END AS patch_target
+        {FROM} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
         AND (?4 IS NULL OR r.build_id=?4) AND (?5 IS NULL OR r.status=?5)
         AND ((?6 IS NULL AND ?11 IS NULL) OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
             AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
@@ -637,6 +657,7 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
             AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
             AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
             AND json_extract(result,'$.flaky')=1))
+        AND (?12 IS NULL OR ?12=(patch_target IS NOT NULL))
         AND (?9 IS NULL OR instr(lower(r.id),lower(?9))>0 OR instr(lower(r.author),lower(?9))>0
             OR instr(lower(a.name),lower(?9))>0 OR instr(lower(json_extract(r.ci,'$.branch')),lower(?9))>0
             OR instr(lower(json_extract(r.ci,'$.commit')),lower(?9))>0)
@@ -655,9 +676,16 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
                 flaky,
                 context,
                 limit + 1,
-                flow_failure
+                flow_failure,
+                patch
             ],
-            |row| Ok((row.get::<_, i64>("seq")?, summary(row)?)),
+            |row| {
+                let mut item = summary(row)?;
+                if patch == Some(true) {
+                    item["selectorPatchTarget"] = json_column(row, "patch_target")?;
+                }
+                Ok((row.get::<_, i64>("seq")?, item))
+            },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let more = results.len() > limit as usize;
@@ -679,7 +707,7 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
 }
 
 pub fn detail(database: &Connection, run: &str) -> Result<Value> {
-    let mut data = database.query_row(&format!("{SELECT} WHERE r.id=?1"), [run], summary)?;
+    let mut data = database.query_row(&format!("{SELECT} {FROM} WHERE r.id=?1"), [run], summary)?;
     let running = data["status"] == "running";
     let closed = video::implicit_end(
         data["finishedAt"].as_i64(),
