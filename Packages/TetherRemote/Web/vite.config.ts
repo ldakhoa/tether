@@ -1,7 +1,7 @@
 // Builds the page Tether serves to a paired web browser, and serves it while it is being worked
 // on. See README.md beside this file.
 
-import { appendFileSync, readFileSync, renameSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
@@ -60,27 +60,6 @@ function hostPort(): number {
 }
 
 export default defineConfig(({ command, mode }) => {
-  if (mode === 'fleet') {
-    return {
-      resolve: { dedupe, alias: { '@fleet': fileURLToPath(new URL('./src/fleet', import.meta.url)) } },
-      plugins: [tailwindcss(), react(), {
-        name: 'fleet-component-notice',
-        writeBundle({ dir }) {
-          if (dir) appendFileSync(join(dir, 'THIRD-PARTY-LICENSES.txt'), `\n${readFileSync(new URL('./NOTICE', import.meta.url), 'utf8')}`);
-        },
-      }],
-      publicDir: false,
-      define: { 'process.env.NODE_ENV': JSON.stringify('production') },
-      build: {
-        outDir: fileURLToPath(new URL('../Sources/TetherRemoteHost/Web/dashboard', import.meta.url)),
-        emptyOutDir: true,
-        lib: { entry: 'src/fleet/main.tsx', formats: ['es'], fileName: () => 'ui.js', cssFileName: 'ui' },
-        rolldownOptions: { output: { chunkFileNames: '[name].js' } },
-        license: { fileName: 'THIRD-PARTY-LICENSES.txt' },
-        reportCompressedSize: false,
-      },
-    };
-  }
   if (mode === 'demo') {
     return {
       resolve: { dedupe },

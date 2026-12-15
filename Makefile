@@ -196,9 +196,17 @@ test-packages: bindings ## Swift package tests (one package: PACKAGE=TetherCore,
 	done; \
 	if (( $${#failed[@]} )); then echo "error: tests failed in: $${failed[*]}" >&2; exit 1; fi
 
-.PHONY: test-web
+.PHONY: fleet-web test-fleet-web test-web
+fleet-web: ## Build only the Fleet dashboard with Node
+	$(FLEET_HEAVY) npm --prefix Fleet/Web ci --no-audit --no-fund
+	$(FLEET_HEAVY) npm --prefix Fleet/Web run build
+
+test-fleet-web: fleet-web ## Check the dashboard without a device or WebAssembly
+	$(FLEET_HEAVY) npm --prefix Fleet/Web test
+
 test-web: remote-core ## Build and test the browser client
 	$(HEAVY) node --test Packages/TetherRemote/Tests/Web/
+	$(HEAVY) node --test Fleet/Tests/
 	$(HEAVY) node --test Tools/tether-middleware/test/
 
 .PHONY: bench-web

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { displayNameError, passwordError } from '../../Web/src/fleet/profileSettings.ts';
+import { displayNameError, passwordError } from '../Web/src/profileSettings.ts';
 
 test('display names count Unicode scalars after trimming and reject embedded controls', () => {
   assert.equal(displayNameError(`  ${'🎨'.repeat(60)}  `), '');

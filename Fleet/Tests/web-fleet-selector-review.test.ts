@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { reviewExpectation, reviewSelector } from '../../Web/src/fleet/selectorReview.ts';
-import type { SelectorSuggestion } from '../../Web/src/fleet/dashboard.ts';
+import { reviewExpectation, reviewSelector } from '../Web/src/selectorReview.ts';
+import type { SelectorSuggestion } from '../Web/src/dashboard.ts';
 
 type Patch = NonNullable<SelectorSuggestion['patch']>;
 const bytes = (text: string) => new TextEncoder().encode(text).buffer;

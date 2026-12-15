@@ -1,0 +1,38 @@
+# Fleet dashboard
+
+From the repository root, run `make test-fleet-web` with Node.js 22.18 or newer.
+It installs the locked dependencies, type-checks the dashboard, builds it into
+`Fleet/Web/dist/` and runs the tests in `Fleet/Tests/`. This works without Xcode,
+WebAssembly, a running hub or connected devices.
+
+For subsequent edits, run these commands from `Fleet/Web/`.
+
+```sh
+npm run build
+npm test
+```
+
+## Where to edit
+
+- [Web/src/main.tsx](Web/src/main.tsx) mounts the React dashboard. Its shadcn/ui
+  components use Base UI. [components.json](Web/components.json) places new controls
+  in `Web/src/components/ui/`. Fleet owns its Tailwind scan and theme.
+- [The hub](../Core/crates/tether-hub/web/) supplies HTML, routing and data controllers.
+  The dashboard subscribes to the hub's updates. The device picker uses the same load
+  and session reports as the device list.
+- [TetherWebShared](../Packages/TetherWebShared/) contains build review controls,
+  flow checks and the live store used by both browser clients. Each app resolves React
+  from its own installation. Keep the shared files independent of the WebAssembly bindings.
+- [Web Remote](../Packages/TetherRemote/Web/) owns the device page, stream and canvas.
+  Its connection and pairing tests stay with that client.
+
+## Run with the hub
+
+On a Mac configured to build Tether, run `make standalone` and follow the
+[local fleet guide](../docs/fleet.md). For dashboard changes alone, `make standalone-web`
+refreshes the web distribution. Restart the local hub to load the new files.
+
+The combined build serves the dashboard at `/dashboard/` alongside Web Remote.
+It includes the lazy YAML comparison module, license notices and compressed assets.
+The hub supplies the page shell, so the dashboard distribution alone has no index page.
+Run `make test-web` to check both browser clients and the middleware together.

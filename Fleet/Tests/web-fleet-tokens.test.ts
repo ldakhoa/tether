@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowedAccess, filterTokens, tokenRequest, tokenStatus } from '../../Web/src/fleet/tokenSettings.ts';
+import { allowedAccess, filterTokens, tokenRequest, tokenStatus } from '../Web/src/tokenSettings.ts';
 
 test('token access matches the owner role and grants just the chosen scope', () => {
   for (const role of ['admin', 'developer', 'qa', 'viewer', 'unknown']) {

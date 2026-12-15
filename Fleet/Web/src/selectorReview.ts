@@ -1,5 +1,5 @@
 import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument, visit } from 'yaml';
-import { changeError, changes, toggleNumbers, type Change, type Expectation } from '../lib/flowEffects.ts';
+import { changeError, changes, toggleNumbers, type Change, type Expectation } from '../../../Packages/TetherWebShared/flowChecks.ts';
 import type { FailedExpectation, SelectorSuggestion } from './dashboard.ts';
 
 export type Review = { error: string } | { before: string; after: string; copy: string; line: number };

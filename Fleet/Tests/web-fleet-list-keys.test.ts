@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { listMove } from '../../Web/src/fleet/listKeys.ts';
-import { commands, destinations } from '../../Web/src/fleet/dashboard.ts';
-import { characterShortcut, navigationKeys, pageKey } from '../../Web/src/fleet/shortcuts.ts';
+import { listMove } from '../Web/src/listKeys.ts';
+import { commands, destinations } from '../Web/src/dashboard.ts';
+import { characterShortcut, navigationKeys, pageKey } from '../Web/src/shortcuts.ts';
 
 const keyEvent = (key: string) => ({
   key, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, defaultPrevented: false, isComposing: false, repeat: false,

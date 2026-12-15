@@ -1,4 +1,4 @@
-The Fleet dashboard's src/fleet/components/ui and src/fleet/lib/utils.ts adapt
+The Fleet dashboard's src/components/ui and src/lib/utils.ts adapt
 components from shadcn/ui (https://github.com/shadcn-ui/ui).
 
 MIT License

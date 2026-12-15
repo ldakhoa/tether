@@ -4,11 +4,11 @@ import { Badge } from './components/ui/badge.tsx';
 import { ArrowLeft, Box, Boxes, ChevronRight, Eye, Image, ListChecks, MonitorSmartphone, Timer } from 'lucide-react';
 import { memo, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FleetReview } from '../components/FleetReview.tsx';
+import { FleetReview } from '../../../Packages/TetherWebShared/FleetReview.tsx';
 import type { BuildLibrary, BuildPreview, BuildRow } from './dashboard.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
-import { commentPath } from '../lib/fleetReview.ts';
+import { commentPath } from '../../../Packages/TetherWebShared/fleetReview.ts';
 
 type Catalog = Extract<BuildLibrary, { apps: unknown }>;
 

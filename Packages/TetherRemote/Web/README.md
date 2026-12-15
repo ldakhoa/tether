@@ -6,13 +6,8 @@ target bundles and `WebClientServer` serves. That folder is generated and not ch
 
 - `index.html`: the page shell mounting `#root`.
 - `src/main.tsx`, `src/App.tsx`, `src/components/`: the TypeScript React UI components.
-- `src/fleet/`: the fleet dashboard entry. Its shadcn/ui controls use the Base UI primitives,
-  with their own light and dark colours and Tailwind stylesheet. `components.json` directs new
-  components to `src/fleet/components/ui/`. The device page excludes that tree from its Tailwind
-  scan. The hub supplies the HTML and data controllers in `Core/crates/tether-hub/web/`;
-  the dashboard subscribes to them instead of starting a second fleet polling loop. The build
-  picker uses those same load and session reports. `src/components/FleetReview.tsx` serves both
-  the build page and the device inspector; only the visible review feed refreshes.
+- [Fleet](../../../Fleet/README.md) builds the dashboard separately. The dashboard and
+  device inspector share build reviews through [TetherWebShared](../../TetherWebShared).
 - `src/lib/`: TypeScript modules for the connection, credentials, mirror decoder, input, device
   geometry and debugging-tool helpers (tested directly under Node), plus `src/style.css` and
   `src/icons.svg` (the icon sprite, used as `<use href>`).
@@ -34,7 +29,7 @@ are pinned in `package-lock.json`.
 
 `Scripts/build-remote-core.sh`, from the repository root, builds everything the page needs: the
 WebAssembly modules, `npm ci` when needed, and `npm run build`, which type-checks the React
-sources before bundling. The main build writes the device page first; `vite build --mode fleet`
+sources before bundling. The main build writes the device page first. Fleet's build
 then writes `dashboard/ui.js`, `dashboard/ui.css`, `dashboard/selectorReview.js` and separate
 license notices under the same web root. Both builds are compressed together. The hub uses
 its built-in interface if the main script or stylesheet is missing. The browser only loads
@@ -42,6 +37,7 @@ the YAML parser when you choose a flow for local comparison. To rebuild both onc
 
 ```sh
 npm ci
+npm --prefix ../../../Fleet/Web ci
 npm run build
 ```
 

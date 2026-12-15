@@ -144,16 +144,19 @@ fi
 # missing: the stamp holds a fingerprint of every input's path, size and modification time.
 WEB_BUILD_STAMP="$BUILD_DIR/remote-web-page.stamp"
 web_fingerprint() {
-    (cd "$WEB_PROJECT" && find . ../../TetherWebShared -path ./node_modules -prune -o -type f ! -name .DS_Store -print0 \
+    (cd "$ROOT" && find Packages/TetherRemote/Web Packages/TetherWebShared Fleet/Web \
+        \( -name node_modules -o -path Fleet/Web/dist \) -prune -o -type f ! -name .DS_Store -print0 \
         | LC_ALL=C sort -z | xargs -0 stat -f '%N %z %m' | shasum -a 256 | awk '{print $1}')
 }
 # npm ci when Vite is missing or the lockfile changed since it was installed (npm writes
 # node_modules/.package-lock.json on every install).
-if [[ ! -f "$WEB_PROJECT/node_modules/.package-lock.json" \
-    || "$WEB_PROJECT/package-lock.json" -nt "$WEB_PROJECT/node_modules/.package-lock.json" ]]; then
-    echo "==> npm ci (web client)"
-    (cd "$WEB_PROJECT" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --no-audit --no-fund)
-fi
+for project in "$WEB_PROJECT" "$ROOT/Fleet/Web"; do
+    installed="$project/node_modules/.package-lock.json"
+    if [[ ! -f "$installed" || "$project/package-lock.json" -nt "$installed" || "$project/package.json" -nt "$installed" ]]; then
+        echo "==> npm ci (${project#"$ROOT"/})"
+        (cd "$project" && PATH="$NODE_DIR:$PATH" "$NODE_DIR/npm" ci --no-audit --no-fund)
+    fi
+done
 fingerprint="$(web_fingerprint)"
 if [[ -f "$WEB_OUT/index.html" && -s "$WEB_OUT/THIRD-PARTY-LICENSES.txt" \
     && -s "$WEB_OUT/dashboard/ui.js" && -s "$WEB_OUT/dashboard/ui.css" \

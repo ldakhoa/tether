@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@source not "./fleet";
 @source "../../../TetherWebShared/*.tsx";
 
 /* Tether in a browser, styled after Tether's macOS Tahoe / Liquid Glass window:

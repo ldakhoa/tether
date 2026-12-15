@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filterHooks, hookChanges, hookError } from '../../Web/src/fleet/hookSettings.ts';
+import { filterHooks, hookChanges, hookError } from '../Web/src/hookSettings.ts';
 
 const signed = { id: 1, url: 'https://hooks.example.com/Reviews', enabled: true, has_secret: true, created_at: 100 };
 const paused = { ...signed, id: 2, url: 'https://qa.example.com/alerts', enabled: false, has_secret: false };
