@@ -283,33 +283,7 @@ struct FleetSimulatorSlotLiveTests {
     // Optional cross-check against the separately built CLI. A failed
     // diagnostic must still let this test retire its own stopped simulator.
     private func checkDoctor(_ set: FleetDeviceSet, occupied: Bool) {
-        guard let cli = ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_CLI"] else { return }
-        do {
-            let state = set.directory.deletingLastPathComponent().path
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: cli)
-            process.arguments = ["doctor", "worker", "--state-dir", state, "--json"]
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            try process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            #expect(process.terminationReason == .exit)
-            #expect(process.terminationStatus == (occupied ? 1 : 0))
-            #expect(!String(decoding: data, as: UTF8.self).contains(state))
-            struct Report: Decodable {
-                struct Check: Decodable {
-                    let id: String
-                    let status: String
-                }
-                let common: [Check]
-            }
-            let report = try JSONDecoder().decode(Report.self, from: data)
-            let check = report.common.first { $0.id == "simulator_cleanup" }
-            #expect(check?.status == (occupied ? "fail" : "ok"))
-        } catch {
-            Issue.record(error)
-        }
+        checkWorkerDoctor(state: set.directory.deletingLastPathComponent(), occupied: occupied)
     }
 
     private func provision(in set: FleetDeviceSet, runtime: String) async throws {

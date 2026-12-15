@@ -126,18 +126,21 @@ struct FleetWorkerPoolLiveTests {
         _ = try await first.event("started")
         let claimed = try await first.event("pool_reserved")
         #expect(claimed["pool_slot"] == "1")
+        checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: true)
         try await expectFull("b")
         try await first.stop()
         let retired = try await first.event("retired")
         #expect(retired["worker_generation"] == claimed["worker_generation"])
         #expect(retired["pool_slot"] == "1")
         #expect(try manager.contentsOfDirectory(atPath: slot.path).isEmpty)
+        checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: false)
         do {
             let interrupted = try launch("c")
             _ = try await interrupted.event("started")
             // TestDaemon sends SIGKILL and waits on deinit. No AVD is booted.
         }
         #expect(manager.fileExists(atPath: slot.appending(path: FleetWorkerPool.marker).path))
+        checkWorkerDoctor(state: root.appending(path: "c"), slot: slot, occupied: true)
         try await expectFull("d")
     }
 }
