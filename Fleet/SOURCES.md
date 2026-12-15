@@ -109,6 +109,7 @@ E154 Local Fleet CLI release acknowledgement failures, including product and sig
 E155 Local pool expiry integration at 07aa101b with c6fc6501 binaries.
 E156 Android shared discovery and direct access regression at cf3a745c, real Android 15 idle retirement and provider tests.
 E157 Real two-account Android worker turnover with cf3a745c after shared discovery exclusion.
+E158 Local shared and dedicated custom CoreSimulator set contention at b09d0872.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
