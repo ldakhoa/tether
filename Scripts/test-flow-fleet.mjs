@@ -1108,12 +1108,27 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         } finally {
             retired.close()
         }
-        if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
-            const stopped = async () => {
+        async function confirmShutdown(phase) {
+            await until(phase, async () => {
                 const row = await held()
                 return row?.state === 'shutdown' && !row.busy
+            }, 1200)
+            // The Mac has advertised a reusable device. Check the same guest independently
+            // before the harness teardown can mask an incomplete shutdown.
+            assert.deepEqual(readdirSync(join(directory, 'daemon', 'FleetShutdown')), [])
+            if (!android) {
+                const inventory = JSON.parse(execFileSync('xcrun', [
+                    'simctl', '--set', deviceSet, 'list', 'devices', '-j',
+                ], { timeout: 15_000 }))
+                const matches = Object.values(inventory.devices).flat().filter(row => row.udid === process.env.TETHER_SIM_UDIDS)
+                assert.equal(matches.length, 1)
+                assert.equal(matches[0].name, liveName)
+                assert.equal(matches[0].state, 'Shutdown')
+                progress(phase + ' confirmed by CoreSimulator with no pending shutdown markers')
             }
-            await until('first cold device shutdown', stopped, 1200)
+        }
+        if (!worker) await confirmShutdown('first cold device shutdown')
+        if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
             const hung = start('tether-fleet', [...args, '--command-timeout', '1', '--junit', 'partial.xml', '--',
                 '/bin/sh', '-ec', 'echo partial > partial.xml; sleep 30'], env)
             await until('external suite timeout', () => hung.exitCode !== null, 2200)
@@ -1126,7 +1141,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             const detail = await (await read(`runs/${aborted.id}`)).json()
             assert.equal(detail.flows.length, 1)
             assert.equal(detail.flows[0].failureMessage, 'External command exceeded its time limit.')
-            await until('timed out device shutdown', stopped, 1200)
+            await confirmShutdown('timed out device shutdown')
         }
         return run.id
     }
