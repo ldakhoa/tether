@@ -1,3 +1,4 @@
+import { fleetRequest } from '../../../../TetherWebShared/fleetRequest.ts';
 import type { Device } from '../types.ts';
 import { MAX_APP_BYTES, appExtension } from './appUpload.ts';
 
@@ -14,28 +15,7 @@ export interface FleetBuild {
   status_label: string | null;
 }
 
-export class FleetRequestError extends Error {
-  readonly status: number;
-
-  constructor(status: number, reason: string) {
-    super(reason);
-    this.status = status;
-  }
-}
-
-export async function fleetRequest(path: string, signal: AbortSignal, body?: FormData): Promise<Response> {
-  signal.throwIfAborted();
-  const response = await fetch(`/api/v1/${path}`, {
-    method: body ? 'POST' : 'GET', body, signal, credentials: 'same-origin', mode: 'same-origin',
-    redirect: 'error', referrerPolicy: 'origin', cache: 'no-store',
-  });
-  if (!response.ok) {
-    const reason = await response.json().then((value) => value?.error, () => null);
-    throw new FleetRequestError(response.status,
-      typeof reason === 'string' && reason ? reason : `The fleet returned HTTP ${response.status}.`);
-  }
-  return response;
-}
+export { FleetRequestError, fleetRequest } from '../../../../TetherWebShared/fleetRequest.ts';
 
 export async function readBuild(id: number, signal: AbortSignal): Promise<FleetBuild> {
   const response = await fleetRequest(`builds/${id}`, signal);

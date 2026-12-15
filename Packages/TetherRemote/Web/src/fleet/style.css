@@ -1,8 +1,6 @@
 @import "tailwindcss" source(none);
 @source "./";
-@source "../components/FleetReview.tsx";
-@source "../ui/MacTooltip.tsx";
-@source "../ui/MacControls.tsx";
+@source "../../../../TetherWebShared/*.tsx";
 
 @theme inline {
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;

@@ -144,7 +144,7 @@ fi
 # missing: the stamp holds a fingerprint of every input's path, size and modification time.
 WEB_BUILD_STAMP="$BUILD_DIR/remote-web-page.stamp"
 web_fingerprint() {
-    (cd "$WEB_PROJECT" && find . -path ./node_modules -prune -o -type f ! -name .DS_Store -print0 \
+    (cd "$WEB_PROJECT" && find . ../../TetherWebShared -path ./node_modules -prune -o -type f ! -name .DS_Store -print0 \
         | LC_ALL=C sort -z | xargs -0 stat -f '%N %z %m' | shasum -a 256 | awk '{print $1}')
 }
 # npm ci when Vite is missing or the lockfile changed since it was installed (npm writes

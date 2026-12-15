@@ -1,5 +1,5 @@
 
-import { forPeople } from './lib/wording.ts';
+export { errorMessage } from './lib/wording.ts';
 import type { Stall } from './lib/sessionStatus.ts';
 
 export interface Device {
@@ -317,9 +317,4 @@ export interface StageMessage {
    * With no device, `connect` shows Connect a Device: the title and text under its illustration.
    */
   style?: 'start' | 'busy' | 'warning' | 'connect';
-}
-
-/** An error as the page shows it, with a tool's advice to agents put for a person. */
-export function errorMessage(error: unknown) {
-  return forPeople(error instanceof Error ? error.message : String(error));
 }
