@@ -1530,6 +1530,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E149 · Local PERF and SAFE, 58b417b0 on 13f70c86 debug binaries. Nine resource and worker fixture tests passed. [Six windows](WATCH-MEASUREMENTS.md#six-consecutive-windows-16-december-2026) on one fresh Android pair passed in 179.98 s including subsequent signed native checks. Measured intervals totaled 63135 ms with normal pressure at all 66 samples and confirmed independent guest exit. Emulator process CPU dropped from 966.8% to 22.5% across the trial, 100% per logical CPU. No sustained input, steady-state or multi-host capacity claim.
 
+- E150 · Hosted db592813, P0-03. [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49610309611/job/152777481157) built using devicectl fallback. Pinned contention, owner loss, retired Watch and successor release passed. One loopback 589×1280 frame took 58.73 ms request to grant and 801.09 ms grant to PNG. The cold suite failed at simctl launch after the 30 s command deadline. Phase and reason for the delay are unknown. No successful login or cold JUnit result inferred. The separate stopped private-set provisioning and retirement test passed in 5.767 s.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

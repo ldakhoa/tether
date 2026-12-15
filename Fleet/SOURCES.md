@@ -101,6 +101,7 @@ E146 Shared developer and CI state directory exclusion at 5b27338f.
 E147 Transport timeouts under stalled output and exact idle deadline at 13f70c86.
 E148 Warm pair with emulator CPU and RSS at 947d1403 on binaries 13f70c86.
 E149 Six consecutive Android warm Watch windows at 58b417b0.
+E150 Hosted iOS job 152777481157 at db592813, Apple simulator 26.5, including failed cold launch and separate stopped provisioning check.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
