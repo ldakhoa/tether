@@ -702,6 +702,14 @@ The harness checks distinct generation IDs, matching retirement events and
 an empty slot after the last job. Use the separate two-account test above
 to check access revocation.
 
+Add `TETHER_TEST_FLEET_ACTION=1` to the command above to run the third
+job through the GitHub Action's Run flows script. Install `jq` first.
+Only the temporary worker daemon in this test allows automated installation
+of the generated APK. The script uploads the build, requests a single-use
+worker, then checks the recorded run against the build, JSON, JUnit and
+step summary. This exercises the local CLI and loopback hub. It does
+not test GitHub's runner environment or Action installation.
+
 To test contention between two warm workers on one Mac, replace
 `TETHER_TEST_FLEET_REPLENISH=1` with `TETHER_TEST_TWO_WORKERS=1`.
 Allow at least 12 GiB free and enough memory to boot both guests. The

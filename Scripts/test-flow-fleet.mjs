@@ -54,6 +54,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
     if (replenish) assert.ok(warm, 'replenishment needs a warm Android worker')
+    const action = process.env.TETHER_TEST_FLEET_ACTION === '1'
+    if (action) assert.ok(replenish, 'the action test requires a replenishing private Android worker')
     const workerPool = join(directory, 'worker-pool')
     const poolMarker = join(workerPool, '1', '.tether-occupied')
     const parallel = process.env.TETHER_TEST_TWO_WORKERS === '1'
@@ -289,6 +291,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
         ...(replenish ? ['--fleet-worker-limit', '3'] : []),
+        ...(action ? ['--allow', 'install_app'] : []),
         ...(pooled ? ['--fleet-worker-pool', workerPool] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
@@ -599,14 +602,21 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 // Start discovery while the Mac is offline between devices.
                 assert.deepEqual(await inventoryRows(), [])
                 writeFileSync(join(directory, 'fresh.yml'), 'steps: [{absent: MissingExample}]\n')
-                const queued = start('tether-fleet', [
-                    'flow', 'run', 'fresh.yml', '--hub', origin, '--parallel', '1', '--platform', 'android',
-                    '--capabilities', 'single_use', '--queue-seconds', '120', '--no-record', '--json',
-                ], { TETHER_HUB_API_TOKEN: control.token })
-                await until('queued Android job', () => queued.exitCode !== null, 1800)
-                await queued.done
-                assert.equal(queued.exitCode, 0, queued.errors)
-                assert.equal(JSON.parse(queued.output).flows[0].status, 'passed')
+                if (action) {
+                    const { runFleetAction } = await import('./fixtures/fleet-action.mjs')
+                    const writer = await account({ action: 'token', name: 'CI', host: false, write: true })
+                    await runFleetAction({ directory, start, until, origin, control, writer, read })
+                    progress('Action uploaded a build, queued for a disposable worker and published its report')
+                } else {
+                    const queued = start('tether-fleet', [
+                        'flow', 'run', 'fresh.yml', '--hub', origin, '--parallel', '1', '--platform', 'android',
+                        '--capabilities', 'single_use', '--queue-seconds', '120', '--no-record', '--json',
+                    ], { TETHER_HUB_API_TOKEN: control.token })
+                    await until('queued Android job', () => queued.exitCode !== null, 1800)
+                    await queued.done
+                    assert.equal(queued.exitCode, 0, queued.errors)
+                    assert.equal(JSON.parse(queued.output).flows[0].status, 'passed')
+                }
                 await confirmRetirement()
                 const events = daemon.output.trim().split('\n').map(line => JSON.parse(line).event)
                 const lifecycle = ['provisioned', 'warmed', 'retired', 'replenishing', 'stopped']
