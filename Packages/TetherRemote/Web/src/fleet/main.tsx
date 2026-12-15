@@ -228,7 +228,8 @@ function Filter({ field, label, all }: { field: string; label: string; all?: str
     control.dispatchEvent(new Event(event));
   }
   if (control instanceof HTMLInputElement) {
-    return <SearchField className="basis-44" value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
+    return <SearchField className={field === 'run-context' ? 'basis-72' : 'basis-44'} shortcut={field !== 'run-context'}
+      value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
   }
   const options = Array.from(control.options, option => ({ value: option.value, label: option.value ? option.label : all || option.label, disabled: option.disabled }));
   return <Choice value={value} ariaLabel={label} options={options} onValueChange={update} />;
@@ -271,10 +272,13 @@ function Workspace({ fleet }: { fleet: FleetView }) {
     <div role="search" aria-label={runs ? 'Flow runs' : 'Builds'} className="flex flex-wrap items-center gap-2">
       {runs ? <>
         <Filter field="flow-name" label="Find a flow" />
-        <Filter field="run-source" label="Source" all="All sources" />
-        <Filter field="run-status" label="Run status" all="All statuses" />
-        {document.getElementById('run-cause') && <Filter field="run-cause" label="Failure cause" all="All causes" />}
-        {document.getElementById('run-flaky') && <Filter field="run-flaky" label="Flaky flows" all="Any stability" />}
+        {document.getElementById('run-context') && <Filter field="run-context" label="Find runs by branch, commit, app, author or ID" />}
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Filter field="run-source" label="Source" all="All sources" />
+          <Filter field="run-status" label="Run status" all="All statuses" />
+          {document.getElementById('run-cause') && <Filter field="run-cause" label="Failure cause" all="All causes" />}
+          {document.getElementById('run-flaky') && <Filter field="run-flaky" label="Flaky flows" all="Any stability" />}
+        </div>
       </> : <>
         <Filter field="release-search" label="Find a build" />
         <Filter field="review-filter" label="Review status" all="All statuses" />

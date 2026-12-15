@@ -44,6 +44,12 @@ even outside the current filters. **Open device** starts the usual pairing flow;
 result shows its details instead. On Builds and Runs you can also search the current list.
 Use the arrow keys and Enter to choose a result, or Escape to dismiss the menu.
 
+Type `runs release/ios` in **⌘K** and choose **Search run history** to search across
+all pages. Replace `release/ios` with part of a branch, commit, app name, author or run ID.
+On **Runs**, click a branch or commit to start a new search. A short commit label searches
+for the full recorded commit. Combine this search with the flow name, source, status,
+failure cause and flaky filters. The address includes the search terms for sharing.
+
 On Devices, Sessions, Builds and Flow Runs, press **/** outside a text field to focus the
 list filter. **↓** and **↑** from the filter jump to the first and last available result.
 Use the arrows to move, **Home** or **End** to jump, **Enter** to open, or **Escape** to

@@ -261,6 +261,10 @@ export type RunResults = { run: RunDetails } | RunList;
 
 const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
+export function runSearchLink(context: string) {
+  return `/?${new URLSearchParams({ context })}#runs`;
+}
+
 export function runLink(id: string, flow: number, step?: number) {
   if (!runID.test(id) || !Number.isSafeInteger(flow) || flow < 0 || flow >= 500
     || (step !== undefined && (!Number.isSafeInteger(step) || step < 0 || step >= 10000))) return null;
@@ -465,6 +469,11 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
       `interrupted disconnected session ${row.build?.bundle ?? ''}`);
   }
   if (!words) return results;
+  const context = /^runs\s+(.+)$/i.exec(words)?.[1];
+  if (model.accounts && context && context.length <= 500 && !context.includes('\0')) {
+    results.unshift({ key: 'search-runs', group: 'Actions', label: 'Search run history', detail: context,
+      icon: '/#runs', run: () => location.assign(runSearchLink(context)) });
+  }
   if (model.view === 'macs' && (model.accounts || finding.favorites)) {
     add({ key: 'favorites', group: 'Actions', label: finding.favorites ? 'Turn off Favorites only' : 'Show favorite devices only',
       icon: 'star', run: () => toggleFavoritesOnly(model) }, 'starred favorites');
@@ -495,7 +504,8 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
     for (const run of model.runs.items) {
       add({ key: `run:${run.id}`, group: 'Runs', label: run.build?.appName || run.id,
         detail: [run.ci?.branch, outcomeLabel(run), run.build && run.id].filter(Boolean).join(' · '),
-        icon: '/#runs', run: () => location.assign(`/?run=${encodeURIComponent(run.id)}#runs`) });
+        icon: '/#runs', run: () => location.assign(`/?run=${encodeURIComponent(run.id)}#runs`) },
+        [run.createdBy, run.ci?.commit].join(' '));
     }
   }
   for (const session of model.sessions?.rows ?? []) {

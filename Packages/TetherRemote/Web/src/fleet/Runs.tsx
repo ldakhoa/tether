@@ -9,7 +9,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runLink } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runLink, runSearchLink } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -31,7 +31,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
   const services = requestedServices(run.serviceTier, expanded);
   const name = `${run.isCi ? ci?.provider || 'CI' : 'Local'} · ${new Date(run.createdAt * 1000).toLocaleString()}`;
   const app = build && [build.appName, build.versionName, build.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
-  const context = [app, run.createdBy, ci?.branch, ci?.commit?.slice(0, 10)].filter(Boolean).join(' · ');
+  const context = [app, run.createdBy].filter(Boolean).join(' · ');
   const failed = `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`;
   const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, failed, `${run.skipped} skipped`];
   if (run.finishedAt != null) counts.push(elapsed((run.finishedAt - run.createdAt) * 1000));
@@ -51,7 +51,12 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
         </Tooltip>}
       </div>
       {run.errorMessage && <p className="whitespace-pre-wrap font-medium">{run.errorMessage}</p>}
-      {context && <p className="text-xs text-secondary">{context}</p>}
+      {(context || ci?.branch || ci?.commit) && <p className="text-xs text-secondary">{context}
+        {ci?.branch && <>{context && ' · '}<a className="hover:text-foreground hover:underline"
+          aria-label={`Search runs for branch ${ci.branch}`} href={runSearchLink(ci.branch)}>{ci.branch}</a></>}
+        {ci?.commit && <>{(context || ci.branch) && ' · '}<a className="font-mono hover:text-foreground hover:underline"
+          aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>{ci.commit.slice(0, 10)}</a></>}
+      </p>}
       {services && <p className="text-xs text-secondary">{services}</p>}
       <div className="border-t border-separator pt-2.5 text-xs tabular-nums">{counts.join(' · ')}</div>
       {expanded && (build || ci?.jobUrl) && <div className="flex flex-wrap gap-2">

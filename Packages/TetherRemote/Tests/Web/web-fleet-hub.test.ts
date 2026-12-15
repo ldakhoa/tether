@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runLink, shareSessionURL, waitingForYou } from '../../Web/src/fleet/dashboard.ts';
+import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runLink, runSearchLink, shareSessionURL, waitingForYou } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
@@ -1959,7 +1959,7 @@ test('run preview stays on the current page and refuses stale, cancelled and mis
 test('Runs retains list filters in paging links and discards detail on sign-out', async () => {
   const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
     items: [{ id: 'sample', status: 'failed', failureKind: 'product' }], nextCursor: 10, prevCursor: 23,
-  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&before=21');
+  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&before=21');
   await settle();
   loadLibrary(page);
   const script = new URL('../../../../Core/crates/tether-hub/web/runs.js', import.meta.url);
@@ -1971,11 +1971,18 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
   const results = view.workspace().runs;
   assert.ok(results && 'items' in results);
   assert.equal(outcomeLabel(results.items[0]), 'Product failure');
-  assert.equal(results.older, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&limit=25&before=10#runs');
-  assert.equal(results.newer, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&limit=25&after=23#runs');
+  assert.equal(results.older, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&limit=25&before=10#runs');
+  assert.equal(results.newer, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&limit=25&after=23#runs');
   assert.equal(page.element('run-flaky').value, '1');
   assert.equal(page.element('run-cause').value, 'product');
   assert.equal(page.element('flow-name').value, 'Search');
+  assert.equal(page.element('run-context').value, 'fix/QA');
+  page.context.setTimeout = () => 0;
+  const context = page.element('run-context') as FakeNode & { oninput(): void };
+  context.value = '  hotfix & #runs  ';
+  context.oninput();
+  assert.equal(page.location.search, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=hotfix+%26+%23runs');
+  assert.equal(view.workspace().runs, null);
   await view.workspace().refresh();
   assert.equal(view.latest().view, 'welcome');
   assert.equal('runs' in view.latest(), false);
@@ -2306,6 +2313,23 @@ test('device commands respect visibility, holds, availability and duplicate name
   assert.equal(available().length, 4);
   page.render(mixedFleet({ hosts, role: 'viewer', accounts: true }));
   assert.equal(available().length, 2);
+});
+
+test('run history searches are explicit and available across signed-in fleet pages', async () => {
+  const page = fleetPage();
+  await settle();
+  const view = dashboard(page);
+  page.render(mixedFleet({ accounts: true, role: 'viewer' }));
+  const fleet = view.workspace();
+  const query = '  RuNs   fix/QA & ci=0#builds  ';
+  const [search] = commands(fleet, query);
+  assert.equal(search.key, 'search-runs');
+  assert.equal(runSearchLink(search.detail!), '/?context=fix%2FQA+%26+ci%3D0%23builds#runs');
+  assert.equal(search.detail, 'fix/QA & ci=0#builds');
+  assert.equal(commands({ ...fleet, accounts: false }, query).some(item => item.key === search.key), false);
+  for (const words of ['runs', 'runs   ', 'fix/QA', 'runs ' + 'x'.repeat(501), 'runs invalid\0']) {
+    assert.ok(!commands(fleet, words).some(item => item.key === search.key));
+  }
 });
 
 test('commands only act on the visible build or run list for account members', async () => {
