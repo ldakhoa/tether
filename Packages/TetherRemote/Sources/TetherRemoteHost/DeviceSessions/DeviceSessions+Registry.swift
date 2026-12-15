@@ -7,10 +7,12 @@ extension DeviceSessions {
     /// a simulator or emulator a session started.
     public static func serving(
         _ registry: DeviceRegistry, grace: TimeInterval = defaultGrace, clock: any SessionClock = SystemSessionClock(),
-        admission: SessionAdmission = SessionAdmission(),
+        fleetAgentsOnly: Bool = false, admission: SessionAdmission = SessionAdmission(),
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full }
     ) async -> DeviceSessions {
-        let sessions = DeviceSessions(grace: grace, clock: clock, admission: admission, deviceScope: deviceScope) { deviceID in
+        let sessions = DeviceSessions(
+            grace: grace, clock: clock, fleetAgentsOnly: fleetAgentsOnly, admission: admission, deviceScope: deviceScope
+        ) { deviceID in
             try await registry.shutdown(DeviceID(deviceID))
         }
         let updates = registry.deviceUpdates()

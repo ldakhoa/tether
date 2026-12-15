@@ -86,6 +86,7 @@ extension DeviceSessions {
     /// `endStart(_:)` once the device has started or failed to.
     public func beginStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
         let sessionID = holds[deviceID]?.sessionID
+        if fleetAgentsOnly { return .refused("This Mac is reserved for Fleet automation.") }
         let answer = await turnToStart(deviceID, by: requester)
         if requester == .agent, case .refused = answer, sessionID == holds[deviceID]?.sessionID {
             freeAfterRefusedStart(deviceID)

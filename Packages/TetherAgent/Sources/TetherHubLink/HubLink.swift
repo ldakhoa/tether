@@ -57,7 +57,7 @@ public enum HubLinkEvent: Sendable, Equatable {
 /// page's End). Give the link the `MacLoad` the sessions read, so the hub is told the same
 /// readings this Mac decides by.
 ///
-/// Joining is consent: any member of the hub can ask for a pairing code, and gets one without
+/// Automation-only hosts refuse pairing. On a shared host any member can get a code without
 /// anyone at the Mac approving (`events()` reports who asked). What a paired browser may then do
 /// is the server's business, as for any other browser. One code is open at a time: a member who
 /// asks while another member's code is still fresh waits a few seconds for it to be used, then
@@ -355,6 +355,9 @@ private final class LinkHost: FfiHubLinkHost {
     }
 
     func startPairing(requester: String, member: FfiFleetMember?) async throws -> String {
+        guard sessions?.fleetAgentsOnly != true else {
+            throw FfiHubLinkError.Refused(message: "This Mac is reserved for Fleet automation.")
+        }
         // Shown at the Mac's terminal: no control characters (escape sequences) from the hub.
         let requester = HubSessionReport.printable(requester, limit: 120)
         let member = HubSessionReport.member(id: member?.id, name: member?.name, keepsSessions: sessions != nil)
@@ -456,7 +459,7 @@ private final class LinkHost: FfiHubLinkHost {
         return result
     }
 
-    func managesDevices() -> Bool { owner?.offersManagement == true }
+    func managesDevices() -> Bool { sessions?.fleetAgentsOnly != true && owner?.offersManagement == true }
 
     func members(ids: [String], administrators: [String]) async {
         guard let owner, owner.isCurrent(generation: generation) else { return }

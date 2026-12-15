@@ -17,7 +17,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, cap = 2, videoSettings = {}, liveName, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, videoSettings = {}, liveName, suite = false } = {}) {
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const children = []
@@ -91,7 +91,7 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
     const daemon = start('tether-daemon', [
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
-        '--fleet-agent-access', ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
+        '--fleet-agent-access', ...(dedicated ? ['--fleet-agents-only'] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
     async function watchFrame(link) {
@@ -141,6 +141,15 @@ async function fleet(context, { android = false, mixed = false, cap = 2, videoSe
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
             && device.kind === (android ? 'emulator' : 'simulator')))
+    if (dedicated) {
+        assert.ok(!existsSync(socket), 'local agent socket opened')
+        const pairing = await fetch(origin + '/api/hosts/demo/pairing', {
+            method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+            body: '{}', signal: AbortSignal.timeout(5000),
+        })
+        assert.equal(pairing.status, 502)
+        assert.match(await pairing.text(), /reserved for Fleet automation/)
+    }
     writeFileSync(join(directory, 'smoke.yml'), 'steps: [{absent: MissingExample}]\n')
     writeFileSync(join(directory, 'turn.yml'), 'steps: [{rotate: landscape_left}, {rotate: right}, {absent: MissingExample}]\n')
     writeFileSync(join(directory, 'video.yml'), 'steps: [{tap: [0.5, 0.4]}, {absent: MissingExample}]\n')
@@ -440,6 +449,12 @@ test('MCP captures only successful device actions and a headless Mac never silen
     await call(phone, 'list_captured_steps', {}, true)
     await call(phone, 'disconnect_device')
     assert.ok(!agent.output.includes(input) && !agent.errors.includes(input))
+})
+
+test('automation-only host denies browser pairing and local MCP but accepts a Fleet flow', async context => {
+    const { run, finish, cold } = await fleet(context, { dedicated: true })
+    const flows = await finish(run('smoke.yml', '--session', cold.sessionId), 0)
+    assert.equal(flows[0].status, 'passed')
 })
 
 test('absolute and relative turn confirmations survive the Mac connector and hub', async context => {

@@ -43,7 +43,10 @@ final class DaemonBrowser: AgentBrowserControl {
         self.registry = registry
         self.recency = recency
         self.sessions = sessions
-        if options.keychain {
+        if options.fleetAgentsOnly {
+            // Never restore credentials issued by a previous shared developer host.
+            store = MemorySecureStore()
+        } else if options.keychain {
             store = KeychainSecureStore(service: RemoteControlServer.keychainService)
         } else {
             let directory = options.stateDirectory != nil || options.demo
@@ -82,6 +85,9 @@ final class DaemonBrowser: AgentBrowserControl {
     }
 
     func startBrowserPairing(_ request: AgentBrowserPairingRequest) async throws -> AgentBrowserPairing {
+        guard !options.fleetAgentsOnly else {
+            throw DaemonOptionError(message: "This Mac is reserved for Fleet automation.")
+        }
         let added = BrowserHostList(parsing: request.allowHosts)
         if let bad = added.invalid.first {
             throw DaemonOptionError(message: "\(bad) is not a host name. Use the proxy host without a scheme or path.")

@@ -14,6 +14,18 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func automationOnlyRequiresExplicitAccessAndDisablesBrowserPairing() throws {
+        let hub = ["--hub", "https://fleet.example.com", "--fleet-agents-only"]
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub, environment: env) }
+        let allowed = hub + ["--fleet-agent-access"]
+        let options = try DaemonOptions.parse(allowed, environment: env)
+        #expect(options.fleetAgentsOnly && options.deviceSessions && !options.realDevices)
+        for flag in ["--pair", "--network", "--tailscale", "--keychain", "--real-devices", "--browser-microphone", "--browser-network-capture"] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(allowed + [flag], environment: env) }
+        }
+    }
+
     @Test func fleetAgentsRequireExplicitAccessAndVirtualDevicesOnly() throws {
         let hub = ["--hub", "https://fleet.example.com"]
         let environment = ["TETHER_HUB_TOKEN": "thub_host_test"]

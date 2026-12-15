@@ -17,6 +17,32 @@ final class Shared<Value: Sendable>: Sendable {
 /// The rules of `DeviceSessions`, on a clock moved by hand.
 @Suite("Device sessions")
 struct DeviceSessionsTests {
+    @Test func automationHostRefusesBrowserAndLocalAgentsEvenDuringARemoteHold() async throws {
+        let sessions = DeviceSessions(fleetAgentsOnly: true) { _ in }
+        await sessions.update(devices: [
+            SessionDevice(id: Self.phone, name: "Virtual", isRunning: false, isReal: false),
+            SessionDevice(id: Self.realPhone, name: "USB", isRunning: true, isReal: true),
+        ])
+        let browser = UUID()
+        await sessions.connect(browser, person: Self.ana, listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        await sessions.show(browser, devices: [Self.phone])
+        #expect(await sessions.states().isEmpty)
+        #expect(await sessions.agentCall(Self.phone) != nil)
+        #expect(await sessions.open(browser, Self.phone, for: .control) != nil)
+        for id in [Self.realPhone, "unknown"] {
+            #expect(await sessions.claimAgent(id, owner: "worker") != .granted)
+        }
+        #expect(await sessions.claimAgent(Self.phone, owner: "") != .granted)
+        try #require(await sessions.claimAgent(Self.phone, owner: "worker") == .granted)
+        #expect(await sessions.takeOver(browser, Self.phone) != nil)
+        #expect(await sessions.open(browser, Self.phone, for: .view) != nil)
+        #expect(await sessions.agentDone(Self.phone) == false)
+        #expect(await sessions.renewAgent(Self.phone, owner: "worker") == nil)
+        #expect(await sessions.claimAgent(Self.phone, owner: "second") != .granted)
+    }
+
     @Test func successfulInstallationFollowsTheExactMemberHoldOnly() async throws {
         let fixture = Fixture()
         await fixture.devices()

@@ -83,7 +83,7 @@ public enum Daemon {
         let load = options.deviceSessions ? MacLoad() : nil
         let sessions: DeviceSessions? = if let load {
             await DeviceSessions.serving(
-                registry, grace: options.sessionGrace,
+                registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly,
                 admission: SessionAdmission(
                     loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
                 )
@@ -169,13 +169,19 @@ public enum Daemon {
                     agents: options.fleetAgentAccess ? server : nil
                 )
             }
-            try await server.start()
+            // Hub tools call the agent server in process. Do not expose its local socket
+            // or browser pairing tools on an automation-only host.
+            if !options.fleetAgentsOnly { try await server.start() }
         } catch {
             await browser.stop()
             await server.stop()
             throw error
         }
-        output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
+        if options.fleetAgentsOnly {
+            output.emit("started", "Fleet automation only. Pairing and local MCP are disabled. Device data is retained.")
+        } else {
+            output.emit("started", "Tether daemon listening on \(options.socket.path)", fields: ["socket": options.socket.path])
+        }
         if let pairing { DaemonBrowser.reportPairing(pairing, apiOnly: options.webAPIOnly, output: output) }
         if let access { DaemonBrowser.reportAccess(access, apiOnly: options.webAPIOnly, output: output) }
         let hubReport = hubLink.map { DaemonHub.report($0, awake: options.stayAwake, realDevices: options.realDevices, output: output) }

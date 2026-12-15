@@ -37,6 +37,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hub: String?
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
+    public private(set) var fleetAgentsOnly = false
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
     /// Whether the real iPhones, iPads and Android devices connected to this Mac are served, to
@@ -94,6 +95,8 @@ public struct DaemonOptions: Sendable {
                                at the Mac approving; tool approvals still come here or from --allow
           --fleet-agent-access Let device tokens read screens, control virtual devices and request library installs.
                                Needs --hub and cannot be combined with --real-devices.
+          --fleet-agents-only  With --fleet-agent-access, disable pairing and the local MCP socket.
+                               Reusing a virtual device retains its previous data.
           --hub-token-file <path>
                                Read this Mac's host token from a file only you can read (default:
                                the TETHER_HUB_TOKEN environment variable)
@@ -225,6 +228,7 @@ public struct DaemonOptions: Sendable {
                 }
             case "--hub-token-file": hubTokenFile = path(try value())
             case "--fleet-agent-access": options.fleetAgentAccess = true
+            case "--fleet-agents-only": options.fleetAgentsOnly = true
             case "--allow-display-sleep": options.stayAwake = .macOnly
             case "--real-devices", "--no-real-devices":
                 let wanted = flag == "--real-devices"
@@ -289,6 +293,15 @@ public struct DaemonOptions: Sendable {
         options.realDevices = realDevices ?? (options.hub == nil)
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
+        if options.fleetAgentsOnly {
+            guard options.fleetAgentAccess else {
+                throw DaemonOptionError(message: "--fleet-agents-only needs --fleet-agent-access.")
+            }
+            guard !options.pair, !options.network, !options.tailscale, !options.keychain, options.allowedHosts.isEmpty,
+                  !options.browserMicrophone, !options.browserNetworkCapture else {
+                throw DaemonOptionError(message: "--fleet-agents-only cannot enable browser sharing or pairing.")
+            }
         }
         if options.hub != nil { options.deviceSessions = true }
         if !options.realDevices, !options.physicalSimulators.isEmpty {

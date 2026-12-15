@@ -115,6 +115,7 @@ public actor DeviceSessions {
     /// The time sessions run on.
     public nonisolated let clock: any SessionClock
     let shutDown: @Sendable (String) async throws -> Void
+    public nonisolated let fleetAgentsOnly: Bool
     nonisolated let deviceScope: @Sendable (String) -> SessionDeviceScope
     /// How long a session waits for its person, and how long an agent's lasts without a call.
     public private(set) var grace: TimeInterval
@@ -158,6 +159,7 @@ public actor DeviceSessions {
     public init(
         grace: TimeInterval = defaultGrace,
         clock: any SessionClock = SystemSessionClock(),
+        fleetAgentsOnly: Bool = false,
         admission: SessionAdmission = SessionAdmission(),
         deviceScope: @escaping @Sendable (String) -> SessionDeviceScope = { _ in .full },
         shutDown: @escaping @Sendable (String) async throws -> Void
@@ -167,6 +169,7 @@ public actor DeviceSessions {
         self.admission = admission
         self.deviceScope = deviceScope
         self.shutDown = shutDown
+        self.fleetAgentsOnly = fleetAgentsOnly
     }
 
     // MARK: What everyone sees
@@ -252,7 +255,7 @@ public actor DeviceSessions {
     func withFreeDevice<Result: Sendable>(
         _ deviceID: String, administrator: UUID, perform: @Sendable () async throws -> Result
     ) async throws -> Result {
-        guard connections[administrator]?.person.memberID != nil, mayManageDevices(administrator),
+        guard !fleetAgentsOnly, connections[administrator]?.person.memberID != nil, mayManageDevices(administrator),
               deviceScope(deviceID) == .full, let device = devices[deviceID], !device.isReal, !device.isStarting,
               cleanupRefusal(deviceID) == nil, holds[deviceID] == nil, activeStarts[deviceID] == nil,
               !waitingStarts.values.contains(where: { $0.deviceID == deviceID }), deleting.insert(deviceID).inserted else {
@@ -337,6 +340,7 @@ public actor DeviceSessions {
     /// theirs shows any more starts to wait.
     public func show(_ connection: UUID, devices shown: Set<String>) {
         guard var entry = connections[connection] else { return }
+        guard !fleetAgentsOnly else { return }
         let shown = shown.filter { acceptsDevice($0) && entry.accepts($0, hold: holds[$0], now: clock.now) }
         let added = shown.subtracting(entry.shown)
         entry.shown = shown
@@ -354,7 +358,7 @@ public actor DeviceSessions {
     /// Asks whether the connection may use a device: `view` for a stream or a screenshot,
     /// `control` for anything else. A free device becomes the person's.
     public func open(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> SessionRefusal? {
-        guard acceptsDevice(deviceID) else { return .notHeld }
+        guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return nil }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         switch holds[deviceID] {
@@ -400,7 +404,7 @@ public actor DeviceSessions {
     /// Takes a device over: from a person whose session waits, or from an agent. A person who is
     /// connected and shows the device keeps it.
     public func takeOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
-        guard acceptsDevice(deviceID) else { return .notHeld }
+        guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
         guard var entry = connections[connection] else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         let me = SessionHolder.person(entry.person)
@@ -469,6 +473,11 @@ public actor DeviceSessions {
     /// An agent's tool call on a device: starts or extends the agent's session, or is refused when
     /// a person holds the device.
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
+        if fleetAgentsOnly {
+            guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID], !device.isReal else {
+                return .notHeld
+            }
+        }
         guard acceptsDevice(deviceID) else { return .notHeld }
         switch holds[deviceID] {
         case nil:
