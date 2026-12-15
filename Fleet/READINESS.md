@@ -93,7 +93,7 @@ Show the primary next action first. Keep less common controls discoverable on de
 | UX1 · U3 #979 | Join → choose eligible device → inspect → resume → disconnect → recover. Search, keyboard, URL and Back preserve context. Explain busy devices and provide a way out. | Partial · W/main.tsx, DeviceViews.tsx, Sessions.tsx, ShortcutGuide.tsx | E1 covers one segment. Run the full matrix including mobile dialogs, queues and expired links. |
 | UX2 · U3 | Build → install → review → failed run → patch → return. Primary failure and owner are visible before raw logs. Deep links and focus survive live updates. | Partial · W/Builds.tsx, Runs.tsx and PreviewDialog.tsx | web-fleet-hub, web-fleet-list-keys. Verify cross-page browsing, missing artifacts and deleted builds in a deployed hub. |
 | UX3 · U3 | Invite → adjust roles → revoke → diagnose a busy Mac. Watch → inspect verification → return. Confirm destructive actions and announce errors. | Partial · W/Members.tsx, Overview.tsx, WatchActivity.tsx | E1 suite only. Complete real multi-user and assistive technology checks. |
-| PERF · U4 R4 #1450 #1444 | Reproduce input-to-picture latency, CPU, RAM, density, allocation and cold/warm boot distributions on both systems. Include degraded links and contention. | Partial · Scripts/bench-web.sh, H/src/history.rs | E2 durations include test harness time. E40 measures MCP grant and first Watch PNG only. Execute protocol below, publish raw results and agree budgets. |
+| PERF · U4 R4 #1450 #1444 | Reproduce input-to-picture latency, CPU, RAM, density, allocation and cold/warm boot distributions on both systems. Include degraded links and contention. | Partial · Scripts/bench-web.sh, H/src/history.rs | E2 durations include test harness time. E40 measures MCP grant and first Watch PNG only. E96 samples process CPU and RSS. Execute protocol below, publish raw results and agree budgets. |
 | BASE · R1–3 U1 | Clean shutdown, typed failures, leveled logs, invalid config rejection, atomic schema upgrades, CLI smoke, input protocol and transform tests, platform registration, lint and build gates. | Partial · H/src/store.rs, F, Packages/TetherSimulator, .github/workflows/core.yml | F/tests/cli.rs, E3. Check each foundation bullet, fault-inject migrations, inventory platform-specific assumptions and document equivalent tooling. |
 | CONTRACT · U1 R1–5+ | Map every documented CLI verb, API operation, error, flag, default and shortcut to a tested Fleet outcome. Include historical release regressions and open work. | Open · H/src/http, F/src/main.rs, C/src/spec.rs, docs/fleet-cli.md | Source register is an inventory. No wire compatibility claim. Test request shapes, privileges, malformed input, equivalent alternatives and remaining gaps individually. |
 
@@ -1101,6 +1101,16 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Clippy passed with all targets and warnings denied. Rebuilt both debug
   CLIs and passed all 20 local integrations including Chrome with no skips.
   No evidence of simultaneous failures on separate physical Macs.
+
+- E96 · Local PERF, 4b59429f and 64c6c0e7 with 12b457fd debug binaries.
+  [Resource samples and commands](WATCH-MEASUREMENTS.md#cpu-and-memory-around-sequential-leases)
+  include both one-lease pilots, an incomplete Android trial and three
+  completed consecutive leases per platform after correcting the check
+  for duplicate frames. Two parser tests and 20 demo integrations with
+  Chrome passed without skips. The third window on each live device
+  had no additional PNGs. Check motion separately. The first iOS frame
+  took 6597.58 ms under shared host load. Longer memory recovery,
+  device density and interactive latency remain open.
 
 ## Measurement and release protocol
 

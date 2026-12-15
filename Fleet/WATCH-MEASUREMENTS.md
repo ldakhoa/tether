@@ -90,3 +90,67 @@ The daemon and MCP client still connect directly
 over loopback. This does not exercise HTTPS on those Rust clients,
 cross-machine networking, browser cookie enforcement or user input.
 Keep these timings separate from the direct WS samples above.
+
+## CPU and memory around sequential leases
+
+Local debug binaries at 12b457fd on the Mac above, same toolchain,
+AC power, other host workloads including an unrelated emulator.
+Run these separately. Each starts a disposable device and keeps the
+same hub, daemon and MCP client across three claims on that device.
+
+```sh
+node --test Scripts/fixtures/fleet-resources.test.mjs
+TETHER_FRAME_SAMPLES=3 TETHER_WATCH_RESOURCES=1 FLOW_ANDROID_API=35 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+TETHER_FRAME_SAMPLES=3 TETHER_WATCH_RESOURCES=1 FLOW_IOS=26-3 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+```
+
+Direct loopback WS with audio off. The harness reads Darwin ps for
+the three child processes 11 times roughly one second apart. Idle
+precedes the first request. Watch starts after the first PNG. Released
+starts after disconnect and discovery of the same free device revision.
+The next claim follows the released window. CPU is cumulative process
+time delta in centiseconds converted to milliseconds, divided by elapsed
+milliseconds and multiplied by 100 for percent of one logical core.
+Zero may reflect rounding. RSS is resident memory, including shared
+pages. Do not sum process RSS to estimate total memory.
+
+[Raw samples](watch-resources-2026-12-15.jsonl) include CPU deltas and
+all RSS readings (KiB) by phase. Trial 1 on each platform was a single
+lease pilot. Android trial 2 stopped during the second of three planned
+leases on 4b59429f. It received a valid initial image but failed a check
+for additional images. Only the first lease has complete timings.
+There was no iOS trial 2. Both trial 3 runs used the revised harness.
+Watch suppresses duplicate images. The harness now requires an open
+socket through the window and checks the same session ID and busy
+revision at the end. A quiet window cannot distinguish an unchanged
+screen from stalled updates.
+
+Trial 3 ran on a Pixel 5 (Android 15, API 35, 591×1280 PNG) and
+iPhone 17 (iOS 26.3, 589×1280 PNG). RSS columns give final daemon
+samples in MiB. CPU columns give Watch averages per process.
+
+| Platform | Lease | Grant ms | Grant to PNG ms | Extra images | Hub % | Daemon % | MCP % | Watch RSS | Released RSS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Android | 1 | 9.03 | 569.24 | 14 | 0.3 | 24.8 | 0.1 | 316.9 | 212.1 |
+| Android | 2 | 3.44 | 241.85 | 1 | 0.2 | 18.7 | 0.0 | 164.4 | 150.6 |
+| Android | 3 | 2.85 | 240.66 | 0 | 0.2 | 17.3 | 0.0 | 228.5 | 174.9 |
+| iOS | 1 | 155.19 | 6597.58 | 2 | 0.4 | 25.3 | 0.0 | 52.9 | 39.7 |
+| iOS | 2 | 15.75 | 249.18 | 5 | 0.2 | 20.6 | 0.0 | 53.6 | 55.2 |
+| iOS | 3 | 5.44 | 243.16 | 0 | 0.2 | 19.9 | 0.0 | 54.5 | 54.9 |
+
+Nearest-rank p50/p95/p99 for trial 3 only, three samples each. Both
+upper ranks are the maximum. These include the first and subsequent
+claims and cannot predict production tails.
+
+- Android idle RSS 35.2 MiB, grant 3.44/9.03/9.03 ms, first PNG after grant 241.85/569.24/569.24 ms.
+- iOS idle RSS 15.5 MiB, grant 15.75/155.19/155.19 ms, first PNG after grant 249.18/6597.58/6597.58 ms.
+
+Both final trials completed 3/3 with zero cancellations. Darwin memory
+pressure sampling started partway through Android trial 3. It recorded
+normal and warning levels, including warnings during the iOS test.
+No causal attribution for the slower first iOS frame is possible here.
+RSS remained above idle at the end of the last released window on
+both platforms. These short windows cannot diagnose a leak. Measure
+longer idle recovery and repeat with host CPU, device runtime memory,
+network conditions and controlled visible changes before setting
+capacity or interactive latency budgets.
