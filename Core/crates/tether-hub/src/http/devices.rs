@@ -252,12 +252,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 .iter()
                 .map(|t| (t.host.as_str(), t.device.as_str(), t.revision.as_str()))
         };
-        let admission = if wait.is_zero() {
-            let target = &targets[0];
-            shared
-                .reserve_agent(&target.host, &target.device, &target.revision)
-                .map(|lease| (0, lease))
-        } else {
+        let admission = if let Some(until) = deadline {
             // One wait budget per account, even when CI rotates credentials.
             let Some(principal) = shared.device_principal(&hash) else {
                 return;
@@ -267,8 +262,13 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 _ = shared.shutdown.cancelled() => return,
                 _ = revoked(&shared, &hash) => return,
                 _ = client.read_u8() => return,
-                result = shared.wait_any(candidates(), &principal, wait) => result,
+                result = shared.wait_any(candidates(), &principal, until) => result,
             }
+        } else {
+            let target = &targets[0];
+            shared
+                .reserve_agent(&target.host, &target.device, &target.revision)
+                .map(|lease| (0, lease))
         };
         if !shared.allows_device_agent(&hash) {
             return;

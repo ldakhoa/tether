@@ -1,7 +1,7 @@
 use super::{AgentLease, CircuitError, LiveHost, Shared, lock};
 use std::sync::Arc;
 use tokio::sync::Notify;
-use tokio::time::{Duration, Instant, timeout_at};
+use tokio::time::{Instant, timeout_at};
 
 /// Per connected Mac. Waiters for unrelated devices never block one another.
 #[derive(Default)]
@@ -122,17 +122,18 @@ impl<'a> AgentLease<'a> {
 impl Shared {
     /// Poll tickets in this task only. Dropping the losing futures removes
     /// all their tickets before the caller can dispatch to the selected Mac.
+    /// Every candidate shares the dispatch deadline, even if authorization
+    /// or scheduling delayed the first poll of this future.
     pub(crate) async fn wait_any<'a>(
         &'a self,
         candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
         principal: &str,
-        wait: Duration,
+        deadline: Instant,
     ) -> Result<(usize, AgentLease<'a>), CircuitError> {
-        let deadline = Instant::now() + wait;
         let mut pending = Vec::new();
         for (index, (host, device, revision)) in candidates.enumerate() {
             pending.push(Box::pin(async move {
-                self.wait_agent(host, device, revision, principal, wait)
+                self.wait_agent(host, device, revision, principal, deadline)
                     .await
                     .map(|lease| (index, lease))
             }));
@@ -170,9 +171,8 @@ impl Shared {
         device: &'a str,
         revision: &str,
         principal: &str,
-        wait: Duration,
+        deadline: Instant,
     ) -> Result<AgentLease<'a>, CircuitError> {
-        let deadline = Instant::now() + wait;
         let ready = Arc::new(Notify::new());
         let (ticket, disconnected) = {
             let mut hosts = lock(&self.hosts);

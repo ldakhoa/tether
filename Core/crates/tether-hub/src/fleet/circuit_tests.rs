@@ -124,6 +124,27 @@ fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap
 }
 
 #[tokio::test]
+async fn delayed_first_poll_cannot_restart_the_candidate_wait_budget() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, one) = agent_host(&shared, "one");
+    let candidates = [
+        ("one", "a", one["a"].as_str()),
+        ("one", "b", one["b"].as_str()),
+    ];
+    let ticket = shared.wait_any(
+        candidates.into_iter(),
+        "qa",
+        tokio::time::Instant::now() + Duration::from_millis(5),
+    );
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(matches!(ticket.await, Err(CircuitError::QueueExpired)));
+    assert!(receiver.try_recv().is_err());
+    for (_, device, revision) in candidates {
+        drop(shared.reserve_agent("one", device, revision).unwrap());
+    }
+}
+
+#[tokio::test]
 async fn saturated_waiting_list_still_allows_idle_siblings() {
     let (_folder, shared) = agent_hub();
     let (_receiver, one) = agent_host(&shared, "one");
@@ -131,7 +152,7 @@ async fn saturated_waiting_list_still_allows_idle_siblings() {
     // should bound waiting, without making idle B inaccessible.
     {
         let held = shared.reserve_agent("one", "a", &one["a"]).unwrap();
-        let wait = Duration::from_secs(5);
+        let wait = tokio::time::Instant::now() + Duration::from_secs(5);
         let owners: Vec<_> = (0..8).map(|i| format!("owner-{i}")).collect();
         let mut tickets = Vec::new();
         for owner in &owners {
@@ -186,8 +207,13 @@ async fn continuous_arrivals_preserve_account_rotation_and_ticket_order() {
     // before the previous owner releases, even when others still wait.
     for owner in &owners {
         for _ in 0..4 {
-            let mut ticket =
-                Box::pin(shared.wait_agent("one", "a", revision, owner, Duration::from_secs(30)));
+            let mut ticket = Box::pin(shared.wait_agent(
+                "one",
+                "a",
+                revision,
+                owner,
+                tokio::time::Instant::now() + Duration::from_secs(30),
+            ));
             tokio::select! {
                 biased;
                 _ = &mut ticket => panic!("expected initial contention"),
@@ -211,8 +237,13 @@ async fn continuous_arrivals_preserve_account_rotation_and_ticket_order() {
                 result = &mut next => result.unwrap(),
                 _ = std::future::ready(()) => panic!("lost turn for {owner} in round {round}"),
             };
-            let mut refill =
-                Box::pin(shared.wait_agent("one", "a", revision, owner, Duration::from_secs(30)));
+            let mut refill = Box::pin(shared.wait_agent(
+                "one",
+                "a",
+                revision,
+                owner,
+                tokio::time::Instant::now() + Duration::from_secs(30),
+            ));
             tokio::select! {
                 biased;
                 _ = &mut refill => panic!("refill bypassed a lease"),
@@ -314,7 +345,7 @@ async fn saturated_transport_redirects_flexible_requests_and_wakes_pins() {
             }
             circuits.push(pending);
         }
-        let wait = Duration::from_secs(2);
+        let wait = tokio::time::Instant::now() + Duration::from_secs(2);
         let (index, lease) = shared.wait_any(choices(), "flexible", wait).await.unwrap();
         assert_eq!(index, 1, "first Mac has no circuit slots");
         drop(lease);
@@ -378,7 +409,11 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     let before = shared.reserve_agent("one", "b", &one["b"]).unwrap();
     shared.set_load("one", left_connection, report(95.0, 20.0, false));
     let (winner, lease) = shared
-        .wait_any(choices(), "qa", Duration::from_secs(2))
+        .wait_any(
+            choices(),
+            "qa",
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        )
         .await
         .unwrap();
     assert_eq!(winner, 1);
@@ -391,8 +426,13 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         Err(CircuitError::Overloaded)
     ));
     shared.set_load("one", left_connection, report(95.0, 95.0, true));
-    let mut pinned =
-        Box::pin(shared.wait_agent("one", "a", &one["a"], "qa", Duration::from_secs(2)));
+    let mut pinned = Box::pin(shared.wait_agent(
+        "one",
+        "a",
+        &one["a"],
+        "qa",
+        tokio::time::Instant::now() + Duration::from_secs(2),
+    ));
     tokio::select! {
         biased;
         _ = &mut pinned => panic!("boot must not hide memory pressure"),
@@ -414,7 +454,13 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             Instant::now() - tether_hub_link::load::LOAD_FRESH_FOR + Duration::from_millis(20);
     }
     let granted = shared
-        .wait_agent("one", "a", &one["a"], "qa", Duration::from_secs(2))
+        .wait_agent(
+            "one",
+            "a",
+            &one["a"],
+            "qa",
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        )
         .await
         .unwrap();
     assert!(
@@ -428,7 +474,11 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     for cancel in [true, false] {
         let left = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         let right = shared.reserve_agent("two", "a", &two["a"]).unwrap();
-        let mut waiting = Box::pin(shared.wait_any(choices(), "qa", Duration::from_secs(5)));
+        let mut waiting = Box::pin(shared.wait_any(
+            choices(),
+            "qa",
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        ));
         tokio::select! {
             biased;
             _ = &mut waiting => panic!("both Macs are busy"),
@@ -454,7 +504,11 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         drop(left);
     }
     let (index, first) = shared
-        .wait_any(choices(), "qa", Duration::from_secs(5))
+        .wait_any(
+            choices(),
+            "qa",
+            tokio::time::Instant::now() + Duration::from_secs(5),
+        )
         .await
         .unwrap();
     assert_eq!(index, 0);
@@ -516,8 +570,13 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     // Poll the waiter again only after BOTH release and expiry. The order
     // in which the executor notices these events must not revive the ticket.
     let held = shared.reserve_agent("one", "b", &one["b"]).unwrap();
-    let mut late =
-        Box::pin(shared.wait_agent("one", "b", &one["b"], "late", Duration::from_millis(50)));
+    let mut late = Box::pin(shared.wait_agent(
+        "one",
+        "b",
+        &one["b"],
+        "late",
+        tokio::time::Instant::now() + Duration::from_millis(50),
+    ));
     tokio::select! {
         biased;
         _ = &mut late => panic!("device is held"),
@@ -550,7 +609,7 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         winners.pop().unwrap()
     });
     // Enqueue in a deterministic order while the first grant is still live.
-    let wait = Duration::from_secs(5);
+    let wait = tokio::time::Instant::now() + Duration::from_secs(5);
     let enqueue = |owner| shared.wait_agent("one", "a", &one["a"], owner, wait);
     let mut cancelled = Box::pin(enqueue("p"));
     let mut first = Box::pin(enqueue("p"));
@@ -568,7 +627,13 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     drop(cancelled);
     assert!(matches!(
         shared
-            .wait_agent("one", "a", &one["a"], "other", Duration::from_millis(1))
+            .wait_agent(
+                "one",
+                "a",
+                &one["a"],
+                "other",
+                tokio::time::Instant::now() + Duration::from_millis(1)
+            )
             .await,
         Err(CircuitError::QueueExpired)
     ));
@@ -836,7 +901,13 @@ async fn replaced_device_cancels_only_its_lease_and_stays_busy_until_release() {
     let (_receiver, revisions) = agent_host(&shared, "one");
     let first = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
     let queued = shared
-        .wait_agent("one", "b", &revisions["b"], "qa", Duration::from_secs(2))
+        .wait_agent(
+            "one",
+            "b",
+            &revisions["b"],
+            "qa",
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        )
         .await
         .unwrap();
     let mut devices = lock(&shared.hosts)["one"].devices.clone();
