@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 jobs="${JOBS:-6}"
 if [[ $# != 1 || ! $jobs =~ ^[1-8]$ || ${TETHER_HEAVY_HELD:-0} == 1 || ${TETHER_SIM_HELD:-0} == 1 ]]; then
-    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-flutter, test-flow-services, test-flow-android, test-android-network or test-android-display outside a build or device session.' >&2
+    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-flutter, test-flow-flutter-android, test-flow-services, test-flow-android, test-android-network or test-android-display outside a build or device session.' >&2
     exit 64
 fi
 package=Packages/TetherAgent
@@ -30,9 +30,12 @@ case "$1" in
             exit 64
         fi
         ;;
-    android|android-frame|display|network)
+    android|flutter-android|android-frame|display|network)
         suite=AndroidScrollLiveTests
-        if [[ $1 == network ]]; then
+        if [[ $1 == flutter-android ]]; then
+            package=Packages/TetherAndroid
+            suite=AndroidFrameworkFieldTests
+        elif [[ $1 == network ]]; then
             package=Packages/TetherDaemon
             suite=AndroidNetworkReplayLiveTests
         elif [[ $1 == display ]]; then
@@ -46,7 +49,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, flutter, android, network, display, ios-frame or android-frame.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, android, network, display, ios-frame or android-frame.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -60,7 +63,7 @@ if [[ $1 != *-frame && $package == Packages/TetherAgent && ! -x $TETHER_REACH_LI
     echo 'Run make bindings first.' >&2
     exit 66
 fi
-if [[ $1 == android || $1 == android-frame || $1 == display || $1 == network ]]; then
+if [[ $1 == flutter-android || $1 == android || $1 == android-frame || $1 == display || $1 == network ]]; then
     Scripts/heavy.sh Scripts/build-android-agent.sh
     Scripts/heavy.sh swift build --package-path Packages/TetherAndroid -j "$jobs" --product tether-android
 fi
@@ -90,7 +93,11 @@ if [[ $1 == *-frame ]]; then
         --test-reporter=spec --test-reporter-destination=stdout
         --test-reporter=junit --test-reporter-destination="$scratch/results.xml" Scripts/test-flow-fleet.mjs)
 fi
-if [[ $1 == flutter ]]; then
+if [[ $1 == flutter-android ]]; then
+    FLUTTER_SUPPRESS_ANALYTICS=true Scripts/heavy.sh bash Scripts/fixtures/flutter/build.sh "$scratch" android
+    export TETHER_ANDROID_FIELD_FIXTURE="$scratch/sample/build/app/outputs/flutter-apk/app-debug.apk"
+    test -f "$TETHER_ANDROID_FIELD_FIXTURE"
+elif [[ $1 == flutter ]]; then
     Scripts/heavy.sh Scripts/build-view-probe.sh
     FLUTTER_SUPPRESS_ANALYTICS=true Scripts/heavy.sh bash Scripts/fixtures/flutter/build.sh "$scratch"
     export TETHER_FIELD_FIXTURE="$scratch/sample/build/ios/iphonesimulator/Runner.app"
@@ -130,7 +137,10 @@ else
     export ANDROID_AVD_HOME="$scratch/avd"
     mkdir "$ANDROID_AVD_HOME"
     Scripts/heavy.sh Packages/TetherAndroid/.build/debug/tether-android create "$name" phone "system-images/android-$version/google_apis/arm64-v8a/"
-    if [[ $1 == network ]]; then
+    if [[ $1 == flutter-android ]]; then
+        sed -i '' 's/^hw\.keyboard=yes$/hw.keyboard=no/' "$ANDROID_AVD_HOME/$name.avd/config.ini"
+        Scripts/with-emulator.sh "$name" "${test_command[@]}"
+    elif [[ $1 == network ]]; then
         TETHER_NETWORK_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
     elif [[ $1 == display ]]; then
         TETHER_ANDROID_DISPLAY_LIVE_TESTS=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
