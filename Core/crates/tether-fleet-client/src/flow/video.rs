@@ -9,7 +9,10 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use tether_hub_link::agent::{Reply, Request, VIDEO_BYTES, VIDEO_CHUNK};
 
-use crate::http_client::HttpClient;
+use crate::http_client::{
+    HttpClient,
+    VideoUploadError::{self, StorageFull, Transfer},
+};
 
 pub(crate) fn decode_chunk(encoded: &str, bytes: u64, seq: u64) -> Option<Vec<u8>> {
     if !(8..=VIDEO_BYTES).contains(&bytes) || seq >= bytes.div_ceil(VIDEO_CHUNK) {
@@ -43,10 +46,20 @@ pub(super) struct Clip {
     meta: Value,
 }
 
-fn warn(warned: &AtomicBool) {
+pub(super) fn warning(error: VideoUploadError) -> &'static str {
+    match error {
+        StorageFull => {
+            "The hub ran out of video storage. Check the disk reserve and team limit in Settings."
+        }
+        Transfer => "Check Mac video support, the connection and hub storage.",
+    }
+}
+
+fn warn(warned: &AtomicBool, error: VideoUploadError) {
     if !warned.swap(true, Ordering::Relaxed) {
         diagnostic!(
-            "one or more flow videos could not be shared; check Mac video support, the connection and hub storage"
+            "one or more flow videos could not be shared. {}",
+            warning(error)
         );
     }
 }
@@ -69,8 +82,8 @@ impl Uploads {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    if clip.upload(&client, &run, &stop).is_err() {
-                        warn(&warned);
+                    if let Err(error) = clip.upload(&client, &run, &stop) {
+                        warn(&warned, error);
                     }
                 }
                 let _ = finished.send(());
@@ -93,7 +106,7 @@ impl Uploads {
         {
             self.cancelled.store(true, Ordering::Relaxed);
             if !cancelled {
-                warn(&self.publisher.warned);
+                warn(&self.publisher.warned, Transfer);
             }
         }
     }
@@ -105,39 +118,45 @@ impl Clip {
         client: &HttpClient,
         run: &str,
         index: usize,
-    ) -> Result<(), ()> {
+    ) -> Result<(), VideoUploadError> {
         self.index = index;
         self.upload(client, run, &AtomicBool::new(false))
     }
 
-    fn upload(mut self, client: &HttpClient, run: &str, cancelled: &AtomicBool) -> Result<(), ()> {
+    fn upload(
+        mut self,
+        client: &HttpClient,
+        run: &str,
+        cancelled: &AtomicBool,
+    ) -> Result<(), VideoUploadError> {
         let path = format!("/api/v1/runs/{run}/flows/{}/video", self.index);
-        let ack = |result: Result<bytes::Bytes, String>, sequence: Option<u64>| {
-            let response: Value =
-                serde_json::from_slice(&result.map_err(|_| ())?).map_err(|_| ())?;
+        let ack = |result: bytes::Bytes, sequence: Option<u64>| {
+            let response: Value = serde_json::from_slice(&result).map_err(|_| Transfer)?;
             (response["ok"] == true && sequence.is_none_or(|next| response["nextSeq"] == next))
                 .then_some(())
-                .ok_or(())
+                .ok_or(Transfer)
         };
         ack(
-            client.post_hub(
-                &format!("{path}/open"),
-                self.meta.to_string().into_bytes(),
-                StatusCode::CREATED,
-            ),
+            client
+                .post_hub(
+                    &format!("{path}/open"),
+                    self.meta.to_string().into_bytes(),
+                    StatusCode::CREATED,
+                )
+                .map_err(|_| Transfer)?,
             Some(0),
         )?;
         let mut next = 0;
         let transfer = (|| {
             while self.bytes > 0 {
                 if cancelled.load(Ordering::Relaxed) {
-                    return Err(());
+                    return Err(Transfer);
                 }
                 let length = self.bytes.min(VIDEO_CHUNK);
                 let mut bytes = vec![0; length as usize];
-                self.file.read_exact(&mut bytes).map_err(|_| ())?;
+                self.file.read_exact(&mut bytes).map_err(|_| Transfer)?;
                 ack(
-                    client.post_video_chunk(&format!("{path}/chunks/{next}"), next, bytes),
+                    client.post_video_chunk(&format!("{path}/chunks/{next}"), next, bytes)?,
                     Some(next + 1),
                 )?;
                 next += 1;
@@ -145,6 +164,10 @@ impl Clip {
             }
             Ok(())
         })();
+        // A 507 closes the clip on the hub. Do not replace that reason with "truncated".
+        if transfer == Err(StorageFull) {
+            return transfer;
+        }
         let reason = if cancelled.load(Ordering::Relaxed) {
             "cancelled"
         } else if transfer.is_err() {
@@ -156,11 +179,13 @@ impl Clip {
         };
         let end = json!({"lastSeq":next as i64 - 1,"reason":reason});
         ack(
-            client.post_hub(
-                &format!("{path}/end"),
-                end.to_string().into_bytes(),
-                StatusCode::OK,
-            ),
+            client
+                .post_hub(
+                    &format!("{path}/end"),
+                    end.to_string().into_bytes(),
+                    StatusCode::OK,
+                )
+                .map_err(|_| Transfer)?,
             None,
         )?;
         transfer
@@ -329,7 +354,7 @@ impl Publisher {
     }
 
     pub fn failed(&self) {
-        warn(&self.warned);
+        warn(&self.warned, Transfer);
     }
 }
 

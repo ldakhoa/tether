@@ -268,23 +268,26 @@ impl Hub {
             assert!(socket.read_u8().await.is_err());
             return;
         }
-        let (status, response) = if path == self.refuse
-            || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
-        {
-            (403, json!({"error":PRIVATE}))
-        } else {
-            match path {
-                "/api/v1/devices" => (200, json!({"items":self.devices})),
-                "/api/v1/builds/7" => (200, self.build.clone()),
-                "/api/v1/runs" => (201, json!({"id":RUN})),
-                _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
-                _ if path.ends_with("/video/chunks/0") => (200, json!({"ok":true,"nextSeq":1})),
-                _ => {
-                    assert!(path.starts_with(&format!("/api/v1/runs/{RUN}/")));
-                    (200, json!({"ok":true}))
+        let (status, response) =
+            if self.refuse == "storage-full" && path.ends_with("/video/chunks/0") {
+                (507, json!({"error":PRIVATE}))
+            } else if path == self.refuse
+                || (self.refuse.starts_with("/video/") && path.ends_with(self.refuse))
+            {
+                (403, json!({"error":PRIVATE}))
+            } else {
+                match path {
+                    "/api/v1/devices" => (200, json!({"items":self.devices})),
+                    "/api/v1/builds/7" => (200, self.build.clone()),
+                    "/api/v1/runs" => (201, json!({"id":RUN})),
+                    _ if path.ends_with("/video/open") => (201, json!({"ok":true,"nextSeq":0})),
+                    _ if path.ends_with("/video/chunks/0") => (200, json!({"ok":true,"nextSeq":1})),
+                    _ => {
+                        assert!(path.starts_with(&format!("/api/v1/runs/{RUN}/")));
+                        (200, json!({"ok":true}))
+                    }
                 }
-            }
-        };
+            };
         let data = response.to_string();
         socket.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{data}",data.len()).as_bytes()).await.unwrap();
     }
@@ -1892,6 +1895,7 @@ fn unavailable_or_refused_video_warns_once_without_changing_results() {
         agent::VIDEO_READ,
         "/video/open",
         "/video/chunks/0",
+        "storage-full",
         "/video/end",
         "no-keyframe",
     ] {
@@ -1926,6 +1930,16 @@ fn unavailable_or_refused_video_warns_once_without_changing_results() {
         assert_eq!(trace.payload("/flows/0")["status"], "passed");
         assert_eq!(trace.payload("/flows/1")["failureKind"], "product");
         assert_eq!(trace.payload("/finish")["exitCode"], 1);
+        if refuse == "storage-full" {
+            assert!(ran.stderr.contains("disk reserve"));
+            assert!(!ran.stderr.contains(PRIVATE));
+            assert!(
+                !trace
+                    .paths()
+                    .iter()
+                    .any(|path| path.ends_with("/video/end"))
+            );
+        }
         if refuse == "/video/chunks/0" {
             assert_eq!(
                 trace.payload("/video/end"),

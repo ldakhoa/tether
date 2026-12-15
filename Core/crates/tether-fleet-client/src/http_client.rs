@@ -41,6 +41,12 @@ pub const MAX_RESPONSE: usize = 32 * 1024 * 1024;
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 pub(crate) const SCREENSHOT_LIMIT: usize = 5 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoUploadError {
+    StorageFull,
+    Transfer,
+}
+
 struct HubRequest<'a> {
     path: &'a str,
     mime: &'a str,
@@ -171,23 +177,30 @@ impl HttpClient {
         path: &str,
         sequence: u64,
         bytes: Vec<u8>,
-    ) -> Result<Bytes, String> {
+    ) -> Result<Bytes, VideoUploadError> {
         if bytes.is_empty() || bytes.len() as u64 > tether_hub_link::agent::VIDEO_CHUNK {
-            return Err("invalid video chunk".into());
+            return Err(VideoUploadError::Transfer);
         }
-        self.request_hub(
-            Method::POST,
-            full(bytes.into()),
-            StatusCode::OK,
-            HubRequest {
-                path,
-                mime: "application/octet-stream",
-                accept: "application/json",
-                limit: 16 * 1024,
-                upload_length: None,
-                video_chunk: Some(sequence),
-            },
-        )
+        let response = self
+            .send(
+                Method::POST,
+                full(bytes.into()),
+                Duration::from_secs(10),
+                Some(HubRequest {
+                    path,
+                    mime: "application/octet-stream",
+                    accept: "application/json",
+                    limit: 16 * 1024,
+                    upload_length: None,
+                    video_chunk: Some(sequence),
+                }),
+            )
+            .map_err(|_| VideoUploadError::Transfer)?;
+        match response.status {
+            StatusCode::OK => Ok(response.body),
+            StatusCode::INSUFFICIENT_STORAGE => Err(VideoUploadError::StorageFull),
+            _ => Err(VideoUploadError::Transfer),
+        }
     }
 
     pub fn hub_origin(&self) -> String {

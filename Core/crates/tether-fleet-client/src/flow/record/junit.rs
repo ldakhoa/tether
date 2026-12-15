@@ -336,9 +336,13 @@ fn publish(
     }
     let (status, exit) = if let Some(cmd) = command.as_mut() {
         if let (Some(index), Some(video)) = (clip_index, cmd.video.take())
-            && video.publish(&run.client, &run.id, index).is_err()
+            && let Err(error) = video.publish(&run.client, &run.id, index)
         {
-            diagnostic!("Video upload failed for run {}", run.id);
+            diagnostic!(
+                "Video upload failed for run {}. {}",
+                run.id,
+                crate::flow::video::warning(error)
+            );
         }
         if cmd.aborted || skipped == tests.len() {
             ("aborted", if cmd.code == 0 { 2 } else { cmd.code })
