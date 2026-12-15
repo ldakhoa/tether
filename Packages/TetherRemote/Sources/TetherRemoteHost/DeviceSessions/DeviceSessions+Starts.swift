@@ -62,6 +62,8 @@ extension DeviceSessions {
     /// How often a waiting start looks again (memory may free up without anything saying so).
     static let startRecheck: TimeInterval = 2
 
+    private static let storageFailure = "The Mac could not record this start. Check Fleet storage before retrying."
+
     public func beginFlowStart(_ deviceID: String, owner: String, restart: Bool = false) -> FleetAgentAccess {
         guard !Task.isCancelled, holds[deviceID]?.holder == .agent(name: owner),
               let device = devices[deviceID], !device.isReal else {
@@ -81,7 +83,7 @@ extension DeviceSessions {
         }
         guard overload() == nil else { return .load }
         guard makeRoomForAgents(starting: deviceID) == nil else { return .capacity }
-        activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
+        guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
         return .granted
     }
 
@@ -139,11 +141,17 @@ extension DeviceSessions {
             }
         }
         waitingStarts[id] = nil
-        guard cleanupRefusal(deviceID) == nil, holds[deviceID]?.sessionID == sessionID else {
+        // A person may bypass the wait for a different device, but must never
+        // replace a named boot whose callback still owns cleanup on this one.
+        guard cleanupRefusal(deviceID) == nil, activeStarts[deviceID]?.owner == nil,
+              holds[deviceID]?.sessionID == sessionID else {
             publishWaits()
             return .refused("The session changed while waiting to start this device.")
         }
-        activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
+        guard recordStart(deviceID, owner: owner) else {
+            publishWaits()
+            return .refused(Self.storageFailure)
+        }
         publishWaits()
         let waited = clock.now.timeIntervalSince(since)
         guard let waitedFor, waited >= 1, requester == .agent else { return .go(note: nil) }

@@ -95,6 +95,8 @@ public actor DeviceSessions {
         var offWhenTaken = false
         /// The device was off when it was taken and went from off to running while it was held.
         var startedDevice = false
+        // Keep the same marker from Fleet boot admission through cold release.
+        var bootMarker: SessionShutdownStore.Marker?
         /// An agent's latest tool call on the device.
         var lastCall: Date?
 
@@ -768,6 +770,27 @@ public actor DeviceSessions {
         )
     }
 
+    /// Persist before granting a named start. A cold hold retains its marker across
+    /// restarts and handoffs, including when inventory lags the boot callback.
+    func recordStart(_ deviceID: String, owner: String?) -> Bool {
+        if let owner, let shutdownStore {
+            guard var hold = holds[deviceID], hold.holder == .agent(name: owner),
+                  devices[deviceID]?.isReal == false else { return false }
+            if hold.bootMarker == nil {
+                do {
+                    hold.bootMarker = try shutdownStore.begin(deviceID)
+                    holds[deviceID] = hold
+                } catch {
+                    failedShutdowns.insert(deviceID)
+                    publishCleanup()
+                    return false
+                }
+            }
+        }
+        activeStarts[deviceID] = ActiveStart(since: clock.now, owner: owner)
+        return true
+    }
+
     /// Frees a device. `reason` is nil when the holder ended the session themselves.
     func end(_ deviceID: String, reason: SessionNotice.Reason?) {
         guard let hold = holds.removeValue(forKey: deviceID) else { return }
@@ -787,10 +810,11 @@ public actor DeviceSessions {
         // matching callback arrives, even if boot has yet to appear in inventory.
         guard !failedShutdowns.contains(deviceID) else { return }
         let active = activeStarts[deviceID]
-        guard active?.owner != nil || (hold.startedDevice && device.isRunning) else { return }
+        guard active?.owner != nil || (hold.offWhenTaken && hold.bootMarker != nil)
+                || (hold.startedDevice && device.isRunning) else { return }
         let marker: SessionShutdownStore.Marker?
         do {
-            marker = try shutdownStore?.begin(deviceID)
+            marker = try hold.bootMarker ?? shutdownStore?.begin(deviceID)
         } catch {
             failedShutdowns.insert(deviceID)
             publishCleanup()
@@ -810,7 +834,17 @@ public actor DeviceSessions {
     }
 
     func finishReleasedStart(_ deviceID: String) {
-        guard let (cold, marker) = releasedStarts.removeValue(forKey: deviceID) else { return }
+        guard let (cold, marker) = releasedStarts.removeValue(forKey: deviceID) else {
+            // A restart on an already-running developer device needs no later stop.
+            if let hold = holds[deviceID], !hold.offWhenTaken, let marker = hold.bootMarker {
+                holds[deviceID]?.bootMarker = nil
+                do { try marker.finish() } catch {
+                    failedShutdowns.insert(deviceID)
+                    publishCleanup()
+                }
+            }
+            return
+        }
         shutdowns.removeValue(forKey: deviceID)?.cancel()
         if cold {
             guard let device = devices[deviceID], !device.isReal else {
@@ -829,7 +863,7 @@ public actor DeviceSessions {
         activeStarts[deviceID] = nil
         if releasedStarts.removeValue(forKey: deviceID) != nil {
             shutdowns.removeValue(forKey: deviceID)?.cancel()
-        } else if devices[deviceID]?.isReal == false {
+        } else if holds[deviceID]?.bootMarker == nil, devices[deviceID]?.isReal == false {
             // A lost callback can also time out before the owner releases.
             _ = try? shutdownStore?.begin(deviceID)
         }
