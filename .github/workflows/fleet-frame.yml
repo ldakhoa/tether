@@ -67,3 +67,10 @@ jobs:
         env:
           TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Check worker diagnostics during stopped simulator provisioning and retirement
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          export TETHER_TEST_FLEET_RUNTIME="com.apple.CoreSimulator.SimRuntime.iOS-${FLOW_IOS:?}"
+          export TETHER_TEST_FLEET_CLI="$PWD/build/fleet/bin/tether-fleet"
+          Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
+            --filter FleetSimulatorSlotLiveTests

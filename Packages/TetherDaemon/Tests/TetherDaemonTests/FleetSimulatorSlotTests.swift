@@ -272,10 +272,44 @@ struct FleetSimulatorSlotLiveTests {
     @Test func provisionsAndRetiresInAPrivateSet() async throws {
         let runtime = try #require(ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_RUNTIME"])
         let directory = FileManager.default.temporaryDirectory.appending(path: "FleetDevices-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )
         try await provision(in: FleetDeviceSet(state: directory), runtime: runtime)
         _ = try FleetDeviceSet(state: directory)
         try FileManager.default.removeItem(at: directory)
+    }
+
+    // Optional cross-check against the separately built CLI. A failed
+    // diagnostic must still let this test retire its own stopped simulator.
+    private func checkDoctor(_ set: FleetDeviceSet, occupied: Bool) {
+        guard let cli = ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_CLI"] else { return }
+        do {
+            let state = set.directory.deletingLastPathComponent().path
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: cli)
+            process.arguments = ["doctor", "worker", "--state-dir", state, "--json"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            #expect(process.terminationReason == .exit)
+            #expect(process.terminationStatus == (occupied ? 1 : 0))
+            #expect(!String(decoding: data, as: UTF8.self).contains(state))
+            struct Report: Decodable {
+                struct Check: Decodable {
+                    let id: String
+                    let status: String
+                }
+                let common: [Check]
+            }
+            let report = try JSONDecoder().decode(Report.self, from: data)
+            let check = report.common.first { $0.id == "simulator_cleanup" }
+            #expect(check?.status == (occupied ? "fail" : "ok"))
+        } catch {
+            Issue.record(error)
+        }
     }
 
     private func provision(in set: FleetDeviceSet, runtime: String) async throws {
@@ -287,9 +321,11 @@ struct FleetSimulatorSlotLiveTests {
         let visible = try await provider.devices()
         #expect(visible == [provider.created])
         #expect(provider.created.state == .shutdown)
+        checkDoctor(set, occupied: true)
         try await provider.retire()
         try await provider.retire()
         try #require(try await source.devices().isEmpty)
+        checkDoctor(set, occupied: false)
     }
 }
 
