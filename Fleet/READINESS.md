@@ -979,6 +979,20 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   tests and all 19 CLI integrations without skips on an isolated APFS
   volume. No physical second Mac or external network.
 
+- E83 · Local 2ef73616 binaries. Repeated E78 with the Mac hold and
+  connector changes. Android 15 replenishment passed in 116.55 seconds,
+  two native jobs and one queued flow on three retired workers. E73 on
+  iOS 26.3 passed again including the admin screenshot refusal and release.
+  One loopback MCP and Caddy WSS sample measured 13.85 ms to grant and
+  3108.70 ms to a 589×1280 PNG. No hosted or cross-machine inference.
+- E84 · Hosted 21ff63e5.
+  [Core and Linux](https://github.com/ldakhoa/tether/actions/runs/49561902005),
+  [image](https://github.com/ldakhoa/tether/actions/runs/49561902065) and
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49561901953)
+  passed. [iOS](https://github.com/ldakhoa/tether/actions/runs/49561901938/job/152603600688)
+  failed to acquire a hosted macOS ARM64 runner after 15 minutes. Zero
+  steps ran. No iOS result for this SHA. This predates E79–83.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
