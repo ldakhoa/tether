@@ -82,6 +82,7 @@ E127 records interrupted cold Android boot on hub restart, three failures and tw
 E128 covers local private Android retirement across a hub restart (1363135c).
 E129 separates hosted passes and unassigned ARM64 jobs at 1841abdf.
 E130 records native preparation reporting, SIGINT, read-only denial and restart expiry (58f73235, 70b9f956).
+E131 records the shared iOS native suite and local demo regression checks after 58f73235.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

@@ -1463,6 +1463,14 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   proof or failed creation, use CLI diagnostics. No report alone
   proves cleanup. Older hubs can take 24 hours to close stale runs.
 
+- E131 · Local RUN and L6. Client 58f73235, daemon 79dc624c.
+  With the interrupted preparation changes the cold shared iPhone 17
+  iOS 26.3 suite passed once in 36.03 s. Checked native identity,
+  first frame, JUnit, initial sandbox, Keychain and camera state
+  and retention on reinstall. Test simulator only. No private iOS
+  worker test. All 26 demo integrations including Chrome passed in
+  55.51 s with no skips.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
