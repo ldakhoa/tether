@@ -53,10 +53,22 @@ and `simulator_cleanup` in the JSON `common` group when the directory
 can be inspected. It exits 1 if `FleetAVDs` exists, the private
 `FleetDevices` set contains a pending marker or UUID entry, or inspection
 fails. An active worker can have those same markers. Do not remove them
-on the strength of this check. A separate
-[local capacity pool](fleet.md#limit-simultaneous-disposable-workers)
-passed via `--fleet-worker-pool` is outside this check. Inspect its
-numbered slot and generation logs separately, even when doctor exits 0.
+on the strength of this check.
+
+For a [local capacity pool](fleet.md#limit-simultaneous-disposable-workers),
+match the worker generation in your daemon log to its numbered slot.
+For example, if `pool_slot` was `1`, include the slot in the same check.
+
+```sh
+tether-fleet doctor worker --state-dir "$STATE" --pool-slot "$pool/1" --json
+```
+
+With this option, `pool_slot_cleanup` fails if the selected slot has an
+occupancy marker or the private pool or slot cannot be verified. This
+can catch an interrupted startup even before guest creation. Other
+slots are ignored. A slot can be reused by a later generation, so check
+the current logs and verify the state directory belongs to that worker.
+Without the option, doctor checks only the state directory.
 
 The check reads directory metadata and simulator entry names only.
 It does not contact the hub, take a lock or invoke device tools. Exit 0

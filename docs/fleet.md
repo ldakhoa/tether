@@ -730,6 +730,8 @@ Keep private JSON logs. Match `pool_reserved`, `provisioned` and `retired`
 by `worker_generation` and `pool_slot`. A crash or startup failure after
 reservation can leave an empty `.tether-occupied` directory even before
 `provisioned`. The daemon only removes it after confirmed retirement.
+Use [doctor worker](fleet-cli.md#check-a-host-locally) with
+`--pool-slot "$pool/1"` for slot 1 to check both the marker and guest state.
 If cleanup is uncertain, stop automatic restarts and keep the slot closed.
 Before manual recovery, stop the pool, confirm all daemons have exited,
 identify the exact generation and state directory from the logs, and
