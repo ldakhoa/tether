@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import TetherDaemonCore
@@ -34,10 +35,10 @@ struct FleetWorkerPoolTests {
     @Test func concurrentReservationsAndStaleRelease() async throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
-        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root) }
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         for index in [1, 3, 16] { try create(root.appending(path: String(index))) }
         let winners = await withTaskGroup(of: FleetWorkerPool?.self) { group in
-            for _ in 0..<64 { group.addTask { [root] in try? FleetWorkerPool(root) } }
+            for _ in 0..<64 { group.addTask { [root] in try? FleetWorkerPool(root, state: root) } }
             var slots = [FleetWorkerPool]()
             for await slot in group { if let slot { slots.append(slot) } }
             return slots
@@ -45,11 +46,11 @@ struct FleetWorkerPoolTests {
         #expect(winners.map(\.number).sorted() == [1, 3, 16])
         let first = try #require(winners.first)
         try first.release()
-        let next = try FleetWorkerPool(root)
+        let next = try FleetWorkerPool(root, state: root)
         #expect(next.number == first.number)
         #expect(throws: DaemonOptionError.self) { try first.release() }
         try next.verify()
-        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root) }
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         try next.release()
         for other in winners.dropFirst() { try other.release() }
     }
@@ -59,17 +60,17 @@ struct FleetWorkerPoolTests {
         defer { try? manager.removeItem(at: root) }
         let slot = root.appending(path: "1")
         try create(slot)
-        _ = try FleetWorkerPool(root)
-        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root) }
+        _ = try FleetWorkerPool(root, state: root)
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         let marker = slot.appending(path: FleetWorkerPool.marker)
         try manager.removeItem(at: marker)
-        let active = try FleetWorkerPool(root)
+        let active = try FleetWorkerPool(root, state: root)
         let extra = marker.appending(path: "unexpected")
         try Data().write(to: extra)
         #expect(throws: DaemonOptionError.self) { try active.release() }
         #expect(manager.fileExists(atPath: extra.path))
         try manager.removeItem(at: marker)
-        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root) }
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         try create(marker)
         #expect(throws: DaemonOptionError.self) { try active.verify() }
         try manager.moveItem(at: slot, to: root.appending(path: "old"))
@@ -79,20 +80,48 @@ struct FleetWorkerPoolTests {
         #expect(manager.fileExists(atPath: marker.path))
     }
 
+    @Test func replacedStateAndMissingOrAlteredRecordBlockRelease() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let state = root.appending(path: "state")
+        let previous = root.appending(path: "previous")
+        let slot = root.appending(path: "1")
+        let marker = slot.appending(path: FleetWorkerPool.marker)
+        try create(slot)
+        try create(state)
+        let active = try FleetWorkerPool(root, state: state)
+        try manager.moveItem(at: state, to: previous)
+        try create(state)
+        #expect(throws: DaemonOptionError.self) { try active.release() }
+        try manager.removeItem(at: state)
+        try manager.moveItem(at: previous, to: state)
+        try active.verify()
+        let record = [UInt8](repeating: 65, count: 512)
+        let result = record.withUnsafeBytes {
+            setxattr(marker.path, FleetWorkerPool.attribute, $0.baseAddress, $0.count, 0, XATTR_REPLACE)
+        }
+        try #require(result == 0)
+        #expect(throws: DaemonOptionError.self) { try active.verify() }
+        #expect(throws: DaemonOptionError.self) { try active.release() }
+        try #require(removexattr(marker.path, FleetWorkerPool.attribute, 0) == 0)
+        #expect(throws: DaemonOptionError.self) { try active.release() }
+        #expect(manager.fileExists(atPath: marker.path))
+    }
+
     @Test func refusesPublicDirectoriesAndSymlinks() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
         let slot = root.appending(path: "1")
         try manager.createSymbolicLink(at: slot, withDestinationURL: root)
-        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root) }
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         try manager.removeItem(at: slot)
         try create(slot)
         let alias = root.appending(path: "alias")
         try manager.createSymbolicLink(at: alias, withDestinationURL: root)
-        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(alias) }
+        #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(alias, state: root) }
         for path in [root, slot] {
             try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path.path)
-            #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root) }
+            #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
         }
     }
@@ -126,7 +155,8 @@ struct FleetWorkerPoolLiveTests {
         _ = try await first.event("started")
         let claimed = try await first.event("pool_reserved")
         #expect(claimed["pool_slot"] == "1")
-        checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: true)
+        let initial = try #require(claimed["worker_generation"])
+        checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: true, generation: initial)
         try await expectFull("b")
         try await first.stop()
         let retired = try await first.event("retired")
@@ -134,13 +164,19 @@ struct FleetWorkerPoolLiveTests {
         #expect(retired["pool_slot"] == "1")
         #expect(try manager.contentsOfDirectory(atPath: slot.path).isEmpty)
         checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: false)
+        let replacement: String
         do {
             let interrupted = try launch("c")
             _ = try await interrupted.event("started")
+            let reserved = try await interrupted.event("pool_reserved")
+            replacement = try #require(reserved["worker_generation"])
+            #expect(initial != replacement)
             // TestDaemon sends SIGKILL and waits on deinit. No AVD is booted.
         }
         #expect(manager.fileExists(atPath: slot.appending(path: FleetWorkerPool.marker).path))
-        checkWorkerDoctor(state: root.appending(path: "c"), slot: slot, occupied: true)
+        checkWorkerDoctor(state: root.appending(path: "c"), slot: slot, occupied: true, generation: replacement)
+        // A prior occupant used the same slot with a different state directory.
+        checkWorkerDoctor(state: root.appending(path: "a"), slot: slot, occupied: true)
         try await expectFull("d")
     }
 }

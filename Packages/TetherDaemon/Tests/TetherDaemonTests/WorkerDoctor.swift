@@ -3,7 +3,7 @@ import Testing
 
 /// Use the separately built CLI when available. Record errors without
 /// interrupting retirement of the test daemon or simulator.
-func checkWorkerDoctor(state: URL, slot: URL? = nil, occupied: Bool) {
+func checkWorkerDoctor(state: URL, slot: URL? = nil, occupied: Bool, generation: String? = nil) {
     guard let cli = ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_CLI"] else { return }
     do {
         let process = Process()
@@ -23,6 +23,7 @@ func checkWorkerDoctor(state: URL, slot: URL? = nil, occupied: Bool) {
             struct Check: Decodable {
                 let id: String
                 let status: String
+                let worker_generation: String?
             }
             let common: [Check]
         }
@@ -30,6 +31,7 @@ func checkWorkerDoctor(state: URL, slot: URL? = nil, occupied: Bool) {
         let id = slot == nil ? "simulator_cleanup" : "pool_slot_cleanup"
         let check = report.common.first { $0.id == id }
         #expect(check?.status == (occupied ? "fail" : "ok"))
+        #expect(check?.worker_generation == generation)
     } catch {
         Issue.record(error)
     }
