@@ -152,6 +152,7 @@ E197 Hosted iOS 49642513791 at cae2af1e and local 7eabfa08 signed probe budget t
 E198 FleetWorkerPool.swift and movedOccupancyStillFencesItsStateAfterProcessLoss at 3be27f10. CLI doctor worker sibling scan and Swift cross-check at 6de9e260.
 E199 271c96c6 Swift Testing exit fixture with real SIGKILL before guest creation. Separate Scripts/test-flow-live.sh android-clipboard and network invocations on the local Mac.
 E200 Shared device shutdown restart and hosted runner evidence from SessionCleanupTests, FleetHost, Daemon and Actions at 9dbeda96.
+E201 Local shared daemon recovery and CLI admission evidence from Scripts/test-flow-fleet.mjs at 4ede03dd.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
