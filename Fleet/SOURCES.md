@@ -31,7 +31,8 @@ E59 tracks a Core CI regression and E60 covers SET remote diagnosis.
 E61 exercises local HTTPS and WSS for OPS, SET and P1-04.
 E62 covers L6 simulator deletion acknowledgements. E63 records hosted iOS on c8c3b1c4.
 E64 tracks L6 and P1-02 for negotiated runner reporting deadlines.
-E65 expands Android P0-03 device isolation checks.
+E65 expands Android P0-03 device isolation checks. E66 covers L6 preboot
+termination and E67 covers L1 takeover and revocation.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
