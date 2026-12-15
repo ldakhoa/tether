@@ -157,10 +157,28 @@ until shutdown, not just until the flow ends. It doesn't change the Mac's prefer
 shows the request, not a guarantee that every device used it. Check **Devices** for the active
 reduced-service mode on a running simulator.
 
+**Queue for interchangeable devices.** To wait when all compatible devices
+are busy, use an updated hub and add `--queue-seconds` to a parallel flow run.
+
+```sh
+tether-fleet flow run ./flows --platform android --parallel 2 --queue-seconds 60 --admission-timeout 90
+```
+
+Choose 1–300 whole seconds within the admission budget. Each worker queues on
+up to four distinct matching devices from one discovery, preferring free targets.
+The groups do not overlap. Each ticket counts against the account and Mac
+limits. One reservation wins per worker. The hub cancels sibling tickets and
+checks the winner's boot state again before requesting the Mac circuit.
+The runner checks the returned session and revision against that worker's list.
+It does not follow new devices, move to another group or retry an uncertain grant.
+A device that disappears can leave fewer choices. A single-use worker consumed
+by another job will require fresh discovery. Explicit pins and external native
+suites do not accept this option.
+
 **Waiting for the Mac.** `--admission-timeout` gives each worker its own wait budget
 in seconds (default 600; 0 for one attempt, otherwise 0.001–86400). A Mac can report high CPU
 or memory use, critically low memory, another start ahead of this one, or no room under the
-[agent device limit](fleet.md#when-a-mac-is-full). Before the first grant, a parallel
+[agent device limit](fleet.md#when-a-mac-is-full). Without `--queue-seconds`, before the first grant, a parallel
 worker can switch to an unused match if admission must wait or the hub reports an
 existing reservation. Workers share up to one spare per worker from the initial list.
 When those spares run out, each parallel worker can refresh the inventory once

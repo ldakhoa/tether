@@ -65,6 +65,7 @@ impl Build {
 }
 
 pub(super) struct Selection {
+    pub alternatives: Vec<Selection>,
     pub row: Row,
     pub revision: Option<String>,
 }
@@ -76,6 +77,7 @@ pub(super) struct Fleet {
     pub build: Option<Build>,
     pub parallel: Option<usize>,
     pub admission_timeout: Duration,
+    pub queue_seconds: Option<u64>,
     pub service_tier: Option<ServiceTier>,
     pub live: bool,
     client: HttpClient,
@@ -167,6 +169,7 @@ impl Fleet {
                 "build",
                 "no-install",
                 "parallel",
+                "queue-seconds",
                 "admission-timeout",
                 "service-tier",
                 "keep",
@@ -193,6 +196,7 @@ impl Fleet {
             "platform",
             "within",
             "timeout",
+            "queue-seconds",
             "admission-timeout",
             "service-tier",
             "keep",
@@ -287,6 +291,10 @@ impl Fleet {
                 Some(ServiceTier::new(name, features)?)
             }
         };
+        let queue_seconds = parsed.value("queue-seconds").map(|text| {
+            text.parse::<u64>().ok().filter(|n| parallel.is_some() && (1..=300).contains(n) && *n <= admission_timeout.as_secs())
+                .ok_or("--queue-seconds requires --parallel and 1 to 300 seconds within --admission-timeout")
+        }).transpose()?;
         let client = HttpClient::hub(raw, "--hub", token)?;
         let dialer = Dialer::new(HubAddress::parse(raw).map_err(|error| error.to_string())?)
             .map_err(|_| "cannot initialize fleet transport")?;
@@ -310,6 +318,7 @@ impl Fleet {
             build,
             parallel,
             admission_timeout,
+            queue_seconds,
             service_tier,
             platform: platform.map(str::to_owned),
             name: name.map(str::to_owned),
@@ -423,7 +432,9 @@ impl Fleet {
             }
             // Resolve pins and duplicate names against the full inventory first.
             // A filter may reject a pin but must never redirect it to another target.
-            if self.constraints.requires_worker_revision() && entry.revision.is_none() {
+            if (self.queue_seconds.is_some() || self.constraints.requires_worker_revision())
+                && entry.revision.is_none()
+            {
                 continue;
             }
             if !self.constraints.matches_metadata(
@@ -442,7 +453,9 @@ impl Fleet {
             };
             if platform.is_some_and(|expected| expected != family)
                 || !matches!(entry.state.as_str(), "booted" | "shutdown")
-                || ((self.parallel.is_some() || self.local) && entry.busy)
+                || (self.queue_seconds.is_none()
+                    && (self.parallel.is_some() || self.local)
+                    && entry.busy)
             {
                 continue;
             }
@@ -465,9 +478,10 @@ impl Fleet {
             candidates.truncate(1);
         }
         if let Some(limit) = self.parallel {
-            // Up to one alternate per worker in a shared pool. The runner
-            // starts only the requested number of workers.
-            rank_parallel(&mut candidates, 2 * limit.min(count));
+            // Queued workers receive disjoint candidate sets. Immediate
+            // workers share the remaining candidates after contention.
+            let width = if self.queue_seconds.is_some() { 4 } else { 2 };
+            rank_parallel(&mut candidates, width * limit.min(count));
         } else if candidates.len() != 1 {
             return Err("multiple matching fleet devices; use --session or --device".into());
         } else if candidates[0].busy {
@@ -476,6 +490,7 @@ impl Fleet {
         Ok(candidates
             .into_iter()
             .map(|entry| Selection {
+                alternatives: Vec::new(),
                 revision: entry.revision,
                 row: Row {
                     id: entry.session_id,
@@ -541,6 +556,7 @@ fn rank_parallel(devices: &mut Vec<Device>, limit: usize) {
                 _ => 1,
             };
             (
+                row.busy,
                 row.host_over_limit,
                 cold && row.host_starting,
                 pressure == 3,

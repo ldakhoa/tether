@@ -176,6 +176,11 @@ pub const OPTIONS: &[Opt] = &[
         "Keep features such as push,photos with --service-tier lean or slim.",
     ),
     Opt::value(
+        "queue-seconds",
+        "seconds",
+        "Queue each --parallel worker on up to four matching targets for 1 to 300 seconds within the admission timeout.",
+    ),
+    Opt::value(
         "admission-timeout",
         "seconds",
         "Wait for Mac load or start capacity per fleet device (default 600; 0 for one attempt).",

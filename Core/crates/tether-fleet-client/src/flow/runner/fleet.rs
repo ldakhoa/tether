@@ -120,39 +120,72 @@ impl Device {
             flow: 0,
         };
         let deadline = Instant::now() + fleet.admission_timeout;
-        let mut last = None;
-        let mut switched = false;
-        let mut refreshed = false;
-        let mut granted = false;
-        loop {
-            let row = &selection.row;
-            let claim = device.runtime.block_on(async {
-                let connect = async {
-                    if last.is_some() {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        if Instant::now() >= deadline {
-                            return Err(EXPIRED);
-                        }
-                    }
-                    let open = Connection::open_selected(
-                        &fleet.dialer,
-                        &fleet.token,
-                        &row.id,
-                        selection.revision.as_deref(),
-                    );
-                    timeout(Duration::from_secs(25), open)
-                        .await
-                        .map(Some)
-                        .map_err(|_| REFUSED)
-                };
+        let mut queued = None;
+        if let Some(seconds) = fleet.queue_seconds {
+            let mut others = std::mem::take(&mut selection.alternatives);
+            let choices = std::iter::once(&*selection)
+                .chain(&others)
+                .map(|s| Ok((s.row.id.as_str(), s.revision.as_deref().ok_or(REFUSED)?)))
+                .collect::<Result<Vec<_>, &'static str>>()?;
+            let queue_deadline = deadline.min(Instant::now() + Duration::from_secs(seconds + 25));
+            let Some((connection, index, cold)) = device.runtime.block_on(async {
                 tokio::select! {
                     biased;
                     _ = fleet.stop.cancelled() => Err(CANCELLED),
                     _ = drained.cancelled() => Ok(None),
-                    _ = sleep_until(deadline), if last.is_some() || switched => Err(EXPIRED),
-                    result = connect => result,
+                    _ = sleep_until(queue_deadline) => Err(EXPIRED),
+                    result = Connection::open_any(&fleet.dialer, &fleet.token, &choices, seconds) => {
+                        result.map(Some).map_err(|error| match error {
+                            ClaimError::Refused(message) if message == "Device queue wait expired." => EXPIRED,
+                            ClaimError::Refused(message) if message == "Device queue is full." => "Fleet queue is full.",
+                            _ => "Fleet grant unconfirmed. Check device state, revisions and hub support before retrying.",
+                        })
+                    }
                 }
-            })?;
+            })? else { return Ok(None); };
+            if index > 0 {
+                *selection = others.swap_remove(index - 1);
+            }
+            selection.row.state = if cold { "shutdown" } else { "booted" }.into();
+            queued = Some(connection);
+        }
+        let mut last = None;
+        let mut switched = queued.is_some();
+        let mut refreshed = false;
+        let mut granted = false;
+        loop {
+            let row = &selection.row;
+            let claim = if let Some(connection) = queued.take() {
+                Some(Ok(connection))
+            } else {
+                device.runtime.block_on(async {
+                    let connect = async {
+                        if last.is_some() {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            if Instant::now() >= deadline {
+                                return Err(EXPIRED);
+                            }
+                        }
+                        let open = Connection::open_selected(
+                            &fleet.dialer,
+                            &fleet.token,
+                            &row.id,
+                            selection.revision.as_deref(),
+                        );
+                        timeout(Duration::from_secs(25), open)
+                            .await
+                            .map(Some)
+                            .map_err(|_| REFUSED)
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = fleet.stop.cancelled() => Err(CANCELLED),
+                        _ = drained.cancelled() => Ok(None),
+                        _ = sleep_until(deadline), if last.is_some() || switched => Err(EXPIRED),
+                        result = connect => result,
+                    }
+                })?
+            };
             // Only explicit admission responses may redirect a worker. A lost
             // connection or a boot attempt permanently rules out reselection.
             let available_elsewhere = match &claim {
@@ -462,6 +495,14 @@ pub(in crate::flow) fn run_fleet(
         .unwrap_or(1)
         .min(devices.len())
         .min(pending.len());
+    if fleet.queue_seconds.is_some() {
+        // One candidate belongs to exactly one worker, including when the
+        // discovery list is shorter than the requested parallelism.
+        let remaining = devices.split_off(workers);
+        for (index, candidate) in remaining.into_iter().enumerate() {
+            devices[index % workers].alternatives.push(candidate);
+        }
+    }
     let alternates = Alternates {
         assigned: Mutex::new(devices.iter().map(|d| d.row.id.clone()).collect()),
         initial: Mutex::new(devices.split_off(workers).into()),

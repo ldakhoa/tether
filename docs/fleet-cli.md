@@ -313,7 +313,9 @@ See [the upload and test recipe](flows.md#from-a-ci-build-to-a-run-report).
 `check` and `run` take files or directories. Each directory expands recursively to `.yaml` and
 `.yml` files sorted by path. Hidden entries and links inside directories are skipped. Empty
 directories supplied as inputs are errors. The limit is 500 files per command. A parallel run
-requires a build or `--platform ios|android`, never both. `--build` installs the build unless
+requires a build or `--platform ios|android`, never both. Add `--queue-seconds 60`
+to wait for matching devices even when all are busy. Each parallel worker
+queues on up to four distinct devices within its admission budget. `--build` installs the build unless
 `--no-install` is given. Holds and Mac approval requirements apply to both CLIs. See
 [flow selection, admission, sharing and cleanup](flows.md#run-on-a-fleet) and the
 [offline importer](flows.md#import-a-mobile-yaml-suite). For XCUITest, Espresso or Appium,

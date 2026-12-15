@@ -646,6 +646,54 @@ test('one MCP queue request takes only the first released candidate across two M
     await first.call(left.sessionId, 'disconnect_device')
 })
 
+test('parallel flow queue respects model, competing claims and pinned targets', async context => {
+    const { devices, captureAgent, addDemoMac, run, finish } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    const right = await addDemoMac()
+    assert.ok(left.model)
+    assert.equal(left.model, right.model)
+    const [first, second] = await Promise.all([captureAgent(), captureAgent({ uploadBuild: false })])
+    await first.call(left.sessionId, 'connect_device', { revision: left.revision })
+    await second.call(right.sessionId, 'connect_device', { revision: right.revision })
+    const pinned = run('smoke.yml', '--session', left.sessionId, '--queue-seconds', '2')
+    await pinned.done
+    assert.notEqual(pinned.exitCode, 0)
+    assert.match(pinned.output + pinned.errors, /queue-seconds requires --parallel/)
+    const args = ['smoke.yml', '--parallel', '1', '--platform', 'ios', '--model', left.model, '--queue-seconds']
+    for (const flags of [['0'], ['301'], ['1.5'], ['2', '--admission-timeout', '1'], ['2', '--queue-seconds', '2']]) {
+        const invalid = run(...args, ...flags)
+        await invalid.done
+        assert.notEqual(invalid.exitCode, 0)
+        assert.match(invalid.output + invalid.errors, /queue-seconds/)
+    }
+    const expired = run(...args, '1')
+    await expired.done
+    assert.equal(expired.exitCode, 2, expired.errors)
+    assert.match(expired.output + expired.errors, /admission timed out/)
+    const cancelled = run(...args, '10')
+    await delay(300)
+    assert.equal(cancelled.exitCode, null)
+    cancelled.kill('SIGINT')
+    await cancelled.done
+    assert.equal(cancelled.exitCode, 130)
+    const job = run(...args, '5')
+    await delay(200)
+    assert.equal(job.exitCode, null, job.errors)
+    await second.call(right.sessionId, 'disconnect_device')
+    const flows = await finish(job, 0, right, 'booted')
+    assert.equal(flows[0].status, 'passed')
+    assert.ok((await devices()).find(row => row.sessionId === left.sessionId).busy)
+    await first.call(left.sessionId, 'disconnect_device')
+})
+
+test('queued flow uses the cold device selected by the hub and releases it', async context => {
+    const { cold, run, finish } = await fleet(context)
+    assert.ok(cold.model)
+    const flows = await finish(run('smoke.yml', '--parallel', '1', '--platform', 'ios',
+        '--model', cold.model, '--queue-seconds', '5'), 0)
+    assert.equal(flows[0].status, 'passed')
+})
+
 test('MCP queue expires without stealing and grants a waiting owner after release', async context => {
     const { devices, captureAgent } = await fleet(context)
     const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
