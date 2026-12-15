@@ -117,6 +117,7 @@ E162 Bounded iOS fixture timing, local 26.3 suite and synthetic deadline tests a
 E163 U2 L4–6 · Local pool contention and crash fencing in FleetWorkerPoolTests.swift, daemon supervision and CLI forwarding tests at 3c42484c.
 E164 U2 L5–6 · Android 15 local replenishment via Scripts/test-flow-fleet.mjs and preflight refusal tests in FleetWorkerPoolTests.swift.
 E165 U2 L6 · doctor/worker.rs, CLI integration and FleetWorkerPoolLiveTests check a single logged pool slot during stopped Android provisioning, retirement and process loss.
+E166 Hosted cec6c761 · Core run 49623067499 and Fleet image run 49623067470, including YAML release uncertainty and authenticated watch on a fresh volume.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

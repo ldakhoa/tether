@@ -1562,6 +1562,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E165 · Local 37798c1e and f31dbf79. Optional doctor worker --pool-slot checks the specific occupancy marker even with an empty worker directory. Unrelated slot occupied, missing directory, dangling marker, symlink, permissions and invalid numbers covered. Rust Fleet CLI 52 passed, strict Clippy and fmt passed. Daemon 121 passed and three skipped as E163. With TETHER_TEST_FLEET_CLI set, the real CLI reported occupied for active and killed stopped Android workers and clear after SIGTERM cleanup. This read-only snapshot cannot establish generation ownership or process exit.
 
+- E166 · Hosted cec6c761 · [Core](https://github.com/ldakhoa/tether/actions/runs/49623067499) passed with 2,202 macOS, 250 Linux hub and protocol and 134 Linux standalone tests. Counts overlap. Both platforms skipped the manual history benchmark. macOS passed the unconfirmed final release regression from E154. [Docker](https://github.com/ldakhoa/tether/actions/runs/49623067470) passed fresh-volume setup, Web Remote and authenticated Watch. Both runs predate the new worker pool.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
