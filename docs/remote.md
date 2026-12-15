@@ -112,6 +112,9 @@ the saved token. To revoke it on the hub too, have the administrator remove the 
   holding the mouse on the lock button and letting go holds it on the device for as long (Siri, or
   the power-off sheet). A device shows only the buttons Tether can press: a real iPhone or iPad has
   no lock button here, and an Apple Watch no volume. The canvas draws no side buttons.
+  In a single Fleet mirror, choose **More Actions ▸ Volume Up** or **Volume Down**.
+  The menu stays open so you can click again or press Enter repeatedly. Escape returns
+  focus to More Actions.
 - Beside the frame rate, the bar below the mirror says whether the picture is **Live**, **Idle**
   (few frames arrive, as from a still screen) or **Stalled** (Tether has stopped answering, or
   frames arrive and none is shown), whether the keys you type go to the **Device** or stay on the

@@ -49,6 +49,7 @@ export function MacContextMenu({ trigger, children }: { trigger: ReactElement; c
 export function MacMenuItem({
   icon,
   label,
+  closeOnClick = true,
   shortcut,
   disabled,
   destructive,
@@ -57,6 +58,7 @@ export function MacMenuItem({
 }: {
   icon?: ReactNode;
   label: string;
+  closeOnClick?: boolean;
   shortcut?: string;
   disabled?: boolean;
   /** Why it is switched off, as its tooltip and its description. */
@@ -67,6 +69,7 @@ export function MacMenuItem({
 }) {
   return (
     <Menu.Item
+      closeOnClick={closeOnClick}
       disabled={disabled}
       title={reason}
       aria-description={reason}

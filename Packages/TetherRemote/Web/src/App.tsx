@@ -2737,6 +2737,7 @@ function RemoteApp() {
 
         <main className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden bg-canvas">
           <Titlebar
+            repeatVolume={fleet && !canvasActive}
             held={gridActive ? null : selectedHeld}
             gridActive={gridActive}
             devicesLayout={devicesLayout}

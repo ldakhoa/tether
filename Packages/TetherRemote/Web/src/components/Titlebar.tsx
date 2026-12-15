@@ -178,6 +178,7 @@ interface TitlebarProps {
    * acts on it is switched off with this reason; what only looks stays.
    */
   held?: string | null;
+  repeatVolume: boolean;
   gridActive: boolean;
   /** The canvas: several devices side by side. Exclusive with the Grid. */
   canvasActive: boolean;
@@ -261,6 +262,7 @@ interface TitlebarProps {
 
 export function Titlebar({
   held = null,
+  repeatVolume,
   gridActive,
   canvasActive,
   devicesLayout,
@@ -699,6 +701,7 @@ export function Titlebar({
                     <MacMenuItem
                       icon={<Volume2 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label="Volume Up"
+                      closeOnClick={!repeatVolume}
                       disabled={!capabilities?.buttons || Boolean(held)}
                       reason={held ?? undefined}
                       onClick={() => onPressButton('volumeUp')}
@@ -706,6 +709,7 @@ export function Titlebar({
                     <MacMenuItem
                       icon={<Volume1 className="w-3.5 h-3.5" strokeWidth={1.8} aria-hidden />}
                       label="Volume Down"
+                      closeOnClick={!repeatVolume}
                       disabled={!capabilities?.buttons || Boolean(held)}
                       reason={held ?? undefined}
                       onClick={() => onPressButton('volumeDown')}
