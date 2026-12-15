@@ -389,6 +389,19 @@ It waits for a PNG frame through the authenticated watch connection, checks that
 runner cannot take the device, then verifies the JUnit cases and release. The test removes
 the temporary device and hub state on exit.
 
+To test two disposable Android workers in sequence on the same Mac, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+This reuses the test hub and daemon state directory. Only the first private AVD gets
+an app data marker, a background execution AppOps override and airplane mode. The second lease uses
+a new device and control token on the same account. It checks for a fresh install
+and the absence of those overrides. Both workers must exit and remove their AVDs.
+If cleanup is uncertain, inspect the reported directory before retrying. This test
+does not verify account separation, clipboard isolation or access to saved credentials.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run

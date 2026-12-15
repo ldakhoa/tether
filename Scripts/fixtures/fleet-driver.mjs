@@ -3,9 +3,10 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const [platform, expected] = process.argv.slice(2)
+const [platform, expected, isolation] = process.argv.slice(2)
 const { TETHER_DEVICE_ID: id, ANDROID_SERIAL: serial } = process.env
 assert.equal(process.env.TETHER_PLATFORM, platform)
 for (const key of ['TETHER_HUB_API_TOKEN', 'TETHER_HUB_RUN_TOKEN', 'TETHER_HUB_TOKEN']) {
@@ -17,6 +18,43 @@ if (platform === 'android') {
     const adb = join(process.env.ANDROID_HOME, 'platform-tools/adb')
     const output = execFileSync(adb, ['-s', serial, 'emu', 'avd', 'name'], { timeout: 10000, encoding: 'utf8' })
     assert.deepEqual(output.trim().split(/\r?\n/), [expected, 'OK'])
+    if (isolation) {
+        assert.match(expected, /^Fleet-CI-[0-9a-f-]{36}$/i)
+        assert.ok(['seed', 'verify'].includes(isolation))
+        const apk = fileURLToPath(new URL('../../Packages/TetherAndroid/Tests/TetherAndroidTests/Fixtures/TetherDebugApp.apk', import.meta.url))
+        const app = 'dev.tether.testapp.debuggable'
+        const call = (...args) => execFileSync(adb, ['-s', serial, ...args], { timeout: 20000, encoding: 'utf8' }).trim()
+        const shell = (...args) => call('shell', ...args)
+        console.error('worker check: fresh install')
+        assert.equal(shell('pm', 'list', 'packages', app), '')
+        assert.match(call('install', apk), /Success/)
+        const files = (...args) => shell('run-as', app, ...args)
+        const airplane = () => shell('cmd', 'connectivity', 'airplane-mode')
+        const ops = () => {
+            const result = shell('cmd', 'appops', 'get', app, 'RUN_IN_BACKGROUND')
+            // Android may report a UID default before the package override.
+            const modes = Array.from(result.matchAll(/RUN_IN_BACKGROUND: ([a-z]+)/g), match => match[1])
+            console.error('worker check: background modes ' + modes.join(' '))
+            return modes
+        }
+        console.error('worker check: initial state')
+        assert.equal(airplane(), 'disabled')
+        console.error('worker check: initial background')
+        assert.ok(!ops().includes('ignore'))
+        console.error('worker check: private storage')
+        files('mkdir', '-p', 'files')
+        assert.ok(!files('ls', 'files').split(/\s+/).includes('session-marker'))
+        if (isolation === 'seed') {
+            files('touch', 'files/session-marker')
+            assert.match(files('ls', 'files'), /session-marker/)
+            console.error('worker check: background policy')
+            shell('cmd', 'appops', 'set', app, 'RUN_IN_BACKGROUND', 'ignore')
+            assert.ok(ops().includes('ignore'))
+            console.error('worker check: airplane mode')
+            shell('cmd', 'connectivity', 'airplane-mode', 'enable')
+            assert.equal(airplane(), 'enabled')
+        }
+    }
 } else {
     assert.equal(platform, 'ios')
     assert.equal(id, expected)

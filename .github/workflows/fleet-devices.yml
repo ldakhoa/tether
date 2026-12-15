@@ -47,6 +47,10 @@ jobs:
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
         run: bash Scripts/test-flow-live.sh android-suite
+      - name: Check isolation between disposable Android jobs
+        env:
+          TETHER_TEST_FLEET_WORKER: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
       - name: Check airplane mode and browser replay on Android
         run: bash Scripts/test-flow-live.sh network
       - name: Check emulator recovery and both screen transports

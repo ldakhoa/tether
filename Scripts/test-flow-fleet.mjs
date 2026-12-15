@@ -122,7 +122,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         deviceEnv.DEVELOPER_DIR = process.env.DEVELOPER_DIR
             || execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim()
     }
-    const daemon = start('tether-daemon', [
+    const startDaemon = () => start('tether-daemon', [
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
@@ -130,6 +130,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(worker ? ['--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
+    let daemon = startDaemon()
     async function watchFrame(link) {
         const url = new URL(link)
         assert.equal(url.origin, origin)
@@ -168,7 +169,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.ok(response.ok, `listing: ${response.status}`)
         return (await response.json()).items
     }
-    if (liveName) {
+    async function liveTarget() {
         const expected = suite ? 'shutdown' : 'booted'
         let previous
         const target = await until(`${expected} test device`, async () => {
@@ -210,10 +211,23 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.equal((await devices()).length, 1)
             assert.ok(!existsSync(socket))
             assert.ok(existsSync(join(privateAVDs, target.name + '.ini')))
-            deviceEnv.ANDROID_AVD_HOME = privateAVDs
         }
         progress('Test device ready')
-        return { target, devices, watchFrame, captureAgent, externalSuite }
+        return target
+    }
+    if (liveName) {
+        const target = await liveTarget()
+        async function checkSuite() {
+            const first = await externalSuite(target)
+            if (!worker) return
+            for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
+            daemon = startDaemon()
+            const second = await liveTarget()
+            assert.notEqual(second.name, target.name)
+            assert.notEqual(second.sessionId, target.sessionId)
+            await externalSuite(second, first)
+        }
+        return { target, devices, watchFrame, captureAgent, externalSuite: checkSuite }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -298,20 +312,29 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }
         return { agent, call, buildId }
     }
-    async function externalSuite(target) {
+    async function externalSuite(target, previousRun) {
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
         const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
         const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
+        if (worker) env.ANDROID_AVD_HOME = privateAVDs
+        if (worker && previousRun) {
+            const second = await account({ action: 'token', name: 'Second worker', host: false, write: false, devices: true })
+            env.TETHER_HUB_API_TOKEN = second.token
+        }
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
-            process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS], env)
+            process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS,
+            ...(worker ? [previousRun ? 'verify' : 'seed'] : [])], env)
         await until('suite driver to confirm its native device', () => {
-            assert.equal(child.exitCode, null, 'suite ended before checking the assigned device')
+            const stage = child.exitCode !== null && worker
+                ? child.errors.match(/worker check: [a-z ]+/g)?.at(-1) : undefined
+            assert.equal(child.exitCode, null, stage || 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
         }, 2200)
         const { items } = await (await read('runs')).json()
-        assert.equal(items.length, 1)
-        const report = async () => (await read(`runs/${items[0].id}`)).json()
+        assert.equal(items.length, previousRun ? 2 : 1)
+        const run = items.find(item => item.id !== previousRun)
+        const report = async () => (await read(`runs/${run.id}`)).json()
         const active = await report()
         assert.equal(active.status, 'running')
         assert.equal(active.flows[0].status, 'running')
@@ -370,6 +393,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.equal(detail.flows[0].failureMessage, 'External command exceeded its time limit.')
             await until('timed out device shutdown', stopped, 1200)
         }
+        return run.id
     }
     async function standalone() {
         const writer = await account({ action: 'token', name: 'Writer', host: false, write: true })
@@ -399,7 +423,7 @@ if (process.env.TETHER_LIVE_FRAME) {
     const suite = process.env.TETHER_FRAME_MODE === 'suite'
     const title = suite ? 'live device sends a watch frame during a cold external suite'
         : 'live device sends its first watch frame through the hub'
-    const suiteTimeout = process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : 330_000
+    const suiteTimeout = process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000 : 330_000
     test(title, { timeout: suite ? suiteTimeout : 180_000 }, async context => {
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
@@ -423,7 +447,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
         const { target, devices, captureAgent, watchFrame, externalSuite } = await fleet(context, { android, liveName, deviceSet, suite })
-        if (suite) return externalSuite(target)
+        if (suite) return externalSuite()
         const { call } = await captureAgent()
         const session = await call(target.sessionId, 'connect_device')
         try {
