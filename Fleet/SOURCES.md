@@ -85,6 +85,7 @@ E130 records native preparation reporting, SIGINT, read-only denial and restart 
 E131 records the shared iOS native suite and local demo regression checks after 58f73235.
 E132 records unavailable hosted ARM64 capacity and completed Linux, dashboard and image checks at b99ae324.
 E133 covers Android daemon SIGTERM during cold boot and SIGKILL during retirement (fb506ce8).
+E134 tracks the independent Linux hub CI job and local protocol test commands (7e4df054).
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

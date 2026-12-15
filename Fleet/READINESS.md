@@ -1493,6 +1493,13 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   included signed login checks, no skips. No unattended removal,
   multi-Mac, iOS or hosted claim.
 
+- E134 · CI 7e4df054 adds a Linux hub and host protocol job alongside
+  the unchanged macOS workspace and isolated Linux client jobs.
+  Local macOS only. Actionlint and workspace formatting passed.
+  Locked Clippy and tests on tether-hub and tether-hub-link passed
+  174 hub and 73 protocol tests. One manual history benchmark
+  ignored. Linux execution requires separate hosted evidence.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
