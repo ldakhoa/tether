@@ -559,6 +559,15 @@ The mirror resumes adapting to the window when you stop or cancel.
 The encoder never enlarges a smaller screen. A fleet hub can suggest a
 [lower limit for the connection](fleet.md#live-picture-quality).
 
+In a live Fleet session, three consecutive seconds of delayed frames, slow decoding or
+decoder backlog can lower the requested frame rate to 24 and then 15 fps. If the problem
+continues, the browser reduces resolution in two steps. Each ten seconds of consistently
+smooth video lets it try one step back toward the original settings. These adjustments
+respect the configured limits. If the host refuses a change, the current stream stays live.
+
+The browser pauses these adjustments while recording, in a hidden tab, in 3D or while
+showing a foldable posture. Grid previews and direct connections skip these adjustments.
+
 To tune browser streams, set these environment variables on the Mac **before starting the
 host**, for example `TETHER_ANDROID_FPS=24 TETHER_MAX_SIZE=960 tether serve`. Restart the host
 to pick up changes. The settings don't change streams to the native iPhone client.

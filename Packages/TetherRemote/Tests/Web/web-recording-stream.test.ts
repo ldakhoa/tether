@@ -6,24 +6,27 @@ import type { Device, StreamInfo } from '../../Web/src/types.ts';
 async function fixture(context: TestContext, platform: Device['platform'] = 'ios', limit?: number, link = 'local') {
   context.mock.timers.enable({ apis: ['setTimeout'] });
   const events = new Map<string, (event: object) => void>();
-  const requests: { longSide: number; signal: AbortSignal; accept: () => boolean; reject: (error: Error) => void }[] = [];
+  const requests: { longSide: number; fps: number; signal: AbortSignal; accept: () => boolean; reject: (error: Error) => void }[] = [];
   const stops: number[] = [];
   const device = { id: 'test', platform, name: 'Test Phone', kind: 'simulator', state: 'booted', canBoot: true } as Device;
   const connection = {
     protocolVersion: 5,
     isConnected: true,
-    config: { fleetHub: true, fleetVideoLink: link, streamSizes: platform === 'android' ? { android: limit, ios: 600 } : { ios: limit } },
+    config: { fleetHub: link !== 'direct', fleetVideoLink: link, streamSizes: platform === 'android' ? { android: limit, ios: 600 } : { ios: limit } },
+    transit: 0,
+    hostTimeToPageMs() { return performance.now() - this.transit; },
+    roundTripMs() { return 40; },
     on(name: string, callback: (event: object) => void) {
       events.set(name, callback);
       return () => events.delete(name);
     },
-    startStream(options: { maxLongSide: number }, signal: AbortSignal, started: (info: StreamInfo) => boolean) {
+    startStream(options: { maxLongSide: number; maxFps: number }, signal: AbortSignal, started: (info: StreamInfo) => boolean) {
       const longSide = options.maxLongSide;
       const height = Math.min(longSide || 2880, 2880);
       const streamId = requests.length + 1;
       return new Promise<void>((resolve, reject) => {
         requests.push({
-          longSide, signal, reject,
+          longSide, fps: options.maxFps, signal, reject,
           accept() {
             const accepted = started({
               streamId, deviceId: device.id, codec: 'mjpeg', orientation: 'portrait',
@@ -83,8 +86,91 @@ async function fixture(context: TestContext, platform: Device['platform'] = 'ios
   await shown;
   await draw(1, requests[0].longSide);
   assert.equal(mirror.status, 'live');
-  return { mirror, requests, draw, stops, canvas, stage, events };
+  return { mirror, requests, draw, stops, canvas, stage, events, connection };
 }
+
+test('Fleet backs off during sustained delay, locks recording quality and restores the previous limit', async context => {
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  const { requests, draw, stops, mirror, connection } = await fixture(context, 'android', 400);
+  connection.transit = 300;
+  async function send(streamId: number, count: number) {
+    for (let frame = 0; frame < count; frame++) {
+      now += 100;
+      await draw(streamId, 400);
+    }
+  }
+  await send(1, 31);
+  assert.equal(requests[1].fps, 24);
+  await send(1, 50);
+  assert.equal(requests.length, 2);
+  requests[1].accept();
+  await send(2, 1);
+  const recording = new AbortController();
+  const prepared = mirror.prepareRecording(recording.signal);
+  assert.equal(requests[2].fps, 60);
+  assert.equal(requests[2].longSide, 400);
+  requests[2].accept();
+  await send(3, 60);
+  assert.equal(await prepared, true);
+  assert.equal(requests.length, 3);
+  recording.abort();
+  assert.equal(requests[3].fps, 24);
+  requests[3].accept();
+  connection.transit = 10;
+  await send(4, 110);
+  assert.equal(requests[4].fps, 60);
+  assert.deepEqual(stops, [1, 2, 3]);
+});
+
+test('hidden tabs discard pressure samples and start fresh on return', async context => {
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  const { requests, draw, connection } = await fixture(context);
+  connection.transit = 300;
+  for (let frame = 0; frame < 110; frame++) {
+    if (frame === 25 || frame === 75) {
+      Object.assign(document, { visibilityState: frame === 25 ? 'hidden' : 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }
+    now += 100;
+    await draw(1, 400);
+    if (frame < 105) assert.equal(requests.length, 1);
+  }
+  assert.equal(requests[1].fps, 24);
+});
+
+test('a refused downgrade keeps painting the live stream and retries the same step after cooldown', async context => {
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  const { requests, draw, stops, connection, mirror, canvas } = await fixture(context);
+  connection.transit = 300;
+  for (let frame = 0; frame < 215; frame++) {
+    now += 100;
+    await draw(1, 400);
+    if (frame === 30) {
+      requests[1].reject(new Error('Busy'));
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    if (frame >= 30 && frame < 210) assert.equal(requests.length, 2);
+    assert.equal(mirror.status, 'live');
+    assert.equal(canvas.hidden, false);
+  }
+  assert.deepEqual(requests.map(request => request.fps), [60, 24, 24]);
+  assert.deepEqual(stops, []);
+});
+
+test('direct mirrors never change quality under fleet pressure', async context => {
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  const { requests, draw, connection } = await fixture(context, 'ios', undefined, 'direct');
+  connection.transit = 500;
+  for (let frame = 0; frame < 100; frame++) {
+    now += 100;
+    await draw(1, 400);
+  }
+  assert.equal(requests.length, 1);
+});
 
 test('native recording waits for the replacement stream to paint, ignores zoom and restores the latest layout', async context => {
   const { mirror, requests, canvas, stops, draw, stage } = await fixture(context);
