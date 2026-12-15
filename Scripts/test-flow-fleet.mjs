@@ -348,8 +348,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
             body: '{}', signal: AbortSignal.timeout(5000),
         })
-        assert.equal(pairing.status, 502)
-        assert.match(await pairing.text(), /reserved for Fleet automation/)
+        assert.equal(pairing.status, 403)
+        assert.match(await pairing.text(), /This Mac is reserved for automation\./)
     }
     writeFileSync(join(directory, 'smoke.yml'), 'steps: [{absent: MissingExample}]\n')
     writeFileSync(join(directory, 'turn.yml'), 'steps: [{rotate: landscape_left}, {rotate: right}, {absent: MissingExample}]\n')
