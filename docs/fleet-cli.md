@@ -542,8 +542,14 @@ The harness takes an extra lease and kills its own hub after a Watch
 frame. It waits for the daemon's retirement event, clean process exit
 and removal of the private AVD directory before restarting the hub.
 The old Watch session must be ended, the original MCP client must lose
-access and no device may reappear until a new worker starts. Add
-`TETHER_TEST_FLEET_LOGIN=1` to exercise the signed login check on the
+access and no device may reappear until a new worker starts.
+
+A second case disconnects from a fresh worker and waits for the hub
+to withdraw it from inventory. The test kills the hub and requires
+the identified emulator process and private directory to still exist
+at that point. After restart it checks that the old revision cannot
+be claimed, the process exits, the private directory disappears and
+Watch ends. Add `TETHER_TEST_FLEET_LOGIN=1` to exercise the signed login check on the
 following pair of jobs. This case requires a single worker without
 automatic replenishment. A crash of the daemon itself still requires
 inspection of its private storage.

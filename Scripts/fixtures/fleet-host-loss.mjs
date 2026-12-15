@@ -7,7 +7,7 @@ import { join } from 'node:path'
 
 // Observe the child of our specific daemon. Never send a termination
 // signal by PID or infer ownership from a free emulator port.
-function guestPID(parent, name) {
+export function guestPID(parent, name) {
     const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 3000 })
     const ids = rows.split('\n').map(line => line.trim().split(/\s+/, 3))
         .filter(([, ppid, command]) => Number(ppid) === parent && command.endsWith('/qemu-system-aarch64-headless'))
@@ -20,7 +20,7 @@ function guestPID(parent, name) {
     return pid
 }
 
-function gone(pid) {
+export function gone(pid) {
     try {
         process.kill(pid, 0)
         return false

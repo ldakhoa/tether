@@ -479,6 +479,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 await call(interrupted.sessionId, 'query_ui_tree', {}, true)
                 agent.stdin.end()
                 progress('Private worker retired while the hub was offline')
+                daemon = startDaemon()
+                await interruptRetirement(await liveTarget())
             }
             if (replenish) {
                 daemon = startDaemon()
@@ -794,6 +796,26 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await until('successor release', async () => (await devices()).some(row =>
             row.sessionId === sessionId && row.revision === revision && !row.busy))
         progress('Concurrent pinned claims, owner loss, retired Watch and successor release verified')
+    }
+    async function interruptRetirement(target) {
+        const { guestPID, gone } = await import('./fixtures/fleet-host-loss.mjs')
+        const { agent, call } = await captureAgent({ uploadBuild: false })
+        const { sessionId, revision, name } = target
+        const { watchUrl } = await call(sessionId, 'connect_device', { revision })
+        assert.ok(await watchFrame(watchUrl))
+        const pid = guestPID(daemon.pid, name)
+        await call(sessionId, 'disconnect_device')
+        await until('spent worker removed from inventory', async () => (await inventoryRows()).length === 0)
+        await crashHub()
+        assert.ok(!gone(pid) && existsSync(privateAVDs), 'missed retirement interruption window')
+        await restartHub()
+        assert.deepEqual(await inventoryRows(), [])
+        await call(sessionId, 'connect_device', { revision }, true)
+        await confirmRetirement()
+        assert.ok(gone(pid))
+        await assertWatchEnded(watchUrl)
+        agent.stdin.end()
+        progress('Hub restarted during retirement without readmitting the spent worker')
     }
     async function interruptBoot(target) {
         const writer = await account({ action: 'token', name: 'Interrupted boot', host: false, write: true })
