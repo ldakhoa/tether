@@ -17,10 +17,13 @@ final class FleetDeviceSet: Sendable {
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the private Fleet device set.") }
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
-              flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o077 == 0 else {
             close(fd)
-            throw DaemonOptionError(message: "The Fleet device set must be private to this user and free of other workers.")
+            throw DaemonOptionError(message: "The Fleet device set must be private to this user.")
+        }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw DaemonOptionError(message: "Cannot lock the Fleet device set. Check for another worker.")
         }
         // Inventory alone is insufficient during a CoreSimulator restart.
         // A previous worker must have positively confirmed its retirement.
@@ -67,5 +70,11 @@ final class FleetDeviceSet: Sendable {
         }
     }
 
-    deinit { close(descriptor) }
+    deinit {
+        // A concurrent process launch can hold a duplicate until exec.
+        // Release ownership here instead of waiting for the final close.
+        // The on-disk marker still fences an interrupted retirement.
+        _ = flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
 }
