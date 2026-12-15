@@ -106,7 +106,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     if (deviceSet) {
         // CoreSimulator and the native suite must use the same Xcode and
         // device set as the simctl that created this isolated test device.
-        deviceEnv.HOME = process.env.HOME
+        for (const key of ['HOME', 'USER', 'LOGNAME']) {
+            if (process.env[key]) deviceEnv[key] = process.env[key]
+        }
         deviceEnv.DEVELOPER_DIR = process.env.DEVELOPER_DIR
             || execFileSync('/usr/bin/xcode-select', ['-p'], { encoding: 'utf8' }).trim()
     }
@@ -143,6 +145,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }
     }
     async function devices() {
+        assert.equal(daemon.signalCode, null, 'device host terminated by signal')
         assert.equal(daemon.exitCode, null, 'device host exited')
         const response = await request('device inventory', `${origin}/api/v1/devices`, {
             headers: { authorization: `Bearer ${control.token}` },
@@ -161,12 +164,31 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.ok(matches.length <= 1, 'duplicate test device')
             const events = new Set()
             for (const line of daemon.output.split('\n').slice(0, -1)) {
-                let event
-                try { event = JSON.parse(line).event } catch { continue }
+                let record
+                try { record = JSON.parse(line) } catch { continue }
+                const { event, count, backend, message } = record
+                if (event === 'simulator_inventory' && /^\d+$/.test(count)) events.add('simulators=' + count)
+                if (event === 'backend_unavailable' && backend === 'Simulators') {
+                    // Never print raw framework errors, filesystem paths or identifiers in CI.
+                    const reason = ['Xcode is not installed', 'components are not installed', 'Could not load SimulatorKit',
+                        'Could not load CoreSimulator', 'device set', 'CoreSimulator could not be loaded']
+                        .find(hint => message?.includes(hint))
+                    events.add('unavailable=' + (reason ?? 'unknown'))
+                }
                 if (/^(started|error|hub_(connecting|connected|reconnecting|refused|failed))$/.test(event)) events.add(event)
             }
             const status = `Host ${[...events].join(',') || 'starting'}, ${inventory.length} devices, ${matches.length} matches`
-            if (previous !== status) progress(status)
+            if (previous !== status) {
+                progress(status)
+                if (!matches.length && events.has('hub_connected')) {
+                    const response = await request('host snapshot', origin + '/api/fleet', { headers: { cookie }, redirect: 'error' })
+                    assert.ok(response.ok)
+                    const { hosts } = await response.json()
+                    progress('Connected hosts ' + hosts.filter(host => host.connected).length +
+                        ', agent-enabled ' + hosts.filter(host => host.device_agent).length +
+                        ', visible devices ' + hosts.reduce((sum, host) => sum + host.devices.length, 0))
+                }
+            }
             previous = status
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)

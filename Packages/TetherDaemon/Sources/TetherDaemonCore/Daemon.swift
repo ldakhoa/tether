@@ -162,7 +162,18 @@ public enum Daemon {
         )
 
         await registry.start()
-        _ = await registry.refresh()
+        let initialDevices = await registry.refresh()
+        if options.json, options.deviceSet != nil {
+            let count = initialDevices.filter { $0.kind == .simulator }.count
+            output.emit("simulator_inventory", "Found \(count) available simulators.", fields: ["count": String(count)])
+            if count == 0 {
+                for (backend, availability) in await registry.availability() {
+                    if case .unavailable(let reason, _) = availability {
+                        output.emit("backend_unavailable", reason, fields: ["backend": backend])
+                    }
+                }
+            }
+        }
         let avds = try await avdsToBoot(options.bootAVDs, in: registry)
         if slot == nil { await temporary.deleteLeftovers(using: registry) }
         // Noted whether or not a browser is listening, so what the CLI boots counts too.
