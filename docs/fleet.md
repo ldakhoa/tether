@@ -704,7 +704,11 @@ assigned `TETHER_DEVICE_ID`. Tools limited to the default device set may fail.
 
 Fleet creates a private `.tether-pending` directory inside the set before it
 asks CoreSimulator to create a device. It removes the marker after a successful
-delete and an empty inventory check. Process exit alone leaves the marker in
+delete and an empty inventory check. If the same simulator briefly remains
+in the inventory after a successful delete, Fleet checks again after 100,
+200 and 400 ms. A missing delete acknowledgement keeps the worker in
+quarantine even when the inventory looks empty. Fleet never sends that
+deletion a second time. Process exit alone leaves the marker in
 place, even if CoreSimulator temporarily lists no devices.
 
 If startup reports leftover devices or unconfirmed cleanup, stop other workers

@@ -13,7 +13,8 @@ actor FleetSimulatorSlot: DeviceBackend {
     private let syncs: @Sendable () -> Bool
     private var retired = false
     private var deleting = false
-    private var deleted = false
+    private enum Deletion { case pending, dispatched, acknowledged, confirmed }
+    private var deletion = Deletion.pending
     private var operations = 0
 
     private init(
@@ -135,24 +136,41 @@ actor FleetSimulatorSlot: DeviceBackend {
     /// unavailable. Only this instance can retry, and every retry checks identity.
     func retire() async throws {
         retired = true
-        guard !deleted else { return }
+        guard deletion != .confirmed else { return }
         guard operations == 0, !deleting else {
             throw DeviceError.operationFailed("The Fleet simulator still has work in progress.")
         }
         deleting = true
         defer { deleting = false }
-        let rows = try await source.devices().filter { $0.id == created.id }
-        guard rows.count == 1, matches(rows[0]) else {
-            throw DeviceError.operationFailed("The Fleet simulator identity changed. Inspect the device set.")
+        if deletion == .pending {
+            let rows = try await source.devices().filter { $0.id == created.id }
+            guard rows.count == 1, matches(rows[0]) else {
+                throw DeviceError.operationFailed("The Fleet simulator identity changed. Inspect the device set.")
+            }
+            try deviceSet?.verifyIdentity()
+            deletion = .dispatched
+            try await source.deleteDevice(created.id)
+            deletion = .acknowledged
         }
-        try deviceSet?.verifyIdentity()
-        try await source.deleteDevice(created.id)
+        // A thrown provider call can have taken effect. Only an acknowledged
+        // deletion permits confirmation, and retries never dispatch it again.
+        guard deletion == .acknowledged else {
+            throw DeviceError.operationFailed("Unconfirmed Fleet simulator deletion. Inspect the device set.")
+        }
         if let deviceSet {
-            guard try await source.devices().isEmpty else {
-                throw DeviceError.operationFailed("The Fleet device set is still populated after deletion.")
+            // CoreSimulator may briefly report the old row after simctl
+            // succeeds. Only poll that exact identity, never other devices.
+            for attempt in 0...3 {
+                try deviceSet.verifyIdentity()
+                let inventory = try await source.devices()
+                if inventory.isEmpty { break }
+                guard attempt < 3, inventory.count == 1, matches(inventory[0]) else {
+                    throw DeviceError.operationFailed("The Fleet device set is still populated after deletion.")
+                }
+                try await Task.sleep(for: .milliseconds(100 << attempt))
             }
             try deviceSet.confirmRetirement()
         }
-        deleted = true
+        deletion = .confirmed
     }
 }

@@ -55,6 +55,59 @@ struct FleetSimulatorSlotTests {
         #expect(try await source.devices() == original)
     }
 
+    @Test func retryAfterDeletionOnlyConfirmsTheOriginalEmptySet() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetRetry-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [])
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set
+        )
+        let leftover = set.directory.appending(path: UUID().uuidString)
+        let marker = set.directory.appending(path: ".tether-pending")
+        try manager.createDirectory(at: leftover, withIntermediateDirectories: false)
+        await #expect(throws: DaemonOptionError.self) { try await provider.retire() }
+        #expect(try await source.devices().isEmpty)
+        #expect(manager.fileExists(atPath: marker.path))
+        try manager.removeItem(at: leftover)
+
+        // A stale inventory or a replacement with identical metadata must
+        // never trigger a second deletion after the first was acknowledged.
+        source.setDevices([provider.created])
+        await #expect(throws: DeviceError.self) { try await provider.retire() }
+        #expect(try await source.devices() == [provider.created])
+        #expect(try await provider.devices().isEmpty)
+        #expect(manager.fileExists(atPath: marker.path))
+        source.setDevices([])
+        try await provider.retire()
+        try await provider.retire()
+        #expect(!manager.fileExists(atPath: marker.path))
+    }
+
+    @Test(arguments: [false, true])
+    func deletionRequiresAcknowledgementAndFreshInventory(loseReply: Bool) async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetAck-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let source = DelayedInventory(loseReply: loseReply)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3",
+            deviceSet: FleetDeviceSet(state: root)
+        )
+        if loseReply {
+            await #expect(throws: DeviceError.self) { try await provider.retire() }
+            await #expect(throws: DeviceError.self) { try await provider.retire() }
+        } else {
+            try await provider.retire()
+            try await provider.retire()
+        }
+        #expect(await source.deletions == 1)
+        #expect(manager.fileExists(atPath: root.appending(path: "FleetDevices/.tether-pending").path) == loseReply)
+    }
+
     @Test func changedIdentityRefusesDeletionAndStaysHidden() async throws {
         let source = FakeBackend()
         let provider = try await slot(source)
@@ -194,4 +247,40 @@ struct FleetSimulatorSlotLiveTests {
         try await provider.retire()
         try #require(try await source.devices().isEmpty)
     }
+}
+
+private actor DelayedInventory: DeviceBackend {
+    nonisolated let id = "fake"
+    nonisolated let displayName = "Delayed inventory"
+    private let backend = FakeBackend(devices: [])
+    private let loseReply: Bool
+    private var stale: [DeviceDescriptor]?
+    private(set) var deletions = 0
+
+    init(loseReply: Bool) { self.loseReply = loseReply }
+
+    func catalog() async throws -> DeviceCatalog { try await backend.catalog() }
+    func createDevice(name: String, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID) async throws -> DeviceDescriptor {
+        try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
+    }
+
+    func devices() async throws -> [DeviceDescriptor] {
+        if let stale {
+            self.stale = nil
+            return stale
+        }
+        return try await backend.devices()
+    }
+
+    func deleteDevice(_ id: DeviceID) async throws {
+        deletions += 1
+        stale = try await backend.devices()
+        try await backend.deleteDevice(id)
+        if loseReply { throw DeviceError.operationFailed("Lost delete acknowledgement") }
+    }
+
+    nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { backend.deviceChanges() }
+    func boot(_ id: DeviceID) async throws { try await backend.boot(id) }
+    func shutdown(_ id: DeviceID) async throws { try await backend.shutdown(id) }
+    func openSession(for id: DeviceID) async throws -> any DeviceSession { try await backend.openSession(for: id) }
 }
