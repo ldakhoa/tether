@@ -592,6 +592,11 @@ pub enum Action {
         device: String,
         enabled: bool,
     },
+    SetVisibility {
+        member: String,
+        devices: BTreeMap<String, Vec<String>>,
+        hidden: bool,
+    },
     SetFavorites {
         member: String,
         devices: BTreeMap<String, Vec<String>>,
@@ -785,6 +790,21 @@ fn change(
         }
         Ok(format!("{host}/{device}"))
     };
+    let selection = |member: String, devices: BTreeMap<String, Vec<String>>| {
+        if member != secrets::member_id(actor) {
+            return Err(Error::Forbidden);
+        }
+        if devices.is_empty() || devices.values().any(Vec::is_empty) {
+            return Err(Error::Invalid("Select at least one device per Mac."));
+        }
+        let mut keys = BTreeSet::new();
+        for (host, ids) in devices {
+            for id in ids {
+                keys.insert(device_key(&host, &id)?);
+            }
+        }
+        Ok(keys)
+    };
     let team = &mut fleet.team;
     let position = team
         .people
@@ -857,20 +877,11 @@ fn change(
             devices,
             enabled,
         } => {
-            if member != secrets::member_id(actor) {
-                return Err(Error::Forbidden);
-            }
-            if devices.is_empty() || devices.values().any(Vec::is_empty) {
-                return Err(Error::Invalid("Select at least one device per Mac."));
-            }
-            for (host, ids) in devices {
-                for id in ids {
-                    let key = device_key(&host, &id)?;
-                    if enabled {
-                        person.favorites.insert(key);
-                    } else {
-                        person.favorites.remove(&key);
-                    }
+            for key in selection(member, devices)? {
+                if enabled {
+                    person.favorites.insert(key);
+                } else {
+                    person.favorites.remove(&key);
                 }
             }
             if person.favorites.len() > 512 {
@@ -960,6 +971,19 @@ fn change(
             person.revoke(&mut fleet.hosts, |token| token.id == id);
         }
         _ if person.role != Role::Admin => return Err(Error::Forbidden),
+        Action::SetVisibility {
+            member,
+            devices,
+            hidden,
+        } => {
+            for key in selection(member, devices)? {
+                let display = team.devices.entry(key.clone()).or_default();
+                display.hidden = hidden;
+                if *display == Display::default() {
+                    team.devices.remove(&key);
+                }
+            }
+        }
         Action::Device {
             host,
             device,

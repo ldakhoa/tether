@@ -1277,6 +1277,88 @@ async fn device_views_bound_names_filters_and_count() {
 }
 
 #[tokio::test]
+async fn bulk_visibility_is_admin_only_and_preserves_device_details() {
+    let fleet = Fleet::start("account-set-visibility").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let viewer = cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+    let member = fleet.get("/api/fleet", &admin).await.json()["member_id"].clone();
+    let page = PageServer::start("studio").await;
+    let first = fleet.add_mac("Lab");
+    let second = fleet.add_mac("Studio");
+    let _lab = fleet.connect(&first, &page, StandIn::new("Phone")).await;
+    let _studio = fleet.connect(&second, &page, StandIn::new("Phone")).await;
+    let hosts = async |cookie: &str| fleet.get("/api/fleet", cookie).await.json()["hosts"].clone();
+    support::eventually("two connected Macs", async || {
+        hosts(&viewer)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|host| host["devices"][0]["id"].is_string())
+    })
+    .await;
+    let list = hosts(&viewer).await;
+    let devices: serde_json::Map<String, Value> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| {
+            let id = &host["devices"][0]["id"];
+            (host["id"].as_str().unwrap().to_owned(), json!([id, id]))
+        })
+        .collect();
+    assert_eq!(devices.len(), 2);
+    let viewer_id = fleet.get("/api/fleet", &viewer).await.json()["member_id"].clone();
+    let change = |actor: &Value, devices: Value, hidden: bool| json!({"action":"set_visibility","member":actor,"devices":devices,"hidden":hidden});
+    let device = &devices["lab"][0];
+    let edit = json!({"action":"device","host":"lab","device":device,"name":"Shared","form_factor":"tablet"});
+    assert_eq!(action(&fleet, &admin, edit).await.status, StatusCode::OK);
+    let star = json!({"action":"favorite","host":"lab","device":device,"enabled":true});
+    assert_eq!(action(&fleet, &viewer, star).await.status, StatusCode::OK);
+    for cookie in [&viewer, &admin] {
+        assert_eq!(
+            action(&fleet, cookie, change(&viewer_id, json!(devices), true))
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+    }
+    for bad in [
+        json!({}),
+        json!({"lab":[]}),
+        json!({"lab":[device,"bad\nid"]}),
+        json!({"lab":[device],"zzz":["none"]}),
+    ] {
+        assert_eq!(
+            action(&fleet, &admin, change(&member, bad, true))
+                .await
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for (index, expected) in [false, true, true, false, false].into_iter().enumerate() {
+        if index != 0 {
+            assert_eq!(
+                action(&fleet, &admin, change(&member, json!(devices), expected))
+                    .await
+                    .status,
+                StatusCode::OK
+            );
+        }
+        let view = hosts(&viewer).await;
+        for host in view.as_array().unwrap() {
+            let row = &host["devices"][0];
+            assert_eq!(row["hidden"].as_bool().unwrap_or_default(), expected);
+            if host["id"] == "lab" {
+                assert_eq!(row["name"], "Shared");
+                assert_eq!(row["form_factor"], "tablet");
+                assert_eq!(row["favorite"], true);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn bulk_favorites_commit_together_only_for_the_signed_in_member() {
     let fleet = Fleet::start("account-set-favorites").await;
     let admin = cookie(action(&fleet, "", setup()).await);
