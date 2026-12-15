@@ -1665,6 +1665,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E216 · [Hosted Core](https://github.com/ldakhoa/tether/actions/runs/49658888983) at 82c268aa succeeded. Rust test logs by job show 2213 passed and 1 ignored for Format, Clippy and tests, 257 passed and 1 ignored for Linux hub and protocol, 136 passed for Linux standalone client. Linux Action loopback passed 7 before the new policy inputs. No inference about subsequent local commits.
 
+- E217 · Local b18891d2 · make standalone-cli fleet-cli DEBUG=1 JOBS=4 followed by TETHER_TEST_SHUTDOWN_LOSS=1 TETHER_TEST_SUITE_TIMEOUT=1 TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite passed in 50.12 s on Node 24.22.3. Sandbox, Keychain and camera state retained on reinstall. Pinned claim refused during shutdown, replacement denied after SIGKILL. Verified native stop before manual recovery, timeout shutdown, cleared markers and removal of the disposable test simulator. Separate daemon run with warnings as errors, CLI doctor, iOS 26.3 and Android API 35 arm64 images had 128 passes, 3 skips (clipboard, physical browser and network replay). Includes stopped provisioning and contention, no private iOS boot.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
