@@ -28,7 +28,7 @@ type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
 
 struct Target {
     host: String,
-    connection: u64,
+    revision: String,
     device: String,
     summary: Value,
 }
@@ -53,6 +53,9 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
         .collect();
         for entry in host["devices"].as_array()? {
             let device = entry["id"].as_str()?;
+            let Some(revision) = entry["revision"].as_str() else {
+                continue;
+            };
             if !matches!(entry["kind"].as_str(), Some("simulator" | "emulator"))
                 || device.is_empty()
                 || device.len() > 256
@@ -63,7 +66,7 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
             }
             let summary = json!({
                 "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
-                "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
+                "revision": revision, "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
                 "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
                 "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || entry["reserved"] == true,
                 "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
@@ -71,7 +74,7 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
             });
             targets.push(Target {
                 host: id.to_owned(),
-                connection: host["connection"].as_u64()?,
+                revision: revision.to_owned(),
                 device: device.to_owned(),
                 summary,
             });
@@ -151,6 +154,15 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     if let Some(action) = inspection {
         return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
     }
+    if let Some(query) = request.uri().query()
+        && query.strip_prefix("revision=") != Some(&target.revision)
+    {
+        return error(
+            &shared,
+            StatusCode::CONFLICT,
+            "Device inventory changed. List devices again.",
+        );
+    }
     let Some(accept) = websocket_accept(headers) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
     };
@@ -170,7 +182,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         )
         .await;
         let mut client = Circuit::new(client);
-        let lease = match shared.reserve_agent(&target.host, &target.device, target.connection) {
+        let lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
             Ok(lease) => lease,
             Err(crate::fleet::CircuitError::Busy) => {
                 let reply = Reply::Failed {

@@ -118,13 +118,13 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             unavailable_reason: None,
         });
         shared.set_devices(id, connection, devices.into());
-        (receiver, connection)
+        (receiver, lock(&shared.hosts)[id].agent_revisions.clone())
     };
     let (mut receiver, one) = connect("one");
     let (_other, two) = connect("two");
     for id in ["missing", "physical"] {
         assert!(matches!(
-            shared.reserve_agent("one", id, one),
+            shared.reserve_agent("one", id, &one["a"]),
             Err(CircuitError::NotConnected)
         ));
     }
@@ -134,7 +134,7 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    shared.reserve_agent("one", "a", one)
+                    shared.reserve_agent("one", "a", &one["a"])
                 })
             })
             .collect();
@@ -149,8 +149,8 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         assert_eq!(winners.len(), 1);
         winners.pop().unwrap()
     });
-    let _neighbor = shared.reserve_agent("one", "b", one).unwrap();
-    let _other_mac = shared.reserve_agent("two", "a", two).unwrap();
+    let _neighbor = shared.reserve_agent("one", "b", &one["b"]).unwrap();
+    let _other_mac = shared.reserve_agent("two", "a", &two["a"]).unwrap();
     {
         let mut pending = Box::pin(old.open());
         tokio::select! {
@@ -158,25 +158,53 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
             message = receiver.recv() => assert!(matches!(message,Some(HubMessage::OpenAgentCircuit { .. }))),
         }
         assert!(matches!(
-            shared.reserve_agent("one", "a", one),
+            shared.reserve_agent("one", "a", &one["a"]),
             Err(CircuitError::Busy)
         ));
     }
     assert!(lock(&shared.circuits).is_empty());
     let (mut replacement, new) = connect("one");
     assert!(matches!(
-        shared.reserve_agent("one", "a", one),
+        shared.reserve_agent("one", "a", &one["a"]),
         Err(CircuitError::NotConnected)
     ));
     assert!(old.disconnected.is_cancelled());
-    let current = shared.reserve_agent("one", "a", new).unwrap();
+    let current = shared.reserve_agent("one", "a", &new["a"]).unwrap();
     assert!(matches!(old.open().await, Err(CircuitError::NotConnected)));
     assert!(replacement.try_recv().is_err());
     drop(old);
     assert!(matches!(
-        shared.reserve_agent("one", "a", new),
+        shared.reserve_agent("one", "a", &new["a"]),
         Err(CircuitError::Busy)
     ));
     drop(current);
-    assert!(shared.reserve_agent("one", "a", new).is_ok());
+    assert!(shared.reserve_agent("one", "a", &new["a"]).is_ok());
+    let (connection, mut rows) = {
+        let hosts = lock(&shared.hosts);
+        (hosts["one"].connection, hosts["one"].devices.clone())
+    };
+    rows[0].state = "shutdown".into();
+    shared.set_devices("one", connection, rows.clone());
+    let lease = shared.reserve_agent("one", "a", &new["a"]).unwrap();
+    rows[0].model = Some("A different phone".into());
+    shared.set_devices("one", connection, rows.clone());
+    assert!(matches!(
+        lease.open().await,
+        Err(CircuitError::NotConnected)
+    ));
+    assert!(replacement.try_recv().is_err());
+    drop(lease);
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &new["a"]),
+        Err(CircuitError::NotConnected)
+    ));
+    shared.set_devices("one", connection, vec![]);
+    shared.set_devices("one", connection, rows.clone());
+    assert!(matches!(
+        shared.reserve_agent("one", "b", &new["b"]),
+        Err(CircuitError::NotConnected)
+    ));
+    rows.push(rows[0].clone());
+    shared.set_devices("one", connection, rows);
+    assert!(!lock(&shared.hosts)["one"].agent_revisions.contains_key("a"));
 }

@@ -284,7 +284,7 @@ pub(super) async fn read(
     let Ok(_slot) = shared.inspections.try_acquire() else {
         return refuse(BUSY);
     };
-    let lease = match shared.reserve_agent(&target.host, &target.device, target.connection) {
+    let lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
         Ok(lease) => lease,
         Err(CircuitError::Busy) => return refuse(UNAVAILABLE),
         Err(_) => return refuse(LOST),

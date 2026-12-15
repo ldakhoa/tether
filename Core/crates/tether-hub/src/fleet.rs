@@ -146,6 +146,7 @@ pub struct LiveHost {
     ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
     pending_circuits: usize,
     agent_leases: HashSet<String>,
+    agent_revisions: HashMap<String, String>,
 }
 
 /// Exclusive for the lifetime of one authenticated request, including the wait
@@ -155,15 +156,25 @@ pub(crate) struct AgentLease<'a> {
     shared: &'a Shared,
     host: &'a str,
     device: &'a str,
+    revision: String,
     connection: u64,
     pub disconnected: CancellationToken,
 }
 
 impl AgentLease<'_> {
     pub async fn open(&self) -> Result<Circuit, CircuitError> {
-        self.shared
-            .request_circuit(self.host, Some((self.device, self.connection)))
-            .await
+        let circuit = self
+            .shared
+            .request_circuit(self.host, Some((self.device, &self.revision)))
+            .await?;
+        // The Mac may have refreshed its inventory while opening the circuit.
+        if !lock(&self.shared.hosts)
+            .get(self.host)
+            .is_some_and(|host| host.matches_agent(self.device, &self.revision))
+        {
+            return Err(CircuitError::NotConnected);
+        }
+        Ok(circuit)
     }
 }
 
@@ -178,12 +189,45 @@ impl Drop for AgentLease<'_> {
 }
 
 impl LiveHost {
-    fn supports_agent(&self, device: &str) -> bool {
-        self.device_agent
-            && !self.cancel.is_cancelled()
-            && self.devices.iter().any(|entry| {
-                entry.id == device && matches!(entry.kind.as_str(), "simulator" | "emulator")
-            })
+    fn matches_agent(&self, device: &str, revision: &str) -> bool {
+        !self.cancel.is_cancelled()
+            && self
+                .agent_revisions
+                .get(device)
+                .is_some_and(|current| current == revision)
+    }
+
+    /// An opaque precondition for discovery followed by a later claim. Renew
+    /// on reconnect, removal or identity changes, including a reused AVD name.
+    /// Ordinary load, session and boot reports must not invalidate a waiting client.
+    fn refresh_agent_revisions(&mut self, devices: &[DeviceSummary]) {
+        if !self.device_agent {
+            return;
+        }
+        let old: HashMap<_, _> = self.devices.iter().map(|row| (&row.id, row)).collect();
+        let mut revisions = HashMap::new();
+        let mut seen = HashSet::new();
+        for row in devices {
+            if !seen.insert(&row.id) {
+                revisions.remove(&row.id);
+                continue;
+            }
+            if !matches!(row.kind.as_str(), "simulator" | "emulator") {
+                continue;
+            }
+            let prior = old.get(&row.id).filter(|previous| {
+                previous.kind == row.kind
+                    && previous.platform == row.platform
+                    && previous.os_version == row.os_version
+                    && previous.model == row.model
+                    && previous.name == row.name
+            });
+            let revision = prior
+                .and_then(|_| self.agent_revisions.remove(&row.id))
+                .unwrap_or_else(secrets::random_secret);
+            revisions.insert(row.id.clone(), revision);
+        }
+        self.agent_revisions = revisions;
     }
 }
 
@@ -564,6 +608,7 @@ impl Shared {
             ends: HashMap::new(),
             pending_circuits: 0,
             agent_leases: HashSet::new(),
+            agent_revisions: HashMap::new(),
         };
         if let Some(previous) = lock(&self.hosts).insert(record.id.clone(), live) {
             *lock(&previous.close) = Some((
@@ -657,6 +702,7 @@ impl Shared {
                     device.start = None;
                 }
             }
+            host.refresh_agent_revisions(&devices);
             host.devices = devices;
         }
     }
@@ -797,8 +843,10 @@ impl Shared {
                     "devices": devices,
                 });
                 if for_agents && let Some(host) = live {
-                    row["connection"] = host.connection.into();
                     for (index, device) in devices.iter().enumerate() {
+                        if let Some(revision) = host.agent_revisions.get(&device.id) {
+                            row["devices"][index]["revision"] = revision.clone().into();
+                        }
                         if host.agent_leases.contains(&device.id) {
                             row["devices"][index]["reserved"] = true.into();
                         }
@@ -1000,11 +1048,11 @@ impl Shared {
         &'a self,
         id: &'a str,
         device: &'a str,
-        connection: u64,
+        revision: &str,
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
         let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-        if host.connection != connection || !host.supports_agent(device) {
+        if !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
         }
         if !host.agent_leases.insert(device.to_owned()) {
@@ -1014,6 +1062,7 @@ impl Shared {
             shared: self,
             host: id,
             device,
+            revision: revision.to_owned(),
             connection: host.connection,
             disconnected: host.cancel.clone(),
         })
@@ -1022,15 +1071,15 @@ impl Shared {
     async fn request_circuit(
         &self,
         id: &str,
-        agent: Option<(&str, u64)>,
+        agent: Option<(&str, &str)>,
     ) -> Result<Circuit, CircuitError> {
         let circuit = secrets::random_secret();
         let (deliver, delivered) = oneshot::channel();
         let (sender, connection) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-            if let Some((device, connection)) = agent
-                && (host.connection != connection || !host.supports_agent(device))
+            if let Some((device, revision)) = agent
+                && !host.matches_agent(device, revision)
             {
                 return Err(CircuitError::NotConnected);
             }

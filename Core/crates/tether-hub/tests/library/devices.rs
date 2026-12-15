@@ -432,6 +432,24 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
     let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
     let control = device["token"].as_str().unwrap();
     let channel = path("emulator").replace("/sessions/", "/devices/");
+    let revision = devices["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "emulator")
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap();
+    let claims = probe.claims.load(Ordering::SeqCst);
+    for query in ["revision=stale", "revision=", "revision=a&revision=b"] {
+        assert!(
+            dial.open(&format!("{channel}?{query}"), control)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(probe.claims.load(Ordering::SeqCst), claims);
+    let channel = format!("{channel}?revision={revision}");
     probe.overloaded.store(true, Ordering::SeqCst);
     assert_eq!(get(&screen).await.status, StatusCode::CONFLICT);
     let mut refused = WsByteStream::new(dial.open(&channel, control).await.unwrap());
