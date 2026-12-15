@@ -1168,6 +1168,93 @@ async fn selector_patches_are_scoped_to_the_failed_touch_and_built_from_safe_map
 }
 
 #[tokio::test]
+async fn flow_causes_uncover_mixed_failures_without_changing_the_run_outcome() {
+    let fleet = Fleet::start("mixed-causes").await;
+    let admin = admin(&fleet).await;
+    let request = json!({"client":"local","flows":[{"name":"Checkout"},{"name":"Login"},
+        {"name":"Checkout retry"},{"name":"Search"},{"name":"Unknown"},{"name":"Passed"}]});
+    let run = ok(send(&fleet, &admin, "POST", "/api/v1/runs", request).await);
+    let path = format!("/api/v1/runs/{}", run["id"].as_str().unwrap());
+    assert_eq!(
+        ok(fleet.get(&path, &admin).await)["failureGroups"],
+        json!({})
+    );
+    for (index, kind) in [
+        "environment",
+        "product",
+        "product",
+        "environment",
+        "legacy",
+        "environment",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let status = if index == 5 { "passed" } else { "failed" };
+        let mut result = json!({"status":status,"failureKind":kind,"durationMs":2,
+            "steps":[{"name":"tap","status":status,"durationMs":1}]});
+        if index == 2 {
+            result["attempts"] = json!([{"outcome":"product","durationMs":1,"steps":1},
+                {"outcome":"passed","durationMs":1,"steps":1}]);
+        }
+        ok(send(
+            &fleet,
+            &admin,
+            "POST",
+            &format!("{path}/flows/{index}"),
+            result,
+        )
+        .await);
+    }
+    let groups = json!({"product":{"count":1,"first":1},"environment":{"count":2,"first":0},
+        "flaky":{"count":1,"first":2},"unknown":{"count":1,"first":4}});
+    let live = ok(fleet
+        .get(
+            "/api/v1/runs?flowFailureKind=environment&status=running",
+            &admin,
+        )
+        .await);
+    assert_eq!(live["items"][0]["failureGroups"], groups);
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        &format!("{path}/finish"),
+        json!({"status":"failed","exitCode":1}),
+    )
+    .await);
+    let report = ok(fleet.get(&path, &admin).await);
+    assert_eq!(report["failureKind"], "product");
+    assert_eq!(report["failureGroups"], groups);
+    assert_eq!(report["flakyCount"], 1);
+    for filter in [
+        "failureKind=product&flowFailureKind=environment&flow=CHECK",
+        "flowFailureKind=environment&flow=Checkout&flaky=0",
+        "flowFailureKind=product&flow=Checkout&flaky=1",
+    ] {
+        let page = ok(fleet.get(&format!("/api/v1/runs?{filter}"), &admin).await);
+        assert_eq!(page["items"][0]["failureGroups"], groups, "{filter}");
+    }
+    for filter in [
+        "failureKind=environment",
+        "flowFailureKind=environment&flow=Login",
+        "flowFailureKind=environment&flow=Passed",
+        "flowFailureKind=environment&flaky=1",
+        "flowFailureKind=product&flow=Checkout&flaky=0",
+    ] {
+        let page = ok(fleet.get(&format!("/api/v1/runs?{filter}"), &admin).await);
+        assert_eq!(page["items"], json!([]), "{filter}");
+    }
+    assert_eq!(
+        fleet
+            .get("/api/v1/runs?flowFailureKind=bogus", &admin)
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
 async fn flaky_pages_skip_unrecovered_retries_in_both_directions() {
     let fleet = Fleet::start("library-flaky").await;
     let admin = admin(&fleet).await;

@@ -516,7 +516,11 @@ const SELECT: &str = "SELECT r.*,a.name AS app,b.platform,COALESCE(b.version_nam
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id) AS total,
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='passed') AS passed,
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='failed') AS failed,
-    (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='failed' AND json_extract(result,'$.flaky')=1) AS flaky_count,
+    (SELECT json_group_object(cause,json_object('count',amount,'first',first_idx)) FROM
+        (SELECT CASE WHEN json_extract(result,'$.flaky')=1 THEN 'flaky'
+                WHEN json_extract(result,'$.failureKind') IN ('product','environment') THEN json_extract(result,'$.failureKind')
+                ELSE 'unknown' END AS cause,COUNT(*) AS amount,MIN(idx) AS first_idx
+         FROM flow_cases WHERE run_id=r.id AND status='failed' GROUP BY cause)) AS failure_groups,
     (SELECT COUNT(*) FROM flow_cases WHERE run_id=r.id AND status='skipped') AS skipped
     FROM flow_runs r LEFT JOIN builds b ON b.id=r.build_id LEFT JOIN apps a ON a.id=b.app_id";
 
@@ -524,6 +528,8 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
     let string = |key: &str| row.get::<_, Option<String>>(key);
     let number = |key: &str| row.get::<_, Option<i64>>(key);
     let ci = json_column(row, "ci")?;
+    let groups = json_column(row, "failure_groups")?;
+    let flaky = groups["flaky"]["count"].as_i64().unwrap_or_default();
     let build = if let Some(build_id) = number("build_id")? {
         json!({"id":build_id,"appName":string("app")?,"versionName":string("version")?,"buildNumber":string("number")?,"platform":string("platform")?})
     } else {
@@ -533,7 +539,7 @@ fn summary(row: &Row) -> rusqlite::Result<Value> {
         json!({"id":string("id")?,"status":string("status")?,"failureKind":string("failure_kind")?,"errorMessage":string("message")?,
         "createdAt":number("created_at")?,"finishedAt":number("finished_at")?,"createdBy":string("author")?,"finishedBy":string("finished_by")?,"client":string("client")?,
         "exitCode":number("exit_code")?,"isCi":!ci.is_null(),"ci":ci,"build":build,"total":number("total")?,"passed":number("passed")?,
-        "failed":number("failed")?,"flakyCount":number("flaky_count")?,"skipped":number("skipped")?,"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
+        "failed":number("failed")?,"flakyCount":flaky,"failureGroups":groups,"skipped":number("skipped")?,"serviceTier":json_column(row, "service_tier")?,"resetRequested":row.get::<_,bool>("reset_requested")?}),
     )
 }
 
@@ -554,15 +560,15 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
         _ => None,
     };
     let build_id = query.get("build").map(id).transpose()?;
-    let failure = match query.get("failureKind").and_then(Value::as_str) {
-        None | Some("") => None,
-        Some(kind @ ("product" | "environment")) => Some(kind),
-        _ => {
-            return Err(invalid(
-                "Choose product or environment as the failure cause.",
-            ));
-        }
+    let kind = |field: &str| match query[field].as_str() {
+        None | Some("") => Ok(None),
+        Some(kind @ ("product" | "environment")) => Ok(Some(kind)),
+        _ => Err(invalid(
+            "Choose product or environment as the failure cause.",
+        )),
     };
+    let failure = kind("failureKind")?;
+    let flow_failure = kind("flowFailureKind")?;
     let flaky = match query.get("flaky").and_then(Value::as_str) {
         None | Some("") => None,
         Some("1") => Some(true),
@@ -579,10 +585,13 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
     let order = if after.is_some() { "ASC" } else { "DESC" };
     let sql = format!("{SELECT} WHERE (?1 IS NULL OR r.seq<?1) AND (?2 IS NULL OR r.seq>?2) AND (?3 IS NULL OR (r.ci IS NOT NULL)=?3)
         AND (?4 IS NULL OR r.build_id=?4) AND (?5 IS NULL OR r.status=?5)
-        AND (?6 IS NULL OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id AND instr(lower(name),lower(?6))>0))
+        AND ((?6 IS NULL AND ?11 IS NULL) OR EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
+            AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND (?11 IS NULL OR (status='failed' AND json_extract(result,'$.failureKind')=?11))))
         AND (?7 IS NULL OR r.failure_kind=?7)
         AND (?8 IS NULL OR ?8=EXISTS(SELECT 1 FROM flow_cases WHERE run_id=r.id
             AND status='failed' AND (?6 IS NULL OR instr(lower(name),lower(?6))>0)
+            AND (?11 IS NULL OR json_extract(result,'$.failureKind')=?11)
             AND json_extract(result,'$.flaky')=1))
         AND (?9 IS NULL OR instr(lower(r.id),lower(?9))>0 OR instr(lower(r.author),lower(?9))>0
             OR instr(lower(a.name),lower(?9))>0 OR instr(lower(json_extract(r.ci,'$.branch')),lower(?9))>0
@@ -601,7 +610,8 @@ pub fn list(database: &Connection, query: &Value) -> Result<Value> {
                 failure,
                 flaky,
                 context,
-                limit + 1
+                limit + 1,
+                flow_failure
             ],
             |row| Ok((row.get::<_, i64>("seq")?, summary(row)?)),
         )?
