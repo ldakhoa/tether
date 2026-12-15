@@ -184,6 +184,7 @@ E229 9f4165cb P0-03 private iOS pasteboard probe and safety checks in Scripts/fi
 E230 9edc7f1b resolves Node 26.15.0 half-close failure in the local delay fixture. Hosted run 49671807177 failed before simulator setup.
 E231 14811b2e NET/L6 replay checks after loss of local filter state. Real process identity and simulated filter replies tested separately.
 E232 fa277116 L5/L6, original simulator directory removal via NOTE_DELETE, slot retirement and hosted XML coverage.
+E233 35cf5998 tests timeout and cancellation through the slot, plus prior strict daemon regression on d9a78479.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
