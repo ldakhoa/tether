@@ -160,6 +160,7 @@ E205 Shared daemon crash during native cleanup on iOS and Android from Scripts/f
 E206 Local Node 24.22.3 recovery checks and dedicated workflow 2c88987d. Hosted 0c68a5bf capacity failures recorded separately.
 E207 DeviceSessions boot admission and SessionCleanupTests at bf3995c9. Reproduction on d537f8e7.
 E208 Shared cold boot interruption via Scripts/test-flow-fleet.mjs and Scripts/fixtures/fleet-shutdown.mjs at 030019e2.
+E209 Browser authorization and restart coverage at c4d225e7, gated self-hosted workflow at 9bd23cf5 and local shutdown repeats on bf3995c9.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
