@@ -429,6 +429,21 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
         agent::receive(&mut held, MAX_REPLY).await.unwrap(),
         Reply::Ready
     ));
+    let busy = list().await;
+    for item in busy["items"].as_array().unwrap() {
+        assert_eq!(item["busy"], item["kind"] == "emulator");
+        assert!(item.get("connection").is_none());
+    }
+    // This Mac double deliberately accepts every claim. A concurrent client
+    // must never get as far as the Mac, even using the same control token.
+    let claims = probe.claims.load(Ordering::SeqCst);
+    let mut contender = WsByteStream::new(dial.open(&channel, control).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut contender, MAX_REPLY).await.unwrap(),
+        Reply::Failed { message } if message == "Device already in use."
+    ));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), claims);
+    assert!(actions.held.load(Ordering::SeqCst));
     agent::send(
         &mut held,
         &json!({"tool":"boot_device","arguments":{"admission":"immediate"}}),
@@ -458,6 +473,15 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
     probe.stall.store(true, Ordering::SeqCst);
     let revoke = async {
         eventually("reading", async || probe.reading.load(Ordering::SeqCst)).await;
+        let claims = probe.claims.load(Ordering::SeqCst);
+        let channel = route.replace("/sessions/", "/devices/");
+        let mut agent = WsByteStream::new(dial.open(&channel, control).await.unwrap());
+        assert!(matches!(
+            agent::receive(&mut agent, MAX_REPLY).await.unwrap(),
+            Reply::Failed { message } if message == "Device already in use."
+        ));
+        assert_eq!(get(&screen).await.status, StatusCode::CONFLICT);
+        assert_eq!(probe.claims.load(Ordering::SeqCst), claims);
         let account = ok(fleet.get("/api/account", &cookie).await);
         let id = &account["tokens"]
             .as_array()

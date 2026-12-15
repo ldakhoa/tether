@@ -145,6 +145,46 @@ pub struct LiveHost {
     pairings: HashMap<u64, oneshot::Sender<Result<String, String>>>,
     ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
     pending_circuits: usize,
+    agent_leases: HashSet<String>,
+}
+
+/// Exclusive for the lifetime of one authenticated request, including the wait
+/// for its circuit. The Mac still has to grant and maintain the actual hold.
+/// A replacement connection has its own set, even if device IDs are reused.
+pub(crate) struct AgentLease<'a> {
+    shared: &'a Shared,
+    host: &'a str,
+    device: &'a str,
+    connection: u64,
+    pub disconnected: CancellationToken,
+}
+
+impl AgentLease<'_> {
+    pub async fn open(&self) -> Result<Circuit, CircuitError> {
+        self.shared
+            .request_circuit(self.host, Some((self.device, self.connection)))
+            .await
+    }
+}
+
+impl Drop for AgentLease<'_> {
+    fn drop(&mut self) {
+        if let Some(host) = lock(&self.shared.hosts).get_mut(self.host)
+            && host.connection == self.connection
+        {
+            host.agent_leases.remove(self.device);
+        }
+    }
+}
+
+impl LiveHost {
+    fn supports_agent(&self, device: &str) -> bool {
+        self.device_agent
+            && !self.cancel.is_cancelled()
+            && self.devices.iter().any(|entry| {
+                entry.id == device && matches!(entry.kind.as_str(), "simulator" | "emulator")
+            })
+    }
 }
 
 struct PendingCircuit {
@@ -523,6 +563,7 @@ impl Shared {
             pairings: HashMap::new(),
             ends: HashMap::new(),
             pending_circuits: 0,
+            agent_leases: HashSet::new(),
         };
         if let Some(previous) = lock(&self.hosts).insert(record.id.clone(), live) {
             *lock(&previous.close) = Some((
@@ -674,6 +715,16 @@ impl Shared {
     }
 
     pub fn device_listing(&self, include_builds: bool) -> Vec<serde_json::Value> {
+        self.build_listing(include_builds, false)
+    }
+
+    /// Internal agent selection snapshot. Never expose connection generations
+    /// or provisional agent reservations as Mac-reported browser sessions.
+    pub(crate) fn agent_listing(&self) -> Vec<serde_json::Value> {
+        self.build_listing(false, true)
+    }
+
+    fn build_listing(&self, include_builds: bool, for_agents: bool) -> Vec<serde_json::Value> {
         self.refresh();
         let last_seen = self.history.last_seen();
         let fleet = self.fleet();
@@ -719,7 +770,7 @@ impl Shared {
                     .map(|(load, limit)| admission::overload(&load.report, limit))
                     .filter(|over| over.any())
                     .map(|over| serde_json::json!({ "cpu": over.cpu, "memory": over.memory }));
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "id": record.id,
                     "name": record.name,
                     "connected": live.is_some(),
@@ -744,7 +795,16 @@ impl Shared {
                     "manages_devices": live.is_some_and(|host| host.manage_devices),
                     "device_agent": live.is_some_and(|host| host.device_agent),
                     "devices": devices,
-                })
+                });
+                if for_agents && let Some(host) = live {
+                    row["connection"] = host.connection.into();
+                    for (index, device) in devices.iter().enumerate() {
+                        if host.agent_leases.contains(&device.id) {
+                            row["devices"][index]["reserved"] = true.into();
+                        }
+                    }
+                }
+                row
             })
             .collect();
         drop(hosts);
@@ -936,22 +996,41 @@ impl Shared {
         self.request_circuit(id, None).await
     }
 
-    pub async fn request_circuit(
+    pub(crate) fn reserve_agent<'a>(
+        &'a self,
+        id: &'a str,
+        device: &'a str,
+        connection: u64,
+    ) -> Result<AgentLease<'a>, CircuitError> {
+        let mut hosts = lock(&self.hosts);
+        let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+        if host.connection != connection || !host.supports_agent(device) {
+            return Err(CircuitError::NotConnected);
+        }
+        if !host.agent_leases.insert(device.to_owned()) {
+            return Err(CircuitError::Busy);
+        }
+        Ok(AgentLease {
+            shared: self,
+            host: id,
+            device,
+            connection: host.connection,
+            disconnected: host.cancel.clone(),
+        })
+    }
+
+    async fn request_circuit(
         &self,
         id: &str,
-        device: Option<&str>,
+        agent: Option<(&str, u64)>,
     ) -> Result<Circuit, CircuitError> {
         let circuit = secrets::random_secret();
         let (deliver, delivered) = oneshot::channel();
         let (sender, connection) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-            if let Some(device) = device
-                && (!host.device_agent
-                    || !host.devices.iter().any(|entry| {
-                        entry.id == device
-                            && matches!(entry.kind.as_str(), "simulator" | "emulator")
-                    }))
+            if let Some((device, connection)) = agent
+                && (host.connection != connection || !host.supports_agent(device))
             {
                 return Err(CircuitError::NotConnected);
             }
@@ -976,8 +1055,8 @@ impl Shared {
             connection,
             circuit: &circuit,
         };
-        let message = match device {
-            Some(device) => HubMessage::OpenAgentCircuit {
+        let message = match agent {
+            Some((device, _)) => HubMessage::OpenAgentCircuit {
                 circuit: circuit.clone(),
                 device: device.to_owned(),
                 library_transfers: true,
@@ -1003,9 +1082,10 @@ impl Shared {
         circuit: &str,
         id: &str,
     ) -> Result<oneshot::Sender<Circuit>, CircuitError> {
-        // Never hold the circuits' lock while taking the hosts' one: open_circuit takes them
-        // the other way round.
-        let connection = lock(&self.hosts).get(id).map(|host| host.connection);
+        // Match request_circuit's lock order so a reconnect cannot slip between
+        // checking the generation and claiming a circuit.
+        let hosts = lock(&self.hosts);
+        let connection = hosts.get(id).map(|host| host.connection);
         let mut circuits = lock(&self.circuits);
         let pending = circuits.get(circuit).ok_or(CircuitError::Unknown)?;
         if pending.host != id {

@@ -27,12 +27,13 @@ type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
 
 struct Target {
     host: String,
+    connection: u64,
     device: String,
     summary: Value,
 }
 
 fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
-    let mut hosts = shared.listing();
+    let mut hosts = shared.agent_listing();
     let fleet = shared.fleet();
     fleet
         .team
@@ -54,12 +55,13 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),
                 "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
                 "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
-                "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null(),
+                "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || entry["reserved"] == true,
                 "serviceTier": entry["service_tier"],
                 "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
             });
             targets.push(Target {
                 host: id.to_owned(),
+                connection: host["connection"].as_u64()?,
                 device: device.to_owned(),
                 summary,
             });
@@ -131,9 +133,6 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         else {
             return;
         };
-        let Some(disconnected) = shared.host_cancel(&target.host) else {
-            return;
-        };
         if !shared.allows_device_agent(&hash) {
             return;
         }
@@ -143,10 +142,30 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             Some(websocket_config().max_message_size(Some(MAX_CIRCUIT_CHUNK))),
         )
         .await;
-        let Ok(circuit) = shared
-            .request_circuit(&target.host, Some(&target.device))
-            .await
-        else {
+        let mut client = Circuit::new(client);
+        let lease = match shared.reserve_agent(&target.host, &target.device, target.connection) {
+            Ok(lease) => lease,
+            Err(crate::fleet::CircuitError::Busy) => {
+                let reply = Reply::Failed {
+                    message: "Device already in use.".into(),
+                };
+                let _ = timeout(
+                    Duration::from_secs(5),
+                    send(&mut client, &reply, MAX_REQUEST),
+                )
+                .await;
+                return;
+            }
+            Err(_) => return,
+        };
+        let Ok(circuit) = (tokio::select! {
+            biased;
+            _ = shared.shutdown.cancelled() => return,
+            _ = lease.disconnected.cancelled() => return,
+            _ = revoked(&shared, &hash) => return,
+            _ = client.read_u8() => return,
+            result = lease.open() => result,
+        }) else {
             return;
         };
         let _host_permit = circuit.permit;
@@ -157,9 +176,9 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         tokio::select! {
             _ = shared.shutdown.cancelled() => {}
-            _ = disconnected.cancelled() => {}
+            _ = lease.disconnected.cancelled() => {}
             _ = revoked(&shared, &hash) => {}
-            _ = relay(&shared, &hash, target.summary["sessionId"].as_str().unwrap(), platform, Circuit::new(client), Circuit::new(circuit.socket)) => {}
+            _ = relay(&shared, &hash, target.summary["sessionId"].as_str().unwrap(), platform, client, Circuit::new(circuit.socket)) => {}
         }
     });
     switching(accept)

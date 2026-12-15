@@ -13,7 +13,7 @@ use tokio::time::timeout;
 
 use super::super::{Body, Shared, error, full, secure};
 use super::{Circuit, Target, revoked};
-use crate::fleet::CircuitError;
+use crate::fleet::{AgentLease, CircuitError};
 
 type Failure = (StatusCode, &'static str);
 type Payload = (&'static str, Vec<u8>);
@@ -188,17 +188,14 @@ fn reach_results(reply: Reply, count: usize) -> Result<Option<Vec<Outcome>>, Fai
 async fn inspect(
     shared: &Shared,
     hash: &str,
-    target: &Target,
+    lease: &AgentLease<'_>,
     operation: Read,
 ) -> Result<Payload, Failure> {
-    let circuit = shared
-        .request_circuit(&target.host, Some(&target.device))
-        .await
-        .map_err(|reason| match reason {
-            CircuitError::Busy => BUSY,
-            CircuitError::TimedOut => TIMEOUT,
-            _ => LOST,
-        })?;
+    let circuit = lease.open().await.map_err(|reason| match reason {
+        CircuitError::Busy => BUSY,
+        CircuitError::TimedOut => TIMEOUT,
+        _ => LOST,
+    })?;
     let _permit = circuit.permit;
     let mut host = Circuit::new(circuit.socket);
     match receive(&mut host, MAX_REQUEST).await.map_err(|_| LOST)? {
@@ -287,8 +284,10 @@ pub(super) async fn read(
     let Ok(_slot) = shared.inspections.try_acquire() else {
         return refuse(BUSY);
     };
-    let Some(disconnected) = shared.host_cancel(&target.host) else {
-        return refuse(LOST);
+    let lease = match shared.reserve_agent(&target.host, &target.device, target.connection) {
+        Ok(lease) => lease,
+        Err(CircuitError::Busy) => return refuse(UNAVAILABLE),
+        Err(_) => return refuse(LOST),
     };
     let limit = match &operation {
         Read::Screen(_) => Duration::from_secs(10),
@@ -298,9 +297,9 @@ pub(super) async fn read(
     let result = tokio::select! {
         biased;
         _ = shared.shutdown.cancelled() => Err(LOST),
-        _ = disconnected.cancelled() => Err(LOST),
+        _ = lease.disconnected.cancelled() => Err(LOST),
         _ = revoked(shared, hash) => Err(DENIED),
-        answer = timeout(limit, inspect(shared, hash, target, operation)) => answer.unwrap_or(Err(TIMEOUT)),
+        answer = timeout(limit, inspect(shared, hash, &lease, operation)) => answer.unwrap_or(Err(TIMEOUT)),
     };
     if !shared.allows_device_agent(hash) {
         return refuse(DENIED);

@@ -66,3 +66,117 @@ async fn cancelled_waits_free_slots_and_never_decrement_a_replacement_host() {
     assert_eq!(pending(), 0);
     assert!(lock(&shared.circuits).is_empty());
 }
+
+#[tokio::test]
+async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
+    let folder = tempfile::tempdir().unwrap();
+    let shared = Shared::new(
+        StateDir::open(folder.path()).unwrap(),
+        History::open(folder.path(), now()).unwrap(),
+        OriginPolicy::new(None),
+        HashSet::new(),
+        None,
+        FleetRules::default(),
+    )
+    .unwrap();
+    let connect = |id: &str| {
+        let (sender, receiver) = mpsc::channel(4);
+        let connection = shared.connect_host(
+            &HostRecord {
+                id: id.into(),
+                name: id.into(),
+                token_hash: id.into(),
+                created_at: now(),
+            },
+            sender,
+            "test".into(),
+            HostFeatures {
+                sessions: true,
+                admission: true,
+                device_agent: true,
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            Default::default(),
+        );
+        let devices = ["a", "b", "physical"].map(|id| DeviceSummary {
+            id: id.into(),
+            name: id.into(),
+            kind: if id == "physical" {
+                "physical"
+            } else {
+                "simulator"
+            }
+            .into(),
+            platform: "iOS".into(),
+            os_version: None,
+            service_tier: None,
+            state: "booted".into(),
+            session: None,
+            start: None,
+            model: None,
+            unavailable_reason: None,
+        });
+        shared.set_devices(id, connection, devices.into());
+        (receiver, connection)
+    };
+    let (mut receiver, one) = connect("one");
+    let (_other, two) = connect("two");
+    for id in ["missing", "physical"] {
+        assert!(matches!(
+            shared.reserve_agent("one", id, one),
+            Err(CircuitError::NotConnected)
+        ));
+    }
+    let barrier = std::sync::Barrier::new(8);
+    let old = std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    shared.reserve_agent("one", "a", one)
+                })
+            })
+            .collect();
+        let mut winners = Vec::new();
+        for attempt in attempts {
+            match attempt.join().unwrap() {
+                Ok(lease) => winners.push(lease),
+                Err(CircuitError::Busy) => {}
+                Err(error) => panic!("unexpected error {error:?}"),
+            }
+        }
+        assert_eq!(winners.len(), 1);
+        winners.pop().unwrap()
+    });
+    let _neighbor = shared.reserve_agent("one", "b", one).unwrap();
+    let _other_mac = shared.reserve_agent("two", "a", two).unwrap();
+    {
+        let mut pending = Box::pin(old.open());
+        tokio::select! {
+            _ = &mut pending => panic!("should wait for the Mac"),
+            message = receiver.recv() => assert!(matches!(message,Some(HubMessage::OpenAgentCircuit { .. }))),
+        }
+        assert!(matches!(
+            shared.reserve_agent("one", "a", one),
+            Err(CircuitError::Busy)
+        ));
+    }
+    assert!(lock(&shared.circuits).is_empty());
+    let (mut replacement, new) = connect("one");
+    assert!(matches!(
+        shared.reserve_agent("one", "a", one),
+        Err(CircuitError::NotConnected)
+    ));
+    assert!(old.disconnected.is_cancelled());
+    let current = shared.reserve_agent("one", "a", new).unwrap();
+    assert!(matches!(old.open().await, Err(CircuitError::NotConnected)));
+    assert!(replacement.try_recv().is_err());
+    drop(old);
+    assert!(matches!(
+        shared.reserve_agent("one", "a", new),
+        Err(CircuitError::Busy)
+    ));
+    drop(current);
+    assert!(shared.reserve_agent("one", "a", new).is_ok());
+}
