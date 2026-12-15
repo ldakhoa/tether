@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -1025,7 +1026,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
             ...(iosLogin ? ['ios-login', liveName] : [])], env)
         let reported = 0
-        await until('suite driver to confirm its native device', () => {
+        await until('suite driver to confirm its native device', async () => {
+            if (child.exitCode !== null || child.signalCode !== null) {
+                await Promise.race([child.done, delay(1000)])
+                for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
+                assert.equal(child.signalCode, null, 'suite CLI terminated by signal')
+            }
             if (iosLogin) {
                 const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
                 for (const sample of times.slice(reported)) progress(sample + ' ms')
