@@ -63,6 +63,22 @@ upload fails, the CLI warns once and keeps the test result. After sending the fi
 the CLI gives queued uploads the rest of its ten-second finish window. Cancellation can drop
 unfinished clips. To replay a shared clip, open **Runs → Play Video** on the hub.
 
+## Review a failure
+
+Choose **View in video** on a failed step to open the recording paused at that step.
+You can also press **J** or **K** on the run to focus a failure, then **Enter** to see it.
+The play icon on other steps opens their frames. **Play Video** plays from the beginning.
+
+Use **Previous** and **Next** or **J** and **K** inside the player to move between steps.
+Single-key shortcuts respect the dashboard setting and leave the slider and menus alone.
+Press **Esc** to return to the report. The browser fetches the video only when you open it.
+
+For a flow with retries, the report lists the first attempt's steps. Select the play icon
+beside an attempt to inspect its start. The step menu includes later attempts when the
+runner saved their timestamps. Steps beyond the first failure may have only a number.
+If a requested marker is missing, past the end or in a gap, the player stays paused at
+the beginning and explains why.
+
 ## Send a clip
 
 Use the run's original build-write token. For a run created in the browser, use the creator's
@@ -116,8 +132,11 @@ Example opening metadata for two steps and a swipe:
 }
 ```
 
-Times are relative to the first frame, not the wall clock. The player uses reported step
-durations when exact starts are absent. Each path is `[startX, startY, endX, endY]`, measured
+Times are relative to the first frame. List `stepStartsMs` in execution order across all
+attempts, including repeated steps. The player uses the step counts from the attempt history
+to split these timestamps. For the first attempt it estimates missing starts from reported
+durations and marks those times with **≈**. Retry markers stop at the first missing or
+out-of-order retry timestamp. Each path is `[startX, startY, endX, endY]`, measured
 from the top left in fractions of the video width and height. Use the same point twice for a
 tap or hold, and two simultaneous paths for a pinch. A WebM without a declared duration can
 include `durationMs` in the metadata.

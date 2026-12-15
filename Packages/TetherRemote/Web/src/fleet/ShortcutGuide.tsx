@@ -83,7 +83,8 @@ export function ShortcutGuide({ links, workspace, open, show, close, enabled, to
     if (enabled) rows.unshift(['Focus filter', ['/']], ['Next or previous result', ['J', 'K']]);
     if (links.some(link => link.href === '/#runs')) {
       rows.push(['Preview a focused build or run', ['Space']]);
-      if (enabled) rows.push(['Next or previous failure in a run', ['J', 'K']]);
+      rows.push(['View focused step in video', ['Enter']]);
+      if (enabled) rows.push(['Next or previous failure or video step', ['J', 'K']]);
     }
     groups.push(['Lists', rows]);
   }

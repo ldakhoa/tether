@@ -230,7 +230,7 @@ export interface RunFlow extends Outcome {
   skipReason?: string;
   failureMessage?: string;
   preview?: { src: string; label: string } | { note: string } | null;
-  movie?: { note?: string; play?: () => void } | null;
+  movie?: { note?: string; play?: (target?: { attempt: number; step: number }, shortcuts?: boolean) => void } | null;
   steps?: Array<Outcome & {
     name: string; durationMs: number; evidence?: string; reachNote?: string;
     message?: string; suggestions?: SelectorSuggestion[]; expectations?: FailedExpectation[];

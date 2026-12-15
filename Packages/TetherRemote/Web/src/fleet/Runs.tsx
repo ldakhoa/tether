@@ -222,6 +222,8 @@ function jumpToFailure(target: string) {
 
 function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: string | null; previous?: string; next?: string }) {
   const { steps = [], device, preview } = flow;
+  const shortcuts = useContext(FilterShortcuts);
+  const play = flow.movie?.play;
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const subtitle = [flow.file, device?.deviceName || device?.deviceId, device?.platform,
     flow.durationMs != null && elapsed(flow.durationMs), flow.skipReason].filter(Boolean).join(' · ');
@@ -233,17 +235,21 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
       </div>
       {subtitle && <p className="mt-1 text-xs text-secondary">{subtitle}</p>}
       {flow.attempts && <div className="mt-3 text-xs">
-        <ol aria-label="Attempts" className="flex flex-wrap gap-x-4 gap-y-1.5 tabular-nums">
+        <ol aria-label="Attempts" className="movie-attempts flex flex-wrap gap-x-4 gap-y-1.5 tabular-nums">
           {flow.attempts.map((attempt, index) => <li key={index}>
-            <span className="text-secondary">{index + 1}. </span>
+            <span className="text-secondary">Attempt {index + 1} · </span>
             {attempt.outcome === 'passed' ? 'Passed' : attempt.outcome === 'environment' ? 'Environment problem' : `Failed at step ${attempt.steps}`}
             <span className="text-secondary"> · {elapsed(attempt.durationMs)}</span>
+            {play && attempt.steps > 0 && <Tooltip label={`View attempt ${index + 1} in video`}>
+              <Button size="icon-sm" variant="ghost" aria-label={`View attempt ${index + 1} in video`}
+                onClick={() => play({ attempt: index, step: 0 }, shortcuts)}><Play size={12} aria-hidden /></Button>
+            </Tooltip>}
           </li>)}
         </ol>
         <p className="mt-2 text-secondary">{flow.flaky && 'Passed on retry but counted as failed. '}Showing the first failure.</p>
       </div>}
       {flow.failureMessage && <p className="mt-2 whitespace-pre-wrap font-medium">{flow.failureMessage}</p>}
-      {flow.movie?.play && <Button variant="outline" size="sm" className="mt-2" onClick={flow.movie.play}>
+      {play && <Button variant="outline" size="sm" className="mt-2" onClick={() => play(undefined, shortcuts)}>
         <Play size={12} aria-hidden />Play Video
       </Button>}
       {flow.movie?.note && <p className="mt-2 text-xs text-secondary">{flow.movie.note}</p>}
@@ -251,9 +257,23 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
       {steps.length > 0 && <details open={expanded ?? flow.status === 'failed'} className="mt-2"
         onToggle={event => setExpanded(event.currentTarget.open)}>
         <summary className="text-xs font-medium text-accent-text">{steps.length} {steps.length === 1 ? 'step' : 'steps'}</summary>
-        <ol>{steps.map((step, index) => <li key={index} id={`flow-${flow.idx}-step-${index}`} tabIndex={-1} className="rounded-md focus:ring-2 focus:ring-ring">
+        <ol>{steps.map((step, index) => <li key={index} id={`flow-${flow.idx}-step-${index}`} tabIndex={-1} className="rounded-md focus:ring-2 focus:ring-ring"
+          onKeyDown={event => {
+            if (play && event.target === event.currentTarget && event.key === 'Enter' && !event.repeat && !event.nativeEvent.isComposing
+              && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
+              event.preventDefault();
+              play({ attempt: 0, step: index }, shortcuts);
+            }
+          }}>
           <div>
-            <div className="flex flex-wrap items-center justify-between gap-1.5"><span className="font-medium">{step.name}</span><Outcome result={step} /></div>
+            <div className="flex flex-wrap items-center gap-1.5"><span className="mr-auto font-medium">{step.name}</span>
+              {play && <Button variant="ghost" size={step.status === 'failed' ? 'sm' : 'icon-sm'}
+                title={`View step ${index + 1} in video`} aria-label={`View step ${index + 1} in video · ${step.name}`}
+                onClick={() => play({ attempt: 0, step: index }, shortcuts)}>
+                <Play size={12} aria-hidden />{step.status === 'failed' && 'View in video'}
+              </Button>}
+              <Outcome result={step} />
+            </div>
             <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
             {step.expectations?.map(check => <ReviewCheck key={`${check.group}:${check.entry}`} step={index + 1} check={check} />)}

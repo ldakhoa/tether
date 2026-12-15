@@ -70,7 +70,8 @@ The first failure remains the reported step timeline and screenshot. JSON `attem
 outcomes, step counts, timings and local failure folders. Total duration sums attempt times.
 JUnit keeps one case with `failure type="flaky"` for a recovery and lists attempts in `system-out`.
 An updated hub shows the attempt history and counts flaky flows within failures. A shared video
-covers the attempts in order; step links refer to the first attempt.
+covers the attempts in order. Step links refer to the first attempt. Use the play icon next
+to each attempt to [review a retry](run-videos.md#review-a-failure) in the recording.
 
 ## Run on a fleet
 
