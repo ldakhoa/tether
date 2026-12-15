@@ -1393,6 +1393,17 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Chrome passed without skips in 51.68 s. Role changes, cross-Mac
   revocation latency and in-flight mutations need separate evidence.
 
+- E125 · Hosted 6a9f151b only. [Core and Linux](https://github.com/ldakhoa/tether/actions/runs/49591089734),
+  [dashboard](https://github.com/ldakhoa/tether/actions/runs/49591090096),
+  [image](https://github.com/ldakhoa/tether/actions/runs/49591089799)
+  and [iOS](https://github.com/ldakhoa/tether/actions/runs/49591089763) passed.
+  The optional CoreDevice preview failed to link and fell back to
+  devicectl. No physical-device claim. Pinned contention, owner loss,
+  retired Watch and successor release passed. Frame and cold suite
+  each passed once without skips. One loopback WS sample measured
+  19.05 ms request to grant and 328.04 ms grant to 589 × 1280 PNG.
+  Predates signed iOS login checks, lease caps and E122–124.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
