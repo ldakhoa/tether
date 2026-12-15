@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const [platform, expected, isolation] = process.argv.slice(2)
@@ -21,13 +20,30 @@ if (platform === 'android') {
     if (isolation) {
         assert.match(expected, /^Fleet-CI-[0-9a-f-]{36}$/i)
         assert.ok(['seed', 'verify'].includes(isolation))
-        const apk = fileURLToPath(new URL('../../Packages/TetherAndroid/Tests/TetherAndroidTests/Fixtures/TetherDebugApp.apk', import.meta.url))
+        const apk = 'isolation.apk'
         const app = 'dev.tether.testapp.debuggable'
         const call = (...args) => execFileSync(adb, ['-s', serial, ...args], { timeout: 20000, encoding: 'utf8' }).trim()
         const shell = (...args) => call('shell', ...args)
         console.error('worker check: fresh install')
         assert.equal(shell('pm', 'list', 'packages', app), '')
         assert.match(call('install', apk), /Success/)
+        console.error('worker check: runtime permission')
+        const camera = () => {
+            const dump = shell('dumpsys', 'package', app)
+            console.error('worker check: camera declaration')
+            assert.match(dump, /^\s*android\.permission\.CAMERA\s*$/m)
+            console.error('worker check: camera user')
+            assert.match(dump, /User 0:.*installed=true/)
+            console.error('worker check: runtime section')
+            assert.match(dump, /runtime permissions:/)
+            // A never-granted runtime permission may have no override row.
+            // Verify the same parser sees an explicit grant in the seed job.
+            const rows = dump.split('\n').filter(line => line.trim().startsWith('android.permission.CAMERA:'))
+            console.error('worker check: camera override')
+            for (const row of rows) assert.match(row, /granted=(true|false)\b/)
+            return rows.some(row => /granted=true\b/.test(row))
+        }
+        assert.equal(camera(), false)
         const files = (...args) => shell('run-as', app, ...args)
         const airplane = () => shell('cmd', 'connectivity', 'airplane-mode')
         const ops = () => {
@@ -45,6 +61,9 @@ if (platform === 'android') {
         files('mkdir', '-p', 'files')
         assert.ok(!files('ls', 'files').split(/\s+/).includes('session-marker'))
         if (isolation === 'seed') {
+            console.error('worker check: runtime grant')
+            shell('pm', 'grant', app, 'android.permission.CAMERA')
+            assert.equal(camera(), true)
             files('touch', 'files/session-marker')
             assert.match(files('ls', 'files'), /session-marker/)
             console.error('worker check: background policy')

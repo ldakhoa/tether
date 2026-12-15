@@ -73,6 +73,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         children.push(child)
         return child
     }
+    if (worker) {
+        execFileSync('python3', ['Packages/TetherAndroid/Scripts/make-test-apk.py', '--fleet',
+            join(directory, 'isolation.apk')], { timeout: 15000 })
+    }
     const hub = start('tether', [
         'hub', 'serve', '--listen', '127.0.0.1:0', '--state-dir', 'hub',
         '--load-limit', 'off', '--agent-devices', String(cap),
