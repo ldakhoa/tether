@@ -3,7 +3,7 @@ import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, Download, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
 import { memo, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { Choice, FilterShortcuts } from './Filters.tsx';
 import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
@@ -463,6 +463,7 @@ function FlowRows({ id, flows, grouped }: { id: string; flows: RunFlow[]; groupe
 function Listing({ results }: { results: RunList }) {
   const { selected, select, close } = usePreviewSelection<string>('run');
   const list = useRef<HTMLDivElement>(null);
+  const toolbar = document.getElementById('refresh-runs')?.parentElement;
   useLayoutEffect(() => {
     if (!results.restore || document.activeElement !== document.body || document.querySelector('dialog[open], [role="menu"]')) return;
     const row = Array.from(list.current!.querySelectorAll<HTMLElement>('[data-list-key]'))
@@ -479,6 +480,17 @@ function Listing({ results }: { results: RunList }) {
     const href = (event.target as Element).closest('a')?.getAttribute('href');
     if (href && results.open?.(href)) event.preventDefault();
   }}>
+    {toolbar && results.toggle && createPortal(<label className="flex items-center gap-2 text-xs text-secondary">
+      Live updates <Switch checked={results.live} onCheckedChange={results.toggle} aria-label="Live updates" />
+    </label>, toolbar)}
+    {results.updates && <div className="sticky bottom-4 z-10 order-last flex justify-center" role="status">
+      <Button className="shadow-md" size="sm" onClick={() => {
+        flushSync(() => results.updates?.());
+        const row = list.current?.querySelector<HTMLElement>('[data-list-key]');
+        row?.focus({ preventScroll: true });
+        row?.scrollIntoView({ block: 'center' });
+      }}>Show updated runs</Button>
+    </div>}
     {results.items.map(item => <Summary key={item.id} run={item} preview={results.preview && (() => select(item.id))} />)}
     {run && results.preview && <PreviewDialog kind="run" itemKey={run.id} index={index} count={results.items.length}
       move={offset => select(results.items[index + offset]?.id ?? run.id)} open={() => { if (!results.open?.(url)) location.assign(url); }} close={close}

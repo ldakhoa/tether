@@ -53,6 +53,13 @@ Open a run or a failure from its preview, then choose **Back to results** or pre
 **Escape** to return to that row. The tab remembers your filters and page. A shared
 run link opens the report directly and leaves your search terms out.
 
+**Live updates** checks the run list every five seconds when it shows a running job
+and every 15 seconds otherwise, including when no runs match yet. If new runs arrive
+while you’re reading further down the list or previewing a run, choose **Show updated
+runs** to jump to the latest results. Turn off **Live updates** to hold the list in place.
+You can still refresh it manually. Open reports continue to follow running jobs and
+unfinished videos. Automatic checks pause while the tab is hidden.
+
 On Devices, Sessions, Builds and Flow Runs, press **/** outside a text field to focus the
 list filter. **↓** and **↑** from the filter jump to the first and last available result.
 Use the arrows to move, **Home** or **End** to jump, **Enter** to open, or **Escape** to

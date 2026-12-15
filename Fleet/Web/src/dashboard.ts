@@ -252,6 +252,9 @@ export interface RunDetails extends RunSummary {
 
 export interface RunList {
   items: RunSummary[];
+  live?: boolean;
+  toggle?: (enabled: boolean) => void;
+  updates?: (() => void) | null;
   open?: (href: string) => boolean;
   restore?: string | null;
   newer: string | null;
