@@ -14,6 +14,7 @@ use tether_core::tools::reach;
 use tether_core::tools::remote::RemoteTools;
 use tether_core::tools::{Content, ToolFailure, ToolHost, ToolSession};
 use tether_hub_link::agent::build::Staged;
+use tether_hub_link::agent::local;
 use tether_hub_link::agent::services::ServiceTier;
 use tether_hub_link::agent::{
     Admission, CAPTURE_READY, ClaimError, DeviceAgent, NETWORK_READY, PREPARE_CAPTURE,
@@ -359,16 +360,21 @@ impl DeviceAgent for RemoteAgent {
                 Err(reply) => reply,
             };
         }
-        if request.tool == tether_hub_link::agent::local::CHECK {
+        if matches!(request.tool.as_str(), local::CHECK | local::CHECK_SHUTDOWN) {
+            let expected = if request.tool == local::CHECK_SHUTDOWN {
+                DeviceState::Shutdown
+            } else {
+                DeviceState::Booted
+            };
             if request.arguments.len() == 1
                 && let Some(nonce) = request.arguments.get("nonce").and_then(Value::as_str)
-                && let Some(text) = tether_hub_link::agent::local::proof(&self.lease.device, nonce)
+                && let Some(text) = local::proof(&self.lease.device, nonce)
                 && self
                     .tools
                     .registry
                     .exact_virtual_device(&self.lease.device)
                     .await
-                    .is_some_and(|device| device.is_booted())
+                    .is_some_and(|device| device.state == expected)
                 && self.renew().await
                 && !cancel.is_cancelled()
             {

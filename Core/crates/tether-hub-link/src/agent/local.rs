@@ -3,6 +3,7 @@
 use ring::hmac;
 
 pub const CHECK: &str = "check_local_device";
+pub const CHECK_SHUTDOWN: &str = "check_local_shutdown_device";
 
 #[cfg(target_os = "macos")]
 fn session() -> Option<([u8; 36], u32)> {
