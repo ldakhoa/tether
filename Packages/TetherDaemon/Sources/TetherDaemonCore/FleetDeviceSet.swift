@@ -13,6 +13,8 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
     // Keep the original inode alive even if the marker is unlinked.
     private let markerHandle = Mutex<FileHandle?>(nil)
 
+    private let deviceHandle = Mutex<FileHandle?>(nil)
+
     init(state: URL) throws {
         directory = state.appending(path: "FleetDevices", directoryHint: .isDirectory)
         if mkdir(directory.path, 0o700) != 0 && errno != EEXIST {
@@ -77,10 +79,37 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         }
     }
 
+    // Keep the provisioned directory alive across waits, even if another
+    // process moves it and creates a different directory under the same UDID.
+    func bindDevice(_ deviceID: String) throws {
+        try verifyForAccess(deviceID: deviceID)
+        try deviceHandle.withLock { held in
+            guard held == nil else { throw DaemonOptionError(message: "Simulator already bound.") }
+            let fd = openat(descriptor, deviceID, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the new simulator directory.") }
+            held = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+        try verifyDevice(deviceID)
+    }
+
+    func verifyDevice(_ deviceID: String) throws {
+        try verifyIdentity()
+        try deviceHandle.withLock { handle in
+            guard let handle else { return }
+            var held = stat()
+            var current = stat()
+            guard fstat(handle.fileDescriptor, &held) == 0,
+                  fstatat(descriptor, deviceID, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_uid == geteuid(), current.st_dev == held.st_dev, current.st_ino == held.st_ino else {
+                throw DaemonOptionError(message: "The dedicated Fleet simulator directory changed.")
+            }
+        }
+    }
+
     // An unavailable runtime can hide a second simulator from CoreSimulator.
     // Recheck the set after idle waits without blocking shutdown or retirement.
     func verifyForAccess(deviceID: String) throws {
-        try verifyIdentity()
+        try verifyDevice(deviceID)
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             .filter { UUID(uuidString: $0) != nil }
         var info = stat()

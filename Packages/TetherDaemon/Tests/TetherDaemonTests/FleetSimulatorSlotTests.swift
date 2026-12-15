@@ -94,6 +94,31 @@ struct FleetSimulatorSlotTests {
         try await provider.retire()
     }
 
+    @Test func replacedSimulatorDirectoryBlocksUseAndDeletion() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetMove-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set, syncs: { false }
+        )
+        let id = provider.created.id.rawValue
+        let own = set.directory.appending(path: id)
+        try manager.createDirectory(at: own, withIntermediateDirectories: false)
+        try set.bindDevice(id)
+        try provider.verifyForClaim(warm: false)
+        try manager.moveItem(at: own, to: root.appending(path: "original"))
+        try manager.createDirectory(at: own, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try set.bindDevice(id) }
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: true) }
+        #expect(try await provider.devices().isEmpty)
+        await #expect(throws: DaemonOptionError.self) { try await provider.retire() }
+        #expect(try await source.devices() == [provider.created])
+        #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
+    }
+
     @Test func retryAfterDeletionOnlyConfirmsTheOriginalEmptySet() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "FleetRetry-" + UUID().uuidString)
@@ -342,6 +367,7 @@ struct FleetSimulatorSlotLiveTests {
         let visible = try await provider.devices()
         #expect(visible == [provider.created])
         #expect(provider.created.state == .shutdown)
+        try set.bindDevice(provider.created.id.rawValue)
         try set.verifyForAccess(deviceID: provider.created.id.rawValue)
         checkDoctor(set, occupied: true)
         let alias = set.directory.deletingLastPathComponent().appending(path: "alias")

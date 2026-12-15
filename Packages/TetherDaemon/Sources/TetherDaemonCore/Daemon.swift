@@ -135,6 +135,7 @@ public enum Daemon {
                 on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated,
                 beforeProvisioning: reserve
             )
+            try isolated.bindDevice(simulator.created.id.rawValue)
             slot = simulator
         } else if let spec = options.fleetEmulator {
             privateSet = nil

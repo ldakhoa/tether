@@ -803,6 +803,12 @@ directory. A lock does not remove data left by previous processes.
 
 The daemon locks the private `FleetDevices` directory under its state directory,
 requires an empty simulator set and exposes only the newly created simulator.
+Before advertising the worker, the daemon holds an open handle to the simulator
+directory. It checks the directory identity before admission, boot, session
+open and deletion. Extra UUID entries, including links and devices hidden from
+the runtime inventory, block new access. Fleet can still retire its original
+device if its identity is intact. Unexpected entries prevent cleanup confirmation.
+
 Existing tool approvals still apply. A single device lease covers one connected
 agent or suite. Even a release before boot consumes the worker. A later command
 needs a new worker, with a new device ID. Wait for the daemon's retirement message
@@ -882,9 +888,12 @@ place, even if CoreSimulator temporarily lists no devices.
 If startup reports leftover devices or unconfirmed cleanup, stop other workers
 using that state directory and inspect `xcrun simctl --set "$STATE/FleetDevices" list devices`, where `STATE`
 is the configured state directory. Compare the identifier with the creation log.
-If a device remains, verify ownership against the log before shutting down and
+If the daemon reported a replaced directory, keep the worker offline for
+inspection. A matching UUID alone cannot establish ownership after replacement.
+Otherwise, verify ownership against the log before shutting down and
 deleting that specific disposable UUID in the private set. Check the inventory
-again. Only after confirming the set is empty and no provisioning or cleanup
+again and inspect the directory for unlisted UUID entries. Only after
+confirming the set is empty and no provisioning or cleanup
 is still in progress, run `rmdir "$STATE/FleetDevices/.tether-pending"` if
 present. Keep the worker offline if ownership is uncertain or the marker
 is unexpected or nonempty. Fleet never adopts an orphan

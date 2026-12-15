@@ -20,6 +20,7 @@ REQUIRED = {
         "pasteboardChangesBlockBootAndSessionButNeverCleanup()",
         "privacyMustSurviveUntilRetirement(changeMarker:)",
         "privateSetRejectsConcurrentWorkersAndSymlinks()",
+        "replacedSimulatorDirectoryBlocksUseAndDeletion()",
         "retryAfterDeletionOnlyConfirmsTheOriginalEmptySet()",
         "substitutedMarkerCannotDeleteAnotherDirectory()",
         "unavailableSimulatorAndReplacedSetBlockRecovery()",

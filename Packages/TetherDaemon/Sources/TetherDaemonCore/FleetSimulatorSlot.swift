@@ -70,7 +70,7 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     private func visible(_ list: [DeviceDescriptor]) -> [DeviceDescriptor] {
         guard !retired else { return [] }
-        do { try deviceSet?.verifyIdentity() } catch { return [] }
+        do { try deviceSet?.verifyDevice(created.id.rawValue) } catch { return [] }
         let rows = list.filter { $0.id == created.id }
         return rows.count == 1 && matches(rows[0]) ? rows : []
     }
@@ -154,7 +154,7 @@ actor FleetSimulatorSlot: DeviceBackend {
             guard rows.count == 1, matches(rows[0]) else {
                 throw DeviceError.operationFailed("The Fleet simulator identity changed. Inspect the device set.")
             }
-            try deviceSet?.verifyIdentity()
+            try deviceSet?.verifyDevice(created.id.rawValue)
             deletion = .dispatched
             try await source.deleteDevice(created.id)
             deletion = .acknowledged
