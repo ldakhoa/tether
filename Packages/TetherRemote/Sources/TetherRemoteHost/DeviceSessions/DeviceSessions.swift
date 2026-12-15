@@ -491,7 +491,7 @@ public actor DeviceSessions {
     public func transferSession(
         _ deviceID: String, sessionID: String, to administrator: SessionPerson, replacement: UUID
     ) async -> String? {
-        guard let member = administrator.memberID, fleetMembers?.contains(member) == true, acceptsDevice(deviceID),
+        guard !Task.isCancelled, let member = administrator.memberID, isCurrentAdministrator(member), acceptsDevice(deviceID),
               var hold = holds[deviceID], hold.sessionID.uuidString == sessionID, replacement != hold.sessionID,
               hold.waitingUntil == nil, let previous = hold.holder.person, let owner = previous.memberID,
               owner != member, fleetMembers?.contains(owner) == true else {
@@ -573,7 +573,7 @@ public actor DeviceSessions {
         ofMember memberID: String, _ deviceID: String, sessionID: String? = nil, administrator: Bool = false
     ) async -> String? {
         guard let hold = holds[deviceID], let person = hold.holder.person, let owner = person.memberID,
-              owner == memberID || (administrator && sessionID != nil) else {
+              owner == memberID || (administrator && sessionID != nil && !Task.isCancelled && isCurrentAdministrator(memberID)) else {
             return "You have no session on \(name(of: deviceID)) to end."
         }
         if let sessionID, hold.sessionID.uuidString != sessionID {
@@ -616,7 +616,11 @@ public actor DeviceSessions {
     func mayManageDevices(_ connection: UUID) -> Bool {
         guard let person = connections[connection]?.person else { return false }
         guard let member = person.memberID else { return true }
-        return administrators.contains(member) && membershipCurrent()
+        return isCurrentAdministrator(member)
+    }
+
+    private func isCurrentAdministrator(_ member: String) -> Bool {
+        administrators.contains(member) && membershipCurrent()
     }
 
     /// Ends the sessions of hub members who are no longer in the fleet: their invite was removed.

@@ -595,6 +595,7 @@ struct DeviceSessionsAdmissionTests {
         #expect(await sessions.open(tab, Self.phone, for: .control) == nil)
         let first = try #require(await sessions.state(of: Self.phone))
         let target = first.sessionID.uuidString
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "other"], administrators: ["other"])
         #expect(await sessions.endSession(ofMember: "other", Self.phone, administrator: true) != nil)
         #expect(await sessions.endSession(ofMember: "other", Self.phone, sessionID: target) != nil)
         #expect(await sessions.endSession(ofMember: "other", Self.phone, sessionID: target, administrator: true) == nil)

@@ -445,7 +445,7 @@ struct DeviceSessionsTests {
         let fixture = Fixture(grace: 10)
         let sessions = fixture.sessions
         await fixture.devices(phoneRunning: false)
-        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"])
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"], administrators: ["member-b"])
         let first = await fixture.connect(Self.ana)
         let second = await fixture.connect(Self.ana)
         await sessions.show(first, devices: [Self.phone, Self.tablet])
@@ -476,6 +476,24 @@ struct DeviceSessionsTests {
         #expect(fixture.shutDowns.withLock { $0 } == [Self.phone])
     }
 
+    @Test func staleOrDemotedAdministratorsCannotDisplaceAnOwner() async throws {
+        let fixture = Fixture()
+        let sessions = fixture.sessions
+        await fixture.devices()
+        let tab = await fixture.connect(Self.ana)
+        await sessions.show(tab, devices: [Self.phone])
+        let target = try #require(await sessions.state(of: Self.phone)).sessionID.uuidString
+        for current in [false, true] {
+            await sessions.endSessions(
+                ofMembersNotIn: ["member-a", "member-b"], administrators: current ? [] : ["member-b"],
+                current: { current }
+            )
+            #expect(await sessions.transferSession(Self.phone, sessionID: target, to: Self.ben, replacement: UUID()) != nil)
+            #expect(await sessions.endSession(ofMember: "member-b", Self.phone, sessionID: target, administrator: true) != nil)
+            #expect(await sessions.state(of: Self.phone)?.sessionID.uuidString == target)
+        }
+    }
+
     @Test func handoffRejectsRevokedSelfAndDisconnectedTargets() async throws {
         let fixture = Fixture()
         let sessions = fixture.sessions
@@ -486,7 +504,7 @@ struct DeviceSessionsTests {
         for person in [Self.ben, Self.ana, Self.atMac] {
             #expect(await sessions.transferSession(Self.phone, sessionID: target, to: person, replacement: UUID()) != nil)
         }
-        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"])
+        await sessions.endSessions(ofMembersNotIn: ["member-a", "member-b"], administrators: ["member-b"])
         await sessions.disconnect(tab)
         #expect(await sessions.transferSession(Self.phone, sessionID: target, to: Self.ben, replacement: UUID()) != nil)
         #expect(fixture.heard(tab).notices.isEmpty)
