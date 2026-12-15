@@ -90,7 +90,7 @@ public enum Daemon {
             let isolated = try FleetDeviceSet(state: state)
             privateSet = isolated
             let source = SimulatorBackend(
-                deviceSetPath: isolated.directory, networkRouteDirectory: state.appending(path: "NetworkRouting")
+                networkRouteDirectory: state.appending(path: "NetworkRouting"), dedicatedSet: isolated
             )
             guard try await source.devices().isEmpty else {
                 throw DaemonOptionError(message: "Inspect leftover simulators in \(isolated.directory.path) before restarting.")

@@ -794,6 +794,13 @@ must support custom device sets too. For example, pass
 `--set "$TETHER_SIM_DEVICE_SET"` before the `simctl` subcommand and use the
 assigned `TETHER_DEVICE_ID`. Tools limited to the default device set may fail.
 
+An updated Tether backend opening a custom set through `--device-set`
+or `TETHER_SIM_DEVICE_SET` takes a shared directory lock. Other shared
+backends can still open the same developer set. A dedicated worker needs
+exclusive access. If a shared backend is still connected, close it before
+starting the worker. A leftover cleanup marker also blocks shared access.
+This coordination does not restrict Xcode, native drivers or older builds.
+
 Fleet creates a private `.tether-pending` directory inside the set before it
 asks CoreSimulator to create a device. Keep both the set and marker private
 to the worker account. Replacing the marker with another directory or

@@ -26,6 +26,7 @@ public final class SimulatorBackend: DeviceBackend {
     public let displayName = "Simulators"
 
     private struct Connection: Sendable {
+        let access: SharedSimulatorSet?
         let deviceSet: TSBDeviceSet
         let simctl: Simctl
     }
@@ -38,6 +39,7 @@ public final class SimulatorBackend: DeviceBackend {
 
     private let developerDirectoryOverride: URL?
     private let deviceSetPathOverride: URL?
+    private let dedicatedSet: (any DedicatedSimulatorSet)?
     private let networkRouteDirectory: URL?
     private let bootsSlim: @Sendable () -> Bool
     private let state = Mutex(State())
@@ -50,6 +52,7 @@ public final class SimulatorBackend: DeviceBackend {
     ///   `DEVELOPER_DIR`, then `xcode-select -p`, then /Applications/Xcode.app.
     /// - Parameter deviceSetPath: An existing CoreSimulator device set directory. Defaults to
     ///   `TETHER_SIM_DEVICE_SET` when set, or the default CoreSimulator device set.
+    /// - Parameter dedicatedSet: A locked Fleet worker set. Takes precedence over deviceSetPath.
     /// - Parameter networkRouteDirectory: Where the simulator proxy helper and fallback library
     ///   are built. Defaults to Tether's folder in Application Support; a host with
     ///   a state folder of its own passes one inside it.
@@ -58,10 +61,11 @@ public final class SimulatorBackend: DeviceBackend {
     ///   Slim Simulators); the app passes the choice in each boot's options instead.
     public init(
         developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil,
-        bootsSlim: @escaping @Sendable () -> Bool = { false }
+        dedicatedSet: (any DedicatedSimulatorSet)? = nil, bootsSlim: @escaping @Sendable () -> Bool = { false }
     ) {
         self.developerDirectoryOverride = developerDirectory
-        self.deviceSetPathOverride = deviceSetPath
+        self.deviceSetPathOverride = dedicatedSet?.directory ?? deviceSetPath
+        self.dedicatedSet = dedicatedSet
         self.networkRouteDirectory = networkRouteDirectory
         self.bootsSlim = bootsSlim
     }
@@ -225,8 +229,18 @@ public final class SimulatorBackend: DeviceBackend {
             if let existing = state.connecting { return existing }
             let override = developerDirectoryOverride
             let setOverride = deviceSetPathOverride
+            let owner = dedicatedSet
             let task = Task<Connection, any Error> {
-                let deviceSetPath = try Self.resolveDeviceSetPath(override: setOverride, environment: ProcessInfo.processInfo.environment)
+                let deviceSetPath = try Self.resolveDeviceSetPath(
+                    override: setOverride, environment: ProcessInfo.processInfo.environment
+                )?.resolvingSymlinksInPath()
+                let access: SharedSimulatorSet?
+                if let owner {
+                    try owner.verifyDirectory()
+                    access = nil
+                } else {
+                    access = try deviceSetPath.map { try SharedSimulatorSet(directory: $0) }
+                }
                 let developerDirectory = try await XcodeLocator.developerDirectory(override: override).get()
                 let deviceSet = try await runBlocking { () throws -> TSBDeviceSet in
                     do {
@@ -244,7 +258,7 @@ public final class SimulatorBackend: DeviceBackend {
                         )
                     }
                 }
-                return Connection(deviceSet: deviceSet, simctl: Simctl(developerDirectory: developerDirectory, deviceSetPath: deviceSetPath))
+                return Connection(access: access, deviceSet: deviceSet, simctl: Simctl(developerDirectory: developerDirectory, deviceSetPath: deviceSetPath))
             }
             state.connecting = task
             return task

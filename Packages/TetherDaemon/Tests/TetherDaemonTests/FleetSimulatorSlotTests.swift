@@ -313,7 +313,7 @@ struct FleetSimulatorSlotLiveTests {
     }
 
     private func provision(in set: FleetDeviceSet, runtime: String) async throws {
-        let source = SimulatorBackend(deviceSetPath: set.directory)
+        let source = SimulatorBackend(dedicatedSet: set)
         try #require(try await source.devices().isEmpty)
         let provider = try await FleetSimulatorSlot.create(
             on: source, templateID: "com.apple.CoreSimulator.SimDeviceType.iPhone-17", runtimeID: runtime, deviceSet: set
@@ -322,6 +322,12 @@ struct FleetSimulatorSlotLiveTests {
         #expect(visible == [provider.created])
         #expect(provider.created.state == .shutdown)
         checkDoctor(set, occupied: true)
+        let alias = set.directory.deletingLastPathComponent().appending(path: "alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: set.directory)
+        for path in [set.directory, alias] {
+            let shared = SimulatorBackend(deviceSetPath: path)
+            await #expect(throws: DeviceError.self) { try await shared.devices() }
+        }
         try await provider.retire()
         try await provider.retire()
         try #require(try await source.devices().isEmpty)

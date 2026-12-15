@@ -1,11 +1,12 @@
 import Darwin
 import Foundation
 import Synchronization
+import TetherSimulator
 
 /// A private CoreSimulator set per dedicated daemon state directory. The lock
 /// covers the inventory check, creation, service and retirement. A crash drops
 /// the lock but leaves any orphan visible for operator review on next launch.
-final class FleetDeviceSet: Sendable {
+final class FleetDeviceSet: DedicatedSimulatorSet {
     private static let pending = ".tether-pending"
     let directory: URL
     private let descriptor: Int32
@@ -54,7 +55,7 @@ final class FleetDeviceSet: Sendable {
         }
     }
 
-    private func verifyDirectory() throws {
+    func verifyDirectory() throws {
         var current = stat()
         var locked = stat()
         guard fstat(descriptor, &locked) == 0, lstat(directory.path, &current) == 0,
