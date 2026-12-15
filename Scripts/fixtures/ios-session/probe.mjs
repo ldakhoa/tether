@@ -10,17 +10,33 @@ export async function checkLogin(id, name, listing) {
     const targets = Object.values(listing.devices).flat().filter(device => device.name === name)
     assert.deepEqual(targets.map(device => device.udid), [id])
     assert.equal(targets[0].state, 'Booted')
-    const sim = (command, ...args) => execFileSync('xcrun', ['simctl', command, id, ...args],
-        { encoding: 'utf8', timeout: 30000 }).trim()
+    // A Booted inventory row can precede service readiness on a cold runner.
+    // Wait on this exact simulator without issuing a second boot or install.
+    function sim(command, ...args) {
+        const stage = command.replaceAll('_', '-')
+        console.error('worker check: ios ' + stage)
+        try {
+            return execFileSync('xcrun', ['simctl', command, id, ...args], {
+                encoding: 'utf8', timeout: command === 'bootstatus' ? 90000 : 30000, stdio: 'pipe',
+            }).trim()
+        } catch (error) {
+            // Never expose the raw command, simulator identifiers or sandbox paths.
+            const reason = error.code === 'ETIMEDOUT' ? 'timeout'
+                : Number.isInteger(error.status) ? 'exit ' + error.status : 'failed'
+            throw new Error('worker check: ios ' + stage + ' ' + reason)
+        }
+    }
     const app = 'dev.tether.sessionprobe'
     const launch = async (mode, expected) => {
         const data = sim('get_app_container', app, 'data')
+        console.error('worker check: ios ' + mode + ' container')
         assert.ok(isAbsolute(data))
         const root = join(realpathSync(targets[0].dataPath), 'Containers', 'Data', 'Application')
         assert.ok(realpathSync(data).startsWith(root + '/'))
         const file = join(data, 'Documents', mode)
         assert.ok(!existsSync(file), 'stale probe status')
         sim('launch', app, mode)
+        console.error('worker check: ios ' + mode + ' status')
         for (let i = 0; i < 200 && !existsSync(file); i++) await delay(100)
         assert.ok(existsSync(file), 'missing status')
         const status = readFileSync(file, 'utf8')
@@ -28,6 +44,7 @@ export async function checkLogin(id, name, listing) {
         assert.equal(status, expected)
         sim('terminate', app)
     }
+    sim('bootstatus')
     console.error('worker check: ios fresh install')
     sim('install', 'SessionProbe.app')
     await launch('seed', 'seeded')
