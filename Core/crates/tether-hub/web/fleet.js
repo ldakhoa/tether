@@ -1328,7 +1328,7 @@ function showSections() {
   const showResources = location.hash === '#resources';
   const showBuilds = joined && lastFleet?.accounts && (location.hash === '#builds' || /^#comment-\d+$/.test(location.hash));
   const showRuns = joined && lastFleet?.accounts && location.hash === '#runs';
-  const showSessions = joined && (location.hash === '#sessions' || location.hash.startsWith('#sessions/'));
+  const showSessions = joined && /^#sessions(?:$|[/?])/.test(location.hash);
   sessionsView.hidden = !showSessions;
   macsView.hidden = !joined || showResources || !!showBuilds || !!showRuns || showSessions;
   document.getElementById('builds').hidden = !showBuilds;

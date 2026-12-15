@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
+import { filterSessions, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
 import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
@@ -2864,6 +2865,39 @@ test('an overloaded Mac’s card says why in words, as well as by its mark', asy
 });
 
 // MARK: Sessions waiting for the member
+
+test('session list links restore only known filters and cannot open a device', async () => {
+  const search = { filter: 'mine', words: 'Điện thoại #2 & + /?= 🧭' };
+  const hash = sessionSearchLink(search);
+  assert.deepEqual(sessionSearch(hash), search);
+  assert.equal(shareSessionURL(hash, 'https://fleet.example/'), null);
+  for (const invalid of ['#sessions', '#sessions/waiting', '#sessions/a/b/id-test', '#sessions?state=other&q=%00',
+    '#macs?q=device', '#sessions?q=x%0ay', '#sessions?q=' + 'a'.repeat(501)]) {
+    assert.equal(sessionSearchLink(sessionSearch(invalid)), '#sessions');
+  }
+  const session = { id: 'hold', holder: 'member', member: { id: 'm_me' }, state: 'held', since: NOW - 50 };
+  const fleet = mixedFleet({ hosts: ['Studio', 'Office'].map(name => mac(name, { sessions: true, devices: [
+    model('A', { name: 'Phone', session: name === 'Studio' ? session : { ...session, member: { id: 'other', name: 'Alex' }, state: 'waiting' } }),
+    model('B', { name: 'Private', hidden: true, session: { ...session, member: { id: 'other' } } }),
+  ] })) });
+  const page = fleetPage(() => ({ status: 200, body: fleet }), '', '#sessions?q=phone&state=mine');
+  await settle();
+  const workspace = dashboard(page).workspace();
+  assert.equal(workspace.view, 'sessions');
+  assert.equal(workspace.sessions.selected, null);
+  const rows = workspace.sessions.rows;
+  assert.equal(rows.length, 2);
+  for (const [filter, words, expected] of [['mine', 'PHONE', 'You'], ['held', 'Studio', 'You'],
+    ['waiting', 'alex phone', 'Alex'], ['', 'phone OffICE', 'Alex']]) {
+    assert.deepEqual(Array.from(filterSessions(rows, { filter, words }), row => row.holder), [expected]);
+  }
+  assert.equal(filterSessions(rows, { words: 'studio', filter: 'waiting' }).length, 0);
+  assert.equal(commands(workspace, 'Alex Office phone').find(item => item.group === 'Sessions')?.key, '#sessions/Office/A/id-hold');
+  assert.equal(commands(workspace, 'sessions studio phone')[0].key, 'search-sessions');
+  assert.equal(commands(workspace, 'sessions ' + 'a'.repeat(501)).length, 0);
+  assert.deepEqual(page.posted, []);
+  assert.deepEqual(page.asked, ['/api/fleet']);
+});
 
 test('Sessions lists connected Macs only, prioritizes interrupted holds and gates actions by ownership', async () => {
   const page = fleetPage();

@@ -5,12 +5,7 @@ import { Button } from './components/ui/button.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { Choice, SearchField } from './Filters.tsx';
 import { recoverListFocus } from './listKeys.ts';
-import { shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
-
-const filters = [
-  { value: '', label: 'All sessions' }, { value: 'mine', label: 'My sessions' },
-  { value: 'waiting', label: 'Disconnected' }, { value: 'held', label: 'Connected' },
-];
+import { filterSessions, sessionFilters, sessionSearch, sessionSearchLink, shareSessionURL, waitingForYou, type ActiveSession, type FleetView } from './dashboard.ts';
 
 function ConfirmSession({ row, transfer, close, confirm }: { row: ActiveSession; transfer: boolean; close: () => void; confirm: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -149,24 +144,43 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
   const { rows, selected, grace } = fleet.sessions;
   const recovery = selected === '#sessions/waiting';
   const heading = useRef<HTMLHeadingElement>(null);
+  const previous = useRef(selected);
+  const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    const from = previous.current;
+    previous.current = selected;
     if (recovery && document.activeElement?.matches('.fleet-reminder')) {
       heading.current?.focus({ preventScroll: true });
       window.scrollTo(0, 0);
+    } else if (from !== selected && !document.querySelector('dialog[open], [role="menu"]')) {
+      const root = panel.current!;
+      if (selected) {
+        root.querySelector<HTMLElement>('a[data-session-back]')?.focus();
+      } else if (from) {
+        const row = Array.from(root.querySelectorAll<HTMLAnchorElement>('a[data-list-item]'))
+          .find(link => link.hash === from);
+        (row ?? root.querySelector<HTMLInputElement>('input[type="search"]'))?.focus();
+      }
     }
-  }, [recovery]);
+  }, [recovery, selected]);
   const now = useSessionTime(recovery ? rows : []);
-  const [words, setWords] = useState('');
-  const [filter, setFilter] = useState('');
-  const terms = words.trim().toLowerCase().split(/\s+/);
-  const visible = recovery ? waitingForYou(rows, now) : rows.filter(row => {
-    if (selected) return selected === row.href;
-    if (filter === 'mine' && !row.mine || filter === 'waiting' && !row.waiting || filter === 'held' && row.waiting) return false;
-    const text = [row.name, row.detail, row.holder, row.build?.label, row.build?.bundle].join(' ').toLowerCase();
-    return terms.every(term => text.includes(term));
-  });
-  return <div className="flex flex-col gap-4">
-    {selected && <a href="#sessions" className="flex w-fit items-center gap-1 text-xs text-accent-text hover:underline"><ArrowLeft size={14} aria-hidden />All sessions</a>}
+  const [search, setSearch] = useState(() => sessionSearch(location.hash));
+  useLayoutEffect(() => {
+    function restore() {
+      if (location.hash === '#sessions' || location.hash.startsWith('#sessions?')) setSearch(sessionSearch(location.hash));
+    }
+    window.addEventListener('hashchange', restore);
+    return () => window.removeEventListener('hashchange', restore);
+  }, []);
+  function change(next: typeof search) {
+    setSearch(next);
+    history.replaceState(history.state, '', sessionSearchLink(next));
+  }
+  const { words, filter } = search;
+  const back = sessionSearchLink(search);
+  const visible = recovery ? waitingForYou(rows, now) : selected ? rows.filter(row => selected === row.href) : filterSessions(rows, search);
+  return <div ref={panel} className="flex flex-col gap-4">
+    {selected && <a data-session-back href={back} className="flex w-fit items-center gap-1 text-xs text-accent-text hover:underline"><ArrowLeft size={14} aria-hidden />{filter || words ? 'Back to results' : 'All sessions'}</a>}
     <div className="flex items-center justify-between gap-2">
       <div>
         <h1 ref={heading} tabIndex={-1} className="text-lg font-semibold tracking-tight outline-none">{recovery ? 'Waiting for you' : 'Sessions'}</h1>
@@ -179,12 +193,13 @@ export function Sessions({ fleet }: { fleet: FleetView }) {
       </Button></Tooltip>
     </div>
     {!selected && <div role="search" aria-label="Sessions" className="flex flex-wrap gap-2">
-      <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={setWords} />
-      <Choice value={filter} options={filters} ariaLabel="Filter sessions" onValueChange={setFilter} />
+      <SearchField value={words} ariaLabel="Find a session" placeholder="Device, Mac, holder, app or build" onChange={words => change({ filter, words: words.slice(0, 500) })} />
+      <Choice value={filter} options={sessionFilters} ariaLabel="Filter sessions" onValueChange={filter => change({ words, filter })} />
+      {(filter || words) && <CopyLink key={back} kind="view" name="filtered sessions" url={new URL('/' + back, location.origin).href} />}
     </div>}
     {visible.length ? <SessionList rows={visible} context={selected && !recovery ? 'detail' : 'list'} /> : <div className="fleet-card px-4 py-6 text-center text-secondary">
       {recovery ? 'No sessions waiting for you.' : selected ? 'Session no longer available.' : !rows.length ? 'No active sessions.' : 'No matching sessions.'}
-      {!selected && (filter || words) && <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setWords(''); }}>Clear filters</Button>}
+      {!selected && (filter || words) && <Button size="sm" variant="ghost" onClick={() => change({ filter: '', words: '' })}>Clear filters</Button>}
     </div>}
   </div>;
 }

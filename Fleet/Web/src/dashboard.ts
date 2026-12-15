@@ -40,6 +40,34 @@ export interface ActiveSession {
 
 const exactSession = /^#sessions\/[^/?#\s]+\/[^/?#\s]+\/id-[^/?#\s]+$/;
 
+export const sessionFilters = [
+  { value: '', label: 'All sessions' }, { value: 'mine', label: 'My sessions' },
+  { value: 'waiting', label: 'Disconnected' }, { value: 'held', label: 'Connected' },
+];
+
+export function sessionSearch(hash: string) {
+  const params = new URLSearchParams(hash.startsWith('#sessions?') ? hash.slice(10) : '');
+  const filter = sessionFilters.find(option => option.value === params.get('state'))?.value ?? '';
+  const query = params.get('q') ?? '';
+  return { filter, words: query.length <= 500 && !/[\0\r\n]/.test(query) ? query : '' };
+}
+
+export function sessionSearchLink({ words, filter }: ReturnType<typeof sessionSearch>) {
+  const params = new URLSearchParams();
+  if (words) params.set('q', words);
+  if (filter) params.set('state', filter);
+  return params.size ? `#sessions?${params}` : '#sessions';
+}
+
+export function filterSessions(rows: ActiveSession[], { words, filter }: ReturnType<typeof sessionSearch>) {
+  const terms = words.trim().toLowerCase().split(/\s+/);
+  return rows.filter(row => {
+    if (filter === 'mine' && !row.mine || filter === 'waiting' && !row.waiting || filter === 'held' && row.waiting) return false;
+    const text = [row.name, row.detail, row.holder, row.build?.label, row.build?.bundle].join(' ').toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
 export function waitingForYou(rows: ActiveSession[], now: number) {
   return rows.filter(row => row.mine && row.waiting && (row.expires === null || row.expires > now));
 }
@@ -488,6 +516,12 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
       `interrupted disconnected session ${row.build?.bundle ?? ''}`);
   }
   if (!words) return results;
+  const sessionQuery = /^sessions\s+(.+)$/i.exec(words)?.[1];
+  if (model.sessions && sessionQuery && sessionQuery.length <= 500 && !sessionQuery.includes('\0')) {
+    const href = sessionSearchLink({ words: sessionQuery, filter: '' });
+    results.unshift({ key: 'search-sessions', group: 'Actions', label: 'Search sessions', detail: sessionQuery,
+      icon: '#sessions', run: () => location.assign(href) });
+  }
   const context = /^runs\s+(.+)$/i.exec(words)?.[1];
   if (model.accounts && context && context.length <= 500 && !context.includes('\0')) {
     results.unshift({ key: 'search-runs', group: 'Actions', label: 'Search run history', detail: context,
@@ -532,7 +566,7 @@ export function commands(model: FleetView | SettingsView, query: string, showSho
   for (const session of model.sessions?.rows ?? []) {
     const href = session.href;
     if (href) add({ key: href, group: 'Sessions', label: session.name,
-      detail: [session.holder, session.build?.label].filter(Boolean).join(' · '),
+      detail: [session.holder, session.detail, session.build?.label].filter(Boolean).join(' · '),
       icon: '#sessions', run: () => location.assign(href) }, session.build?.bundle);
   }
   if (model.canOpen) {

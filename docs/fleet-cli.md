@@ -232,6 +232,13 @@ sharing. The link omits your private view name, favorite device IDs and
 **Show hidden**. Each recipient sees current devices, with **Mine** and
 **Favorites only** evaluated for their own account.
 
+To find active sessions, press ⌘K or Ctrl+K and enter `sessions Studio phone`
+to search across device names, Macs, systems, holders and installed builds.
+Choose **Disconnected** to narrow the results. The link beside the filter
+shares the search text and session filter with other fleet members. It opens
+a list, even for a single result. **My sessions** always refers to the person
+opening the link. The separate link on a session row can resume your own device.
+
 For CI, `--summary <path>` appends a numbered Markdown report without the hub address. Add
 `--dashboard-origin <https-origin>` only to publish links to the run and its failed steps
 on purpose. A created run returns `run_id` in JSON. With `--dashboard-origin`, it also
