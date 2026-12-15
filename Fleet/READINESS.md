@@ -47,7 +47,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 |---|---|---|---|
 | L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. Unify browser admission, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
-| L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. Open automatic CI queue selection, long-term starvation and memory stress. |
+| L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. E44 queues parallel CI files. Open dynamic replenishment, long-term starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. E36 adds disposable host capacity gates. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
 | L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. E32 adds explicit worker filters. E34 adds credential grants. E39 verifies one-host grant rotation. Verify multi-host denial, provisioning provenance, limits and cleanup. |
 | L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. E30 and E31 cover unused worker expiry. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
@@ -591,6 +591,19 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   request to grant and 2677.16 ms grant to first 589 × 1280 PNG.
   The cold external suite took 90.57 s. No iOS skips. CoreDevice
   preview fallback as in E41. This precedes the E42 queue changes.
+
+- E44 · Local 12d371a4 and ddb80e24, 2026-12-15. Parallel flow
+  workers can opt into 1–300 s queues within their admission budget.
+  Each ranks up to four disjoint authorized targets. The hub checks
+  boot state again before circuit dispatch. E32 package suite passed
+  896 with one ignored history benchmark and Clippy clean. Fifteen
+  demo tests passed including model matching, all candidates occupied,
+  timeout, SIGINT, refusal of pins and invalid budgets, second Mac
+  released first, and cold boot and cleanup. Two disk-gated video tests
+  passed on a temporary APFS volume. A static group cannot follow a new
+  worker or borrow an idle candidate from another group. Mac refusal
+  after dispatch remains terminal. Test multiple physical hosts, queue
+  saturation, boot races, policy rotation and lost acknowledgements.
 
 ## Measurement and release protocol
 
