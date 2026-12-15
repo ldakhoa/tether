@@ -4,7 +4,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export async function checkLogin(id, name, listing, execute = execFileSync) {
+export async function checkLogin(id, name, listing, execute = execFileSync, now = () => performance.now()) {
     assert.match(id, /^[a-f0-9-]{36}$/i)
     assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
     const targets = Object.values(listing.devices).flat().filter(device => device.name === name)
@@ -12,20 +12,28 @@ export async function checkLogin(id, name, listing, execute = execFileSync) {
     assert.equal(targets[0].state, 'Booted')
     // A Booted inventory row can precede service readiness on a cold runner.
     // Wait on this exact simulator without issuing a second boot or install.
+    // The hosted VM can be slow even after bootstatus. Give every command
+    // a finite share of one monotonic budget, without retrying a timeout.
+    const deadline = now() + 480_000
+    let phase = 'seed'
     function sim(command, ...args) {
-        const stage = command === 'launch' ? 'launch ' + args[1] : command.replaceAll('_', '-')
+        const started = now()
+        const stage = command.replaceAll('_', '-') + ' ' + phase
+        const timeout = Math.min(120_000, Math.floor(deadline - started))
+        if (timeout <= 0) throw new Error('worker check: ios ' + stage + ' deadline')
         console.error('worker check: ios ' + stage)
         try {
             return execute('xcrun', ['simctl', command, id, ...args], {
                 encoding: 'utf8', stdio: 'pipe',
-                // Hosted cold launches can exceed 30 s even after bootstatus.
-                timeout: command === 'bootstatus' || command === 'launch' ? 90000 : 30000,
+                timeout, killSignal: 'SIGKILL',
             }).trim()
         } catch (error) {
             // Never expose the raw command, simulator identifiers or sandbox paths.
             const reason = error.code === 'ETIMEDOUT' ? 'timeout'
                 : Number.isInteger(error.status) ? 'exit ' + error.status : 'failed'
             throw new Error('worker check: ios ' + stage + ' ' + reason)
+        } finally {
+            console.error('probe timing ' + stage + ' ' + Math.round(now() - started))
         }
     }
     const app = 'dev.tether.sessionprobe'
@@ -39,7 +47,7 @@ export async function checkLogin(id, name, listing, execute = execFileSync) {
         assert.ok(!existsSync(file), 'stale probe status')
         sim('launch', app, mode)
         console.error('worker check: ios ' + mode + ' status')
-        for (let i = 0; i < 200 && !existsSync(file); i++) await delay(100)
+        for (let i = 0; i < 600 && now() < deadline && !existsSync(file); i++) await delay(100)
         assert.ok(existsSync(file), 'missing status')
         const status = readFileSync(file, 'utf8')
         if (/^(?:write|state)(?: -?\d+){1,3}$/.test(status)) console.error('worker check: ' + status)
@@ -50,9 +58,11 @@ export async function checkLogin(id, name, listing, execute = execFileSync) {
     console.error('worker check: ios fresh install')
     sim('install', 'SessionProbe.app')
     await launch('seed', 'seeded')
+    phase = 'resume'
     console.error('worker check: ios camera grant')
     sim('privacy', 'grant', 'camera', app)
     await launch('resume', 'resumed')
+    phase = 'reinstall'
     console.error('worker check: ios reinstall')
     sim('install', 'SessionProbe.app')
     await launch('reinstall', 'resumed')

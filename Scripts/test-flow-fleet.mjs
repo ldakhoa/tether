@@ -1012,12 +1012,18 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS,
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
             ...(iosLogin ? ['ios-login', liveName] : [])], env)
+        let reported = 0
         await until('suite driver to confirm its native device', () => {
+            if (iosLogin) {
+                const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
+                for (const sample of times.slice(reported)) progress(sample + ' ms')
+                reported = times.length
+            }
             const stage = child.exitCode !== null && (worker || iosLogin)
                 ? child.errors.match(/worker check: [a-z0-9 -]+/g)?.at(-1) : undefined
             assert.equal(child.exitCode, null, stage || 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
-        }, iosLogin ? 3600 : 2200)
+        }, iosLogin ? 6500 : 2200)
         if (iosLogin) {
             assert.ok(existsSync(join(directory, 'login-ios')))
             progress('iOS sandbox, Keychain and camera fresh at first launch and retained on reinstall')
@@ -1194,7 +1200,7 @@ if (process.env.TETHER_LIVE_FRAME) {
     const title = suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
         : 'live device sends its first watch frame through the hub'
     const suiteTimeout = process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
-        : process.env.TETHER_TEST_IOS_LOGIN === '1' ? 480_000 : 330_000
+        : process.env.TETHER_TEST_IOS_LOGIN === '1' ? 780_000 : 330_000
     test(title, { timeout: suite ? suiteTimeout : 180_000 }, async context => {
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')

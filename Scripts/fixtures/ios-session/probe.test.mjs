@@ -44,7 +44,7 @@ fi
 exit 0
 `, { mode: 0o700 })
         await assert.rejects(checkLogin(id, name, list(row)), error =>
-            error.message === 'worker check: ios ' + fail.replaceAll('_', '-') + ' exit 7')
+            error.message === 'worker check: ios ' + fail.replaceAll('_', '-') + ' seed exit 7')
         const expected = ['simctl bootstatus ' + id]
         if (fail !== 'bootstatus') expected.push('simctl install ' + id + ' SessionProbe.app')
         if (fail === 'get_app_container') expected.push('simctl get_app_container ' + id + ' dev.tether.sessionprobe data')
@@ -67,5 +67,39 @@ test('an ambiguous launch timeout identifies the phase and never dispatches agai
     await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute),
         { message: 'worker check: ios launch seed timeout' })
     assert.deepEqual(calls.map(call => call[2]), ['bootstatus', 'install', 'get_app_container', 'launch'])
-    assert.deepEqual(calls.at(-1), ['xcrun', 'simctl', 'launch', id, 'dev.tether.sessionprobe', 'seed', 90000])
+    assert.deepEqual(calls.at(-1), ['xcrun', 'simctl', 'launch', id, 'dev.tether.sessionprobe', 'seed', 120000])
+})
+
+test('slow commands share one deadline and never start another operation after expiry', async () => {
+    let elapsed = 0
+    const calls = []
+    const execute = (_, [, command], options) => {
+        calls.push([command, options.timeout])
+        elapsed += 480_000
+        return ''
+    }
+    await assert.rejects(checkLogin(id, name, list(row), execute, () => elapsed),
+        { message: 'worker check: ios install seed deadline' })
+    assert.deepEqual(calls, [['bootstatus', 120_000]])
+})
+
+test('a missing terminate reply after seed prevents grant, relaunch and reinstall', async t => {
+    const dataPath = mkdtempSync(join(tmpdir(), 'terminate-'))
+    t.after(() => rmSync(dataPath, { recursive: true, force: true }))
+    const data = join(dataPath, 'Containers', 'Data', 'Application', 'sandbox')
+    mkdirSync(join(data, 'Documents'), { recursive: true })
+    const calls = []
+    let elapsed = 0
+    function execute(_, [, command], options) {
+        calls.push([command, options.timeout])
+        elapsed += 100_000
+        if (command === 'get_app_container') return data
+        if (command === 'launch') writeFileSync(join(data, 'Documents', 'seed'), 'seeded')
+        if (command === 'terminate') throw Object.assign(new Error('private-data'), { code: 'ETIMEDOUT' })
+        return ''
+    }
+    await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute, () => elapsed),
+        { message: 'worker check: ios terminate seed timeout' })
+    assert.deepEqual(calls.map(([command]) => command), ['bootstatus', 'install', 'get_app_container', 'launch', 'terminate'])
+    assert.deepEqual(calls.at(-1), ['terminate', 80_000])
 })
