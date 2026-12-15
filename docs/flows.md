@@ -305,6 +305,8 @@ pass them only to this step. Never let untrusted code, flows or artifacts use th
     label: release/main
     flows: tests/mobile
     parallel: '2'
+    worker-policy: single_use
+    queue-seconds: '120'
 ```
 
 Choose one source:
@@ -314,6 +316,29 @@ Choose one source:
 - `build: latest`: supply `app-id`, `platform` (`ios` or `android`) and optionally `label`.
   For branch selection use the same exact label on upload and lookup. The label is not proof
   of source revision. For reproducible jobs use an ID instead. See [build selection](fleet-cli.md#upload-a-build).
+
+Choose which Macs may run the job with `worker-policy`.
+
+| Value | Eligible devices |
+| --- | --- |
+| `any` (default) | Any matching virtual device the control token may use, including shared developer devices |
+| `agents_only` | Automation hosts, including reusable devices that can retain state |
+| `single_use` | Disposable workers that retire after one lease |
+
+Use `single_use` for disposable CI and restrict the control token to a
+[dedicated device pool](fleet.md#restrict-device-control-by-pool) at the hub.
+Each parallel worker can run multiple files on the same lease. To isolate
+files from each other, invoke the action once per file. A retry on a worker
+can see state from the previous attempt. No policy verifies the host's
+integrity or grants additional permissions.
+
+`queue-seconds` accepts 1–300 seconds to wait for eligible capacity, including
+workers still being provisioned. The default `0` disables the queue. The
+[queue budget](fleet-cli.md#run-and-inspect-tests) covers discovery and waiting for a
+grant. Boot and execution can take longer. The policy stays in effect during
+rediscovery. If no worker qualifies, the job fails without relaxing the filter.
+The action validates both inputs before upload. A valid upload remains in the
+library if the subsequent run cannot get a device.
 
 For replay-safe flows only, set `retries: '1'` to [retry product failures](#retry-product-failures).
 The default is zero. Retries never repeat the build upload or selection.
