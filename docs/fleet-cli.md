@@ -389,13 +389,14 @@ It waits for a PNG frame through the authenticated watch connection, checks that
 runner cannot take the device, then verifies the JUnit cases and release. The test removes
 the temporary device and hub state on exit.
 
-To test two disposable Android workers in sequence on the same Mac, run
+To test idle expiry followed by two disposable Android jobs on the same Mac, run
 
 ```sh
 TETHER_TEST_FLEET_WORKER=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
 ```
 
-This reuses the test hub and daemon state directory. Only the first private AVD gets
+The first worker must retire unclaimed. Two jobs then reuse the same hub and
+daemon state directory. Only the first job gets
 an app data marker, a background execution AppOps override and airplane mode. The second lease uses
 a new device and a separate QA account with its own control and reporting tokens. It checks for a fresh install
 and the absence of those overrides. Both workers must exit and remove their AVDs.

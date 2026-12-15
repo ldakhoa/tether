@@ -127,7 +127,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', 'daemon', '--socket', socket,
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
-        ...(worker ? ['--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
+        ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: host.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
@@ -168,6 +168,14 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         })
         assert.ok(response.ok, `listing: ${response.status}`)
         return (await response.json()).items
+    }
+    async function confirmRetirement() {
+        await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
+        await daemon.done
+        assert.equal(daemon.exitCode, 0)
+        assert.match(daemon.output, /"event"\s*:\s*"retired"/)
+        assert.ok(!existsSync(privateAVDs))
+        await until('single-use device removed', async () => (await inventoryRows()).length === 0)
     }
     async function liveTarget() {
         const expected = suite ? 'shutdown' : 'booted'
@@ -216,6 +224,15 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         return target
     }
     if (liveName) {
+        if (worker) {
+            // Leave the first worker unclaimed. The next two must survive the
+            // same idle deadline once a suite has taken the lease.
+            await liveTarget()
+            await confirmRetirement()
+            assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
+            progress('Unclaimed worker retired')
+            daemon = startDaemon()
+        }
         const target = await liveTarget()
         async function checkSuite() {
             const first = await externalSuite(target)
@@ -357,12 +374,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             ['Native identity', 'passed'], ['Optional check', 'skipped'],
         ])
         if (worker) {
-            await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
-            await daemon.done
-            assert.equal(daemon.exitCode, 0)
-            assert.match(daemon.output, /"event"\s*:\s*"retired"/)
-            assert.ok(!existsSync(privateAVDs))
-            await until('single-use device removed', async () => (await inventoryRows()).length === 0)
+            await confirmRetirement()
         } else {
             await until('suite hold release', async () => (await held())?.busy === false)
         }
