@@ -119,6 +119,64 @@ struct FleetSimulatorSlotTests {
         #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
     }
 
+    @Test func cancelledRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetRemoval-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set, syncs: { false }
+        )
+        let id = provider.created.id.rawValue
+        let original = set.directory.appending(path: id)
+        let marker = set.directory.appending(path: ".tether-pending")
+        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try set.bindDevice(id)
+        let wait = Task { try await provider.retire() }
+        defer { wait.cancel() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while try await !source.devices().isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(try await source.devices().isEmpty)
+        wait.cancel()
+        await #expect(throws: CancellationError.self) { try await wait.value }
+        #expect(manager.fileExists(atPath: marker.path))
+        #expect(try await provider.devices().isEmpty)
+        try manager.removeItem(at: original)
+        // The fake backend rejects another delete of the already retired ID.
+        try await provider.retire()
+        #expect(!manager.fileExists(atPath: marker.path))
+    }
+
+    @Test func renamedSimulatorDoesNotProveRetirement() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetMoved-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        try set.beginProvisioning()
+        let id = UUID().uuidString
+        let original = set.directory.appending(path: id)
+        let moved = root.appending(path: "moved")
+        let marker = set.directory.appending(path: ".tether-pending")
+        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try Data("synthetic".utf8).write(to: original.appending(path: "session"))
+        try set.bindDevice(id)
+        try manager.moveItem(at: original, to: moved)
+        // Removing a replacement at the old path cannot confirm deletion of the original.
+        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try manager.removeItem(at: original)
+        #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        try #require(manager.fileExists(atPath: marker.path))
+        #expect(manager.fileExists(atPath: moved.appending(path: "session").path))
+        try manager.removeItem(at: moved)
+        try set.confirmRetirement()
+        #expect(!manager.fileExists(atPath: marker.path))
+    }
+
     @Test func retryAfterDeletionOnlyConfirmsTheOriginalEmptySet() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "FleetRetry-" + UUID().uuidString)

@@ -808,6 +808,11 @@ directory. It checks the directory identity before admission, boot, session
 open and deletion. Extra UUID entries, including links and devices hidden from
 the runtime inventory, block new access. Fleet can still retire its original
 device if its identity is intact. Unexpected entries prevent cleanup confirmation.
+After CoreSimulator acknowledges deletion, Fleet waits up to ten seconds for
+macOS to report removal of the original directory, then checks the inventory
+and storage again. Renaming the directory or deleting a replacement cannot
+satisfy this check. If confirmation fails, the worker keeps its cleanup
+marker and any pool reservation for operator review.
 
 Existing tool approvals still apply. A single device lease covers one connected
 agent or suite. Even a release before boot consumes the worker. A later command

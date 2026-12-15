@@ -13,7 +13,38 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
     // Keep the original inode alive even if the marker is unlinked.
     private let markerHandle = Mutex<FileHandle?>(nil)
 
-    private let deviceHandle = Mutex<FileHandle?>(nil)
+    // CoreSimulator can acknowledge deletion before its storage is gone.
+    // Follow the original directory even when it moves outside the set.
+    private struct BoundDevice {
+        let directory: FileHandle
+        var deletion: FileHandle?
+
+        init(directory: FileHandle) throws {
+            self.directory = directory
+            let queue = kqueue()
+            guard queue >= 0 else { throw DaemonOptionError(message: "Cannot monitor Fleet simulator removal.") }
+            deletion = FileHandle(fileDescriptor: queue, closeOnDealloc: true)
+            var change = kevent(
+                ident: UInt(directory.fileDescriptor), filter: Int16(EVFILT_VNODE), flags: UInt16(EV_ADD | EV_ONESHOT),
+                fflags: UInt32(NOTE_DELETE), data: 0, udata: nil
+            )
+            guard fcntl(queue, F_SETFD, FD_CLOEXEC) == 0, kevent(queue, &change, 1, nil, 0, nil) == 0 else {
+                throw DaemonOptionError(message: "Cannot monitor Fleet simulator removal.")
+            }
+        }
+
+        mutating func removed() -> Bool {
+            guard let deletion else { return true }
+            var event = kevent()
+            var immediate = timespec()
+            guard kevent(deletion.fileDescriptor, nil, 0, &event, 1, &immediate) == 1,
+                  event.flags & UInt16(EV_ERROR) == 0, event.fflags & UInt32(NOTE_DELETE) != 0 else { return false }
+            self.deletion = nil
+            return true
+        }
+    }
+
+    private let deviceHandle = Mutex<BoundDevice?>(nil)
 
     init(state: URL) throws {
         directory = state.appending(path: "FleetDevices", directoryHint: .isDirectory)
@@ -87,7 +118,7 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
             guard held == nil else { throw DaemonOptionError(message: "Simulator already bound.") }
             let fd = openat(descriptor, deviceID, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the new simulator directory.") }
-            held = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            held = try BoundDevice(directory: FileHandle(fileDescriptor: fd, closeOnDealloc: true))
         }
         try verifyDevice(deviceID)
     }
@@ -98,7 +129,7 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
             guard let handle else { return }
             var held = stat()
             var current = stat()
-            guard fstat(handle.fileDescriptor, &held) == 0,
+            guard fstat(handle.directory.fileDescriptor, &held) == 0,
                   fstatat(descriptor, deviceID, &current, AT_SYMLINK_NOFOLLOW) == 0,
                   current.st_uid == geteuid(), current.st_dev == held.st_dev, current.st_ino == held.st_ino else {
                 throw DaemonOptionError(message: "The dedicated Fleet simulator directory changed.")
@@ -138,10 +169,17 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         }
     }
 
+    func removalConfirmed() -> Bool {
+        deviceHandle.withLock { $0?.removed() ?? true }
+    }
+
     func confirmRetirement() throws {
         try markerHandle.withLock { marker in
             try requireEmptySet()
             try verifyMarker(marker)
+            guard removalConfirmed() else {
+                throw DaemonOptionError(message: "The original Fleet simulator directory has not been removed.")
+            }
             guard unlinkat(descriptor, Self.pending, AT_REMOVEDIR) == 0 else {
                 throw DaemonOptionError(message: "Cannot clear the Fleet cleanup marker. Inspect \(directory.path).")
             }

@@ -165,6 +165,13 @@ actor FleetSimulatorSlot: DeviceBackend {
             throw DeviceError.operationFailed("Unconfirmed Fleet simulator deletion. Inspect the device set.")
         }
         if let deviceSet {
+            // An empty inventory can precede deletion of the original directory.
+            // Wait for the filesystem event without repeating the provider call.
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !deviceSet.removalConfirmed(), ContinuousClock.now < deadline {
+                try deviceSet.verifyIdentity()
+                try await Task.sleep(for: .milliseconds(100))
+            }
             // CoreSimulator may briefly report the old row after simctl
             // succeeds. Only poll that exact identity, never other devices.
             for attempt in 0...3 {

@@ -12,6 +12,7 @@ REQUIRED = {
     ),
     "TetherDaemonTests.FleetSimulatorSlotTests": (
         "aReplacementDirectoryCannotStandInForTheProvisioningMarker()",
+        "cancelledRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion()",
         "changedIdentityRefusesDeletionAndStaysHidden()",
         "deletionRequiresAcknowledgementAndFreshInventory(loseReply:)",
         "incompatibleCatalogEntriesNeverCreateAnything()",
@@ -20,6 +21,7 @@ REQUIRED = {
         "pasteboardChangesBlockBootAndSessionButNeverCleanup()",
         "privacyMustSurviveUntilRetirement(changeMarker:)",
         "privateSetRejectsConcurrentWorkersAndSymlinks()",
+        "renamedSimulatorDoesNotProveRetirement()",
         "replacedSimulatorDirectoryBlocksUseAndDeletion()",
         "retryAfterDeletionOnlyConfirmsTheOriginalEmptySet()",
         "substitutedMarkerCannotDeleteAnotherDirectory()",
