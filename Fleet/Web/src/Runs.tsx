@@ -9,7 +9,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runLink, runSearchLink } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -32,23 +32,26 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
   const name = `${run.isCi ? ci?.provider || 'CI' : 'Local'} · ${new Date(run.createdAt * 1000).toLocaleString()}`;
   const app = build && [build.appName, build.versionName, build.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
   const context = [app, run.createdBy].filter(Boolean).join(' · ');
-  const failed = `${run.failed} failed${run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`;
+  const links = expanded ? [] : runFailureLinks(run);
+  const failed = `${run.failed} failed${!links.length && run.flakyCount ? ` (${run.flakyCount} flaky)` : ''}`;
   const counts = [`${run.total} ${run.total === 1 ? 'flow' : 'flows'}`, `${run.passed} passed`, failed, `${run.skipped} skipped`];
-  if (run.finishedAt != null) counts.push(elapsed((run.finishedAt - run.createdAt) * 1000));
+  if (run.finishedAt != null) counts.push(run.finishedAt === run.createdAt ? '<1 s' : elapsed((run.finishedAt - run.createdAt) * 1000));
   return (
     <article className="fleet-card flex flex-col gap-2.5 px-4 py-3 wrap-anywhere">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Outcome result={run} />
-        <h3 className="ml-auto text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`}
-          aria-keyshortcuts={preview ? 'Space' : undefined} className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
-          onKeyDown={event => {
-            if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
-            event.preventDefault();
-            if (!event.repeat) preview();
-          }}>{name}</a>}</h3>
-        {preview && <Tooltip label={<>Preview run <kbd>Space</kbd></>}>
-          <Button variant="ghost" size="icon-sm" aria-label={`Preview run: ${name}`} aria-haspopup="dialog" onClick={preview}><Eye size={15} aria-hidden /></Button>
-        </Tooltip>}
+        <div className="ml-auto flex min-w-0 items-center gap-2">
+          <h3 className="min-w-0 text-[13px] font-medium">{expanded ? name : <a data-list-item="main" data-list-key={`run:${run.id}`}
+            aria-keyshortcuts={preview ? 'Space' : undefined} className="text-accent-text hover:underline" href={`/?run=${encodeURIComponent(run.id)}#runs`}
+            onKeyDown={event => {
+              if (!preview || event.key !== ' ' || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (!event.repeat) preview();
+            }}>{name}</a>}</h3>
+          {preview && <Tooltip label={<>Preview run <kbd>Space</kbd></>}>
+            <Button variant="ghost" size="icon-sm" aria-label={`Preview run: ${name}`} aria-haspopup="dialog" onClick={preview}><Eye size={15} aria-hidden /></Button>
+          </Tooltip>}
+        </div>
       </div>
       {run.errorMessage && <p className="whitespace-pre-wrap font-medium">{run.errorMessage}</p>}
       {(context || ci?.branch || ci?.commit) && <p className="text-xs text-secondary">{context}
@@ -58,7 +61,14 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
           aria-label={`Search runs for commit ${ci.commit}`} href={runSearchLink(ci.commit)}>{ci.commit.slice(0, 10)}</a></>}
       </p>}
       {services && <p className="text-xs text-secondary">{services}</p>}
-      <div className="border-t border-separator pt-2.5 text-xs tabular-nums">{counts.join(' · ')}</div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-separator pt-2.5 text-xs tabular-nums">
+        <span className="mr-auto">{counts.join(' · ')}</span>
+        {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome -my-1 py-1 font-medium hover:underline"
+          data-state={link.cause === 'product' ? 'failed' : link.cause}
+          aria-label={`${link.label} failures: ${link.count}. Open first affected flow`}>
+          {link.label} {link.count}
+        </a>)}
+      </div>
       {expanded && (build || ci?.jobUrl) && <div className="flex flex-wrap gap-2">
         {build && <>
           <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={`/?build=${build.id}#builds`}>Open Build</a>

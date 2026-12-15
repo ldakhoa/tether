@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
-import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runLink, runSearchLink, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
+import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
   const check = { group: 'gone', entry: 2, before: false, numeric: true } as const;
@@ -1776,10 +1776,27 @@ test('run navigation remembers the list only in the current account history and 
   assert.ok(changed && 'items' in changed && !changed.restore);
 });
 
+test('failure links group affected flows in review order and skip older or inconsistent reports', () => {
+  const id = '00000000-0000-4000-8000-00000000a001';
+  const run = { id, failed: 5, total: 6 };
+  const failureGroups = { environment: { first: 0, count: 2 }, unknown: { first: 4, count: 1 },
+    product: { first: 2, count: 1 }, flaky: { first: 3, count: 1 } };
+  assert.deepEqual(runFailureLinks({ ...run, failureGroups }).map(link => [link.label, link.count, link.href]), [
+    ['Product', 1, `/?run=${id}&case=3#runs`], ['Flaky', 1, `/?run=${id}&case=4#runs`],
+    ['Environment', 2, `/?run=${id}&case=1#runs`], ['Unclassified', 1, `/?run=${id}&case=5#runs`],
+  ]);
+  assert.deepEqual(runFailureLinks(run), []);
+  assert.deepEqual(runFailureLinks({ ...run, id: '../', failureGroups }), []);
+  assert.deepEqual(runFailureLinks({ ...run, failed: 4, failureGroups }), []);
+  for (const first of [-1, 6, 0.5, NaN, '2' as never]) {
+    assert.deepEqual(runFailureLinks({ ...run, failureGroups: { ...failureGroups, product: { count: 1, first } } }), []);
+  }
+});
+
 test('Runs retains list filters in paging links and discards detail on sign-out', async () => {
   const page = fleetPage(address => address.startsWith('/api/v1/runs?') ? { status: 200, body: {
     items: [{ id: 'sample', status: 'failed', failureKind: 'product' }], nextCursor: 10, prevCursor: 23,
-  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&before=21');
+  } } : { status: 401, body: {} }, '?status=failed&failureKind=product&flowFailureKind=environment&flaky=0&ci=1&flow=Search&context=fix%2FQA&before=21');
   await settle();
   loadLibrary(page);
   page.context.setTimeout = () => 0;
@@ -1792,16 +1809,17 @@ test('Runs retains list filters in paging links and discards detail on sign-out'
   const results = view.workspace().runs;
   assert.ok(results && 'items' in results);
   assert.equal(outcomeLabel(results.items[0]), 'Product failure');
-  assert.equal(results.older, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&limit=25&before=10#runs');
-  assert.equal(results.newer, '/?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=fix%2FQA&limit=25&after=23#runs');
-  assert.equal(page.element('run-flaky').value, '1');
+  assert.equal(results.older, '/?status=failed&failureKind=product&flowFailureKind=environment&flaky=0&ci=1&flow=Search&context=fix%2FQA&limit=25&before=10#runs');
+  assert.equal(results.newer, '/?status=failed&failureKind=product&flowFailureKind=environment&flaky=0&ci=1&flow=Search&context=fix%2FQA&limit=25&after=23#runs');
+  assert.equal(page.element('run-flaky').value, '0');
+  assert.equal(page.element('flow-cause').value, 'environment');
   assert.equal(page.element('run-cause').value, 'product');
   assert.equal(page.element('flow-name').value, 'Search');
   assert.equal(page.element('run-context').value, 'fix/QA');
   const context = page.element('run-context') as FakeNode & { oninput(): void };
   context.value = '  hotfix & #runs  ';
   context.oninput();
-  assert.equal(page.location.search, '?status=failed&failureKind=product&flaky=1&ci=1&flow=Search&context=hotfix+%26+%23runs');
+  assert.equal(page.location.search, '?status=failed&failureKind=product&flowFailureKind=environment&flaky=0&ci=1&flow=Search&context=hotfix+%26+%23runs');
   assert.equal(view.workspace().runs, null);
   await view.workspace().refresh();
   assert.equal(view.latest().view, 'welcome');

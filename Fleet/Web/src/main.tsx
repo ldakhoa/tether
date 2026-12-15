@@ -276,7 +276,8 @@ function Workspace({ fleet }: { fleet: FleetView }) {
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Filter field="run-source" label="Source" all="All sources" />
           <Filter field="run-status" label="Run status" all="All statuses" />
-          {document.getElementById('run-cause') && <Filter field="run-cause" label="Failure cause" all="All causes" />}
+          {document.getElementById('run-cause') && <Filter field="run-cause" label="Run failure cause" all="Any run cause" />}
+          {document.getElementById('flow-cause') && <Filter field="flow-cause" label="Flow failure cause" all="Any flow cause" />}
           {document.getElementById('run-flaky') && <Filter field="run-flaky" label="Flaky flows" all="Any stability" />}
         </div>
       </> : <>

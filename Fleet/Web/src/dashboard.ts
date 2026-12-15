@@ -204,6 +204,7 @@ export interface RunSummary extends Outcome {
   passed: number;
   failed: number;
   flakyCount?: number;
+  failureGroups?: Partial<Record<'product' | 'environment' | 'flaky' | 'unknown', { count: number; first: number }>>;
   skipped: number;
 }
 
@@ -270,6 +271,19 @@ export function runSearchLink(context: string) {
   return `/?${new URLSearchParams({ context })}#runs`;
 }
 
+const failureLabels = { product: 'Product', flaky: 'Flaky', environment: 'Environment', unknown: 'Unclassified' };
+const failureOrder = ['product', 'flaky', 'environment', 'unknown'] as const;
+
+export function runFailureLinks(run: Pick<RunSummary, 'id' | 'failed' | 'total' | 'failureGroups'>) {
+  const links = failureOrder.flatMap(cause => {
+    const group = run.failureGroups?.[cause];
+    if (!group || !Number.isSafeInteger(group.count) || group.count < 1 || group.first >= run.total) return [];
+    const href = runLink(run.id, group.first);
+    return href ? [{ cause, label: failureLabels[cause], count: group.count, href }] : [];
+  });
+  return run.failed <= run.total && links.reduce((total, item) => total + item.count, 0) === run.failed ? links : [];
+}
+
 export function runLink(id: string, flow: number, step?: number) {
   if (!runID.test(id) || !Number.isSafeInteger(flow) || flow < 0 || flow >= 500
     || (step !== undefined && (!Number.isSafeInteger(step) || step < 0 || step >= 10000))) return null;
@@ -324,10 +338,10 @@ export function reviewFailures(flows: RunFlow[]) {
 
 export function failureReview(flows: RunFlow[], filter: string | null) {
   const all = reviewFailures(flows);
-  const causes = (['product', 'flaky', 'environment', 'unknown'] as const).flatMap(value => {
+  const causes = failureOrder.flatMap(value => {
     const matches = all.filter(item => item.cause === value);
     if (!matches.length) return [];
-    const label = { product: 'Product', flaky: 'Flaky', environment: 'Environment', unknown: 'Unclassified' }[value];
+    const label = failureLabels[value];
     return [{ value, label, count: matches.length, first: matches[0] }];
   });
   const cause = causes.find(item => item.value === filter)?.value ?? '';

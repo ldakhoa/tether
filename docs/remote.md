@@ -53,6 +53,13 @@ Open a run or a failure from its preview, then choose **Back to results** or pre
 **Escape** to return to that row. The tab remembers your filters and page. A shared
 run link opens the report directly and leaves your search terms out.
 
+Use **Any run cause** to filter by the overall result or **Any flow cause** to
+find runs containing a particular kind of failure. For example, choose **Product
+failures** and **Environment in flow** to find a run that failed a product check
+and also had a setup problem. Flow name, flow cause and stability apply together.
+The counts cover the whole run. Choose a count to open the first flow in that
+group. Flaky recoveries appear separately and match the product flow filter.
+
 **Live updates** checks the run list every five seconds when it shows a running job
 and every 15 seconds otherwise, including when no runs match yet. If new runs arrive
 while you’re reading further down the list or previewing a run, choose **Show updated
