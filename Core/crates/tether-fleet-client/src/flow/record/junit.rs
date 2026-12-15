@@ -224,30 +224,74 @@ fn read(path: &str, messages: bool) -> Result<Vec<Test>, String> {
 
 pub(in crate::flow) struct Active(Run);
 
-pub(in crate::flow) fn begin(
-    client: HttpClient,
-    mut body: Value,
-    junit: bool,
-    row: &Row,
-    watch: Option<&str>,
-) -> Result<Active, String> {
-    body["flows"] = json!([{"name":"External command"}]);
-    if junit {
-        body["deferredCases"] = json!(true);
+/// Reserve one report after proving locality, before boot or installation.
+/// The command remains pending until its final device proof and Watch setup.
+pub(in crate::flow) struct Preparation {
+    request: Option<(HttpClient, Value)>,
+    pending: Option<Run>,
+}
+
+impl Preparation {
+    pub(in crate::flow) fn new(client: HttpClient, mut body: Value, junit: bool) -> Self {
+        body["flows"] = json!([{"name":"External command"}]);
+        if junit {
+            body["deferredCases"] = json!(true);
+        }
+        Self {
+            request: Some((client, body)),
+            pending: None,
+        }
     }
-    let run = Run::create(client, body, false)?;
-    let mut device = json!({"sessionId":format!("{}-0",run.id),"deviceId":row.id,"platform":row.platform,"cold":row.is_shut_down()});
-    if super::label(&row.name) && row.name.len() <= 200 {
-        device["deviceName"] = json!(row.name);
+
+    pub(in crate::flow) fn reserve(&mut self) -> Result<(), &'static str> {
+        if let Some((client, body)) = self.request.take() {
+            let run = Run::create(client, body, false).map_err(|error| {
+                diagnostic!("Report failed: {error}");
+                "Cannot create the Fleet run. The command did not start."
+            })?;
+            diagnostic!("Preparing Fleet run {}", run.id);
+            self.pending = Some(run);
+        }
+        self.pending
+            .as_ref()
+            .map(|_| ())
+            .ok_or("Missing Fleet run.")
     }
-    if let Some(id) = watch {
-        device["watchId"] = json!(id);
+
+    pub(in crate::flow) fn abort_pending(&mut self, signal: Option<i32>) {
+        if let Some(run) = self.pending.take() {
+            let message = "Device preparation interrupted. The command did not start. Device cleanup is unconfirmed.";
+            let result = run.post("finish", json!({
+                "status":"aborted","exitCode":signal.unwrap_or(2),"failureKind":"environment","errorMessage":message
+            }));
+            diagnostic!("Fleet run {}: {message}", run.id);
+            if result.is_err() {
+                diagnostic!(
+                    "Run closure was not confirmed. Check Runs after the reporting deadline."
+                );
+            }
+        }
     }
-    run.post("device", device.clone())
-        .and_then(|_| run.post("flows/0/start", device))
-        .map_err(|error| run.abort(&error))?;
-    diagnostic!("Started Fleet run {}", run.id);
-    Ok(Active(run))
+
+    pub(in crate::flow) fn begin(
+        &mut self,
+        row: &Row,
+        watch: Option<&str>,
+    ) -> Result<Active, String> {
+        let run = self.pending.take().ok_or("Missing Fleet run.")?;
+        let mut device = json!({"sessionId":format!("{}-0",run.id),"deviceId":row.id,"platform":row.platform,"cold":row.is_shut_down()});
+        if super::label(&row.name) && row.name.len() <= 200 {
+            device["deviceName"] = json!(row.name);
+        }
+        if let Some(id) = watch {
+            device["watchId"] = json!(id);
+        }
+        run.post("device", device.clone())
+            .and_then(|_| run.post("flows/0/start", device))
+            .map_err(|error| run.abort(&error))?;
+        diagnostic!("Started Fleet run {}", run.id);
+        Ok(Active(run))
+    }
 }
 
 pub(in crate::flow) struct CommandResult<'a> {

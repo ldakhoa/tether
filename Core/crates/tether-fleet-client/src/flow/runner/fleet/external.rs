@@ -11,7 +11,7 @@ use super::{Device, Fleet, LOST, Row, request, wait};
 use crate::flow::{
     fleet::Signals,
     record::{
-        junit::{CommandResult, begin, publish_command},
+        junit::{CommandResult, Preparation, publish_command},
         metadata,
     },
     video::{Capture, Clip},
@@ -215,7 +215,8 @@ pub fn external(
     let fleet =
         Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
-    let execute = || -> Result<i32, String> {
+    let mut report = Preparation::new(client, body, parsed.value("junit").is_some());
+    let mut execute = || -> Result<i32, String> {
         let mut selection = fleet.devices(1)?.remove(0);
         let row = &selection.row;
         let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
@@ -237,7 +238,7 @@ pub fn external(
                 if boot_id.get_or_insert(id.clone()) != &id {
                     return Err(MISMATCH);
                 }
-                Ok(())
+                report.reserve()
             },
         )?
         .ok_or(LOST)?;
@@ -248,6 +249,7 @@ pub fn external(
         if boot_id.is_some_and(|id| id != held) {
             return Err(MISMATCH.into());
         }
+        report.reserve()?;
         device.prepare(&fleet, &drained)?;
         // Installation and admission can take minutes. Resolve the current serial again.
         let current = inventory(row.is_emulator(), false)?;
@@ -269,13 +271,7 @@ pub fn external(
             }
             Ok(())
         };
-        let run = begin(
-            client,
-            body,
-            parsed.value("junit").is_some(),
-            row,
-            device.watch_id.as_deref(),
-        )?;
+        let run = report.begin(row, device.watch_id.as_deref())?;
         let start = Instant::now();
         let status = (|| {
             verify(&mut device, PROOF_WAIT)?;
@@ -341,6 +337,7 @@ pub fn external(
         }
     };
     let result = execute();
+    report.abort_pending(signals.code());
     signals.code().map(Ok).unwrap_or(result)
 }
 
