@@ -180,6 +180,7 @@ E225 Hosted iOS 26.5 at 6b0bc288, Actions run 49664953048, job 152973390658. Bot
 E226 df5da4ff cold boot budgets, agent transport tests and local four-crate regression.
 E227 3cfbfdfa local external CLI fault injection, loss of a boot reply and stalled proof against loopback WebSocket.
 E228 Local shared iOS 26.3 cold suite at fa7bb791, hosted Linux and dashboard checks at 23d288c3.
+E229 9f4165cb P0-03 private iOS pasteboard probe and safety checks in Scripts/fixtures/ios-session, docs/fleet-cli.md.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

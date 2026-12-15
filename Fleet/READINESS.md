@@ -1689,6 +1689,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E228 · Rebuilt debug standalone and fleet-cli with JOBS=4 at fa7bb791. TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite passed 1/1 in 37.262 s, no skips. Seed launch 1.296 s and terminate 0.268 s. App sandbox, Keychain and camera checked fresh and persisted across reinstall within the lease. Shutdown confirmed with no pending marker and simulator removal verified. This default-set test cannot prove two private users are isolated. Separately 23d288c3 hosted [dashboard](https://github.com/ldakhoa/tether/actions/runs/49670749518), [image](https://github.com/ldakhoa/tether/actions/runs/49670749636) and both [Linux jobs](https://github.com/ldakhoa/tether/actions/runs/49670749521) passed. macOS jobs still queued at observation.
 
+- E229 · P0-03 · 9f4165cb requires an empty general pasteboard on first launch in each private iOS lease, then presence of a local-only synthetic type on resume and reinstall. Checks metadata only. Only the private path requests this receipt, after verifying sync off before each launch. Local strict simulator build and codesign verification passed. 44 fixture tests passed including stale markers, missing receipts, deadline and sync changes. Shared iOS 26.3 regression passed 1/1 in 34.503 s with simulator removal. Local private suite refused as expected before provisioning with Simulator sync on. Preference stayed on. No positive private pasteboard or network isolation evidence yet. Require both private leases on a dedicated Mac with sync off.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
