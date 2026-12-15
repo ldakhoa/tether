@@ -1,7 +1,8 @@
 import './style.css';
+import { Popover } from '@base-ui/react/popover';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, Keyboard, KeyRound, ListChecks, LogOut, Radio,
-  MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, Star, UserRound, UsersRound, Webhook,
+  MonitorSmartphone, PanelLeft, RefreshCw, Search, Settings, SlidersHorizontal, Star, UserRound, UsersRound, Webhook, X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -215,7 +216,7 @@ function Identity({ model }: { model: FleetView | SettingsView }) {
   );
 }
 
-function Filter({ field, label, all }: { field: string; label: string; all?: string }) {
+function useFilter(field: string) {
   const control = document.getElementById(field) as HTMLSelectElement | HTMLInputElement;
   const event = control instanceof HTMLInputElement ? 'input' : 'change';
   const subscribe = useCallback((notify: () => void) => {
@@ -227,12 +228,65 @@ function Filter({ field, label, all }: { field: string; label: string; all?: str
     control.value = control instanceof HTMLInputElement && control.maxLength > 0 ? next.slice(0, control.maxLength) : next;
     control.dispatchEvent(new Event(event));
   }
+  return { control, value, update };
+}
+
+function Filter({ field, label, all }: { field: string; label: string; all?: string }) {
+  const { control, value, update } = useFilter(field);
   if (control instanceof HTMLInputElement) {
     return <SearchField className={field === 'run-context' ? 'basis-72' : 'basis-44'} shortcut={field !== 'run-context'}
       value={value} ariaLabel={label} placeholder={control.placeholder} onChange={update} />;
   }
   const options = Array.from(control.options, option => ({ value: option.value, label: option.value ? option.label : all || option.label, disabled: option.disabled }));
   return <Choice value={value} ariaLabel={label} options={options} onValueChange={update} />;
+}
+
+const runFilters = [
+  { field: 'run-source', label: 'Source', all: 'All sources' },
+  { field: 'run-status', label: 'Run status', all: 'All statuses' },
+  { field: 'run-cause', label: 'Run failure cause', all: 'Any run cause' },
+  { field: 'flow-cause', label: 'Flow failure cause', all: 'Any flow cause' },
+  { field: 'run-patch', label: 'Selector patches', all: 'Any patch status' },
+  { field: 'run-flaky', label: 'Flaky flows', all: 'Any stability' },
+];
+
+function ActiveFilter({ field, label, restore }: { field: string; label: string; restore: () => void }) {
+  const { control, value, update } = useFilter(field);
+  if (!value || !(control instanceof HTMLSelectElement)) return null;
+  const option = control.selectedOptions[0]?.label;
+  return <Button variant="outline" size="sm" aria-label={`Remove filter: ${label} · ${option}`}
+    onClick={() => { update(''); restore(); }}>
+    {option}<X size={12} aria-hidden />
+  </Button>;
+}
+
+function RunFilters() {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const fields = runFilters.filter(({ field }) => document.getElementById(field));
+  return <>
+    <Popover.Root>
+      <Popover.Trigger ref={trigger} render={<Button variant="outline" />}>
+        <SlidersHorizontal size={14} aria-hidden />Filters
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner align="end" sideOffset={6} className="z-50">
+          <Popover.Popup className="w-72 max-w-[92vw] max-h-[var(--available-height)] overflow-y-auto rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg outline-none">
+            <div className="mb-2 flex items-center justify-between">
+              <Popover.Title className="text-sm font-medium">Filter runs</Popover.Title>
+              <Popover.Close render={<Button variant="ghost" size="icon-sm" aria-label="Close filters" />}><X size={14} aria-hidden /></Popover.Close>
+            </div>
+            <div className="grid gap-1.5">
+              {fields.map(item => <div key={item.field} className="grid gap-1">
+                <span className="text-xs text-secondary">{item.label}</span>
+                <Filter {...item} />
+              </div>)}
+            </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+    {fields.map(item => <ActiveFilter key={item.field} {...item} restore={() => trigger.current?.focus()} />)}
+  </>;
 }
 
 function Workspace({ fleet }: { fleet: FleetView }) {
@@ -273,13 +327,7 @@ function Workspace({ fleet }: { fleet: FleetView }) {
       {runs ? <>
         <Filter field="flow-name" label="Find a flow" />
         {document.getElementById('run-context') && <Filter field="run-context" label="Find runs by branch, commit, app, author or ID" />}
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <Filter field="run-source" label="Source" all="All sources" />
-          <Filter field="run-status" label="Run status" all="All statuses" />
-          {document.getElementById('run-cause') && <Filter field="run-cause" label="Run failure cause" all="Any run cause" />}
-          {document.getElementById('flow-cause') && <Filter field="flow-cause" label="Flow failure cause" all="Any flow cause" />}
-          {document.getElementById('run-flaky') && <Filter field="run-flaky" label="Flaky flows" all="Any stability" />}
-        </div>
+        <RunFilters key={fleet.runs && 'run' in fleet.runs ? 'detail' : 'list'} />
       </> : <>
         <Filter field="release-search" label="Find a build" />
         <Filter field="review-filter" label="Review status" all="All statuses" />

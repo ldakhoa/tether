@@ -133,6 +133,7 @@ tether-fleet builds list --limit 5
 tether-fleet runs list --status failed --failure-kind product --json
 tether-fleet runs list --context release/ios --flow Checkout --flow-failure-kind environment
 tether-fleet runs list --flaky true --flow Checkout
+tether-fleet runs list --has-selector-patch true --flow Checkout --json
 tether-fleet logout
 ```
 
@@ -141,6 +142,18 @@ failed flows, even before the run finishes. Both accept `product` or `environmen
 Use both to find a run with one overall cause and a flow with another. `--context`
 matches part of a branch, commit, app name, author or run ID. The corresponding
 MCP `list_runs` parameters are `failureKind`, `flowFailureKind` and `context`.
+
+`--has-selector-patch true` finds a failed flow with a selector patch validated by
+the hub. Text-only suggestions do not count. In **Runs → Filters**, choose **With selector patches**
+and follow **Review selector patch** to the first matching step. The API uses
+`hasSelectorPatch=1` or `0`. MCP `list_runs` accepts the boolean `hasSelectorPatch`.
+Positive matches include `selectorPatchTarget` with zero-based `flow` and `step` positions.
+Use the run detail to read the actual suggestion.
+
+The flow name and flow cause narrow the set of flows checked by both boolean filters.
+When both are true, one flow must match both. A false value excludes any run with
+that property in the selected set. A run without a patch may still have failed, for
+example when the runner kept suggestions local.
 
 `--flaky true` finds runs where at least one matching flow passed on retry.
 `--flaky false` excludes those runs; it does not imply a pass. With `--flow`, only

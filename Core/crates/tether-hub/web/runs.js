@@ -6,7 +6,8 @@ runHistory = (() => {
   const pages = get('run-pages');
   const message = get('runs-message');
   const filters = { ci: get('run-source'), status: get('run-status'), failureKind: get('run-cause'), flaky: get('run-flaky'),
-    flow: get('flow-name'), context: get('run-context'), flowFailureKind: get('flow-cause') };
+    flow: get('flow-name'), context: get('run-context'), flowFailureKind: get('flow-cause'),
+    hasSelectorPatch: get('run-patch') };
   const labels = { pending: 'Pending', running: 'Running', passed: 'Passed', failed: 'Failed', skipped: 'Skipped', aborted: 'Cancelled', 'not-run': 'Not run' };
   const endings = new Map([
     ['size-limit', 'Recording stopped at the 100 MiB limit.'],

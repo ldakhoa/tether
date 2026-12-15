@@ -9,7 +9,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorReviews } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorPatchLink, selectorReviews } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -28,6 +28,7 @@ function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind'
 
 function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded?: boolean; preview?: () => void }) {
   const { build, ci } = run;
+  const patch = selectorPatchLink(run);
   const services = requestedServices(run.serviceTier, expanded);
   const name = `${run.isCi ? ci?.provider || 'CI' : 'Local'} · ${new Date(run.createdAt * 1000).toLocaleString()}`;
   const app = build && [build.appName, build.versionName, build.buildNumber && `(${build.buildNumber})`].filter(Boolean).join(' ');
@@ -63,6 +64,9 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
       {services && <p className="text-xs text-secondary">{services}</p>}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-separator pt-2.5 text-xs tabular-nums">
         <span className="mr-auto">{counts.join(' · ')}</span>
+        {patch && <a href={patch} className="-my-1 py-1 font-medium text-accent-text hover:underline">
+          Review selector patch
+        </a>}
         {links.map(link => <a key={link.cause} href={link.href} className="fleet-outcome -my-1 py-1 font-medium hover:underline"
           data-state={link.cause === 'product' ? 'failed' : link.cause}
           aria-label={`${link.label} failures: ${link.count}. Open first affected flow`}>

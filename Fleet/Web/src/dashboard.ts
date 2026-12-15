@@ -236,6 +236,7 @@ export interface RunSummary extends Outcome {
   passed: number;
   failed: number;
   flakyCount?: number;
+  selectorPatchTarget?: { flow: number; step: number };
   failureGroups?: Partial<Record<'product' | 'environment' | 'flaky' | 'unknown', { count: number; first: number }>>;
   skipped: number;
 }
@@ -315,6 +316,11 @@ export function runFailureLinks(run: Pick<RunSummary, 'id' | 'failed' | 'total' 
     return href ? [{ cause, label: failureLabels[cause], count: group.count, href }] : [];
   });
   return run.failed <= run.total && links.reduce((total, item) => total + item.count, 0) === run.failed ? links : [];
+}
+
+export function selectorPatchLink({ id, total, selectorPatchTarget: target }: Pick<RunSummary, 'id' | 'total' | 'selectorPatchTarget'>) {
+  if (!target || !Number.isSafeInteger(target.step) || target.flow >= total) return null;
+  return runLink(id, target.flow, target.step);
 }
 
 export function runLink(id: string, flow: number, step?: number) {

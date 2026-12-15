@@ -1349,11 +1349,15 @@ omits filenames and device ids. Keep public names and CI fields free of sensitiv
 
 By default, selector suggestions stay local. Add `--share-selectors` with `--record-hub` only if
 your team may see control identifiers, roles and labels from the test screen. A failed touch can
-then include up to three suggested selector mappings. In **Runs**, focus a run and press
-**Space** to preview it. Expand the selector suggestions below a failed step to compare a
-local flow without leaving the list. Switching runs or closing the preview clears the comparison.
-You can also open the full run to review the step in context. **Copy Selector** copies a mapping to
-review in place of the existing selector, not the whole action. Expand **Review patch**
+then include up to three suggested selector mappings.
+
+In **Runs → Filters**, choose **With selector patches**. Select **Review selector patch**
+to open the first matching step. To compare suggestions without leaving the list, focus
+a run and press **Space**. Expand the suggestions below a failed step. Switching runs
+or closing the preview clears the comparison.
+
+**Copy Selector** copies a mapping you can use to replace the existing selector while
+keeping the rest of the action. Expand **Review patch**
 to [compare a local flow](#compare-a-selector-in-runs) or expand **JSON patch and CLI command**
 to [check a copy offline](#check-a-selector-patch-offline). Older reports
 without a target path only offer **Copy Selector**. Tether never sends suggestions if
