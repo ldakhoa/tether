@@ -64,6 +64,7 @@ E108 covers two stopped Android workers on the same Mac.
 E109 adds paired warm Watch measurements under memory pressure.
 E110 records hosted checks for 7dbb903a only.
 E111 covers local MCP taps through Watch PNG arrival on both virtual platforms.
+E112 records Android cold worker loss, restart refusal and manual quarantine.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
