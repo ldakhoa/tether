@@ -1584,6 +1584,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E176 · Local debug build through 7f48f5e9 · android-suite with TETHER_TEST_FLEET_WORKER, TETHER_TEST_FLEET_WARM, TETHER_TEST_FLEET_LOGIN and TETHER_TEST_WORKER_LEASE_EXPIRY all set to 1 passed in 113.55 s. Boot samples 16,550, 15,480, 14,900 and 16,013 ms. Signed login survived restart, old token excluded after policy restart and replacement had no login token or key. A separate 10 s lease expired during one native command. CLI exited 2, child gone, report aborted with environment failure, Watch retired and private device removed. E171 remains a simulated exit race. First scheduled build stopped while waiting on memory pressure before Android provisioning, excluded from test counts.
 
+- E177 · All 27 local demo integration tests passed in 57.53 s with zero skips. A real hub and CLI processes plus Chrome covered two browser accounts competing with MCP and queued CI, revoked and sibling credentials, cancellation, queue expiry, pinned selection and alternate and cold grants. Demo Macs on one machine. No physical multi-host evidence.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
