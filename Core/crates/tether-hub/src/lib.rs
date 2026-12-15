@@ -273,7 +273,13 @@ impl Hub {
                             }
                             let writer = shared.clone();
                             let written = tokio::task::spawn_blocking(move || {
-                                writer.history.flush(fleet::now())
+                                let now = fleet::now();
+                                if ticks.is_multiple_of(10) {
+                                    let database = writer.history.database();
+                                    runs::expire_reports(&database, now)?;
+                                    writer.watches.reconcile_runs(&database)?;
+                                }
+                                writer.history.flush(now)
                             })
                             .await;
                             // Said once when writing starts failing and once when it works again.

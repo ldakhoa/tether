@@ -7,7 +7,22 @@ use crate::library::{Actor, Error, Result, build, denied, id, invalid, missing};
 
 pub mod video;
 
+// This bounds report freshness only. Expiry never releases a device or
+// asserts that remote work, shutdown or cleanup has completed.
+const REPORT_TTL: i64 = 180;
+
+pub(crate) fn expire_reports(database: &Connection, now: i64) -> rusqlite::Result<()> {
+    database.execute(
+        "UPDATE flow_runs SET status='aborted',finished_at=?1,finished_by='hub',
+         failure_kind='environment',message='Runner heartbeat expired. Device cleanup is unconfirmed.'
+         WHERE status='running' AND report_deadline<=?1",
+        [now],
+    )?;
+    Ok(())
+}
+
 pub fn prune(database: &Connection, now: i64) -> rusqlite::Result<()> {
+    expire_reports(database, now)?;
     database.execute("UPDATE flow_runs SET status='aborted',finished_at=?1,finished_by='hub',failure_kind='environment',message='The runner stopped reporting.' WHERE status='running' AND updated_at<=?2", [now,now-86400])?;
     database.execute(
         "DELETE FROM flow_runs WHERE build_id IS NULL AND finished_at<=?1",
@@ -132,11 +147,18 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
             deferred.then_some(r#"{"deferredCases":true}"#)
         ])?;
     }
-    Ok(if deferred {
-        json!({"id":run,"deferredCases":true})
-    } else {
-        json!({"id":run})
-    })
+    let mut response = json!({"id":run});
+    if deferred {
+        response["deferredCases"] = json!(true);
+    }
+    if fields["heartbeat"] == true {
+        database.execute(
+            "UPDATE flow_runs SET report_deadline=?2 WHERE id=?1",
+            params![run, now + REPORT_TTL],
+        )?;
+        response["heartbeat"] = json!(true);
+    }
+    Ok(response)
 }
 
 /// Expand the single running command only once. The HTTP handler wraps the entire
@@ -501,7 +523,24 @@ pub fn update(
     now: i64,
 ) -> Result<Value> {
     writable(database, actor, run)?;
+    let deadline: Option<i64> = database.query_row(
+        "SELECT report_deadline FROM flow_runs WHERE id=?1",
+        [run],
+        |row| row.get(0),
+    )?;
+    if deadline.is_some_and(|end| end <= now) {
+        return Err(Error(
+            StatusCode::CONFLICT,
+            "Runner heartbeat expired.".into(),
+        ));
+    }
     match path {
+        ["heartbeat"] if deadline.is_some() => {
+            database.execute(
+                "UPDATE flow_runs SET report_deadline=MAX(report_deadline,?2) WHERE id=?1",
+                params![run, now + REPORT_TTL],
+            )?;
+        }
         ["cases"] => cases(database, run, fields)?,
         ["device"] => {
             let mut data = device(fields);
@@ -742,4 +781,75 @@ pub fn detail(database: &Connection, run: &str) -> Result<Value> {
     data["deviceReset"] = json!({"requested":data["resetRequested"],"devices":devices});
     data["flows"] = Value::Array(flows);
     Ok(data)
+}
+
+#[cfg(test)]
+mod reporting_tests {
+    use super::*;
+    use crate::{accounts::Role, history::History};
+
+    #[test]
+    fn heartbeat_is_negotiated_owner_bound_and_survives_restart() {
+        let scratch = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000;
+        let owner = Actor {
+            id: "qa".into(),
+            token_id: Some("reporter".into()),
+            name: "QA".into(),
+            role: Role::Qa,
+        };
+        let history = History::open(scratch.path(), now).unwrap();
+        let db = history.database();
+        let mut body = json!({"client":"test","flows":[{"name":"Login"}]});
+        let legacy = create(&db, &owner, &body, now).unwrap();
+        assert!(legacy.get("heartbeat").is_none());
+        let old = legacy["id"].as_str().unwrap();
+        let beat = &["heartbeat"][..];
+        assert!(update(&db, &owner, old, beat, &json!({}), now).is_err());
+        body["heartbeat"] = json!(true);
+        let response = create(&db, &owner, &body, now).unwrap();
+        assert_eq!(response["heartbeat"], true);
+        let run = response["id"].as_str().unwrap();
+        let other = Actor {
+            token_id: Some("different".into()),
+            id: owner.id.clone(),
+            name: owner.name.clone(),
+            role: Role::Qa,
+        };
+        assert!(update(&db, &other, run, beat, &json!({}), now + 1).is_err());
+        update(&db, &owner, run, beat, &json!({}), now + 30).unwrap();
+        let end = now + 30 + REPORT_TTL;
+        expire_reports(&db, end - 1).unwrap();
+        assert_eq!(detail(&db, run).unwrap()["status"], "running");
+        assert!(update(&db, &owner, run, beat, &json!({}), end).is_err());
+        assert!(
+            update(
+                &db,
+                &owner,
+                run,
+                &["finish"],
+                &json!({"status":"passed","exitCode":0}),
+                end
+            )
+            .is_err()
+        );
+        drop(db);
+        drop(history);
+        let history = History::open(scratch.path(), end).unwrap();
+        let db = history.database();
+        let report = detail(&db, run).unwrap();
+        assert_eq!(report["status"], "aborted");
+        assert_eq!(report["failureKind"], "environment");
+        assert_eq!(report["finishedBy"], "hub");
+        assert!(
+            report["errorMessage"]
+                .as_str()
+                .unwrap()
+                .contains("cleanup is unconfirmed")
+        );
+        assert!(update(&db, &owner, run, beat, &json!({}), end + 1).is_err());
+        assert_eq!(detail(&db, old).unwrap()["status"], "running");
+        prune(&db, now + 86400).unwrap();
+        assert_eq!(detail(&db, old).unwrap()["status"], "aborted");
+    }
 }

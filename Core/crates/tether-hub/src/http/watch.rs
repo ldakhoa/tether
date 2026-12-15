@@ -173,6 +173,27 @@ impl Watches {
         }).collect());
     }
 
+    /// Hub expiry has no client finish request. Check at most 32 live
+    /// feeds without holding the Watch lock during SQLite queries.
+    pub(crate) fn reconcile_runs(&self, database: &rusqlite::Connection) -> rusqlite::Result<()> {
+        let runs: std::collections::HashSet<_> = self
+            .feeds()
+            .values()
+            .filter_map(|feed| feed.run.clone())
+            .collect();
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let mut active = database
+            .prepare("SELECT EXISTS(SELECT 1 FROM flow_runs WHERE id=?1 AND status='running')")?;
+        for run in runs {
+            if !active.query_row([&run], |row| row.get::<_, bool>(0))? {
+                self.finish(&run);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn finish(&self, run: &str) {
         self.feeds()
             .retain(|_, feed| feed.run.as_deref() != Some(run));
@@ -439,4 +460,34 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         send(&mut socket, state("ended")).await;
     });
     switching(accept)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiring_a_report_drops_its_viewers_and_preserves_independent_feeds() {
+        let scratch = tempfile::tempdir().unwrap();
+        let history = crate::history::History::open(scratch.path(), 100).unwrap();
+        let db = history.database();
+        db.execute_batch("INSERT INTO flow_runs(id,owner,author,client,reset_requested,created_at,updated_at,report_deadline)
+            VALUES ('due','m','tester','cli',0,100,100,280), ('alive','m','tester','cli',0,100,100,281);").unwrap();
+        let watches = Watches::default();
+        let open = |run| {
+            watches
+                .register(run, 0, Source::Publisher("writer".into()))
+                .unwrap()
+        };
+        let due = open(Some("due"));
+        let active = open(Some("alive"));
+        let replay = open(None);
+        let viewer = watches.subscribe(due).unwrap();
+        crate::runs::expire_reports(&db, 280).unwrap();
+        watches.reconcile_runs(&db).unwrap();
+        assert!(viewer.frames.has_changed().is_err());
+        assert!(watches.subscribe(due).is_err());
+        assert!(watches.subscribe(active).is_ok());
+        assert!(watches.subscribe(replay).is_ok());
+    }
 }

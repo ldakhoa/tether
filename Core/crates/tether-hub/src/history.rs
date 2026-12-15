@@ -68,6 +68,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("run-videos.sql"),
     "ALTER TABLE builds ADD COLUMN process_name TEXT;",
     "ALTER TABLE builds ADD COLUMN package_sha256 TEXT;",
+    "ALTER TABLE flow_runs ADD COLUMN report_deadline INTEGER;
+     CREATE INDEX flow_runs_by_deadline ON flow_runs(report_deadline)
+     WHERE status='running' AND report_deadline IS NOT NULL;",
 ];
 
 /// One report, as the hub records it.
@@ -569,6 +572,11 @@ mod tests {
         migrate(&mut database).unwrap();
         migrate(&mut database).unwrap();
         let runs = crate::runs::list(&database, &serde_json::json!({})).unwrap();
+        crate::runs::expire_reports(&database, 1000).unwrap();
+        assert_eq!(
+            crate::runs::detail(&database, "old").unwrap()["status"],
+            "running"
+        );
         assert_eq!(runs["items"][0]["id"], "old");
         assert_eq!(runs["items"][0]["resetRequested"], true);
         assert_eq!(
