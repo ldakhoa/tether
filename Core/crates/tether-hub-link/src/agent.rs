@@ -337,6 +337,11 @@ impl Drop for Lease {
     }
 }
 
+// The provider can keep renewing while a peer stops reading. Bound every
+// control write, including its flush, and end the circuit on partial output.
+const CONTROL_WRITE: Duration = Duration::from_secs(5);
+const REPLY_WRITE: Duration = Duration::from_secs(15);
+
 pub(crate) async fn serve(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     agent: Arc<dyn DeviceAgent>,
@@ -357,7 +362,7 @@ pub(crate) async fn serve(
                 ClaimError::Refused(message) => Reply::Failed { message },
                 ClaimError::Waiting(reason) => Reply::Waiting { reason },
             };
-            let _ = send(&mut stream, &reply, MAX_REPLY).await;
+            let _ = timeout(CONTROL_WRITE, send(&mut stream, &reply, MAX_REPLY)).await;
             return;
         }
         Err(_) => return,
@@ -374,14 +379,23 @@ pub(crate) async fn serve(
         }
     };
     let session = async {
-        send(&mut stream, &Reply::Ready, MAX_REPLY).await?;
+        timeout(CONTROL_WRITE, send(&mut stream, &Reply::Ready, MAX_REPLY)).await??;
         let mut sharing = false;
         let mut idle = Instant::now() + IDLE;
         loop {
             let request: Request = timeout_at(idle, receive(&mut stream, MAX_REQUEST)).await??;
+            // timeout_at polls a ready request before its timer. A buffered
+            // command must not restart the idle budget at the boundary.
+            if Instant::now() >= idle {
+                return Ok(false);
+            }
             if request.tool == SHARE && request.arguments.is_empty() && !sharing {
                 sharing = true;
-                send(&mut stream, &Reply::WatchEnabled, MAX_REPLY).await?;
+                timeout_at(
+                    idle.min(Instant::now() + CONTROL_WRITE),
+                    send(&mut stream, &Reply::WatchEnabled, MAX_REPLY),
+                )
+                .await??;
                 continue;
             }
             if request.tool == FRAME && request.arguments.is_empty() && sharing {
@@ -405,16 +419,23 @@ pub(crate) async fn serve(
                 let png = data
                     .filter(|bytes| crate::watch::valid_frame(bytes))
                     .unwrap_or_default();
-                stream.write_u32(png.len() as u32).await?;
-                stream.write_all(&png).await?;
-                stream.flush().await?;
+                timeout_at(idle.min(Instant::now() + REPLY_WRITE), async {
+                    stream.write_u32(png.len() as u32).await?;
+                    stream.write_all(&png).await?;
+                    stream.flush().await
+                })
+                .await??;
                 continue;
             }
             if matches!(request.tool.as_str(), FRAME | SHARE | ACTIVITY) {
                 let failed = Reply::Failed {
                     message: "Invalid watch request.".into(),
                 };
-                send(&mut stream, &failed, MAX_REQUEST).await?;
+                timeout_at(
+                    idle.min(Instant::now() + CONTROL_WRITE),
+                    send(&mut stream, &failed, MAX_REQUEST),
+                )
+                .await??;
                 continue;
             }
             if request.disconnect() {
@@ -448,11 +469,7 @@ pub(crate) async fn serve(
             if reading && !timeout(Duration::from_secs(4), agent.renew()).await? {
                 return Ok(false);
             }
-            timeout(
-                Duration::from_secs(15),
-                send(&mut stream, &reply, MAX_REPLY),
-            )
-            .await??;
+            timeout(REPLY_WRITE, send(&mut stream, &reply, MAX_REPLY)).await??;
             idle = Instant::now() + IDLE;
         }
     };
@@ -466,6 +483,10 @@ pub(crate) async fn serve(
         && let Some(task) = lease.release()
         && matches!(timeout(Duration::from_secs(5), task).await, Ok(Ok(())))
     {
-        let _ = send(&mut stream, &Reply::Released, MAX_REPLY).await;
+        let _ = timeout(
+            CONTROL_WRITE,
+            send(&mut stream, &Reply::Released, MAX_REPLY),
+        )
+        .await;
     }
 }

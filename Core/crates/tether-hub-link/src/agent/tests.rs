@@ -186,6 +186,7 @@ fn app_reset_accepts_only_a_single_exact_bundle_identifier() {
 struct Mac {
     releases: AtomicUsize,
     preparing: Notify,
+    refuse: AtomicBool,
     slow_claim: AtomicBool,
     slow_release: AtomicBool,
     releasing: Notify,
@@ -200,6 +201,9 @@ struct Mac {
 #[async_trait::async_trait]
 impl DeviceAgent for Mac {
     async fn claim(&self) -> Result<(), ClaimError> {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Err(ClaimError::Waiting(Admission::Capacity));
+        }
         if self.slow_claim.load(Ordering::SeqCst) {
             self.preparing.notify_one();
             std::future::pending::<()>().await;
@@ -455,3 +459,72 @@ async fn disconnect_interrupts_provider_preparation_without_waiting_for_claim_ti
 }
 
 mod provider;
+
+#[tokio::test(start_paused = true)]
+async fn stalled_writes_do_not_keep_a_provider_alive() {
+    for stage in ["ready", "refused", "share", "invalid", "frame", "released"] {
+        let mac = Arc::new(Mac::default());
+        mac.refuse.store(stage == "refused", Ordering::SeqCst);
+        // The peer accepts only one byte of the length prefix at a time.
+        let (mut client, host) = duplex(1);
+        let task = tokio::spawn(serve(host, mac.clone(), false));
+        if !matches!(stage, "ready" | "refused") {
+            assert!(matches!(reply(&mut client).await, Reply::Ready));
+            match stage {
+                "share" => request(&mut client, SHARE).await,
+                "invalid" => request(&mut client, FRAME).await,
+                "frame" => {
+                    share(&mut client).await;
+                    request(&mut client, FRAME).await;
+                }
+                "released" => request(&mut client, "disconnect_device").await,
+                _ => unreachable!(),
+            }
+        }
+        client.read_u8().await.unwrap();
+        timeout(Duration::from_secs(16), task)
+            .await
+            .unwrap_or_else(|_| panic!("blocked at {stage}"))
+            .unwrap();
+        released(&mac).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn blocked_watch_output_cannot_extend_the_idle_deadline() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(1);
+    let task = tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, FRAME).await;
+    client.read_u8().await.unwrap();
+    timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn buffered_command_cannot_restart_an_expired_hold() {
+    let mac = Arc::new(Mac::default());
+    // This fake sets revoked when the tree query actually runs.
+    mac.takeover.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    tokio::select! {
+        biased;
+        _ = &mut serving => panic!("provider ended early"),
+        _ = std::future::ready(()) => {}
+    }
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    // Queue input without polling the provider until both the data and
+    // the exact deadline are ready on the same turn.
+    request(&mut client, "query_ui_tree").await;
+    advance(IDLE).await;
+    timeout(Duration::from_secs(1), serving).await.unwrap();
+    assert!(!mac.revoked.load(Ordering::SeqCst));
+    released(&mac).await;
+}

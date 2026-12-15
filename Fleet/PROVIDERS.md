@@ -46,6 +46,10 @@ checks local device identity and ownership independently of hub admission.
    connector dispatches release once per circuit and waits up to five
    seconds for an explicit release before sending confirmation. A timeout
    ends the wait. The cleanup task can continue while the runtime lives.
+   If the peer stops reading, control replies time out after five seconds
+   and device replies and Watch frame writes after fifteen seconds. Watch
+   traffic cannot extend the five-minute idle window. Partial writes close
+   the circuit without replay or a successful release acknowledgement.
    Device shutdown and disposal may finish later. Keep uncertain resources
    quarantined and never delete a developer device.
 

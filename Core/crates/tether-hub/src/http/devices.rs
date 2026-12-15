@@ -397,7 +397,11 @@ async fn relay(
     } else {
         hello
     };
-    send(&mut client, &reply, MAX_REQUEST).await?;
+    timeout(
+        Duration::from_secs(5),
+        send(&mut client, &reply, MAX_REQUEST),
+    )
+    .await??;
     if !ready {
         return Ok(());
     }
