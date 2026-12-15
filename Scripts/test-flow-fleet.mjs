@@ -138,7 +138,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
-        ...(replenish ? ['--fleet-worker-limit', '2'] : []),
+        ...(replenish ? ['--fleet-worker-limit', '3'] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
@@ -285,13 +285,26 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 assert.notEqual(second.name, target.name)
                 assert.notEqual(second.sessionId, target.sessionId)
                 await externalSuite(second, first)
+                // Start discovery while the Mac is offline between devices.
+                assert.deepEqual(await inventoryRows(), [])
+                writeFileSync(join(directory, 'fresh.yml'), 'steps: [{absent: MissingExample}]\n')
+                const queued = start('tether-fleet', [
+                    'flow', 'run', 'fresh.yml', '--hub', origin, '--parallel', '1', '--platform', 'android',
+                    '--capabilities', 'single_use', '--queue-seconds', '120', '--no-record', '--json',
+                ], { TETHER_HUB_API_TOKEN: control.token })
+                await until('queued Android job', () => queued.exitCode !== null, 1800)
+                await queued.done
+                assert.equal(queued.exitCode, 0, queued.errors)
+                assert.equal(JSON.parse(queued.output).flows[0].status, 'passed')
+                await confirmRetirement()
                 const events = daemon.output.trim().split('\n').map(line => JSON.parse(line).event)
                 const lifecycle = ['provisioned', 'warmed', 'retired', 'replenishing', 'stopped']
                 assert.deepEqual(events.filter(event => lifecycle.includes(event)), [
                     'provisioned', 'warmed', 'retired', 'replenishing',
+                    'provisioned', 'warmed', 'retired', 'replenishing',
                     'provisioned', 'warmed', 'retired', 'stopped',
                 ])
-                progress('Two fresh devices retired by one daemon')
+                progress('Two native jobs and one queued flow retired three devices')
                 return
             }
             // Rotate the device grant while the host is fully retired.
@@ -468,8 +481,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.deepEqual(completed.flows.map(flow => [flow.name, flow.status]), [
             ['Native identity', 'passed'], ['Optional check', 'skipped'],
         ])
-        if (replenish && !previousRun) {
-            await until('replacement after retirement', () => daemon.output.includes('"replenishing"'), 900)
+        if (replenish) {
+            await until('replacement after retirement', () =>
+                daemon.output.match(/"replenishing"/g)?.length === (previousRun ? 2 : 1), 900)
             assert.equal(daemon.exitCode, null)
         } else if (worker) {
             await confirmRetirement()
