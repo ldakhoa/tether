@@ -715,6 +715,15 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Hub tests passed 157 with one ignored benchmark. Clippy passed. Synthetic
   contention only, sustained fairness and real multi-Mac load still open.
 
+- E55 · Hosted 7db8a14c, 2026-12-15. [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49543200029/job/152537538922)
+  passed frame and cold suite with zero skips. One 589×1280 sample took
+  178.34 ms from request to grant and 3059.72 ms from grant to Watch PNG.
+  Core and Linux (49543199991), dashboard (49543200169) and image
+  (49543200028) passed. This excludes subsequent replenishment and queue
+  work. Local 83db6034 corrected an outdated pairing expectation after
+  observing the hub return 403 before reaching the Mac. Dedicated demo
+  pairing denial and Fleet flow passed together.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

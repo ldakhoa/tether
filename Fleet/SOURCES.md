@@ -22,8 +22,10 @@ No umbrella result closes an individual case automatically.
 
 The [L1 and VID checks](READINESS.md) include local stream admission and
 frame delivery after integrating Tether main a7c20280 in E45, queued input in E46 and dedicated host admission
-in E47. L4 covers pressure changes before allocation in E48. This does
-not change the upstream snapshot or close any individual Tapflow issue.
+in E47. L4 covers pressure changes before allocation in E48. E49 and E55 cover hosted iOS smoke tests for CI and VID.
+E50–53 cover L5–6 private worker provisioning, retirement and local
+Android turnover. E54 tests L3 saturation on a single simulated host.
+The frozen reference and individual upstream issue statuses remain unchanged.
 
 ## Product documentation
 
