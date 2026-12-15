@@ -416,7 +416,10 @@ daemon state directory. The harness uses Python 3 and OpenSSL to sign one
 temporary APK for both jobs. It declares camera access and has no executable
 code. Only the first job gets a camera permission grant, an app data marker,
 a background execution AppOps override and airplane mode. The second lease uses
-a new device and a separate QA account with its own control and reporting tokens. It checks for a fresh install
+a new device and a separate QA account with its own control and reporting tokens.
+Between jobs the test restarts its loopback hub with a required pool policy
+granting only the QA token access. The first token must see an empty list and
+receive HTTP 404 on the new device and screenshot routes. QA checks for a fresh install
 and the absence of those overrides. Both workers must exit and remove their AVDs.
 If cleanup is uncertain, inspect the reported directory before retrying. This test
 does not open the camera or verify clipboard isolation, other permissions or saved credentials.

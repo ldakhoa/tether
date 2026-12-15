@@ -77,14 +77,17 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         execFileSync('python3', ['Packages/TetherAndroid/Scripts/make-test-apk.py', '--fleet',
             join(directory, 'isolation.apk')], { timeout: 15000 })
     }
-    const hub = start('tether', [
-        'hub', 'serve', '--listen', '127.0.0.1:0', '--state-dir', 'hub',
+    const serve = (listen, env) => start('tether', [
+        'hub', 'serve', '--listen', listen, '--state-dir', 'hub',
         '--load-limit', 'off', '--agent-devices', String(cap),
-    ])
-    const address = await until('loopback hub', () => {
+    ], env)
+    const listening = hub => until('loopback hub', () => {
+        assert.equal(hub.signalCode, null, 'hub terminated')
         assert.equal(hub.exitCode, null, 'hub exited')
         return /the hub listens on (127\.0\.0\.1:\d+)\b/.exec(hub.errors)?.[1]
     })
+    const hub = serve('127.0.0.1:0')
+    const address = await listening(hub)
     const origin = `http://${address}`
     progress('Hub listening')
     let cookie = ''
@@ -246,13 +249,45 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             const first = await externalSuite(target)
             if (!worker) return
             for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
+            // Rotate the device grant while the host is fully retired.
+            // The previous token stays valid for the account but may no
+            // longer discover, inspect or claim the replacement worker.
+            const tokenID = async name => {
+                const response = await request('account settings', origin + '/api/account', { headers: { cookie } })
+                assert.ok(response.ok)
+                const token = (await response.json()).tokens.find(item => item.name === name)
+                assert.ok(token?.id)
+                return token.id
+            }
+            const mac = await tokenID('Demo')
+            const previous = control.token
             const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
             cookie = ''
             await account({ action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
             assert.ok(cookie)
             control = await account({ action: 'token', name: 'QA control', host: false, write: false, devices: true })
+            const qa = await tokenID('QA control')
+            hub.kill('SIGINT')
+            await until('hub shutdown', () => hub.exitCode !== null || hub.signalCode !== null)
+            await hub.done
+            assert.equal(hub.exitCode, 0)
+            writeFileSync(join(directory, 'hub', 'device-pools.json'),
+                JSON.stringify([{ mac, mode: 'single_use', tokens: [qa] }]), { flag: 'wx' })
+            assert.equal(await listening(serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })), address)
             daemon = startDaemon()
             const second = await liveTarget()
+            const denied = path => request('previous device token', origin + '/api/v1/' + path, {
+                headers: { authorization: 'Bearer ' + previous }, redirect: 'error',
+            })
+            const list = await denied('devices')
+            assert.equal(list.status, 200)
+            assert.deepEqual((await list.json()).items, [])
+            for (const path of ['devices/' + second.sessionId, 'sessions/' + second.sessionId + '/screenshot']) {
+                const response = await denied(path)
+                assert.equal(response.status, 404)
+                await response.body.cancel()
+            }
+            progress('Previous token excluded after policy restart')
             assert.notEqual(second.name, target.name)
             assert.notEqual(second.sessionId, target.sessionId)
             await externalSuite(second, first)
