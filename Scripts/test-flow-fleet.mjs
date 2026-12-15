@@ -622,10 +622,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         daemon.kill('SIGTERM')
         await daemon.done
         assert.equal(daemon.exitCode, 0)
-        await until('no advertised devices', async () => (await inventoryRows()).length === 0)
+        await until('primary Mac offline', async () => !(await inventoryRows()).some(row => row.host === 'Demo'))
         return async () => {
             daemon = startDaemon()
-            return until('fresh demo host', async () => (await devices()).find(row => row.state === 'booted'))
+            return until('fresh demo host', async () => (await devices()).find(row => row.host === 'Demo' && row.state === 'booted'))
         }
     }
     async function addDemoMac() {
@@ -811,6 +811,33 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('reconnecting a Mac fences old MCP actions and preserves its neighbor', async context => {
+    const { devices, captureAgent, addDemoMac, stopDemoMac } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    assert.equal(left.host, 'Demo')
+    const right = await addDemoMac()
+    const [old, neighbor, next] = await Promise.all(Array.from({ length: 3 }, () => captureAgent({ uploadBuild: false })))
+    await old.call(left.sessionId, 'connect_device', { revision: left.revision })
+    await neighbor.call(right.sessionId, 'connect_device', { revision: right.revision })
+    const restart = await stopDemoMac()
+    await neighbor.call(right.sessionId, 'query_ui_tree')
+    const fresh = await restart()
+    assert.equal(fresh.sessionId, left.sessionId)
+    assert.notEqual(fresh.revision, left.revision)
+    await next.call(left.sessionId, 'connect_device', { revision: left.revision }, true)
+    await next.call(fresh.sessionId, 'connect_device', { revision: fresh.revision })
+    await old.call(left.sessionId, 'query_ui_tree', {}, true)
+    await next.call(fresh.sessionId, 'query_ui_tree')
+    await neighbor.call(right.sessionId, 'query_ui_tree')
+    await next.call(fresh.sessionId, 'disconnect_device')
+    await neighbor.call(right.sessionId, 'disconnect_device')
+    await until('both Macs released', async () => {
+        const rows = await devices()
+        return [fresh, right].every(target => rows.some(row =>
+            row.sessionId === target.sessionId && row.revision === target.revision && !row.busy))
+    })
+})
 
 test('one MCP queue request takes only the first released candidate across two Macs', async context => {
     const { devices, captureAgent, addDemoMac } = await fleet(context)
