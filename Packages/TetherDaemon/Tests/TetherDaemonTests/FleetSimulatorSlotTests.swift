@@ -62,6 +62,55 @@ struct FleetSimulatorSlotTests {
         #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: root) }
     }
 
+    @Test func interruptedProvisioningBlocksTheNextWorkerEvenWithoutInventory() throws {
+        let manager = FileManager.default
+        let state = manager.temporaryDirectory.appending(path: "FleetPending-" + UUID().uuidString)
+        try manager.createDirectory(at: state, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: state) }
+        try withExtendedLifetime(FleetDeviceSet(state: state)) { worker in
+            try worker.beginProvisioning()
+            #expect(throws: DaemonOptionError.self) { try worker.beginProvisioning() }
+        }
+        #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: state) }
+    }
+
+    @Test func unavailableSimulatorAndReplacedSetBlockRecovery() throws {
+        let manager = FileManager.default
+        let state = manager.temporaryDirectory.appending(path: "FleetPending-" + UUID().uuidString)
+        try manager.createDirectory(at: state, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: state) }
+        let worker = try FleetDeviceSet(state: state)
+        let unavailable = worker.directory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: unavailable, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try worker.beginProvisioning() }
+        try manager.removeItem(at: unavailable)
+        try worker.beginProvisioning()
+        try manager.createDirectory(at: unavailable, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try worker.confirmRetirement() }
+        #expect(manager.fileExists(atPath: unavailable.path))
+        try manager.moveItem(at: worker.directory, to: state.appending(path: "old"))
+        try manager.createDirectory(at: worker.directory, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try worker.confirmRetirement() }
+    }
+
+    @Test func substitutedMarkerCannotDeleteAnotherDirectory() throws {
+        let manager = FileManager.default
+        let state = manager.temporaryDirectory.appending(path: "FleetPending-" + UUID().uuidString)
+        try manager.createDirectory(at: state, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: state) }
+        let other = state.appending(path: "other")
+        try manager.createDirectory(at: other, withIntermediateDirectories: false)
+        try withExtendedLifetime(FleetDeviceSet(state: state)) { worker in
+            try worker.beginProvisioning()
+            let marker = worker.directory.appending(path: ".tether-pending")
+            try manager.removeItem(at: marker)
+            try manager.createSymbolicLink(at: marker, withDestinationURL: other)
+            #expect(throws: DaemonOptionError.self) { try worker.confirmRetirement() }
+        }
+        #expect(manager.fileExists(atPath: other.path))
+        #expect(throws: DaemonOptionError.self) { try FleetDeviceSet(state: state) }
+    }
+
     @Test func incompatibleCatalogEntriesNeverCreateAnything() async throws {
         let source = FakeBackend(catalog: FakeBackend.sampleCatalogWithAndroid)
         let original = try await source.devices()
@@ -83,16 +132,22 @@ struct FleetSimulatorSlotLiveTests {
         let runtime = try #require(ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_RUNTIME"])
         let directory = FileManager.default.temporaryDirectory.appending(path: "FleetDevices-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        let source = SimulatorBackend(deviceSetPath: directory)
+        try await provision(in: FleetDeviceSet(state: directory), runtime: runtime)
+        _ = try FleetDeviceSet(state: directory)
+        try FileManager.default.removeItem(at: directory)
+    }
+
+    private func provision(in set: FleetDeviceSet, runtime: String) async throws {
+        let source = SimulatorBackend(deviceSetPath: set.directory)
         try #require(try await source.devices().isEmpty)
         let provider = try await FleetSimulatorSlot.create(
-            on: source, templateID: "com.apple.CoreSimulator.SimDeviceType.iPhone-17", runtimeID: runtime
+            on: source, templateID: "com.apple.CoreSimulator.SimDeviceType.iPhone-17", runtimeID: runtime, deviceSet: set
         )
         let visible = try await provider.devices()
         #expect(visible == [provider.created])
         #expect(provider.created.state == .shutdown)
         try await provider.retire()
+        try await provider.retire()
         try #require(try await source.devices().isEmpty)
-        try FileManager.default.removeItem(at: directory)
     }
 }

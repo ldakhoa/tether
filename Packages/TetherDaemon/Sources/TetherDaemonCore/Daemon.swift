@@ -67,7 +67,7 @@ public enum Daemon {
                 throw DaemonOptionError(message: "Inspect leftover simulators in \(isolated.directory.path) before restarting.")
             }
             let simulator = try await FleetSimulatorSlot.create(
-                on: source, templateID: spec.template, runtimeID: spec.runtime
+                on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated
             )
             slot = simulator
             registry = DeviceRegistry(backends: [simulator])

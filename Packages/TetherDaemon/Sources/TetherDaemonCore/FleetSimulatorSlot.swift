@@ -8,12 +8,14 @@ actor FleetSimulatorSlot: DeviceBackend {
     nonisolated let displayName: String
     private let source: any DeviceBackend
     nonisolated let created: DeviceDescriptor
+    private let deviceSet: FleetDeviceSet?
     private var retired = false
     private var deleting = false
     private var deleted = false
     private var operations = 0
 
-    private init(source: any DeviceBackend, created: DeviceDescriptor) {
+    private init(source: any DeviceBackend, created: DeviceDescriptor, deviceSet: FleetDeviceSet?) {
+        self.deviceSet = deviceSet
         self.source = source
         self.created = created
         id = source.id
@@ -21,7 +23,8 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     static func create(
-        on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID
+        on source: any DeviceBackend, templateID: DeviceTemplate.ID, runtimeID: OSRuntime.ID,
+        deviceSet: FleetDeviceSet? = nil
     ) async throws -> FleetSimulatorSlot {
         let catalog = try await source.catalog()
         guard let template = catalog.templates.first(where: { $0.id == templateID }),
@@ -31,7 +34,11 @@ actor FleetSimulatorSlot: DeviceBackend {
         }
         let name = "Fleet-CI-" + UUID().uuidString
         let previous = try await source.devices()
+        guard deviceSet == nil || previous.isEmpty else {
+            throw DeviceError.operationFailed("The dedicated simulator set is no longer empty.")
+        }
         try Task.checkCancellation()
+        try deviceSet?.beginProvisioning()
         let device = try await source.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
         guard !previous.contains(where: { $0.id == device.id }), !device.id.rawValue.isEmpty,
               device.name == name, device.backendID == source.id, device.kind == .simulator,
@@ -41,7 +48,7 @@ actor FleetSimulatorSlot: DeviceBackend {
             // Never attempt a compensating delete using an unverified provider response.
             throw DeviceError.operationFailed("Could not verify the new Fleet simulator \(name). Inspect the device set.")
         }
-        return FleetSimulatorSlot(source: source, created: device)
+        return FleetSimulatorSlot(source: source, created: device, deviceSet: deviceSet)
     }
 
     private func matches(_ device: DeviceDescriptor) -> Bool {
@@ -52,6 +59,7 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     private func visible(_ list: [DeviceDescriptor]) -> [DeviceDescriptor] {
         guard !retired else { return [] }
+        do { try deviceSet?.verifyIdentity() } catch { return [] }
         let rows = list.filter { $0.id == created.id }
         return rows.count == 1 && matches(rows[0]) ? rows : []
     }
@@ -113,7 +121,14 @@ actor FleetSimulatorSlot: DeviceBackend {
         guard rows.count == 1, matches(rows[0]) else {
             throw DeviceError.operationFailed("The Fleet simulator identity changed. Inspect the device set.")
         }
+        try deviceSet?.verifyIdentity()
         try await source.deleteDevice(created.id)
+        if let deviceSet {
+            guard try await source.devices().isEmpty else {
+                throw DeviceError.operationFailed("The Fleet device set is still populated after deletion.")
+            }
+            try deviceSet.confirmRetirement()
+        }
         deleted = true
     }
 }

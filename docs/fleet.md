@@ -614,10 +614,20 @@ must support custom device sets too. For example, pass
 `--set "$TETHER_SIM_DEVICE_SET"` before the `simctl` subcommand and use the
 assigned `TETHER_DEVICE_ID`. Tools limited to the default device set may fail.
 
-If startup reports leftover devices, stop other workers using that state directory
-and inspect `xcrun simctl --set "$STATE/FleetDevices" list devices`, where `STATE`
+Fleet creates a private `.tether-pending` directory inside the set before it
+asks CoreSimulator to create a device. It removes the marker after a successful
+delete and an empty inventory check. Process exit alone leaves the marker in
+place, even if CoreSimulator temporarily lists no devices.
+
+If startup reports leftover devices or unconfirmed cleanup, stop other workers
+using that state directory and inspect `xcrun simctl --set "$STATE/FleetDevices" list devices`, where `STATE`
 is the configured state directory. Compare the identifier with the creation log.
-Keep the worker offline if ownership is uncertain. Fleet never adopts an orphan
+If a device remains, verify ownership against the log before shutting down and
+deleting that specific disposable UUID in the private set. Check the inventory
+again. Only after confirming the set is empty and no provisioning or cleanup
+is still in progress, run `rmdir "$STATE/FleetDevices/.tether-pending"` if
+present. Keep the worker offline if ownership is uncertain or the marker
+is unexpected or nonempty. Fleet never adopts an orphan
 from an earlier process. This preview has no automatic crash recovery, warm
 replenishment or guarantee of isolation from host services and other OS users.
 
