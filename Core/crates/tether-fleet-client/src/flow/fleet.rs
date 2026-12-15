@@ -75,6 +75,8 @@ pub(super) struct Fleet {
     client: HttpClient,
     platform: Option<String>,
     name: Option<String>,
+    local: bool,
+    mac: Option<String>,
     session: Option<String>,
     allow_clear: bool,
 }
@@ -220,10 +222,10 @@ impl Fleet {
         if parsed.has("no-install") && build_id.is_none() {
             return Err("--no-install requires --build".into());
         }
+        let local = !parsed.rest.is_empty();
         let platform = parsed.value("platform");
         if platform.is_some()
-            && (parallel.is_none()
-                || build_id.is_some()
+            && ((!local && (parallel.is_none() || build_id.is_some()))
                 || !matches!(platform, Some("ios" | "android")))
         {
             return Err("use --platform ios or android with --parallel and no --build".into());
@@ -263,7 +265,15 @@ impl Fleet {
         let build = build_id
             .map(|id| Build::fetch(&client, id, !parsed.has("no-install")))
             .transpose()?;
+        if local
+            && platform
+                .is_some_and(|requested| build.as_ref().is_some_and(|b| b.platform != requested))
+        {
+            return Err("--platform does not match the build".into());
+        }
         Ok(Some(Self {
+            local,
+            mac: parsed.value("mac").map(str::to_owned),
             stop: CancellationToken::new(),
             dialer,
             token: token.ok_or("missing device token")?.into(),
@@ -336,6 +346,12 @@ impl Fleet {
             {
                 return Err("invalid or duplicate fleet device identity".into());
             }
+            if self.local
+                && (entry.state != "booted"
+                    || self.mac.as_ref().is_some_and(|mac| entry.host != *mac))
+            {
+                continue;
+            }
             if let Some(name) = &self.name {
                 if name != &entry.name && name != &entry.display_name {
                     continue;
@@ -358,7 +374,7 @@ impl Fleet {
             };
             if platform.is_some_and(|expected| expected != family)
                 || !matches!(entry.state.as_str(), "booted" | "shutdown")
-                || (self.parallel.is_some() && entry.busy)
+                || ((self.parallel.is_some() || self.local) && entry.busy)
             {
                 continue;
             }
@@ -369,6 +385,15 @@ impl Fleet {
                 "no matching fleet device available; check the platform, state and selection"
                     .into(),
             );
+        }
+        if self.local && self.session.is_none() && self.name.is_none() && platform.is_some() {
+            if candidates
+                .iter()
+                .any(|entry| entry.host != candidates[0].host)
+            {
+                return Err("choose the local Mac with --mac or use --session".into());
+            }
+            candidates.truncate(1);
         }
         if let Some(limit) = self.parallel {
             candidates.sort_by_key(|entry| entry.state != "booted");
@@ -405,6 +430,8 @@ struct Listing {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Device {
+    #[serde(default)]
+    host: String,
     session_id: String,
     name: String,
     display_name: String,

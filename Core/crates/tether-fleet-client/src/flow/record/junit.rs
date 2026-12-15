@@ -1,4 +1,5 @@
 use super::{HttpClient, Parsed, Run, metadata};
+use crate::{devices::Row, flow::video::Clip};
 use quick_xml::{Reader, XmlVersion, events::Event};
 use rustix::fs::{Mode, OFlags, open};
 use serde_json::{Value, json};
@@ -192,7 +193,11 @@ fn parse(xml: &str, messages: bool) -> Result<Vec<Test>, &'static str> {
 
 /// Publish a finished report without opening a device or forwarding captured output.
 pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<Value, String> {
-    let mut body = metadata(parsed)?;
+    let tests = read(path, parsed.has("share-messages"))?;
+    publish(client, metadata(parsed)?, tests, None)
+}
+
+fn read(path: &str, messages: bool) -> Result<Vec<Test>, String> {
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
     let error = "Use a readable regular JUnit XML file up to 16 MiB.";
     let file = File::from(open(path, flags, Mode::empty()).map_err(|_| error)?);
@@ -208,9 +213,68 @@ pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<V
     {
         return Err(error.into());
     }
-    let tests = parse(&xml, parsed.has("share-messages"))?;
+    Ok(parse(&xml, messages)?)
+}
+
+pub(in crate::flow) struct CommandResult<'a> {
+    pub row: &'a Row,
+    pub code: i32,
+    pub duration: u64,
+    pub aborted: bool,
+    pub video: Option<Clip>,
+}
+
+pub(in crate::flow) fn publish_command(
+    client: HttpClient,
+    parsed: &Parsed,
+    mut command: CommandResult<'_>,
+) -> Result<Value, String> {
+    let tests = if let Some(path) = parsed.value("junit").filter(|_| !command.aborted) {
+        match read(path, parsed.has("share-messages")) {
+            Ok(cases) => Some(cases),
+            Err(message) => {
+                diagnostic!("Cannot publish test cases: {message}");
+                command.aborted = true;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let tests = tests.unwrap_or_else(|| {
+        let mut result = json!({"status":"passed","durationMs":command.duration,"steps":[]});
+        if command.aborted || command.code != 0 {
+            result["status"] = json!("failed");
+            result["failureKind"] = json!(if command.aborted {
+                "environment"
+            } else {
+                "product"
+            });
+            result["failureMessage"] = json!(if command.aborted {
+                "External suite interrupted or report unavailable.".to_owned()
+            } else {
+                format!("Command exited with status {}.", command.code)
+            });
+        }
+        vec![Test {
+            name: "External command".into(),
+            result,
+        }]
+    });
+    publish(client, metadata(parsed)?, tests, Some(command))
+}
+
+fn publish(
+    client: HttpClient,
+    mut body: Value,
+    tests: Vec<Test>,
+    mut command: Option<CommandResult<'_>>,
+) -> Result<Value, String> {
     body["flows"] = tests.iter().map(|test| json!({"name":test.name})).collect();
     let run = Run::create(client, body, false)?;
+    let clip_index = tests
+        .iter()
+        .position(|test| test.result["status"] != "skipped");
     let mut failed = 0;
     let mut skipped = 0usize;
     for (index, test) in tests.iter().enumerate() {
@@ -220,7 +284,18 @@ pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<V
         if test.result["status"] == "skipped" {
             skipped += 1;
         }
-        if let Err(error) = run.result(index, test.result.clone()) {
+        let mut result = test.result.clone();
+        if let Some(cmd) = &command {
+            result["platform"] = json!(cmd.row.platform);
+            if super::label(&cmd.row.name) && cmd.row.name.len() <= 200 {
+                result["deviceName"] = json!(cmd.row.name);
+            }
+            run.device(&mut result, cmd.row);
+            if clip_index == Some(index) && cmd.video.is_some() {
+                result["videoPending"] = json!(true);
+            }
+        }
+        if let Err(error) = run.result(index, result) {
             let abort = run.post(
                 "finish",
                 json!({"status":"aborted","exitCode":2,"failureKind":"environment"}),
@@ -237,7 +312,20 @@ pub fn import_junit(client: HttpClient, parsed: &Parsed, path: &str) -> Result<V
             ));
         }
     }
-    let (status, exit) = if failed > 0 {
+    let (status, exit) = if let Some(cmd) = command.as_mut() {
+        if let (Some(index), Some(video)) = (clip_index, cmd.video.take())
+            && video.publish(&run.client, &run.id, index).is_err()
+        {
+            diagnostic!("Video upload failed for run {}", run.id);
+        }
+        if cmd.aborted || skipped == tests.len() {
+            ("aborted", if cmd.code == 0 { 2 } else { cmd.code })
+        } else if cmd.code != 0 || failed > 0 {
+            ("failed", cmd.code)
+        } else {
+            ("passed", 0)
+        }
+    } else if failed > 0 {
         ("failed", 1)
     } else if skipped == tests.len() {
         ("aborted", 2)

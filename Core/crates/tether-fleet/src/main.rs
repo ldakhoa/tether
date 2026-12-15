@@ -1,5 +1,6 @@
 mod android;
 mod doctor;
+mod external;
 mod inputs;
 mod ios;
 mod network;
@@ -26,6 +27,8 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
   builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
+  run [--platform ios|android] [--mac NAME] [--junit FILE] -- <command> [args…]
+                           Run a local suite on a held, booted fleet device
   runs import <report.xml> Publish JUnit test names and outcomes [--build ID] [--share-messages]
   runs list                [--limit 1..100] [--build ID] [--status STATUS] [--flow NAME]
   flow check <paths>…      Validate files or directories offline
@@ -158,6 +161,24 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         "login" | "logout" | "devices" => (),
         "builds" => options.extend(BUILDS),
         "runs" => options.extend(RUNS),
+        "run" => {
+            options.extend(external::OPTIONS);
+            options.extend(flow::OPTIONS.iter().filter(|opt| {
+                matches!(
+                    opt.long,
+                    "session"
+                        | "build"
+                        | "no-install"
+                        | "admission-timeout"
+                        | "share-video"
+                        | "share-live"
+                        | "ci-provider"
+                        | "ci-branch"
+                        | "ci-commit"
+                        | "ci-job-url"
+                )
+            }));
+        }
         "mcp" => options.extend(fleet_mcp::OPTIONS),
         "flow" => {
             options.extend(SELECT);
@@ -181,10 +202,14 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         }
         return Ok(exit::OK);
     }
-    if !parsed.rest.is_empty() || parsed.positionals.first().map(String::as_str) != Some(name) {
+    if (name != "run" && !parsed.rest.is_empty())
+        || parsed.positionals.first().map(String::as_str) != Some(name)
+    {
         return Err("unexpected arguments; try tether-fleet --help".into());
     }
-    parsed.positionals.remove(0);
+    if name != "run" {
+        parsed.positionals.remove(0);
+    }
     for option in options {
         if !matches!(
             option.long,
@@ -201,6 +226,15 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>();
+    if name == "run" {
+        if words != ["run"] || parsed.rest.is_empty() || json {
+            return Err(
+                "use tether-fleet run [options] -- <command> [args…] without --json".into(),
+            );
+        }
+        parsed.set_default_hub(profile::origin(hub)?);
+        return flow::external(&parsed, token, writer, external::devices);
+    }
     if name == "runs" {
         if let ["import", path] = words.as_slice() {
             for option in RUNS {

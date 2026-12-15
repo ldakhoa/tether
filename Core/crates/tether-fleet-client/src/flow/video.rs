@@ -35,7 +35,7 @@ pub(super) struct Uploads {
     cancelled: Arc<AtomicBool>,
 }
 
-struct Clip {
+pub(super) struct Clip {
     index: usize,
     file: File,
     bytes: u64,
@@ -100,6 +100,16 @@ impl Uploads {
 }
 
 impl Clip {
+    pub(super) fn publish(
+        mut self,
+        client: &HttpClient,
+        run: &str,
+        index: usize,
+    ) -> Result<(), ()> {
+        self.index = index;
+        self.upload(client, run, &AtomicBool::new(false))
+    }
+
     fn upload(mut self, client: &HttpClient, run: &str, cancelled: &AtomicBool) -> Result<(), ()> {
         let path = format!("/api/v1/runs/{run}/flows/{}/video", self.index);
         let ack = |result: Result<bytes::Bytes, String>, sequence: Option<u64>| {
@@ -267,13 +277,26 @@ impl Capture {
     }
 
     pub fn collect(
-        mut self,
+        self,
         publisher: &Publisher,
         index: usize,
         bytes: u64,
         limited: bool,
-        mut fetch: impl FnMut(u64) -> Option<String>,
+        fetch: impl FnMut(u64) -> Option<String>,
     ) -> Option<()> {
+        publisher
+            .sender
+            .try_send(self.stage(index, bytes, limited, fetch)?)
+            .ok()
+    }
+
+    pub(super) fn stage(
+        mut self,
+        index: usize,
+        bytes: u64,
+        limited: bool,
+        mut fetch: impl FnMut(u64) -> Option<String>,
+    ) -> Option<Clip> {
         if !(8..=VIDEO_BYTES).contains(&bytes) {
             return None;
         }
@@ -283,16 +306,13 @@ impl Capture {
         }
         self.file.rewind().ok()?;
         let (file, meta) = self.metadata();
-        publisher
-            .sender
-            .try_send(Clip {
-                index,
-                file,
-                bytes,
-                limited,
-                meta,
-            })
-            .ok()
+        Some(Clip {
+            index,
+            file,
+            bytes,
+            limited,
+            meta,
+        })
     }
 }
 

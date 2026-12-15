@@ -1,4 +1,4 @@
-mod junit;
+pub(super) mod junit;
 pub use junit::import_junit;
 
 use std::path::Path;
@@ -133,7 +133,7 @@ pub(super) fn filter_build(
     Ok(())
 }
 
-fn metadata(parsed: &Parsed) -> Result<Value, String> {
+pub(super) fn metadata(parsed: &Parsed) -> Result<Value, String> {
     let client = if crate::command_name() == "tether-fleet" {
         "tether-fleet"
     } else {

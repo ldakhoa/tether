@@ -1,3 +1,5 @@
+mod external;
+pub use external::external;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Mutex;

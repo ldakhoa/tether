@@ -11,6 +11,7 @@ pub(crate) mod video;
 
 pub(crate) use live::watch_url;
 pub use record::import_junit;
+pub use runner::external;
 
 use std::collections::BTreeMap;
 use std::path::Path;

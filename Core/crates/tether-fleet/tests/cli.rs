@@ -920,3 +920,7 @@ fn junit_import_uses_only_the_writer_and_aborts_partial_uploads() {
         assert!(output.contains(if abort { "aborted" } else { "failed" }));
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "cli/external.rs"]
+mod external;

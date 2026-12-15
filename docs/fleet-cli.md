@@ -275,6 +275,40 @@ at zero; use `nextCursor` with `runs list --before` and `prevCursor` with `--aft
 Flow exit codes are 0 for success, 1 for product failures or import gaps, 2 for setup or
 environment failures, and 130 or 143 for cancellation by SIGINT or SIGTERM during a fleet run.
 
+### Run an external test suite on a Fleet device
+
+Run on the joined Mac as the user running Tether. Update the Mac host first. Set a device
+control token in `TETHER_HUB_API_TOKEN` and a separate write token in `TETHER_HUB_RUN_TOKEN`.
+Choose a booted iOS simulator or Android emulator. On fleets with several eligible Macs use
+the exact Mac name or select a device by session ID.
+
+```sh
+tether-fleet run --mac "QA Mac" --platform android --junit results.xml -- \
+  python3 -m pytest --junitxml=results.xml
+tether-fleet run --platform ios --build 42 --share-live --share-video -- \
+  /bin/sh -c 'xcodebuild test -scheme Example -destination "platform=iOS Simulator,id=$TETHER_DEVICE_ID"'
+```
+
+The CLI runs the arguments after `--` locally, with normal terminal output. Configure your
+driver to use `TETHER_DEVICE_ID` (simulator UDID or adb serial). For Android, the CLI also
+sets `ANDROID_SERIAL`. `TETHER_PLATFORM` is `ios` or `android` and `TETHER_FLEET_SESSION` is
+the Fleet device ID. The child inherits your environment with Fleet credentials and stale
+device overrides removed. Run only trusted commands and keep the driver in the foreground.
+
+Fleet verifies the Mac, user and device before installation. `--build` installs through
+the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
+Fleet sends no test input or app resets. On lost ownership, SIGINT or SIGTERM, it stops the
+command's process group. The CLI releases the device before uploading results.
+
+Without `--junit`, Runs shows one result based on the exit status. With it, choose a new file
+path for each run. See the JUnit limits below. The CLI returns the child's exit status.
+A setup or reporting failure after an otherwise successful command returns 2. Interrupts
+return 130 or 143. Check Runs for test failures even when the test command exits zero.
+
+Only use `--share-live` or `--share-video` when teammates may see the entire screen.
+The live view is read-only. The silent recording covers the command and appears on the first
+non-skipped test. Treat test names as public to the team.
+
 ### Publish a JUnit report
 
 After an external suite finishes, set `TETHER_HUB_RUN_TOKEN` to a Fleet write token and run

@@ -16,6 +16,7 @@ tether-hub-link = { path = "../tether-hub-link" }
 tokio.workspace = true
 
 [dev-dependencies]
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 rustix = { version = "=1.1.6", features = ["pty"] }
 
 [lints]

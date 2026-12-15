@@ -20,6 +20,7 @@ use tether_core::flow;
 use tether_core::flow::selector::Snapshot;
 
 mod fleet;
+pub use fleet::external;
 pub(super) use fleet::run_fleet;
 
 #[cfg(test)]
