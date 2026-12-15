@@ -1594,6 +1594,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E181 · Before 6fd45229, dropping an unretired slot 16 reservation before provider setup and renaming the state directory allowed that same directory to take slot 1. The test failed both rejection and spare capacity checks. A full pool scan now rejects this restart and accepts a different state. dd4c8f8e publishes generation metadata by exclusive rename and leaves interrupted preparation untouched. Local daemon 124 passed with warnings as errors, including 64 contenders, a staged directory fixture, stopped iOS and Android lifecycle and real stopped Android SIGKILL. Clipboard, physical browser and network replay skipped. The pre-guest interruption is simulated by dropping descriptors. No power-loss guarantee or cross-pool tracking.
 
+- E182 · Hosted 0d8e96e9 [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49635521252) built and ran 144 tests with zero skipped. [Image](https://github.com/ldakhoa/tether/actions/runs/49635521495) passed clean build, nonroot assets, fresh-volume setup, Web Remote and authenticated Watch. These workflows do not exercise the Mac allocator.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

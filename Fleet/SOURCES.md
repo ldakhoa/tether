@@ -133,6 +133,7 @@ E178 P0-02 P0-03 · GitHub Actions 49628919219 job 152844296153 at a49b56f5, hos
 E179 L6 · a49589eb, d1a60058, ecc09bbc. FleetWorkerPool.swift, doctor/worker.rs and separateDaemonsShareCapacityBeforeProvisioning.
 E180 Local P1-02 restart regression in FleetWorkerPoolLiveTests and preflight coverage in FleetSimulatorSlotTests.
 E181 Local P1-02 and L6 restart checks in FleetWorkerPoolTests at 6fd45229 and dd4c8f8e.
+E182 Hosted 0d8e96e9 Dashboard and image workflows. Both precede 6fd45229.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
