@@ -97,7 +97,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.equal(hub.exitCode, null, 'hub exited')
         return /the hub listens on (127\.0\.0\.1:\d+)\b/.exec(hub.errors)?.[1]
     })
-    const hub = serve('127.0.0.1:0')
+    let hub = serve('127.0.0.1:0')
     const address = await listening(hub)
     const origin = `http://${address}`
     progress('Hub listening')
@@ -138,7 +138,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         hub.kill('SIGINT')
         await hub.done
         assert.equal(hub.exitCode, 0)
-        assert.equal(await listening(serve(address)), address)
+        hub = serve(address)
+        assert.equal(await listening(hub), address)
         cookie = ''
         const password = randomBytes(24).toString('hex')
         await account({ action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password })
@@ -438,7 +439,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { target, devices, watchFrame, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { target, devices, watchFrame, recoverHub, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -530,6 +531,45 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         })
         return { agent, call, buildId, claim }
     }
+    async function assertWatchEnded(link) {
+        const url = new URL(link)
+        const retired = new WebSocket(url.origin.replace(/^http/, 'ws') + '/api/watch/' + url.hash.slice(1),
+            { headers: { origin: url.origin, cookie } })
+        try {
+            const [message] = await once(retired, 'message', { signal: AbortSignal.timeout(5000) })
+            assert.equal(JSON.parse(message.data).state, 'ended')
+        } finally {
+            retired.close()
+        }
+    }
+    async function recoverHub({ sessionId, revision }) {
+        const old = await captureAgent({ uploadBuild: false })
+        const next = await captureAgent({ uploadBuild: false, newToken: true })
+        const original = await old.call(sessionId, 'connect_device', { revision })
+        assert.ok(await watchFrame(original.watchUrl))
+        assert.ok(hub.kill('SIGKILL'))
+        await hub.done
+        assert.equal(hub.signalCode, 'SIGKILL')
+        hub = serve(address)
+        assert.equal(await listening(hub), address)
+        const fresh = await until('device after hub restart', async () =>
+            (await devices()).find(row => row.sessionId === sessionId && !row.busy), 600)
+        assert.notEqual(fresh.revision, revision)
+        await next.call(sessionId, 'connect_device', { revision }, true)
+        const successor = await next.call(sessionId, 'connect_device', { revision: fresh.revision })
+        try {
+            assert.equal(successor.sessionId, sessionId)
+            assert.notEqual(successor.watchUrl, original.watchUrl)
+            await assertWatchEnded(original.watchUrl)
+            await old.call(sessionId, 'query_ui_tree', {}, true)
+            assert.ok(await watchFrame(successor.watchUrl))
+        } finally {
+            await next.call(sessionId, 'disconnect_device')
+        }
+        await until('release after hub restart', async () => (await devices()).some(row =>
+            row.sessionId === sessionId && row.revision === fresh.revision && !row.busy))
+        progress('Hub restart fenced the earlier revision and owner')
+    }
     async function raceClaims({ sessionId, revision }) {
         const clients = await Promise.all([
             captureAgent({ uploadBuild: false }),
@@ -560,15 +600,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         try {
             assert.equal(successor.sessionId, sessionId)
             assert.notEqual(successor.watchUrl, original.watchUrl)
-            const url = new URL(original.watchUrl)
-            const retired = new WebSocket(url.origin.replace(/^http/, 'ws') + '/api/watch/' + url.hash.slice(1),
-                { headers: { origin: url.origin, cookie } })
-            try {
-                const [message] = await once(retired, 'message', { signal: AbortSignal.timeout(5000) })
-                assert.equal(JSON.parse(message.data).state, 'ended')
-            } finally {
-                retired.close()
-            }
+            await assertWatchEnded(original.watchUrl)
             assert.ok(await watchFrame(successor.watchUrl))
         } finally {
             await next.call(sessionId, 'disconnect_device')
@@ -721,7 +753,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until, claim, query, stopAgent })
     }
-    return { browserContention, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { browserContention, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -756,7 +788,14 @@ if (process.env.TETHER_LIVE_FRAME) {
             deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon, raceClaims } = await fleet(context, { android, liveName, deviceSet, suite })
+        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon, raceClaims, recoverHub } = await fleet(context, { android, liveName, deviceSet, suite })
+        if (process.env.TETHER_TEST_HUB_RESTART === '1') {
+            assert.ok(!suite, 'hub restart needs a booted frame target')
+            assert.notEqual(process.env.TETHER_TEST_FLEET_RACE, '1', 'run the owner and hub loss cases separately')
+            assert.notEqual(process.env.TETHER_WATCH_RESOURCES, '1')
+            assert.equal(process.env.TETHER_FRAME_SAMPLES, undefined)
+            return recoverHub(target)
+        }
         if (process.env.TETHER_TEST_FLEET_RACE === '1') {
             assert.ok(!suite, 'contention needs a booted frame target')
             await raceClaims(target)
@@ -925,6 +964,11 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('hub process loss fences the prior owner and generation on the surviving Mac', async context => {
+    const { devices, recoverHub } = await fleet(context)
+    await recoverHub((await devices()).find(row => row.state === 'booted'))
+})
 
 test('simultaneous pinned claims recover after killing the winning MCP process', async context => {
     const { devices, raceClaims } = await fleet(context)
