@@ -69,7 +69,7 @@ fn session(
     sharing: bool,
     boot: Option<Reply>,
 ) -> Vec<String> {
-    session_with_report(listener, wrong_mac, sharing, boot, sharing)
+    session_with_report(listener, wrong_mac, sharing, boot, sharing, true)
 }
 
 fn session_with_report(
@@ -78,8 +78,10 @@ fn session_with_report(
     sharing: bool,
     boot: Option<Reply>,
     deferred_cases: bool,
+    first_lease: bool,
 ) -> Vec<String> {
     let cold = boot.is_some();
+    let mut reserve = first_lease && !wrong_mac;
     let mut boot = boot;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -142,7 +144,8 @@ fn session_with_report(
                 agent::send(&mut stream, &reply, agent::MAX_REPLY)
                     .await
                     .unwrap();
-                if (sharing && cmd.tool == agent::SHARE) || (!sharing && cmd.tool == "check_flow") {
+                if reserve && matches!(cmd.tool.as_str(), local::CHECK | local::CHECK_SHUTDOWN) {
+                    reserve = false;
                     let create = http(
                         listener,
                         "/api/v1/runs",
@@ -152,6 +155,8 @@ fn session_with_report(
                     let body: Value = serde_json::from_slice(&create).unwrap();
                     assert_eq!(body["flows"], json!([{"name":"External command"}]));
                     assert_eq!(body["deferredCases"] == true, deferred_cases);
+                }
+                if (sharing && cmd.tool == agent::SHARE) || (!sharing && cmd.tool == "check_flow") {
                     let device = http(listener, &format!("/api/v1/runs/{ID}/device"), "200 OK", OK);
                     let device: Value = serde_json::from_slice(&device).unwrap();
                     assert_eq!(device["cold"], cold);
@@ -174,6 +179,19 @@ fn session_with_report(
         .await
         .unwrap()
     })
+}
+
+fn interrupted(listener: &TcpListener, code: i32) {
+    let body = http(listener, &format!("/api/v1/runs/{ID}/finish"), "200 OK", OK);
+    let result: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(result["status"], "aborted");
+    assert_eq!(result["exitCode"], code);
+    assert!(
+        result["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("command did not start")
+    );
 }
 
 fn fake_adb(root: &Path) {
@@ -295,7 +313,7 @@ fn command_with_no_report_preserves_exit_status_and_interruptions() {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
             listing(&listener);
-            let actions = session_with_report(&listener, false, false, None, code == 2);
+            let actions = session_with_report(&listener, false, false, None, code == 2, true);
             assert_eq!(actions.last().unwrap(), "disconnect_device");
             let result = http(
                 &listener,
@@ -423,7 +441,17 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                     text: "started".into(),
                 }
             };
-            let actions = session(&listener, case == "wrong", case == "missing", Some(reply));
+            let actions = session_with_report(
+                &listener,
+                case == "wrong",
+                case == "missing",
+                Some(reply),
+                false,
+                case != "retry",
+            );
+            if matches!(case, "missing" | "denied") {
+                interrupted(&listener, 2);
+            }
             match case {
                 "wrong" => assert_eq!(actions, [check, release]),
                 "denied" => assert_eq!(actions, [check, boot, release]),
@@ -507,6 +535,7 @@ fn cancellation_or_timeout_while_waiting_never_starts_the_command() {
         if cancel {
             kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
         }
+        interrupted(&listener, if cancel { 143 } else { 2 });
         assert_eq!(
             child.wait().unwrap().code(),
             Some(if cancel { 143 } else { 2 })
