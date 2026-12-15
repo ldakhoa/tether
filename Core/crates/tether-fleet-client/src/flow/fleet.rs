@@ -228,7 +228,12 @@ impl Fleet {
             && ((!local && (parallel.is_none() || build_id.is_some()))
                 || !matches!(platform, Some("ios" | "android")))
         {
-            return Err("use --platform ios or android with --parallel and no --build".into());
+            return Err(if local {
+                "use --platform ios or android"
+            } else {
+                "use --platform ios or android with --parallel and no --build"
+            }
+            .into());
         }
         if parallel.is_some() && platform.is_none() && build_id.is_none() {
             return Err("--parallel requires --build or --platform".into());
@@ -346,10 +351,7 @@ impl Fleet {
             {
                 return Err("invalid or duplicate fleet device identity".into());
             }
-            if self.local
-                && (entry.state != "booted"
-                    || self.mac.as_ref().is_some_and(|mac| entry.host != *mac))
-            {
+            if self.local && self.mac.as_ref().is_some_and(|mac| entry.host != *mac) {
                 continue;
             }
             if let Some(name) = &self.name {
@@ -364,7 +366,11 @@ impl Fleet {
                 if session != &entry.session_id {
                     continue;
                 }
-            } else if entry.hidden || (self.parallel.is_none() && entry.state != "booted") {
+            } else if entry.hidden
+                || (self.parallel.is_none()
+                    && !(self.local && platform.is_some())
+                    && entry.state != "booted")
+            {
                 continue;
             }
             let family = match (entry.kind.as_str(), entry.platform.as_str()) {
@@ -393,13 +399,14 @@ impl Fleet {
             {
                 return Err("choose the local Mac with --mac or use --session".into());
             }
+            candidates.sort_by_key(|entry| entry.state != "booted");
             candidates.truncate(1);
         }
         if let Some(limit) = self.parallel {
             candidates.sort_by_key(|entry| entry.state != "booted");
             candidates.truncate(limit.min(count));
         } else if candidates.len() != 1 {
-            return Err("multiple booted fleet devices; use --session or --device".into());
+            return Err("multiple matching fleet devices; use --session or --device".into());
         } else if candidates[0].busy {
             return Err("the fleet device is busy; wait for it to be released".into());
         }

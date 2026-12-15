@@ -37,11 +37,34 @@ fn http(listener: &TcpListener, path: &str, status: &str, reply: &str) -> Vec<u8
 }
 
 fn listing(listener: &TcpListener) {
-    let data = json!({"items":[{"host":"Lab","sessionId":"a".repeat(43),"name":"Phone","displayName":"Test Phone","kind":"emulator","platform":"android","state":"booted","busy":false,"hidden":false}]});
+    list_devices(listener, true);
+}
+
+fn list_devices(listener: &TcpListener, warm: bool) {
+    let mut phone = json!({"host":"Lab","sessionId":"a".repeat(43),"name":"Phone","displayName":"Test Phone","kind":"emulator","platform":"android","state":"shutdown","busy":false,"hidden":false});
+    let mut items = vec![phone.clone()];
+    if warm {
+        items[0]["name"] = json!("Spare");
+        items[0]["sessionId"] = json!("b".repeat(43));
+        phone["state"] = json!("booted");
+        items.push(phone);
+    }
+    let data = json!({"items":items});
     http(listener, "/api/v1/devices", "200 OK", &data.to_string());
 }
 
 fn agent_session(listener: &TcpListener, wrong_mac: bool, sharing: bool) -> Vec<String> {
+    session(listener, wrong_mac, sharing, None)
+}
+
+fn session(
+    listener: &TcpListener,
+    wrong_mac: bool,
+    sharing: bool,
+    boot: Option<Reply>,
+) -> Vec<String> {
+    let cold = boot.is_some();
+    let mut boot = boot;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -61,7 +84,11 @@ fn agent_session(listener: &TcpListener, wrong_mac: bool, sharing: bool) -> Vec<
                     .await
                     .unwrap();
                 let reply = match cmd.tool.as_str() {
-                    local::CHECK => {
+                    "boot_device" => {
+                        assert_eq!(cmd.arguments["admission"], "immediate");
+                        boot.take().expect("unexpected boot")
+                    }
+                    local::CHECK | local::CHECK_SHUTDOWN => {
                         let nonce = cmd.arguments["nonce"].as_str().unwrap();
                         let proof =
                             local::proof(if wrong_mac { "Other" } else { "Pixel_API" }, nonce)
@@ -103,6 +130,7 @@ fn agent_session(listener: &TcpListener, wrong_mac: bool, sharing: bool) -> Vec<
                     assert_eq!(body["deferredCases"] == true, sharing);
                     let device = http(listener, &format!("/api/v1/runs/{ID}/device"), "200 OK", OK);
                     let device: Value = serde_json::from_slice(&device).unwrap();
+                    assert_eq!(device["cold"], cold);
                     assert_eq!(device["watchId"].as_str(), sharing.then_some(ID));
                     assert_eq!(device["deviceId"], "a".repeat(43));
                     http(
@@ -308,4 +336,176 @@ fn old_reports_and_invalid_arguments_never_connect_or_launch() {
         fs::read_to_string(root.path().join("existing.xml")).unwrap(),
         "earlier report"
     );
+}
+
+fn fake_avd(dir: &Path) {
+    fake_adb(dir);
+    let avd = dir.join("Pixel_API.avd");
+    fs::create_dir(&avd).unwrap();
+    fs::write(avd.join("config.ini"), "AvdId=Pixel_API\n").unwrap();
+    fs::write(
+        dir.join("Pixel_API.ini"),
+        format!("path={}\n", avd.display()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
+    for case in ["wrong", "denied", "missing", "retry"] {
+        let root = tempdir().unwrap();
+        let dir = root.path();
+        fake_avd(dir);
+        if case == "missing" {
+            fs::write(dir.join("platform-tools/adb"), "#!/bin/sh\nexit 0\n").unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            list_devices(&listener, false);
+            let check = local::CHECK_SHUTDOWN;
+            let release = "disconnect_device";
+            let boot = "boot_device";
+            if case == "retry" {
+                let wait = Reply::Waiting {
+                    reason: agent::Admission::Load,
+                };
+                assert_eq!(
+                    session(&listener, false, false, Some(wait)),
+                    [check, boot, release]
+                );
+            }
+            let reply = if case == "denied" {
+                Reply::Failed {
+                    message: "approval denied".into(),
+                }
+            } else {
+                Reply::Done {
+                    text: "started".into(),
+                }
+            };
+            let actions = session(&listener, case == "wrong", case == "missing", Some(reply));
+            match case {
+                "wrong" => assert_eq!(actions, [check, release]),
+                "denied" => assert_eq!(actions, [check, boot, release]),
+                "missing" => {
+                    assert_eq!(actions, [check, boot, local::CHECK, "check_flow", release])
+                }
+                _ => {
+                    assert_eq!(
+                        actions,
+                        [
+                            check,
+                            boot,
+                            local::CHECK,
+                            "check_flow",
+                            local::CHECK,
+                            release
+                        ]
+                    );
+                    let base = format!("/api/v1/runs/{ID}");
+                    http(&listener, &format!("{base}/flows/0"), "200 OK", OK);
+                    http(&listener, &format!("{base}/finish"), "200 OK", OK);
+                }
+            }
+        });
+        invoke(
+            cli(dir)
+                .env("ANDROID_HOME", dir)
+                .env("ANDROID_AVD_HOME", dir)
+                .args([
+                    "run",
+                    "--hub",
+                    &origin,
+                    "--platform",
+                    "android",
+                    "--",
+                    "/bin/sh",
+                    "-ec",
+                    r#"test "$ANDROID_SERIAL" = emulator-5556 && touch began"#,
+                ]),
+            if case == "retry" { 0 } else { 2 },
+        );
+        assert_eq!(dir.join("began").exists(), case == "retry", "{case}");
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn cancellation_or_timeout_while_waiting_never_starts_the_command() {
+    use rustix::process::{Pid, Signal, kill_process};
+    for cancel in [false, true] {
+        let root = tempdir().unwrap();
+        fake_avd(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut child = cli(root.path())
+            .env("ANDROID_HOME", root.path())
+            .env("ANDROID_AVD_HOME", root.path())
+            .args([
+                "run",
+                "--hub",
+                &origin,
+                "--device",
+                "Phone",
+                "--admission-timeout",
+                if cancel { "60" } else { "0" },
+                "--",
+                "/usr/bin/touch",
+                "began",
+            ])
+            .spawn()
+            .unwrap();
+        list_devices(&listener, false);
+        let wait = Reply::Waiting {
+            reason: agent::Admission::Capacity,
+        };
+        assert_eq!(
+            session(&listener, false, false, Some(wait)),
+            [local::CHECK_SHUTDOWN, "boot_device", "disconnect_device"]
+        );
+        if cancel {
+            kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+        }
+        assert_eq!(
+            child.wait().unwrap().code(),
+            Some(if cancel { 143 } else { 2 })
+        );
+        assert!(!root.path().join("began").exists());
+    }
+}
+
+#[test]
+fn shutdown_selection_requires_an_explicit_target_and_unambiguous_host() {
+    let root = tempdir().unwrap();
+    fake_avd(root.path());
+    let phone = json!({"host":"Lab","sessionId":"a".repeat(43),"name":"Phone","displayName":"Test Phone","kind":"emulator","platform":"android","state":"shutdown","busy":false,"hidden":false});
+    let mut second = phone.clone();
+    second["host"] = json!("Studio");
+    second["sessionId"] = json!("b".repeat(43));
+    for (args, reason) in [
+        (vec![], "no matching fleet device"),
+        (vec!["--platform", "android"], "choose the local Mac"),
+        (vec!["--device", "Phone"], "ambiguous fleet device name"),
+        (
+            vec!["--mac", "Unknown", "--platform", "android"],
+            "no matching fleet device",
+        ),
+    ] {
+        let (origin, server) = hub("200 OK", &json!({"items":[phone,second]}).to_string());
+        let output = invoke(
+            cli(root.path())
+                .env("ANDROID_HOME", root.path())
+                .env("ANDROID_AVD_HOME", root.path())
+                .args(["run", "--hub", &origin])
+                .args(args)
+                .args(["--", "/usr/bin/touch", "began"]),
+            2,
+        );
+        assert!(output.contains(reason), "{output}");
+        server.join().unwrap();
+        assert!(!root.path().join("began").exists());
+    }
 }

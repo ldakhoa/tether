@@ -8,7 +8,7 @@ pub const OPTIONS: &[Opt] = &[
     Opt::value(
         "platform",
         "ios|android",
-        "Choose a free booted simulator or emulator.",
+        "Choose a free simulator or emulator, preferring a booted device.",
     ),
     Opt::value("mac", "name", "Fleet name of the local Mac."),
     Opt::value("device", "name", "Exact Fleet device name."),
@@ -24,11 +24,19 @@ pub const OPTIONS: &[Opt] = &[
 ];
 
 /// Fleet identity and driver address. Only the latter goes into the command environment.
-pub fn devices(android: bool) -> Result<Vec<(String, String)>, String> {
+pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, String> {
     if android {
-        let sdk = Sdk::locate()
-            .root
-            .ok_or("Set ANDROID_HOME to the local SDK.")?;
+        let tools = Sdk::locate();
+        if shutdown {
+            if !tools.has("platform-tools/adb") {
+                return Err("Install Android platform-tools before starting an emulator.".into());
+            }
+            let folder = tools
+                .avds
+                .ok_or("Set ANDROID_AVD_HOME to the local AVD folder.")?;
+            return configured(&folder);
+        }
+        let sdk = tools.root.ok_or("Set ANDROID_HOME to the local SDK.")?;
         let adb = |args: &[&str]| {
             let (ok, output) = probe::read(
                 probe::command(sdk.join("platform-tools/adb")).args(args),
@@ -47,17 +55,32 @@ pub fn devices(android: bool) -> Result<Vec<(String, String)>, String> {
             command.env("DEVELOPER_DIR", path);
         }
         let (_, json) = probe::read(
-            command.args(["simctl", "list", "devices", "booted", "--json"]),
+            command.args(["simctl", "list", "devices", "available", "--json"]),
             Duration::from_secs(12),
             8 * 1024 * 1024,
         )
         .filter(|(ok, _)| *ok)
-        .ok_or("Cannot list booted simulators with simctl.")?;
-        simulators(&json)
+        .ok_or("Cannot list available simulators with simctl.")?;
+        simulators(&json, shutdown)
     }
 }
 
-fn simulators(text: &str) -> Result<Vec<(String, String)>, String> {
+// An AVD has no adb serial until the emulator starts. Re-read adb after boot.
+fn configured(folder: &std::path::Path) -> Result<Vec<(String, String)>, String> {
+    let entries =
+        std::fs::read_dir(folder).map_err(|_| "Cannot list local Android virtual devices.")?;
+    Ok(entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|file| {
+            file.extension().is_some_and(|ext| ext == "ini") && crate::android::avd_config(file)
+        })
+        .filter_map(|file| Some((file.file_stem()?.to_str()?.to_owned(), String::new())))
+        .collect())
+}
+
+fn simulators(text: &str, shutdown: bool) -> Result<Vec<(String, String)>, String> {
+    let state = if shutdown { "Shutdown" } else { "Booted" };
     let data: Value = serde_json::from_str(text).map_err(|_| "Invalid simctl JSON.")?;
     let runtimes = data["devices"]
         .as_object()
@@ -66,7 +89,7 @@ fn simulators(text: &str) -> Result<Vec<(String, String)>, String> {
         .values()
         .filter_map(Value::as_array)
         .flatten()
-        .filter(|row| row["state"] == "Booted" && row["isAvailable"] != false)
+        .filter(|row| row["state"] == state && row["isAvailable"] != false)
         .filter_map(|row| row["udid"].as_str())
         .filter(|id| {
             id.len() == 36
@@ -133,15 +156,22 @@ mod tests {
         }
     }
     #[test]
-    fn simulators_require_a_booted_available_uuid() {
+    fn simulators_require_the_requested_state_and_an_available_uuid() {
         let id = "00000000-0000-4000-8000-00000000a001";
         let text = serde_json::json!({"devices":{"iOS":[
-            {"state":"Shutdown","udid":id},
+            {"state":"Shutdown","udid":"00000000-0000-4000-8000-00000000a002"},
             {"state":"Booted","udid":id,"isAvailable":false},
             {"state":"Booted","udid":"--help"},
             {"state":"Booted","udid":id}]}})
         .to_string();
-        assert_eq!(simulators(&text).unwrap(), [(id.to_owned(), id.to_owned())]);
-        assert!(simulators("{}").is_err());
+        assert_eq!(
+            simulators(&text, false).unwrap(),
+            [(id.to_owned(), id.to_owned())]
+        );
+        assert!(simulators("{}", false).is_err());
+        assert_eq!(
+            simulators(&text, true).unwrap()[0].0,
+            "00000000-0000-4000-8000-00000000a002"
+        );
     }
 }

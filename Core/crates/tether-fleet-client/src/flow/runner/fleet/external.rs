@@ -36,8 +36,8 @@ fn identify(
 }
 
 impl Device {
-    fn local_tag(&mut self, nonce: &str) -> Result<String, &'static str> {
-        let check = request(local::CHECK, json!({"nonce":nonce}));
+    fn local_tag(&mut self, check: &str, nonce: &str) -> Result<String, &'static str> {
+        let check = request(check, json!({"nonce":nonce}));
         let connection = self.connection.as_mut().ok_or(LOST)?;
         match wait(&self.runtime, &self.stop, 5, connection.request(&check)) {
             Ok(Reply::Done { text }) => Ok(text),
@@ -156,7 +156,7 @@ pub fn external(
     parsed: &Parsed,
     token: Option<&str>,
     writer: Option<&str>,
-    inventory: impl Fn(bool) -> Result<Vec<(String, String)>, String>,
+    inventory: impl Fn(bool, bool) -> Result<Vec<(String, String)>, String>,
 ) -> Result<i32, String> {
     if parsed.rest.first().is_none_or(String::is_empty) || parsed.positionals != ["run"] {
         return Err("Provide a command after --.".into());
@@ -182,19 +182,35 @@ pub fn external(
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
     let execute = || -> Result<i32, String> {
         let row = fleet.devices(1)?.remove(0);
-        let candidates = inventory(row.is_emulator())?;
+        let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
         if candidates.is_empty() {
             return Err(MISMATCH.into());
         }
         let drained = CancellationToken::new();
-        let mut device = Device::hold(&fleet, &row, "External suite", &drained)?.ok_or(LOST)?;
+        let mut boot_id = None;
+        let mut device = Device::hold(&fleet, &row, "External suite", &drained, |device| {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce)?;
+            let (id, _) = identify(&candidates, &nonce, &proof)?;
+            if boot_id.get_or_insert(id.clone()) != &id {
+                return Err(MISMATCH);
+            }
+            Ok(())
+        })?
+        .ok_or(LOST)?;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let tag = device.local_tag(&nonce)?;
-        identify(&candidates, &nonce, &tag)?;
+        let tag = device.local_tag(local::CHECK, &nonce)?;
+        let (held, _) = identify(&candidates, &nonce, &tag)?;
+        if boot_id.is_some_and(|id| id != held) {
+            return Err(MISMATCH.into());
+        }
         device.prepare(&fleet, &drained)?;
         // Installation and admission can take minutes. Resolve the current serial again.
-        let current = inventory(row.is_emulator())?;
+        let current = inventory(row.is_emulator(), false)?;
         let (id, native) = identify(&current, &nonce, &tag)?;
+        if native.is_empty() {
+            return Err(MISMATCH.into());
+        }
         if fleet.live {
             let url = device.share(&fleet)?;
             if parsed.value("ci-provider").is_none() {
@@ -203,7 +219,7 @@ pub fn external(
         }
         let verify = |device: &mut Device| {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let actual = device.local_tag(&nonce)?;
+            let actual = device.local_tag(local::CHECK, &nonce)?;
             if local::proof(&id, &nonce).as_ref() != Some(&actual) {
                 return Err(MISMATCH);
             }

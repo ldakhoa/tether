@@ -279,8 +279,15 @@ environment failures, and 130 or 143 for cancellation by SIGINT or SIGTERM durin
 
 Run on the joined Mac as the user running Tether. Update the Mac host and hub first. Set a device
 control token in `TETHER_HUB_API_TOKEN` and a separate write token in `TETHER_HUB_RUN_TOKEN`.
-Choose a booted iOS simulator or Android emulator. On fleets with several eligible Macs use
-the exact Mac name or select a device by session ID.
+Use `--platform` or `--build` to prefer a free, already running device and boot a matching
+simulator or emulator if needed. Use `--device` or `--session` to target one directly. Without
+any of those options, only running devices qualify. If several Macs match the platform,
+specify the local Mac with `--mac` or select a session ID.
+
+Before requesting a boot, the CLI checks the held device against local simctl or AVD
+configuration. Normal Mac approval and capacity rules apply. The CLI checks the identity
+again after boot and resolves the running UDID or adb serial before starting the command.
+Releasing the hold does not request a shutdown.
 
 ```sh
 tether-fleet run --mac "QA Mac" --platform android --junit results.xml -- \

@@ -236,7 +236,7 @@ pub(in crate::flow) fn begin(
         body["deferredCases"] = json!(true);
     }
     let run = Run::create(client, body, false)?;
-    let mut device = json!({"sessionId":format!("{}-0",run.id),"deviceId":row.id,"platform":row.platform,"cold":false});
+    let mut device = json!({"sessionId":format!("{}-0",run.id),"deviceId":row.id,"platform":row.platform,"cold":row.is_shut_down()});
     if super::label(&row.name) && row.name.len() <= 200 {
         device["deviceName"] = json!(row.name);
     }

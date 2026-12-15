@@ -66,6 +66,7 @@ impl Device {
         row: &Row,
         label: &str,
         drained: &CancellationToken,
+        mut before_boot: impl FnMut(&mut Self) -> Result<(), &'static str>,
     ) -> Result<Option<Self>, &'static str> {
         let runtime = Builder::new_current_thread()
             .enable_all()
@@ -121,6 +122,17 @@ impl Device {
                     });
                     if !row.is_shut_down() && tier.is_none() {
                         return Ok(Some(device));
+                    }
+                    // A retry gets a new lease. Check locality again before every boot request.
+                    before_boot(&mut device)?;
+                    if fleet.stop.is_cancelled() {
+                        return Err(CANCELLED);
+                    }
+                    if drained.is_cancelled() {
+                        return Ok(None);
+                    }
+                    if last.is_some() && Instant::now() >= deadline {
+                        return Err(EXPIRED);
                     }
                     let mut boot = request("boot_device", json!({"admission":"immediate"}));
                     if let Some(tier) = tier {
@@ -380,7 +392,8 @@ pub(in crate::flow) fn run_fleet(
                     label.push_str(&format!(" ({})", row.name));
                 }
                 let prepare = || {
-                    let Some(mut device) = Device::hold(fleet, &row, &label, drained)? else {
+                    let Some(mut device) = Device::hold(fleet, &row, &label, drained, |_| Ok(()))?
+                    else {
                         return Ok(None);
                     };
                     if drained.is_cancelled() {

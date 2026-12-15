@@ -28,7 +28,7 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
   builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
   run [--platform ios|android] [--mac NAME] [--junit FILE] -- <command> [args…]
-                           Run a local suite on a held, booted fleet device
+                           Run a local suite on a held Fleet device, booting if needed
   runs import <report.xml> Publish JUnit test names and outcomes [--build ID] [--share-messages]
   runs list                [--limit 1..100] [--build ID] [--status STATUS] [--flow NAME]
   flow check <paths>…      Validate files or directories offline
