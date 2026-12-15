@@ -94,6 +94,7 @@ E139 71f7d3a9 daemon admission matrix and 8dd4d664 worker generation logs.
 E140 Hosted da3bc73e iOS frame passed, cold login check failed. Local demo rerun on 8dd4d664.
 E141 257d8df6 iOS login probe readiness and private diagnostics.
 E142 Offline rollback simulation and token reconciliation at 9888ed25.
+E143 Local loopback Caddy rotation and Watch at dae55ec4.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
