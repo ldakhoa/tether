@@ -343,9 +343,26 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   The original failing test did not trace child file descriptors. Run
   `swift test --package-path Packages/TetherDaemon --filter
   'HubOptionsTests|theDaemonOffersEveryToolButThoseThatNeedTheApp|FleetSimulatorSlot'`.
-  All 20 tests passed in 25 consecutive runs, including process death with
-  pending cleanup. This does not establish recovery during native boot.
-  All 259 local TetherAgent tests also passed with warnings treated as errors.
+  In each of 25 consecutive runs, 19 tests passed including process death
+  with pending cleanup. One opt-in simulator test skipped each time. This does
+  not establish recovery during native boot. Local TetherAgent with warnings
+  treated as errors passed 248 tests and skipped 11 opt-in device tests.
+
+- E24 · Local 258839e0 and ea84d58c, 2026-12-15. Swift Testing includes
+  skips in the summary total. The daemon filter FleetAVDHomeTests,
+  FleetSimulatorSlot and HubOptionsTests passed 23 with one live simulator
+  skip. Five AVD tests exercised fresh names, abandoned homes, symlinks,
+  altered paths, inode substitution, revoked privacy and sibling preservation.
+  Storage tests alone cannot establish process ownership or guest isolation.
+  The initial Mac app run failed on the old approval list. The revised
+  `make test-app DEBUG=1 JOBS=4` passed 809, skipped two live checks.
+  Four cases exercise Mac approval and denial for both browser reset and
+  uninstall. Local `make test-web DEBUG=1 JOBS=4` passed 772 Remote,
+  143 Fleet and 10 middleware tests with no skips.
+  At 6c92bf90 hosted [Core and Linux](https://github.com/ldakhoa/tether/actions/runs/49508491982),
+  [image](https://github.com/ldakhoa/tether/actions/runs/49508492010)
+  and [dashboard](https://github.com/ldakhoa/tether/actions/runs/49508492054) passed.
+  These jobs predate follow-up local changes.
 
 ## Measurement and release protocol
 
