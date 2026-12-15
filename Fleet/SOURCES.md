@@ -88,6 +88,7 @@ E133 covers Android daemon SIGTERM during cold boot and SIGKILL during retiremen
 E134 tracks the independent Linux hub CI job and local protocol test commands (7e4df054).
 E135 Mac native Run mock and one-report assertions at b8dce89b.
 E136 Read-only worker diagnostics cfb38011 and Android crash probe db6c145a.
+E137 Stopped iOS worker diagnostics and process death at 03f4b470 and be1b78f0.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
