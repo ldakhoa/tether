@@ -41,8 +41,13 @@ Select a running simulator and wait for the live mirror. The toolbar's airplane 
 turn on a disabled Mac filter. A failed check is not proof of offline operation. **Retry Network
 Check** only reads the current state. If the page warns that the block ended or cannot be
 confirmed, repeat any affected tests. Browser **Match** and **Verify** release the current
-session's block before replaying a flow. They won't remove another session's block or
-activate the filter on a Mac where it is off.
+session's block before replaying a flow. When simulator network control is enabled
+and the host has no local block, replay asks the filter to confirm the simulator is
+online. If another session holds a block or the filter cannot answer, replay stops
+before sending input. Use **Retry Network Check** after the prior session ends or the
+filter recovers. This check cannot activate a disabled filter or lift another
+session's block. An online report only confirms the absence of a filter block.
+It does not verify internet access.
 
 The filter checks the Mac user, simulator identifier and running simulator process tree. It
 doesn't reapply an old block to another boot or holder. A live host renews a block every three

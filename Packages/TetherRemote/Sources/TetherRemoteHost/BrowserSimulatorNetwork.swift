@@ -59,7 +59,19 @@ actor BrowserSimulatorNetwork {
               device.id.rawValue == call.deviceID, device.state == .booted, let identifier = UUID(uuidString: call.deviceID),
               !session.remoteAccessEnded, access.isValid, tools.isValid, !Task.isCancelled,
               !pending.contains(identifier) else { throw RemoteToolRefusal("Check the simulator network before replay.") }
-        guard let lease = leases[identifier] else { return }
+        guard let lease = leases[identifier] else {
+            // The extension may still hold a previous block after a lost reply
+            // or channel invalidation. A fresh reader must never adopt or lift it.
+            guard let channel = connect() else { throw RemoteToolRefusal("Check the simulator network before replay.") }
+            pending.insert(identifier)
+            defer { pending.remove(identifier) }
+            let reader = Lease(channel: channel, access: access, tools: tools, session: session)
+            let report = await reader.channel.request(.read, device: identifier)
+            guard reader.valid, !Task.isCancelled, report == .online else {
+                throw RemoteToolRefusal("The Mac could not confirm this simulator is online. Check its network before replay.")
+            }
+            return
+        }
         guard lease.session === session, lease.access === access, lease.tools === tools else {
             throw RemoteToolRefusal("Another session controls this simulator’s network.")
         }

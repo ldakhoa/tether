@@ -108,13 +108,58 @@ struct BrowserSimulatorNetworkTests {
         #expect(filter.isClosed)
     }
 
+    @Test func replayReadRejectsConcurrentChangesAndLateOnlineAfterRevocation() async throws {
+        let holder = Holder(), filter = TestFilter(delayed: .read) { _ in .online }
+        defer { filter.resume() }
+        let network = BrowserSimulatorNetwork { filter }
+        let check = Task { try await holder.prepareReplay(network) }
+        try await eventually("pending replay check") { filter.calls == [.read] }
+        await #expect(throws: RemoteToolRefusal.self) { try await holder.run(network) }
+        await #expect(throws: RemoteToolRefusal.self) { try await holder.prepareReplay(network) }
+        holder.access.revoke()
+        #expect(filter.isClosed)
+        filter.resume()
+        await #expect(throws: RemoteToolRefusal.self) { try await check.value }
+        #expect(filter.calls == [.read])
+    }
+
+    @Test func replayWithoutALocalLeaseRequiresAnOnlineRead() async throws {
+        let holder = Holder()
+        for report in [FilterReport.occupied, .offline, .unavailable, .ready, .incompatible, .unidentified, .online] {
+            let filter = TestFilter { _ in report }
+            let network = BrowserSimulatorNetwork { filter }
+            if report == .online {
+                try await holder.prepareReplay(network)
+            } else {
+                await #expect(throws: RemoteToolRefusal.self) { try await holder.prepareReplay(network) }
+            }
+            #expect(filter.calls == [.read])
+            #expect(filter.isClosed)
+        }
+        let unavailable = BrowserSimulatorNetwork { nil }
+        await #expect(throws: RemoteToolRefusal.self) { try await holder.prepareReplay(unavailable) }
+    }
+
+    @Test func replayNeverAssumesTheFilterReleasedALostOfflineRequest() async throws {
+        let holder = Holder()
+        let lost = TestFilter { _ in .unavailable }
+        let occupied = TestFilter { _ in .occupied }
+        let online = TestFilter { _ in .online }
+        let network = BrowserSimulatorNetwork { !lost.isClosed ? lost : occupied.isClosed ? online : occupied }
+        await #expect(throws: RemoteToolRefusal.self) { try await holder.run(network) }
+        await #expect(throws: RemoteToolRefusal.self) { try await holder.prepareReplay(network) }
+        try await holder.prepareReplay(network)
+        #expect(lost.calls == [.takeOffline])
+        #expect(occupied.calls == [.read])
+        #expect(online.calls == [.read])
+    }
+
     @Test func replayReleasesOnlyItsOwnFilterAndRequiresConfirmation() async throws {
         for confirmed in [true, false] {
             let holder = Holder()
             let filter = TestFilter { $0 == .bringOnline && confirmed ? .online : .offline }
-            let network = BrowserSimulatorNetwork { filter }
-            try await holder.prepareReplay(network)
-            #expect(filter.calls.isEmpty)
+            let reader = TestFilter { _ in .online }
+            let network = BrowserSimulatorNetwork { filter.isClosed ? reader : filter }
             _ = try await holder.run(network)
             let newcomer = Holder(identifier: holder.session.device.id.rawValue)
             await #expect(throws: RemoteToolRefusal.self) { try await newcomer.prepareReplay(network) }
@@ -123,6 +168,7 @@ struct BrowserSimulatorNetworkTests {
                 try await holder.prepareReplay(network)
                 try await holder.prepareReplay(network)
                 #expect(filter.isClosed)
+                #expect(reader.calls == [.read])
             } else {
                 await #expect(throws: RemoteToolRefusal.self) { try await holder.prepareReplay(network) }
             }
