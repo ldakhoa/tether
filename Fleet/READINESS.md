@@ -114,7 +114,7 @@ No virtual device workflow result established at that SHA. Request independent r
 | P0-03 L5 L6 | A logs in, B installs same app on clean CI. Verify no inherited login, keychain, permissions, clipboard or network settings. Preserve developer state and explicit resume | Local 87e0dd14 and E10 reproduce byte retention after reinstall on both platforms. AndroidSession install -r and SimulatorSession install preserve developer state. capture/verify.rs resets one app only. E29 and E32 cover Android app data, one AppOps override and airplane mode across Admin and QA. E36 checks Simulator clipboard settings before access. E37 checks an Android runtime camera grant. Login, keychain, other permissions, clipboard and broader network state remain unverified against pinned docs/testing/qa-session.md and docs/automation/flows.md. |
 | P1-01 L1–4 | With A now busy, auto-select B before action. Honor pins and never replay uncertain dispatch | Partial. E4–E7 through b46b405d fence agent admission. E13 adds load preference and pinned MCP waits. E14 and E27 verify parallel fallback and one fresh listing against a stub hub. Live two-host races, stale inventory and capacity changes still need evidence. |
 | P1-02 L6 RUN | Bound hung command, kill runner, drop network and restart hub during boot or cleanup. Report final owner, cleanup and termination accurately | Partial · 3b3bb173, E9, E17 and E21 bound external commands and fail on unconfirmed release. Other Drop paths log release trouble and H/src/runs.rs can retain running for 24 hours. No restart or crash recovery proof. |
-| P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks locally, H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. End-to-end proof missing. |
+| P1-04 OPS SET | New teammate connects via HTTPS/WSS, receives frame and controls device. Exercise renewal, restore and rollback | Partial. F/src/doctor.rs checks local ports and explicit origins (E60), H/src/lib.rs expects proxy TLS. Pinned docs/operate/https.md native certificate provisioning and import absent. End-to-end proof missing. |
 | P1-05 NET | Block new and pooled connections and WebSockets, isolate siblings and restore after exit | Partial. SimulatorFilter.handleNewFlow and docs/simulator-network.md leave open sockets at risk. Exercise established traffic. |
 | P2-01 UX2 | Explain Done build Test restriction and next action visibly, via keyboard, touch and screen reader | Static issue in W/Builds.tsx disabled title. Assistive checks outstanding. |
 | P2-02 UX2 | Space opens preview, filter or remove row, close to nearest row or search | W/PreviewDialog.tsx and Runs.tsx lack confirmed fallback. Sessions 149ea404 does not cover this. Test live removal. |
@@ -755,6 +755,20 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   profile. Hub passed 161 tests with one ignored benchmark and Clippy.
   Rebuilt standalone hub passed all 18 loopback scenarios on temporary
   APFS. Repeat under multiple real Macs and long-running load.
+
+- E59 · [Hosted Core on c8c3b1c4](https://github.com/ldakhoa/tether/actions/runs/49546717212/job/152549811686)
+  failed in cancelling_kills_the_build. The test could cancel after seeing
+  the PID file before receiving the first compile event. 12680acc waits
+  for both signals before exercising cancellation and checking child death.
+  Local tether-core build tests and Clippy passed, including 50 extra runs
+  of this case. Real build fixture opt-in off. Hosted retest pending.
+
+- E60 · Local 0e0c3e74, 2026-12-15. Fleet CLI and client passed 138 tests
+  and Clippy. Ran tether-fleet doctor hub --hub against a loopback HTTP
+  hub (exit 0) and a temporary untrusted HTTPS endpoint (TLS failure,
+  exit 1). The probe sends no credentials, refuses redirects and requires
+  the Fleet marker and exact health body. Test trusted TLS with the Rust
+  platform verifier on a deployed origin before signing off SET.
 
 ## Measurement and release protocol
 
