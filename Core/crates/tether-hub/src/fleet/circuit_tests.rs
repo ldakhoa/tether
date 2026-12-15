@@ -175,6 +175,59 @@ async fn saturated_waiting_list_still_allows_idle_siblings() {
 }
 
 #[tokio::test]
+async fn continuous_arrivals_preserve_account_rotation_and_ticket_order() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let revision = &revisions["a"];
+    let mut held = shared.reserve_agent("one", "a", revision).unwrap();
+    let owners: Vec<_> = (0..8).map(|i| format!("qa-{i}")).collect();
+    let mut tickets = std::collections::VecDeque::new();
+    // Always keep four requests per account queued. New work arrives
+    // before the previous owner releases, even when others still wait.
+    for owner in &owners {
+        for _ in 0..4 {
+            let mut ticket =
+                Box::pin(shared.wait_agent("one", "a", revision, owner, Duration::from_secs(30)));
+            tokio::select! {
+                biased;
+                _ = &mut ticket => panic!("expected initial contention"),
+                _ = std::future::ready(()) => {}
+            }
+            tickets.push_back((owner, ticket));
+        }
+    }
+    for round in 0..128 {
+        for owner in &owners {
+            drop(held);
+            let index = tickets
+                .iter()
+                .position(|(principal, _)| principal == &owner)
+                .unwrap();
+            let (_, mut next) = tickets.remove(index).unwrap();
+            // The next rightful ticket must be ready even if none of the
+            // other tasks is polled. Avoid wall-clock sleeps in this test.
+            held = tokio::select! {
+                biased;
+                result = &mut next => result.unwrap(),
+                _ = std::future::ready(()) => panic!("lost turn for {owner} in round {round}"),
+            };
+            let mut refill =
+                Box::pin(shared.wait_agent("one", "a", revision, owner, Duration::from_secs(30)));
+            tokio::select! {
+                biased;
+                _ = &mut refill => panic!("refill bypassed a lease"),
+                _ = std::future::ready(()) => {}
+            }
+            tickets.push_back((owner, refill));
+        }
+    }
+    drop(tickets);
+    drop(held);
+    assert!(shared.reserve_agent("one", "a", revision).is_ok());
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn only_unsent_flexible_opens_can_change_macs() {
     let (_folder, shared) = agent_hub();
     let (mut left, one) = agent_host(&shared, "one");
