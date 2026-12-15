@@ -486,6 +486,16 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   unclaimed retirement. Filters alone do not restrict credentials or
   attest the host. Unfiltered jobs can still select these workers.
 
+- E33 · Hosted 4ea957ca, 2026-12-15. GitHub runs 49524266972
+  (Core and Linux), 49524266827 (dashboard), 49524266937 (image)
+  and [49524266243](https://github.com/ldakhoa/tether/actions/runs/49524266243)
+  passed. iOS 26.5 simulator Watch test 21.06 s and cold external
+  suite 97.57 s with zero skips. These are test durations. Optional
+  CoreDevice preview failed to link and fell back to devicectl. No
+  hosted Android or physical-device evidence. Local 294e9dc9
+  `make test-app DEBUG=1 JOBS=4` succeeded after FFI changes,
+  809 passed, two live emulator/fold tests skipped.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
