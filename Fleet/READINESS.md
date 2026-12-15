@@ -1564,6 +1564,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E166 · Hosted cec6c761 · [Core](https://github.com/ldakhoa/tether/actions/runs/49623067499) passed with 2,202 macOS, 250 Linux hub and protocol and 134 Linux standalone tests. Counts overlap. Both platforms skipped the manual history benchmark. macOS passed the unconfirmed final release regression from E154. [Docker](https://github.com/ldakhoa/tether/actions/runs/49623067470) passed fresh-volume setup, Web Remote and authenticated Watch. Both runs predate the new worker pool.
 
+- E167 · Local 9e0fe230 · actionlint passed. The expanded hosted configuration ran locally with 3 Python and 20 Node passes. Swift filter ran 4 pool tests and 1 stopped private iOS 26.3 provisioning and CLI test. The separate Android live test in the same file was skipped without its image environment variable. E165 covers that test locally. Hosted results pending.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
