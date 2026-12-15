@@ -12,8 +12,9 @@ static NSString *const TVPWebEdit =
      "const before = field.value, start = field.selectionStart, end = field.selectionEnd;"
      "const inserted = text.replace(/\\r\\n?/g, '\\n');"
      "if (field instanceof HTMLInputElement && inserted.includes('\\n')) return 'refused';"
-     "const expected = start === null ? null : before.slice(0, start) + inserted + before.slice(end);"
-     "if (expected !== null && field.maxLength >= 0 && expected.length > field.maxLength) return 'refused';"
+     "const length = before.length - (end - start) + inserted.length;"
+     "if (start !== null && field.maxLength >= 0 && length > field.maxLength) return 'refused';"
+     "const identical = start !== null && end - start === inserted.length && before.startsWith(inserted, start);"
      "const event = new InputEvent('beforeinput', {bubbles:true, composed:true, cancelable:true, inputType:'insertText', data:text});"
      "const allowed = field.dispatchEvent(event);"
      "if (!focused() || field.value !== before || field.selectionStart !== start || field.selectionEnd !== end) return 'unknown';"
@@ -21,8 +22,14 @@ static NSString *const TVPWebEdit =
      "if (Date.now() > deadline || !document.execCommand('insertText', false, text)) return 'unknown';"
      "await new Promise(resolve => setTimeout(resolve, 32));"
      "if (!focused()) return 'unknown';"
-     "if (field.value === before) return expected === before && field.selectionStart === field.selectionEnd ? 'identical' : 'unchanged';"
-     "return (expected === null ? field.value.includes(inserted) : field.value === expected) ? 'changed' : 'unknown';";
+     "const after = field.value;"
+     "if (after === before) return identical && field.selectionStart === field.selectionEnd ? 'identical' : 'unchanged';"
+     "if (start === null) return after.includes(inserted) ? 'changed' : 'unknown';"
+     "if (after.length !== length || !after.startsWith(inserted, start)) return 'unknown';"
+     "for (let index = 0; index < start; index++) if (before.charCodeAt(index) !== after.charCodeAt(index)) return 'unknown';"
+     "for (let index = end; index < before.length; index++) "
+     "if (before.charCodeAt(index) !== after.charCodeAt(index + length - before.length)) return 'unknown';"
+     "return 'changed';";
 
 BOOL TVPInsertWebText(UIView *responder, NSString *text, void (^finish)(NSString *status)) {
     UIView *view = responder;
