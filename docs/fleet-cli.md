@@ -568,6 +568,25 @@ This reproduces why reinstalling on a shared simulator cannot establish
 a clean CI session. It does not test the dedicated worker's private set,
 external identity providers or clipboard isolation.
 
+For the two-account iOS check, use a dedicated Mac account with Simulator
+pasteboard sync disabled and the requested iPhone 17 runtime installed.
+
+```sh
+FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-private-suite
+```
+
+This command leaves local Simulator preferences unchanged. The hosted
+workflow disables sync on its disposable GitHub VM before starting Simulator.
+The test uses one temporary hub and restarts the dedicated daemon in the
+same state directory after the first worker retires. Admin and QA device
+tokens each request a single-use lease. A separate admin token writes each
+report. Both native jobs must receive distinct UDIDs, use the private set,
+pass the sandbox, Keychain and camera checks above, receive a Watch frame
+and reject a competing command. Each retirement must clear the provisioning
+marker and leave no simulator UUID entries. If cleanup is uncertain, inspect
+the retained test directory using the [worker recovery instructions](fleet.md).
+This check does not exercise clipboard contents or network isolation.
+
 To test idle expiry followed by two disposable Android jobs on the same Mac, run
 
 ```sh

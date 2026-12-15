@@ -21,7 +21,7 @@ concurrency:
 jobs:
   ios:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       DEBUG: '1'
       JOBS: '4'
@@ -42,6 +42,11 @@ jobs:
           /usr/bin/python3 -B Scripts/fixtures/test_retire_simulator.py
           /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
           node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs
+      - name: Disable Simulator clipboard sync on this disposable GitHub VM
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
+          test "$(defaults read com.apple.iphonesimulator PasteboardAutomaticSync)" = 0
       - name: Select the newest installed runtime for iPhone 17
         run: |
           set -eo pipefail
@@ -83,3 +88,6 @@ jobs:
           Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
             --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/' --xunit-output "$reports/slots.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py "$reports"/slots*.xml
+      - name: Verify login isolation across two single-use iOS leases
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: bash Scripts/test-flow-live.sh ios-private-suite

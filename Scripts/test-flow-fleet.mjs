@@ -5,7 +5,7 @@ import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -20,7 +20,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, videoSettings = {}, liveName, deviceSet, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, videoSettings = {}, liveName, deviceSet, privateIOS = false, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -35,6 +35,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
     }
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
+    const privateSet = privateIOS && join(realpathSync(directory), 'daemon', 'FleetDevices')
+    const ios = privateIOS && await import('./fixtures/ios-session/private.mjs')
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
@@ -46,7 +48,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     if (shutdownLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
     const shutdownRace = shutdownLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
     if (shutdownRace) assert.ok(liveName && !worker && suite, 'shutdown contention requires a shared cold suite')
-    const iosLogin = process.env.TETHER_TEST_IOS_LOGIN === '1'
+    if (privateIOS) {
+        assert.ok(liveName && suite && !android && !deviceSet && !sharedBootLoss && !shutdownRace)
+        assert.match(process.env.FLOW_IOS, /^\d{2}-\d+$/)
+        assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1')
+    }
+    const iosLogin = privateIOS || process.env.TETHER_TEST_IOS_LOGIN === '1'
     if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
     const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
     if (loginProbe) assert.ok(worker, 'login isolation requires a private Android worker')
@@ -91,13 +98,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         for (const child of children.reverse()) {
             if (child.exitCode === null && child.signalCode === null) {
                 child.kill('SIGTERM')
-                await Promise.race([child.done, delay(worker ? 60000 : 2000, null, { ref: false })])
+                await Promise.race([child.done, delay(worker || privateIOS ? 60000 : 2000, null, { ref: false })])
                 if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
             }
             await child.done
         }
         if (worker && (existsSync(privateAVDs) || existsSync(join(directory, 'neighbor', 'FleetAVDs')))) {
             throw new Error('Unconfirmed emulator retirement. Inspect ' + directory)
+        }
+        if (privateIOS && existsSync(privateSet) && !ios.emptySet(privateSet)) {
+            throw new Error('Unconfirmed simulator retirement. Inspect ' + directory)
         }
         rmSync(directory, { recursive: true, force: true })
     })
@@ -275,7 +285,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             if (process.env[key]) deviceEnv[key] = process.env[key]
         }
     }
-    if (deviceSet) {
+    if (deviceSet || privateIOS) {
         // CoreSimulator and the native suite must use the same Xcode and
         // device set as the simctl that created this isolated test device.
         for (const key of ['HOME', 'USER', 'LOGNAME']) {
@@ -288,7 +298,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
-        '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
+        '--fleet-agent-access', ...(dedicated || worker || privateIOS ? ['--fleet-agents-only'] : []),
+        ...(privateIOS ? ['--fleet-worker-idle', '5m', '--fleet-simulator',
+            'com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-' + process.env.FLOW_IOS] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
         ...(replenish ? ['--fleet-worker-limit', '3'] : []),
         ...(action ? ['--allow', 'install_app'] : []),
@@ -396,7 +408,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         let previous
         const target = await until(`${expected} test device`, async () => {
             const inventory = await devices()
-            const matches = inventory.filter(device => (worker ? /^Fleet-CI-[a-f0-9-]{36}$/i.test(device.name) : device.name === liveName)
+            const matches = inventory.filter(device => (worker || privateIOS ? /^Fleet-CI-[a-f0-9-]{36}$/i.test(device.name) : device.name === liveName)
                 && device.kind === (android ? 'emulator' : 'simulator'))
             assert.ok(matches.length <= 1, 'duplicate test device')
             const events = new Set()
@@ -430,7 +442,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
         if (pooled) assert.ok(existsSync(poolMarker), 'ready worker lacks a pool reservation')
-        if (worker) {
+        if (worker || privateIOS) {
             assert.equal((await devices()).length, 1)
             if (warm) {
                 const times = daemon.output.split('\n').filter(line => line.includes('"warmed"')).map(line => JSON.parse(line).boot_ms)
@@ -442,7 +454,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.ok(target.capabilities.includes('agents_only'))
             assert.ok(target.revision)
             assert.ok(!existsSync(socket))
-            assert.ok(existsSync(join(privateAVDs, target.name + '.ini')))
+            if (privateIOS) {
+                const execute = ios.privateCommands(privateSet, directory)
+                const listing = JSON.parse(execute('xcrun', ['simctl', 'list', 'devices', '-j'], { timeout: 30000 }))
+                target.udid = ios.privateTarget(privateSet, target.name, listing, 'Shutdown').udid
+            } else assert.ok(existsSync(join(privateAVDs, target.name + '.ini')))
         }
         progress('Test device ready')
         return target
@@ -588,6 +604,18 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const target = await liveTarget()
         async function checkSuite() {
             const first = await externalSuite(target)
+            if (privateIOS) {
+                for (const file of ['ready', 'finish', 'suite.xml', 'login-ios']) rmSync(join(directory, file))
+                control = (await qaAccess()).credential
+                daemon = startDaemon()
+                const second = await liveTarget()
+                assert.notEqual(second.name, target.name)
+                assert.notEqual(second.sessionId, target.sessionId)
+                assert.notEqual(second.udid, target.udid)
+                await externalSuite(second, first)
+                progress('Two accounts used distinct private iOS devices and both retired')
+                return
+            }
             if (sharedBootLoss) {
                 interruptedRuns.add(first)
                 return interruptBoot(target, 'shared-loss')
@@ -1079,14 +1107,15 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     async function externalSuite(target, previousRun) {
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
         const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
-        if (worker) args.push('--capabilities', 'single_use')
+        if (worker || privateIOS) args.push('--capabilities', 'single_use')
         const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
         if (worker) env.ANDROID_AVD_HOME = privateAVDs
+        if (privateIOS) env.TETHER_SIM_DEVICE_SET = privateSet
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
-            process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS,
+            process.execPath, driver, android ? 'android' : 'ios', android ? target.name : privateIOS ? target.udid : process.env.TETHER_SIM_UDIDS,
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
-            ...(iosLogin ? ['ios-login', liveName] : [])], env)
+            ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : [])], env)
         let reported = 0
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
@@ -1170,8 +1199,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             await until('replacement after retirement', () =>
                 daemon.output.match(/"replenishing"/g)?.length === (previousRun ? 2 : 1), 900)
             assert.equal(daemon.exitCode, null)
-        } else if (worker) {
+        } else if (worker || privateIOS) {
             await confirmRetirement()
+            if (privateIOS) assert.ok(ios.emptySet(privateSet))
         } else {
             await until('suite hold release', async () => (await held())?.busy === false)
         }
@@ -1194,7 +1224,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             confirmNativeShutdown({ guest, pid, deviceSet, liveName })
             progress(phase + ' confirmed by ' + (guest ? 'Android guest exit' : 'CoreSimulator') + ' with no pending shutdown markers')
         }
-        if (!worker) await confirmShutdown('first cold device shutdown')
+        if (!worker && !privateIOS) await confirmShutdown('first cold device shutdown')
         if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
             const hung = start('tether-fleet', [...args, '--command-timeout', '1', '--junit', 'partial.xml', '--',
                 '/bin/sh', '-ec', 'echo partial > partial.xml; sleep 30'], env)
@@ -1309,15 +1339,17 @@ async function fleet(context, { android = false, mixed = false, recovery = false
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
-    const suite = process.env.TETHER_FRAME_MODE === 'suite'
+    const suite = ['suite', 'private-suite'].includes(process.env.TETHER_FRAME_MODE)
     const warm = process.env.TETHER_TEST_FLEET_WARM === '1'
     if (warm) {
         assert.ok(suite && process.env.TETHER_LIVE_FRAME === 'android')
         assert.equal(process.env.TETHER_TEST_FLEET_WORKER, '1')
     }
-    const title = suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
+    const privateIOS = process.env.TETHER_FRAME_MODE === 'private-suite'
+    const title = privateIOS ? 'live device sends a watch frame across two private iOS leases'
+        : suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
         : 'live device sends its first watch frame through the hub'
-    const suiteTimeout = process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
+    const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
         : process.env.TETHER_TEST_IOS_LOGIN === '1' ? 780_000 : 330_000
     test(title, { timeout: suite ? suiteTimeout : 180_000 }, async context => {
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
@@ -1327,7 +1359,15 @@ if (process.env.TETHER_LIVE_FRAME) {
         assert.ok(['ios', 'android'].includes(platform))
         let deviceSet
         const android = platform === 'android'
-        if (android) {
+        if (privateIOS) {
+            assert.ok(!android && suite && !warm)
+            for (const flag of ['TETHER_TEST_LEASE_EXPIRY', 'TETHER_TEST_FLEET_WORKER', 'TETHER_TEST_SUITE_TIMEOUT',
+                'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_SHUTDOWN_RACE', 'TETHER_TEST_SHUTDOWN_LOSS']) {
+                assert.notEqual(process.env[flag], '1', flag)
+            }
+            assert.equal(execFileSync('/usr/bin/defaults', ['read', 'com.apple.iphonesimulator', 'PasteboardAutomaticSync'],
+                { encoding: 'utf8' }).trim(), '0', 'Disable Simulator pasteboard sync on the dedicated worker first')
+        } else if (android) {
             assert.equal(process.env.TETHER_EMULATOR_AVD, liveName)
             assert.ok(process.env.ANDROID_AVD_HOME)
             assert.equal(Boolean(process.env.TETHER_EMULATOR_PID), !suite)
@@ -1351,7 +1391,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         }
         const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite,
             hub, daemon, raceClaims, recoverHub, checkExpiry } = await fleet(context, {
-            android, liveName, deviceSet, suite, leaseLimit: expiry ? 10 : undefined,
+            android, liveName, deviceSet, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
         })
         if (expiry) return checkExpiry(target)
         let input
