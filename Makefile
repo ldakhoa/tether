@@ -164,7 +164,8 @@ test-core: ## Rust tests
 
 .PHONY: test-flow-fleet test-flow-ios test-flow-keyboard test-flow-flutter test-flow-flutter-android test-flow-react-native test-flow-react-native-android test-flow-services test-flow-android test-android-network test-android-display test-android-clipboard
 test-flow-fleet: standalone-cli fleet-cli ## Exercise both CLIs and the hub with isolated demo hosts
-	$(HEAVY) node --test Scripts/test-flow-fleet.mjs
+	$(HEAVY) /usr/bin/python3 -B Scripts/fixtures/test_retire_simulator.py
+	$(HEAVY) node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs Scripts/test-flow-fleet.mjs
 
 test-flow-ios: bindings ## Exercise the CLI on a disposable iPhone simulator (FLOW_IOS=26-3)
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh ios

@@ -36,6 +36,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+      - name: Check simulator identity, cleanup and probe failure handling
+        run: |
+          /usr/bin/python3 -B Scripts/fixtures/test_retire_simulator.py
+          node --test Scripts/fixtures/ios-session/probe.test.mjs
       - name: Select the newest installed runtime for iPhone 17
         run: |
           set -eo pipefail
