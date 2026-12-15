@@ -139,6 +139,13 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         cookie = header?.split(';')[0] ?? cookie
         return response.json()
     }
+    async function tokenID(name) {
+        const response = await request('account settings', origin + '/api/account', { headers: { cookie } })
+        assert.ok(response.ok)
+        const token = (await response.json()).tokens.find(item => item.name === name)
+        assert.ok(token?.id)
+        return token.id
+    }
     const adminPassword = randomBytes(24).toString('hex')
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: adminPassword })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
@@ -146,15 +153,13 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const adminControl = control
     if (leaseLimit !== undefined) {
         assert.ok(!suite && !dedicated)
-        const response = await request('pool token IDs', origin + '/api/account', { headers: { cookie } })
-        assert.ok(response.ok)
-        const { tokens } = await response.json()
-        const tokenID = name => tokens.find(item => item.name === name).id
+        const mac = await tokenID('Demo')
+        const token = await tokenID('Control')
         hub.kill('SIGINT')
         await hub.done
         assert.equal(hub.exitCode, 0)
         writeFileSync(join(directory, 'hub', 'device-pools.json'), JSON.stringify([{
-            mac: tokenID('Demo'), mode: 'shared', tokens: [tokenID('Control')], max_lease_seconds: leaseLimit,
+            mac, mode: 'shared', tokens: [token], max_lease_seconds: leaseLimit,
         }]), { flag: 'wx' })
         hub = serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })
         assert.equal(await listening(hub), address)
@@ -482,13 +487,6 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             // Rotate the device grant while the host is fully retired.
             // The previous token stays valid for the account but may no
             // longer discover, inspect or claim the replacement worker.
-            const tokenID = async name => {
-                const response = await request('account settings', origin + '/api/account', { headers: { cookie } })
-                assert.ok(response.ok)
-                const token = (await response.json()).tokens.find(item => item.name === name)
-                assert.ok(token?.id)
-                return token.id
-            }
             const mac = await tokenID('Demo')
             const previous = control.token
             const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
@@ -970,7 +968,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, query, stopAgent, queueCI })
     }
-    return { browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1366,6 +1364,36 @@ test('MCP queue expires without stealing and grants a waiting owner after releas
     assert.match(await first.call(sessionId, 'connect_device', { revision }, true), /already in use/)
     await next.call(sessionId, 'disconnect_device')
     await until('final queue release', async () => (await devices()).some(row => row.sessionId === sessionId && !row.busy))
+})
+
+test('revoking one token retires its Watch and cancels its queued claims without disabling a sibling token', async context => {
+    const { account, tokenID, assertWatchEnded, devices, captureAgent, watchFrame } = await fleet(context)
+    const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
+    const credential = await account({ action: 'token', name: 'Temporary', host: false, write: false, devices: true })
+    const id = await tokenID('Temporary')
+    const next = await captureAgent({ uploadBuild: false })
+    const [owner, ...waiters] = await Promise.all(Array.from({ length: 6 }, () =>
+        captureAgent({ uploadBuild: false, credential })))
+    const current = await owner.call(sessionId, 'connect_device', { revision })
+    assert.ok(await watchFrame(current.watchUrl))
+    // The fifth refusal proves four outstanding tickets before revocation.
+    const claims = waiters.map(client =>
+        client.call(sessionId, 'connect_device', { revision, waitSeconds: 10 }, true))
+    const results = Promise.allSettled(claims)
+    assert.match(await Promise.race(claims), /queue is full/)
+    const start = performance.now()
+    await account({ action: 'revoke', id })
+    const replies = await results
+    assert.ok(performance.now() - start < 8000, 'queued clients waited for timeout')
+    assert.ok(replies.every(reply => reply.status === 'fulfilled' && !reply.value.includes('queue wait expired')))
+    assert.equal(replies.filter(reply => reply.value.includes('queue is full')).length, 1)
+    await until('revoked holder release', async () => (await devices()).some(row =>
+        row.sessionId === sessionId && !row.busy))
+    await assertWatchEnded(current.watchUrl)
+    const successor = await next.call(sessionId, 'connect_device', { revision })
+    await owner.call(sessionId, 'query_ui_tree', {}, true)
+    assert.ok(await watchFrame(successor.watchUrl))
+    await next.call(sessionId, 'disconnect_device')
 })
 
 test('MCP queue limits an account across tokens and recovers after expiry', async context => {
