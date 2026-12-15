@@ -1673,6 +1673,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E220 · L3–4 / P1-01 · A 10 s job timed out at 6b0bc288 with four busy demo Macs and a fifth compatible Mac online. New automatic runners and hubs jointly allow up to four additional distinct immediate reservations. They join no extra queues. One grant wins, original tickets take priority and the dispatch deadline stays fixed. Full five-demo-host test on local debug builds passed in 2.94 s with the fifth idle on arrival and 5.05 s when initially busy then released. These are total test times. All four owners retained control. 15 focused Node tests passed without skips. Two unrelated video cases in an earlier broader run skipped for disk reserve. Rust four-crate fmt and strict Clippy passed, 406 tests passed with one history benchmark ignored. Includes earlier waiters, expiry, original priority, stale probes and header limits. No independent hardware, sustained stress, slow WAN or guarantee of new supply beyond eight submissions.
 
+- E221 · L3 · Local deterministic scheduler stress on a7c0e74d with four simulated hosts, eight accounts and 32 four-device groups. Kept 128 positions occupied through 1,024 releases, 146 group cancellations and 1,024 overflow refusals, polling newest first. Observed 130, 128, 126, 131, 130, 127, 126 and 126 grants per account. Longest served ticket waited 32 releases. Per-account FIFO held, no residual tickets, all four devices reusable and no Mac calls. Strict Clippy passed. These are scheduling units in a controlled sequence, not network latency or a general fairness bound.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

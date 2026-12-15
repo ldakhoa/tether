@@ -172,6 +172,7 @@ E217 P0-04 / P1-02 · b18891d2 local rebuild. iOS 26.3 shared recovery with Node
 E218 P0-02 · 82c268aa, GitHub Actions iOS 26.5 job 152951771566. Hosted pass following E197. Separate from newer directory guards.
 E219 P0-03 · f759d3ac, d5ed5e55, b696f81b. Scripts/test-flow-live.sh ios-private-suite, docs/fleet-cli.md. Hosted positive run pending.
 E220 L3–4 / P1-01 · f6193998, 6cd8216a, 87c4dd3b. Scripts/test-flow-fleet.mjs five-host loopback regression and fleet/circuit_tests.rs. Hosted test of this change pending.
+E221 L3 · a7c0e74d, local cargo test -p tether-hub --lib rotating_supply_under_continuous -- --nocapture.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
