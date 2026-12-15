@@ -1386,6 +1386,13 @@ If Watch loses updates, **Unknown** marks steps that were running when the gap b
 A later result replaces that label. **No result** means the session or verification ended
 without a final update for that step. Neither label counts as a failure.
 
+In **Agent Activity**, select the failure count to jump to the most recently reported
+failure. Use **Previous failure** and **Next failure** or the up and down arrow keys
+on the focused step to review other failures in the order they arrived. Watch pauses
+automatic scrolling while you review. Select **Latest** or the new step count to resume.
+The count covers the steps still in the tab and verification results, including a
+preflight failure with no steps. A step and its matching verification count once.
+
 The Watch feed for a flow or agent uses PNG images up to 1,280 pixels on the longer side
 (640 with an older hub). If an image exceeds 1 MiB, the sender tries a smaller size, down to
 480 pixels, and keeps the smaller size for subsequent frames. This never repeats a device
