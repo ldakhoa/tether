@@ -33,6 +33,15 @@ class SlotEvidenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check([self.report()])
 
+    def test_missing_clipboard_or_stopped_monitor(self):
+        for suite in ("TetherSimulatorTests.SimulatorClipboardTests", "TetherDaemonTests.DaemonShutdownTests"):
+            with self.subTest(suite=suite):
+                case = self.root.find(f"testcase[@classname='{suite}']")
+                marker = ET.SubElement(case, "skipped")
+                with self.assertRaises(ValueError):
+                    check([self.report()])
+                case.remove(marker)
+
     def test_missing_pool_case(self):
         self.root.remove(self.root.find("testcase[@name='concurrentReservationsAndStaleRelease()']"))
         with self.assertRaises(ValueError):

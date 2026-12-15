@@ -88,8 +88,10 @@ jobs:
           reports="$(mktemp -d)"
           trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
-            --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/' --xunit-output "$reports/slots.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py "$reports"/slots*.xml
+            --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/|DaemonShutdownTests/' --xunit-output "$reports/slots.xml"
+          Scripts/heavy.sh swift test --package-path Packages/TetherSimulator -j "$JOBS" \
+            --filter 'SimulatorClipboardTests/' --xunit-output "$reports/clipboard.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py "$reports"/slots*.xml "$reports"/clipboard*.xml
       - name: Verify login isolation across two single-use iOS leases
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash Scripts/test-flow-live.sh ios-private-suite

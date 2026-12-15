@@ -7,6 +7,18 @@ from collections import Counter
 # A successful swift test exit can include disabled suites or an empty filter.
 # Keep this list independent of the sources and of the runner's total count.
 REQUIRED = {
+    "TetherSimulatorTests.SimulatorClipboardTests": (
+        "syncsUnlessThePreferenceSaysNot()",
+        "ambiguousPreferenceCannotAuthorizeWorkerClipboardAccess(_:)",
+        "writesOnlyWhileTheMacIsNotSyncing()",
+    ),
+    "TetherDaemonTests.DaemonShutdownTests": (
+        "enablingSyncAfterAdmissionStopsTheGenerationAndBlocksReplenishment()",
+        "normalRetirementCancelsOnlyItsOwnMonitor()",
+        "stoppedBeforeBootNeverStartsAProvider()",
+        "stoppingJoinsACancelledProviderEvenWhenItSwallowsCancellation()",
+        "shutdownNeverMasksAProviderFailure()",
+    ),
     "TetherDaemonTests.FleetSimulatorSlotLiveTests": (
         "provisionsAndRetiresInAPrivateSet()",
     ),
