@@ -354,6 +354,20 @@ export function firstFailedStep(flow: RunFlow) {
   return index === -1 ? undefined : index;
 }
 
+// A selector patch refers to the original step position, even in a filtered preview.
+export function selectorReviews(steps: NonNullable<RunFlow['steps']>, index: number) {
+  const step = steps[index];
+  if (step?.status !== 'failed' || !step.suggestions?.length) return [];
+  const direct = `/steps/${index}/${step.name}`;
+  return step.suggestions.map(({ yaml, patch }) => {
+    const path = patch?.[0]?.path;
+    if (index !== steps.length - 1 || patch?.length !== 1 || patch[0]?.op !== 'replace' ||
+        !['tap', 'double_tap', 'long_press', 'pinch'].includes(step.name) ||
+        (path !== `${direct}/target` && (step.name === 'pinch' || path !== direct))) return { yaml };
+    return { yaml, patch };
+  });
+}
+
 export function reviewFailures(flows: RunFlow[]) {
   return flows.flatMap(flow => {
     const cause = failureCause(flow);

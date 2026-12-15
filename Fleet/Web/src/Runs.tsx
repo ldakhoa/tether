@@ -9,7 +9,7 @@ import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, previewGroups, requestedServices, runFailureLinks, runLink, runSearchLink, selectorReviews } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 import type { Review } from './selectorReview.ts';
 
@@ -219,16 +219,32 @@ function CompareFlow(target: ReviewTarget) {
   </div>;
 }
 
+function Selectors({ steps, index, preview }: { steps: ReviewTarget['steps']; index: number; preview?: string }) {
+  const [open, setOpen] = useState(false);
+  const suggestions = selectorReviews(steps, index);
+  if (!suggestions.length) return null;
+  const items = () => suggestions.map((suggestion, position) =>
+    <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion} position={position} steps={steps} />);
+  if (preview !== undefined) {
+    const label = suggestions.length === 1 ? 'Review selector' : `Review ${suggestions.length} selectors`;
+    return <details onToggle={event => setOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs font-medium text-accent-text" aria-label={`${label} · ${preview}`}>{label}</summary>
+      {open && items()}
+    </details>;
+  }
+  return <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>{items()}</div>;
+}
+
 function Suggestion({ yaml, patch, position, steps }: SelectorSuggestion & { position: number; steps: ReviewTarget['steps'] }) {
   const [open, setOpen] = useState(false);
   return <div className="py-1">
-    <Snippet text={yaml} action="Copy Selector" />
+    <Snippet text={yaml} action="Copy Selector" description={`Suggestion ${position + 1}`} />
     {patch?.[0] && <details className="mt-1" onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-xs text-accent-text">Review patch · <code>{patch[0].path}</code></summary>
+      <summary className="cursor-pointer text-xs text-accent-text">Review patch<span className="sr-only"> for suggestion {position + 1}</span> · <code>{patch[0].path}</code></summary>
       {open && <CompareFlow key={JSON.stringify([patch, steps.map(step => step.name)])} patch={patch} steps={steps} />}
       <details className="mt-2 text-xs">
         <summary className="text-secondary">JSON patch and CLI command</summary>
-        <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" filename={`selector-${position + 1}.patch.json`} />
+        <Snippet text={JSON.stringify(patch, null, 2)} action="Copy Patch" description={`Suggestion ${position + 1}`} filename={`selector-${position + 1}.patch.json`} />
         <Snippet text={`tether-fleet flow check original.yaml --selector-patch selector-${position + 1}.patch.json --write-copy review.yaml`} action="Copy command" />
       </details>
     </details>}
@@ -316,10 +332,7 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
             {step.status === 'failed' && step.expectations?.map(check =>
               <ReviewCheck key={`${check.group}:${check.entry}:${check.numeric}`} steps={steps.slice(0, index + 1)} check={check} />)}
-            {step.suggestions?.length ? <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>
-              {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion}
-                patch={index === steps.length - 1 && step.status === 'failed' ? suggestion.patch : undefined} position={position} steps={steps} />)}
-            </div> : null}
+            {!!step.suggestions?.length && <Selectors steps={steps} index={index} />}
           </div>
         </li>)}</ol>
       </details>}
@@ -470,6 +483,10 @@ function FlowRows({ id, flows, grouped }: { id: string; flows: RunFlow[]; groupe
         {step && index !== undefined && <p className="mt-1 text-xs text-secondary">Step {index + 1} · {step.name}</p>}
         {message && <p className="mt-1 line-clamp-3 whitespace-pre-wrap text-xs">{message}</p>}
       </div>
+      {flow.status === 'failed' && index !== undefined && flow.steps && !!step?.suggestions?.length &&
+        <div className="order-last min-w-0 basis-full wrap-anywhere">
+          <Selectors steps={flow.steps} index={index} preview={flow.name} />
+        </div>}
       {grouped ? <span className="text-xs text-secondary tabular-nums">Flow {flow.idx + 1}</span> : <Outcome result={flow} />}
     </li>;
   })}</ol>;

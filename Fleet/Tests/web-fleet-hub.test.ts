@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../Web/src/dashboard.ts';
 import { filterSessions, sessionSearch, sessionSearchLink } from '../Web/src/dashboard.ts';
-import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
+import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runFailureLinks, runLink, runSearchLink, selectorReviews, shareSessionURL, waitingForYou } from '../Web/src/dashboard.ts';
 
 test('review commands contain only bounded step and check positions and a known edit', () => {
   const check = { group: 'gone', entry: 2, before: false, numeric: true } as const;
@@ -1341,6 +1341,21 @@ test('watch ignores malformed capture metadata and never adds YAML actions to re
   socket.emit({ state: 'ended' });
   assert.equal(context.latest.groups[2].result.status, 'unknown');
   assert.equal(context.latest.groups[2].file, undefined);
+});
+
+test('selector reviews preserve original step positions and keep outdated patches copy-only', () => {
+  const patch = [{ op: 'replace', path: '/steps/1/tap', value: { id: 'submit' } }] as const;
+  const yaml = JSON.stringify(patch[0].value);
+  const first = { name: 'launch', status: 'passed', durationMs: 5 };
+  const failed: Parameters<typeof selectorReviews>[0][number] = { name: 'tap', status: 'failed', durationMs: 10, suggestions: [{ yaml, patch: [patch[0]] }, { yaml: 'legacy' }] };
+  const copyOnly = [{ yaml }, { yaml: 'legacy' }];
+  assert.deepEqual(selectorReviews([first, failed], 1), failed.suggestions);
+  assert.deepEqual(selectorReviews([failed], 0), copyOnly);
+  assert.deepEqual(selectorReviews([first, failed, first], 1), copyOnly);
+  assert.deepEqual(selectorReviews([first, { ...failed, name: 'pinch' }], 1), copyOnly);
+  assert.deepEqual(selectorReviews([first, { ...failed, status: 'passed' }], 1), []);
+  assert.deepEqual(selectorReviews([], 0), []);
+  assert.deepEqual(selectorReviews([first, failed], 1), failed.suggestions);
 });
 
 test('selector patch review copies only the selected operation, never an entire flow', async () => {

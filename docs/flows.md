@@ -1349,7 +1349,10 @@ omits filenames and device ids. Keep public names and CI fields free of sensitiv
 
 By default, selector suggestions stay local. Add `--share-selectors` with `--record-hub` only if
 your team may see control identifiers, roles and labels from the test screen. A failed touch can
-then include up to three suggested selector mappings. **Runs ▸ Copy Selector** copies a mapping to
+then include up to three suggested selector mappings. In **Runs**, focus a run and press
+**Space** to preview it. Expand the selector suggestions below a failed step to compare a
+local flow without leaving the list. Switching runs or closing the preview clears the comparison.
+You can also open the full run to review the step in context. **Copy Selector** copies a mapping to
 review in place of the existing selector, not the whole action. Expand **Review patch**
 to [compare a local flow](#compare-a-selector-in-runs) or expand **JSON patch and CLI command**
 to [check a copy offline](#check-a-selector-patch-offline). Older reports
