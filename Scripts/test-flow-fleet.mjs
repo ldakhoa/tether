@@ -40,6 +40,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
     const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
     if (replenish) assert.ok(warm, 'replenishment needs a warm Android worker')
+    const parallel = process.env.TETHER_TEST_TWO_WORKERS === '1'
+    if (parallel) assert.ok(worker && !replenish, 'two workers require Android without replenishment')
     const storage = process.env.TETHER_TEST_WORKER_STORAGE === '1'
     if (storage) assert.ok(worker && !warm, 'storage test requires a cold Android worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
@@ -59,8 +61,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             }
             await child.done
         }
-        if (worker && existsSync(privateAVDs)) {
-            throw new Error('Unconfirmed emulator retirement. Inspect ' + privateAVDs)
+        if (worker && (existsSync(privateAVDs) || existsSync(join(directory, 'neighbor', 'FleetAVDs')))) {
+            throw new Error('Unconfirmed emulator retirement. Inspect ' + directory)
         }
         rmSync(directory, { recursive: true, force: true })
     })
@@ -336,6 +338,14 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
             assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
             progress('Unclaimed worker retired')
+            if (parallel) {
+                const { checkRoom, parallelWorkers } = await import('./fixtures/fleet-workers.mjs')
+                checkRoom(directory, warm)
+                daemon = startDaemon()
+                const left = await liveTarget()
+                await parallelWorkers({ directory, warm, account, startDaemon, captureAgent, left, devices: inventoryRows,
+                    hub, daemon, until, watchFrame, confirmLocalRetirement, progress })
+            }
             if (storage) {
                 const { withWorkerVolume } = await import('./fixtures/fleet-storage.mjs')
                 await withWorkerVolume(async (state, pressure) => {

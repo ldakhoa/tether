@@ -154,3 +154,39 @@ both platforms. These short windows cannot diagnose a leak. Measure
 longer idle recovery and repeat with host CPU, device runtime memory,
 network conditions and controlled visible changes before setting
 capacity or interactive latency budgets.
+
+## Two concurrent Android workers on one Mac
+
+Use the same local builds, with Android SDK and the API 35 Google APIs
+arm64 image installed. Run on a dedicated test Mac with room for two
+additional headless emulators. The harness checks for normal macOS memory
+pressure and 12 GiB free before starting each member of the pair.
+These are conservative test conditions. They do not set production
+capacity. The run can also start single workers sequentially for idle
+expiry and native suite checks.
+
+```sh
+TETHER_TEST_TWO_WORKERS=1 TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 \
+  FLOW_ANDROID_API=35 JOBS=4 bash Scripts/test-flow-live.sh android-suite
+```
+
+For a scheduling check on two stopped devices, omit
+`TETHER_TEST_FLEET_WARM=1`. The pair stays shut down and there is no
+concurrent stream measurement. The single-device native suites that
+follow still boot their own emulators in sequence.
+
+Two daemon processes use different host tokens and private AVD homes.
+The first MCP client holds its device while the second worker boots.
+A different control token must be refused on that pinned device. Its
+next request explicitly allows the other revision as an alternative.
+In warm mode, after both Watch connections deliver a valid PNG, a shared window
+samples the hub, both daemons and both MCP processes. Memory pressure
+is sampled at the same cadence. The test verifies that both devices
+remain busy and both sockets stay open. After one worker retires,
+the other must still deliver a new Watch connection's first image.
+Each daemon must exit successfully and remove its private AVD home.
+
+The resource log excludes emulator processes, guest RAM and browser
+rendering. Two daemons on one Mac exercise scheduling and isolation
+within that host. Separate Macs, real network conditions and more
+sessions require independent checks.
