@@ -145,6 +145,8 @@ E190 L3 and P1-02, d9ca337c and d3d5053c. Local loopback hub, dialer and CLI tes
 E191 Local P1-04 and L3. Caddy and virtual devices on one Mac with a96fa252 and d9ca337c debug binaries. Commands in docs/fleet-proxy.md.
 E192 Workflow fleet-frame.yml, Scripts/fixtures/check_fleet_slots.py and test_check_fleet_slots.py at 89a47e97. Local Swift xUnit reports and actionlint.
 E193 Local Fleet queue and circuit tests 6d1130eb. Hosted Core run 49642513582 at cae2af1e predates that change.
+E194 Hub refresh exchange 9dca04a9, CLI and demo 485b4e24. Local four-crate suite and Scripts/test-flow-fleet.mjs queue subset.
+E195 Scripts/fixtures/fleet-https.mjs at 72a30d54, sequential live ios-frame and android-frame with TETHER_TEST_FLEET_HTTPS=1 and TETHER_TEST_FLEET_RACE=1.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
