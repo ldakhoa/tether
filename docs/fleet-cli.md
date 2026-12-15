@@ -415,14 +415,20 @@ device overrides removed. Run only trusted commands and keep the driver in the f
 Fleet verifies the Mac, user and device before installation. `--build` installs through
 the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
 Fleet sends no test input or app resets. On lost ownership, SIGINT or SIGTERM, it stops the
-command's process group. The CLI releases the device before uploading results.
+command's process group. Leave the assigned device booted until the CLI releases it.
+After the command exits, the CLI checks that the same Mac still holds the booted
+device for this run, even for commands shorter than one second. If that check
+fails, Fleet skips video retrieval and JUnit publication, reports an interrupted
+run and returns 2 for a successful command. A nonzero child exit code is preserved.
+The CLI attempts release before uploading results.
 
 Use `--command-timeout SECONDS` before `--` to limit the command to 1–86400 whole
 seconds (default 3600). This clock starts at command launch, after admission, boot and
 installation. Verification of continued ownership uses the remaining time. At expiry
 Fleet terminates the process group, escalates to a kill after 250 ms, discards partial
-JUnit results and reports an interrupted run with exit code 2. Device release, video
-collection and reporting can take additional time. Processes that detach into another
+JUnit results and reports an interrupted run with exit code 2. The final ownership
+check (up to five seconds), video collection, release and reporting can take
+additional time after command exit. Processes that detach into another
 group are outside this guarantee.
 
 Open **Runs** to follow setup and execution. After proving the device is local,

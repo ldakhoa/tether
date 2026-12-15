@@ -122,6 +122,7 @@ E167 CI · fleet-frame.yml runs worker contention, measurement, simulator cleanu
 E168 Local L4–6 · 6c2f267e parallel warm Android worker test, Fleet/watch-pair-pool-2026-12-16.json and WATCH-MEASUREMENTS.md.
 E169 Hosted iOS 26.5 · cec6c761 run 49623067533, job 152823342627. CLI exit 2 during signed probe without confirmed termination result.
 E170 P1-02 and hosted failure diagnosis · external.rs proof deadline and Scripts/fixtures/fleet-diagnostics.mjs allowlisted CLI classifications.
+E171 P1-02 L1 L6 · external.rs and cli/external.rs exercise loss of ownership between periodic checks for commands shorter than one second.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
