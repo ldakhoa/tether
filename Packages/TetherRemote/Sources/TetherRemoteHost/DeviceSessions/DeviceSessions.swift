@@ -379,7 +379,7 @@ public actor DeviceSessions {
     /// `control` for anything else. A free device becomes the person's.
     public func open(_ connection: UUID, _ deviceID: String, for access: SessionAccess) -> SessionRefusal? {
         guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
-        guard var entry = connections[connection] else { return nil }
+        guard var entry = connections[connection] else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         if let refusal = cleanupRefusal(deviceID) { return refusal }
         switch holds[deviceID] {
@@ -431,6 +431,7 @@ public actor DeviceSessions {
         if let refusal = cleanupRefusal(deviceID) { return refusal }
         let me = SessionHolder.person(entry.person)
         let now = clock.now
+        var displaced: [Connection] = []
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: me, on: deviceID) { return refusal }
@@ -451,12 +452,18 @@ public actor DeviceSessions {
             hold.waitingUntil = nil
             hold.agentDeadline = nil
             holds[deviceID] = hold
-            await tellLost(deviceID, to: connections.values.filter { $0.person.key != me.key && $0.shows(deviceID) },
-                           reason: "\(entry.person.name) took control of \(name(of: deviceID)).")
+            displaced = connections.values.filter { $0.person.key != me.key && $0.shows(deviceID) }
         }
+        // A listener can disconnect the requester or end this hold. Commit
+        // the connection change before yielding and never write it back later.
         entry.touched.insert(deviceID)
         connections[connection] = entry
         settle()
+        if !displaced.isEmpty {
+            let grant = holds[deviceID]?.accessGrant
+            await tellLost(deviceID, to: displaced, reason: "\(entry.person.name) took control of \(name(of: deviceID)).")
+            guard let grant, currentAccess(connection, deviceID) === grant else { return .notHeld }
+        }
         return nil
     }
 
@@ -638,13 +645,18 @@ public actor DeviceSessions {
     }
 
     private func endSessions(where matches: (SessionHolder) -> Bool, reason: SessionNotice.Reason) async {
-        let ended = holds.filter { matches($0.value.holder) }
-        for (deviceID, hold) in ended {
+        // Revoke the entire snapshot in one actor turn. A callback can
+        // otherwise acquire a new hold on the next device in the batch.
+        var notifications: [(String, [Connection])] = []
+        for (deviceID, hold) in holds where matches(hold.holder) {
             let shows = connections.values.filter { $0.person.key == hold.holder.key && $0.shows(deviceID) }
+            notifications.append((deviceID, shows))
             end(deviceID, reason: reason)
-            await tellLost(deviceID, to: shows, reason: "Your session on \(name(of: deviceID)) ended.")
         }
         settle()
+        for (deviceID, shows) in notifications {
+            await tellLost(deviceID, to: shows, reason: "Your session on \(name(of: deviceID)) ended.")
+        }
     }
 
     // MARK: Inside

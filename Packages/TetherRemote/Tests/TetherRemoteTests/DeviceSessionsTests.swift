@@ -234,6 +234,52 @@ struct DeviceSessionsTests {
         #expect(await f.sessions.state(of: Self.tablet)?.holder == .person(Self.ana))
     }
 
+    @Test func disconnectDuringTakeoverCannotRecreateTheOldConnection() async throws {
+        let f = Fixture()
+        let requester = await f.connect(Self.ana)
+        let spectator = UUID()
+        let sessions = f.sessions
+        await sessions.connect(spectator, person: Self.ben, listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in await sessions.disconnect(requester) }, notice: { _ in }
+        ))
+        #expect(await sessions.agentCall(Self.phone) == nil)
+        #expect(await sessions.open(spectator, Self.phone, for: .view) == nil)
+        #expect(await sessions.takeOver(requester, Self.phone) == .notHeld)
+        #expect(await sessions.currentAccess(requester, Self.phone) == nil)
+        #expect(await sessions.state(of: Self.phone)?.isWaiting == true)
+        #expect(await sessions.open(requester, Self.phone, for: .control) == .notHeld)
+        #expect(await sessions.admit(requester, Self.tablet, for: .view).grant == nil)
+        #expect(await sessions.state(of: Self.tablet) == nil)
+        await sessions.disconnect(spectator)
+    }
+
+    @Test func revokingMultipleDevicesCannotRevokeTheNextHolderDuringNotification() async throws {
+        let f = Fixture()
+        let original = UUID()
+        let next = await f.connect(Self.ben)
+        let sessions = f.sessions
+        let claimed = Shared<String?>(nil)
+        await sessions.connect(original, person: Self.ana, listener: SessionListener(
+            changed: { _ in }, lost: { device, _ in
+                let other = device == Self.phone ? Self.tablet : Self.phone
+                let first = claimed.withLock { previous in
+                    guard previous == nil else { return false }
+                    previous = other
+                    return true
+                }
+                guard first else { return }
+                _ = await sessions.endSession(original, other)
+                #expect(await sessions.open(next, other, for: .control) == nil)
+            }, notice: { _ in }
+        ))
+        await sessions.show(original, devices: [Self.phone, Self.tablet])
+        await sessions.endSessions(ofPerson: Self.ana.key)
+        let id = try #require(claimed.withLock { $0 })
+        #expect(await sessions.state(of: id)?.holder == .person(Self.ben))
+        #expect(await sessions.currentAccess(next, id) != nil)
+        await sessions.disconnect(original)
+    }
+
     @Test func someoneElsesDeviceIsRefused() async throws {
         let f = Fixture()
         let ana = await f.connect(Self.ana)
