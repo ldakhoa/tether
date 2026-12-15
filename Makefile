@@ -162,7 +162,7 @@ test: test-core test-packages test-web test-flow-fleet test-app ## All tests: Ru
 test-core: ## Rust tests
 	cd Core && ../$(HEAVY) cargo test -j $(JOBS) --workspace
 
-.PHONY: test-flow-fleet test-flow-ios test-flow-keyboard test-flow-flutter test-flow-flutter-android test-flow-react-native test-flow-react-native-android test-flow-services test-flow-android test-android-network test-android-display
+.PHONY: test-flow-fleet test-flow-ios test-flow-keyboard test-flow-flutter test-flow-flutter-android test-flow-react-native test-flow-react-native-android test-flow-services test-flow-android test-android-network test-android-display test-android-clipboard
 test-flow-fleet: standalone-cli fleet-cli ## Exercise both CLIs and the hub with isolated demo hosts
 	$(HEAVY) node --test Scripts/test-flow-fleet.mjs
 
@@ -189,6 +189,9 @@ test-flow-services: ## Check simulator service tiers on a disposable simulator (
 
 test-flow-android: bindings ## Exercise the CLI on a disposable Android emulator (FLOW_ANDROID_API=35)
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh android
+
+test-android-clipboard: bindings ## Check clipboard isolation across disposable Android workers (FLOW_ANDROID_API=35)
+	JOBS=$(JOBS) bash Scripts/test-flow-live.sh android-clipboard
 
 test-android-network: bindings ## Check browser replay on a disposable offline Android emulator (FLOW_ANDROID_API=35)
 	JOBS=$(JOBS) bash Scripts/test-flow-live.sh network

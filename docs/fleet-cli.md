@@ -430,7 +430,13 @@ To test idle expiry followed by two disposable Android jobs on the same Mac, run
 TETHER_TEST_FLEET_WORKER=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
 ```
 
-The first worker must retire unclaimed. Two jobs then reuse the same hub and
+Run `make test-android-clipboard FLOW_ANDROID_API=35` separately to check
+the private worker backend without a hub. It boots two fresh headless
+emulators in succession. The first reads back a random text marker through
+gRPC and the second must have an empty clipboard. This case never reads
+the Mac pasteboard or prints device clipboard text.
+
+In the hub test above, the first worker must retire unclaimed. Two jobs then reuse the same hub and
 daemon state directory. The harness uses Python 3 and OpenSSL to sign one
 temporary APK for both jobs. It declares camera access and has no executable
 code. Only the first job gets a camera permission grant, an app data marker,

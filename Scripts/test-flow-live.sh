@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 jobs="${JOBS:-6}"
 if [[ $# != 1 || ! $jobs =~ ^[1-8]$ || ${TETHER_HEAVY_HELD:-0} == 1 || ${TETHER_SIM_HELD:-0} == 1 ]]; then
-    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-flutter, test-flow-flutter-android, test-flow-react-native, test-flow-react-native-android, test-flow-services, test-flow-android, test-android-network or test-android-display outside a build or device session.' >&2
+    echo 'Use make test-flow-ios, test-flow-keyboard, test-flow-flutter, test-flow-flutter-android, test-flow-react-native, test-flow-react-native-android, test-flow-services, test-flow-android, test-android-clipboard, test-android-network or test-android-display outside a build or device session.' >&2
     exit 64
 fi
 package=Packages/TetherAgent
@@ -31,12 +31,15 @@ case "$1" in
             exit 64
         fi
         ;;
-    android|flutter-android|react-native-android|android-frame|android-suite|display|network)
+    android|flutter-android|react-native-android|android-frame|android-suite|display|network|android-clipboard)
         platform=android
         suite=AndroidScrollLiveTests
         if [[ $1 == flutter-android || $1 == react-native-android ]]; then
             package=Packages/TetherAndroid
             suite=AndroidFrameworkFieldTests
+        elif [[ $1 == android-clipboard ]]; then
+            package=Packages/TetherDaemon
+            suite=FleetClipboardLiveTests
         elif [[ $1 == network ]]; then
             package=Packages/TetherDaemon
             suite=AndroidNetworkReplayLiveTests
@@ -51,7 +54,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, ios-frame, android-frame, ios-suite or android-suite.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, ios-frame, android-frame, ios-suite or android-suite.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -143,6 +146,9 @@ else
     elif [[ $suite == AndroidFrameworkFieldTests ]]; then
         sed -i '' 's/^hw\.keyboard=yes$/hw.keyboard=no/' "$ANDROID_AVD_HOME/$name.avd/config.ini"
         Scripts/with-emulator.sh "$name" "${test_command[@]}"
+    elif [[ $1 == android-clipboard ]]; then
+        TETHER_TEST_FLEET_CLIPBOARD="system-images/android-$version/google_apis/arm64-v8a/" \
+            Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
     elif [[ $1 == network ]]; then
         TETHER_NETWORK_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"
     elif [[ $1 == display ]]; then

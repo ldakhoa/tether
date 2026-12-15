@@ -47,6 +47,8 @@ jobs:
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
         run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify clipboard isolation across fresh headless Android workers
+        run: bash Scripts/test-flow-live.sh android-clipboard
       - name: Check isolation between disposable Android jobs
         env:
           TETHER_TEST_FLEET_WORKER: '1'
