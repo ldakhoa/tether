@@ -155,6 +155,7 @@ fn tools(screenshots: bool) -> Vec<Tool> {
 
 enum Read {
     Guide(bool),
+    Devices(Map<String, Value>),
     Page(String),
     Detail(Uuid),
 }
@@ -164,8 +165,9 @@ fn request(name: &str, args: &Map<String, Value>, devices: bool) -> Result<Read,
         || McpError::invalid_params("Check the tool's parameters and allowed values.", None);
     let endpoint = match name {
         "get_testing_guide" if args.is_empty() => return Ok(Read::Guide(devices)),
-        "list_devices" if devices && args.is_empty() => {
-            return Ok(Read::Page("/api/v1/devices".into()));
+        "list_devices" if devices => {
+            tether_hub_link::device_filter::DeviceFilter::parse(args).map_err(|_| invalid())?;
+            return Ok(Read::Devices(args.clone()));
         }
         "get_run" if args.len() == 1 => {
             let id = args
@@ -215,6 +217,10 @@ fn read(
             let guide = format!("{policy}\n\n{GUIDE}")
                 .replace("tether flow", &format!("{} flow", crate::command_name()));
             return Ok(vec![ContentBlock::text(guide)]);
+        }
+        Read::Devices(filters) => {
+            let devices = crate::library::list(client, "devices", &filters)?;
+            return Ok(vec![ContentBlock::text(devices.to_string())]);
         }
         Read::Page(path) => return Ok(vec![ContentBlock::text(page(client, &path)?.to_string())]),
         Read::Detail(id) => id,
@@ -499,4 +505,26 @@ pub(crate) fn serve(server: impl ServerHandler, limit: usize) -> i32 {
     });
     runtime.shutdown_timeout(Duration::from_secs(1));
     status
+}
+
+#[cfg(test)]
+mod device_filter_tests {
+    use super::*;
+
+    #[test]
+    fn device_listing_requires_opt_in_and_valid_constraints() {
+        let fields = json!({"platform":"android", "minOs":"15", "model":"Pixel 9"});
+        let args = fields.as_object().unwrap();
+        assert!(request("list_devices", args, false).is_err());
+        assert!(
+            matches!(request("list_devices", args, true), Ok(Read::Devices(values)) if &values == args)
+        );
+        for invalid in [
+            json!({"platform":"any"}),
+            json!({"maxOs":17}),
+            json!({"model":" "}),
+        ] {
+            assert!(request("list_devices", invalid.as_object().unwrap(), true).is_err());
+        }
+    }
 }

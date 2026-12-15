@@ -232,6 +232,26 @@ tether-fleet flow run smoke.yml --device 'Test Pixel' --no-record
 tether-fleet runs list --build 42 --status failed --json
 ```
 
+To narrow the device list, combine any of these constraints.
+
+```sh
+tether-fleet devices list --platform ios --kind simulator --model 'iPhone 17' --min-os 26 --max-os 26.3.1 --json
+tether-fleet devices list --platform android --capabilities end_session,disconnect_grace
+```
+
+`ios` includes iPadOS. `--model` matches the exact reported model, including case.
+OS versions compare numerically with inclusive bounds and zero-filled missing
+components. For example, `18.10` is newer than `18.9` and `--max-os 18` means
+at most `18.0.0`. A device missing required data is excluded. The supported
+Mac features are `manage_devices`, `end_session`, `transfer_session` and
+`disconnect_grace`. Every requested feature must be present. A capability
+does not grant permission to use it. Use `--json` to see model and capabilities.
+
+The MCP tool `list_devices` and HTTP `GET /api/v1/devices` accept the string
+fields `platform`, `kind`, `model`, `minOs`, `maxOs` and `capabilities`. The list
+can include busy or hidden devices. Listing creates no hold. Older hubs may
+ignore query parameters. The current CLI and MCP server recheck each result.
+
 To keep an eye on a group of devices during testing, open **Devices** in the
 dashboard, filter and group the list, then choose **Views → Save view** or press
 Option/Alt + V. Search for its name with ⌘K or Ctrl+K from the fleet dashboard.

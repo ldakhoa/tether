@@ -126,7 +126,24 @@ pub fn list(
     filters: &Map<String, Value>,
 ) -> Result<Value, String> {
     let path = match collection {
-        "devices" if filters.is_empty() => "/api/v1/devices".into(),
+        "devices" => {
+            let filter = tether_hub_link::device_filter::DeviceFilter::parse(filters)?;
+            let mut path = "/api/v1/devices".to_owned();
+            if !filters.is_empty() {
+                let mut query = form_urlencoded::Serializer::new(String::new());
+                for (key, value) in filters {
+                    query.append_pair(key, value.as_str().ok_or("Invalid device filter.")?);
+                }
+                path.push('?');
+                path.push_str(&query.finish());
+            }
+            // Older hubs ignore query strings. Never silently broaden a selection.
+            let mut result = page(client, &path)?;
+            if let Some(items) = result["items"].as_array_mut() {
+                items.retain(|row| filter.matches(row));
+            }
+            return Ok(result);
+        }
         "builds" | "runs" => page_path(collection, filters)?,
         _ => return Err("unknown collection or filter".into()),
     };

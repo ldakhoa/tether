@@ -434,6 +434,41 @@ fn explicit_and_environment_hubs_override_but_never_rewrite_the_profile() {
 }
 
 #[test]
+fn device_constraints_are_encoded_and_checked_again_on_legacy_hubs() {
+    let home = tempdir().unwrap();
+    let (origin, server) = hub(
+        "200 OK",
+        r#"{"items":[
+      {"name":"match","platform":"iPadOS","model":"A + B","osVersion":"18.10","capabilities":["end_session"]},
+      {"name":"old","platform":"iOS","model":"A + B","osVersion":"18.8","capabilities":["end_session"]},
+      {"name":"missing","platform":"iOS","model":"A + B","osVersion":"18.10"}
+    ]}"#,
+    );
+    let output = invoke(
+        cli(home.path()).env("TETHER_HUB_URL", origin).args([
+            "devices",
+            "list",
+            "--json",
+            "--platform",
+            "ios",
+            "--model",
+            "A + B",
+            "--min-os",
+            "18.9",
+            "--max-os",
+            "18.10",
+            "--capabilities",
+            "end_session",
+        ]),
+        0,
+    );
+    let data: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(data["items"].as_array().unwrap().len(), 1);
+    assert_eq!(data["items"][0]["name"], "match");
+    assert!(server.join().unwrap().headers.starts_with("GET /api/v1/devices?capabilities=end_session&maxOs=18.10&minOs=18.9&model=A+%2B+B&platform=ios "));
+}
+
+#[test]
 fn origins_credentials_and_scope_flags_fail_closed() {
     let home = tempdir().unwrap();
     for origin in [

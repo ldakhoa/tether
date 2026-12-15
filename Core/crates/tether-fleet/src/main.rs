@@ -23,7 +23,8 @@ Usage: tether-fleet [--hub <origin>] <command> [options] [--json]
 
   login [origin]           Verify TETHER_HUB_API_TOKEN and save only the hub origin
   logout                   Forget the saved origin, without revoking any tokens
-  devices list             List virtual devices (device control token)
+  devices list             [--platform ios|android] [--kind simulator|emulator] [--model MODEL]
+                           [--min-os VERSION] [--max-os VERSION] [--capabilities LIST] (device control token)
   builds list              [--limit 1..100] [--page 0..] [--app-id ID] [--platform ios|android]
   builds latest            --app-id ID --platform ios|android [--label exact-label]
   builds upload <file>     .apk, .app.zip, .tar.gz or .tgz (write token)
@@ -56,6 +57,18 @@ const COMMON: &[Opt] = &[
 const SELECT: &[Opt] = &[
     Opt::value("device", "name", "Exact fleet device name.").short('d'),
     Opt::value("timeout", "seconds", "Alias for --within."),
+];
+const DEVICES: &[Opt] = &[
+    Opt::value("platform", "platform", "ios or android."),
+    Opt::value("kind", "kind", "simulator or emulator."),
+    Opt::value("model", "model", "Exact reported model."),
+    Opt::value("min-os", "version", "Inclusive numeric minimum OS version."),
+    Opt::value("max-os", "version", "Inclusive numeric maximum OS version."),
+    Opt::value(
+        "capabilities",
+        "names",
+        "Comma-separated required Mac features.",
+    ),
 ];
 const BUILDS: &[Opt] = &[
     Opt::value("limit", "count", "Page size, 1–100 (default 10)."),
@@ -163,7 +176,8 @@ fn run(args: &[String], token: Option<&str>, writer: Option<&str>) -> Result<i32
             println!("{HELP}");
             return Ok(exit::OK);
         }
-        "login" | "logout" | "devices" => (),
+        "login" | "logout" => (),
+        "devices" => options.extend(DEVICES),
         "builds" => options.extend(BUILDS),
         "runs" => options.extend(RUNS),
         "run" => {
@@ -449,6 +463,7 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
     let mut filters = Map::new();
     for flag in match name {
         "builds" => BUILDS,
+        "devices" => DEVICES,
         "runs" => RUNS,
         _ => &[],
     } {
@@ -457,6 +472,8 @@ fn filters(name: &str, parsed: &Parsed) -> Result<Map<String, Value>, String> {
         };
         let key = match flag.long {
             "app-id" => "appId",
+            "min-os" => "minOs",
+            "max-os" => "maxOs",
             "build" => "buildId",
             "failure-kind" => "failureKind",
             "flow-failure-kind" => "flowFailureKind",

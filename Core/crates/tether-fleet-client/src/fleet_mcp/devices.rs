@@ -28,7 +28,14 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
     let mut catalog = vec![super::tool(
         "list_devices",
         "List virtual devices on Macs allowing fleet agents. Use sessionId, not the display name. Busy devices may not be available.",
-        json!({}),
+        json!({
+            "platform":{"type":"string","enum":["ios","android"]},
+            "kind":{"type":"string","enum":["simulator","emulator"]},
+            "model":{"type":"string","description":"Exact reported model, not the display name."},
+            "minOs":{"type":"string","description":"Inclusive numeric OS version, e.g. 18.5."},
+            "maxOs":{"type":"string","description":"Inclusive numeric OS version. 18 means 18.0.0."},
+            "capabilities":{"type":"string","description":"Comma-separated required Mac features: manage_devices, end_session, transfer_session, disconnect_grace. These do not grant permission."}
+        }),
         &[],
     )];
     let mut add =
