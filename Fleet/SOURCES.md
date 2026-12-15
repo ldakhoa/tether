@@ -61,6 +61,7 @@ E103 tests L3 delayed polling against the original deadline.
 E104 records hosted checks through E98 and macOS runner capacity.
 E105 repeats L1 ownership checks. E106–107 test L4 and L5 worker capacity.
 E108 covers two stopped Android workers on the same Mac.
+E109 adds paired warm Watch measurements under memory pressure.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

@@ -190,3 +190,26 @@ The resource log excludes emulator processes, guest RAM and browser
 rendering. Two daemons on one Mac exercise scheduling and isolation
 within that host. Separate Macs, real network conditions and more
 sessions require independent checks.
+
+### Local warm pair, 16 December 2026
+
+[Raw counters](watch-pair-2026-12-16.json) from fa96adc2 with 618105ae
+debug binaries, M5 Pro 24 GiB, Android 15 API 35, loopback WS. Two
+independent private AVDs booted in 16421 and 16068 ms. Both delivered
+591 × 1280 PNGs before a 10904 ms common window. There were 0 and 17
+additional frames respectively. Unchanged images can be suppressed.
+All 11 pressure readings were warning (2). Other workloads including
+an unrelated emulator were active. An earlier attempt stopped at the
+normal-pressure precondition. Do not size a pool from this observation.
+
+| Process | CPU % of one core | RSS median MiB | peak sampled | last |
+|---|---:|---:|---:|---:|
+| Hub | 0.73 | 10.97 | 15.08 | 12.30 |
+| Left daemon | 23.84 | 67.47 | 157.78 | 105.58 |
+| Right daemon | 27.51 | 158.38 | 197.09 | 160.25 |
+| MCP one | 0.00 | 1.91 | 3.06 | 1.89 |
+| MCP two | 0.00 | 3.36 | 12.17 | 3.34 |
+
+CPU is 100 × process CPU milliseconds / window milliseconds. A zero
+delta at counter resolution can hide brief activity. RSS samples can
+share pages and exclude the emulators. No aggregate memory estimate.
