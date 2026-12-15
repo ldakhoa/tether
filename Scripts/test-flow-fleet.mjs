@@ -36,6 +36,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
+    const shutdownRace = process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
+    if (shutdownRace) assert.ok(liveName && !android && suite, 'shutdown contention requires a cold iOS suite')
     const iosLogin = process.env.TETHER_TEST_IOS_LOGIN === '1'
     if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
     const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
@@ -1079,7 +1081,22 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('competing runner refusal', () => contender.exitCode !== null)
         assert.equal(contender.exitCode, 2)
         assert.ok(!existsSync(join(directory, 'conflict')))
+        const challenger = shutdownRace ? await captureAgent({ newToken: true }) : undefined
         writeFileSync(join(directory, 'finish'), '')
+        if (challenger) {
+            // Only count refusal while the original cold shutdown is still in progress.
+            const key = createHash('sha256').update(process.env.TETHER_SIM_UDIDS).digest('hex')
+            const marker = join(directory, 'daemon', 'FleetShutdown', key)
+            const pending = await until('unowned device in shutdown', async () => {
+                const row = await held()
+                return row?.state === 'unavailable' && !row.busy && existsSync(marker) && row
+            })
+            assert.ok(pending.revision)
+            assert.match(await challenger.call(pending.sessionId, 'connect_device', { revision: pending.revision }, true), /already in use/)
+            assert.ok(existsSync(marker), 'missed shutdown window before the competing claim returned')
+            challenger.agent.stdin.end()
+            progress('Pinned MCP claim refused during unowned native shutdown')
+        }
         await until('suite completion', () => child.exitCode !== null, 300)
         await child.done
         // Keep arbitrary driver output and credentials out of failure logs.
@@ -1523,7 +1540,7 @@ test('a shared shutdown marker blocks only its device through Mac restart until 
     await finish(pinned, 2, blocked, 'unavailable')
     assert.match(pinned.output, /no matching fleet device available/)
     const { call } = await captureAgent({ uploadBuild: false })
-    await call(blocked.sessionId, 'connect_device', { revision: blocked.revision }, true)
+    assert.match(await call(blocked.sessionId, 'connect_device', { revision: blocked.revision }, true), /already in use/)
     await call(phone.sessionId, 'connect_device', { revision: phone.revision })
     await call(phone.sessionId, 'query_ui_tree')
     await call(phone.sessionId, 'disconnect_device')
