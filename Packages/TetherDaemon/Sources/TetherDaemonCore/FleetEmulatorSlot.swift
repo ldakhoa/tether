@@ -1,0 +1,143 @@
+import Foundation
+import TetherAndroid
+import TetherCore
+
+protocol FleetWorkerSlot: DeviceBackend {
+    var created: DeviceDescriptor { get }
+    func retire() async throws
+}
+
+extension FleetSimulatorSlot: FleetWorkerSlot {}
+
+/// A fresh AVD is visible through this backend alone. Never ask the shared
+/// Android backend to discover, stop or delete a device by its display name.
+actor FleetEmulatorSlot: FleetWorkerSlot {
+    nonisolated let id = AndroidBackend.backendID
+    nonisolated let displayName = "Dedicated Android Emulator"
+    nonisolated let created: DeviceDescriptor
+    private let sdk: AndroidSDK
+    private let files: FleetAVDHome.Files
+    private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
+    private var process: DedicatedEmulator?
+    private var state: DeviceState = .shutdown
+    private var busy = false
+    private var retired = false
+    private var deleted = false
+
+    static func create(in state: URL, template: String, runtime: String) async throws -> FleetEmulatorSlot {
+        // Validate the catalog before creating the directory that fences a
+        // failed or interrupted worker.
+        let catalog = try await AndroidBackend().catalog()
+        guard let profile = catalog.templates.first(where: { $0.id == template }),
+              let image = catalog.runtimes.first(where: { $0.id == runtime }),
+              image.supports(profile) else {
+            throw DeviceError.operationFailed("Choose a supported Android profile and installed native system image.")
+        }
+        try Task.checkCancellation()
+        let home = try FleetAVDHome(state: state)
+        let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
+        let source = AndroidBackend(sdk: sdk)
+        let device = try await source.createDevice(name: home.name, templateID: template, runtimeID: runtime)
+        guard device.id.rawValue == home.name, device.name == home.name,
+              device.kind == .emulator, device.platform == .android, device.backendID == source.id,
+              device.osVersion == image.version, device.state == .shutdown else {
+            throw DeviceError.operationFailed("Unexpected Fleet emulator identity. Inspect the private AVD home.")
+        }
+        return try FleetEmulatorSlot(sdk: sdk, device: device, files: home.bind())
+    }
+
+    private init(sdk: AndroidSDK, device: DeviceDescriptor, files: FleetAVDHome.Files) {
+        self.sdk = sdk
+        self.created = device
+        self.files = files
+        changes.send([device])
+    }
+
+    func devices() async throws -> [DeviceDescriptor] {
+        guard !retired else { return [] }
+        try files.verify()
+        if state == .booted { try process?.verify() }
+        var row = created
+        row.state = state
+        return [row]
+    }
+
+    nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { changes.stream() }
+
+    private func publish(_ next: DeviceState) {
+        state = next
+        var row = created
+        row.state = next
+        changes.send(retired ? [] : [row])
+    }
+
+    private func begin(_ target: DeviceID) throws {
+        guard !busy, !retired, target == created.id else { throw DeviceError.deviceNotFound(target.rawValue) }
+        try files.verify()
+        busy = true
+    }
+
+    func boot(_ target: DeviceID) async throws {
+        try begin(target)
+        defer { busy = false }
+        guard state == .shutdown, process == nil else { throw DeviceError.operationFailed("The emulator is not stopped.") }
+        try Task.checkCancellation()
+        let child = try DedicatedEmulator(sdk: sdk, device: created)
+        process = child
+        publish(.booting)
+        do {
+            try await child.waitForBoot()
+            try Task.checkCancellation()
+            try files.verify()
+            try child.verify()
+            publish(.booted)
+        } catch {
+            publish(.unavailable)
+            try await Task.detached { try await child.stop() }.value
+            process = nil
+            throw error
+        }
+    }
+
+    func shutdown(_ target: DeviceID) async throws {
+        try begin(target)
+        defer { busy = false }
+        try await stop()
+    }
+
+    private func stop() async throws {
+        guard let child = process else { return }
+        publish(.shuttingDown)
+        do {
+            try await child.stop()
+            process = nil
+            publish(.shutdown)
+        } catch {
+            publish(.unavailable)
+            throw error
+        }
+    }
+
+    func openSession(for target: DeviceID) async throws -> any DeviceSession {
+        try begin(target)
+        defer { busy = false }
+        guard state == .booted, let process else { throw DeviceError.notBooted(created.name) }
+        return try await process.openSession()
+    }
+
+    func retire() async throws {
+        guard !deleted else { return }
+        guard !busy else { throw DeviceError.operationFailed("The emulator is still in use.") }
+        retired = true
+        changes.send([])
+        busy = true
+        defer { busy = false }
+        try await stop()
+        guard !AndroidSDK.runningEmulators().contains(where: { $0.avdName == created.name }) else {
+            throw DeviceError.operationFailed("Another emulator is using the worker's AVD.")
+        }
+        try files.removeStoppedFiles()
+        deleted = true
+        changes.finish()
+    }
+}

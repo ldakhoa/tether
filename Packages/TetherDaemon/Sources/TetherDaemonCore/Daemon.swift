@@ -51,7 +51,7 @@ public enum Daemon {
         let physical = options.demo || options.androidOnly || !options.realDevices
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
         let privateSet: FleetDeviceSet?
-        let slot: FleetSimulatorSlot?
+        let slot: (any FleetWorkerSlot)?
         let registry: DeviceRegistry
         let singleUse: (@Sendable () -> Void)?
         if let spec = options.fleetSimulator {
@@ -70,7 +70,15 @@ public enum Daemon {
                 on: source, templateID: spec.template, runtimeID: spec.runtime, deviceSet: isolated
             )
             slot = simulator
-            registry = DeviceRegistry(backends: [simulator])
+        } else if let spec = options.fleetEmulator {
+            privateSet = nil
+            slot = try await FleetEmulatorSlot.create(in: state, template: spec.template, runtime: spec.runtime)
+        } else {
+            privateSet = nil
+            slot = nil
+        }
+        if let slot {
+            registry = DeviceRegistry(backends: [slot])
             // Seal admission synchronously, then allow the hub link to flush
             // its release reply before disconnecting the single-use worker.
             singleUse = {
@@ -79,10 +87,8 @@ public enum Daemon {
                     stop.finish()
                 }
             }
-            output.emit("provisioned", "Created \(simulator.created.name) (\(simulator.created.id)).")
+            output.emit("provisioned", "Created \(slot.created.name) (\(slot.created.id)).")
         } else {
-            slot = nil
-            privateSet = nil
             registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
             singleUse = nil
         }
@@ -111,7 +117,7 @@ public enum Daemon {
         let rollingBuffer = RollingBufferStore(registry: registry)
         let recency = DeviceRecency(
             file: state.appending(path: "RecentDevices.json"),
-            simulatorDevices: options.demo ? nil : privateSet?.directory ?? options.deviceSet
+            simulatorDevices: options.demo || options.androidOnly ? nil : privateSet?.directory ?? options.deviceSet
                 ?? URL.libraryDirectory.appending(path: "Developer/CoreSimulator/Devices")
         )
         // One person per device: always on a joined Mac, on another with --device-sessions. Such a
@@ -226,7 +232,7 @@ public enum Daemon {
             throw error
         }
         if slot != nil {
-            output.emit("started", "Fleet automation only. This Mac will disconnect after one simulator lease.")
+            output.emit("started", "Fleet automation only. This Mac will disconnect after one device lease.")
         } else if options.fleetAgentsOnly {
             output.emit("started", "Fleet automation only. Pairing and local MCP are disabled. Device data is retained.")
         } else {

@@ -14,6 +14,27 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func androidWorkerRequiresAnExclusiveProfileAndImage() throws {
+        let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let slot = ["--fleet-emulator", "phone@system-images/android-35/google_apis/arm64-v8a/"]
+        let dedicated = hub + ["--fleet-agents-only"]
+        let options = try DaemonOptions.parse(dedicated + slot, environment: env)
+        #expect(options.fleetEmulator?.template == "phone")
+        #expect(options.fleetEmulator?.runtime == "system-images/android-35/google_apis/arm64-v8a/")
+        #expect(options.androidOnly && options.deviceSessions && !options.realDevices)
+        for extra in [slot, ["--fleet-simulator", "phone@runtime"], ["--demo"], ["--boot-avd", "pixel"],
+                      ["--real-devices"], ["--pair"], ["--device-set", "/tmp"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(dedicated + slot + extra, environment: env) }
+        }
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(hub + slot, environment: env) }
+        for value in ["phone", "phone@", "@image", "a@b@c"] {
+            #expect(throws: DaemonOptionError.self) {
+                try DaemonOptions.parse(dedicated + ["--fleet-emulator", value], environment: env)
+            }
+        }
+    }
+
     @Test func simulatorLeaseRequiresDedicatedHostAndOneExactPair() throws {
         let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]

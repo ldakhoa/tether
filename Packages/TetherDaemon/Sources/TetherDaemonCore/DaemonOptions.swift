@@ -39,6 +39,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
     public private(set) var fleetAgentsOnly = false
+    public private(set) var fleetEmulator: (template: String, runtime: String)?
     public private(set) var fleetSimulator: (template: String, runtime: String)?
     /// What stays awake while this Mac is joined to the hub.
     public private(set) var stayAwake = DaemonStayAwake.Kind.macAndDisplay
@@ -102,6 +103,9 @@ public struct DaemonOptions: Sendable {
           --fleet-simulator <device-type-id>@<runtime-id>
                                With --fleet-agents-only, serve one new iOS simulator.
                                Retire it after the first lease and exit. Disable pasteboard sync first.
+          --fleet-emulator <profile>@<system-image>
+                               With --fleet-agents-only, serve a new private Android emulator.
+                               Retire it after the first lease and exit.
           --hub-token-file <path>
                                Read this Mac's host token from a file only you can read (default:
                                the TETHER_HUB_TOKEN environment variable)
@@ -237,15 +241,17 @@ public struct DaemonOptions: Sendable {
             case "--hub-token-file": hubTokenFile = path(try value())
             case "--fleet-agent-access": options.fleetAgentAccess = true
             case "--fleet-agents-only": options.fleetAgentsOnly = true
-            case "--fleet-simulator":
-                guard options.fleetSimulator == nil else {
-                    throw DaemonOptionError(message: "Specify only one --fleet-simulator.")
+            case "--fleet-simulator", "--fleet-emulator":
+                guard options.fleetSimulator == nil, options.fleetEmulator == nil else {
+                    throw DaemonOptionError(message: "Specify only one Fleet device per worker.")
                 }
                 let ids = try value().split(separator: "@", omittingEmptySubsequences: false)
                 guard ids.count == 2, !ids[0].isEmpty, !ids[1].isEmpty else {
-                    throw DaemonOptionError(message: "--fleet-simulator needs a device type ID and runtime ID separated by @.")
+                    throw DaemonOptionError(message: "\(flag) needs a device type ID and runtime ID separated by @.")
                 }
-                options.fleetSimulator = (String(ids[0]), String(ids[1]))
+                let spec = (String(ids[0]), String(ids[1]))
+                if flag == "--fleet-emulator" { options.fleetEmulator = spec }
+                else { options.fleetSimulator = spec }
             case "--allow-display-sleep": options.stayAwake = .macOnly
             case "--real-devices", "--no-real-devices":
                 let wanted = flag == "--real-devices"
@@ -310,6 +316,13 @@ public struct DaemonOptions: Sendable {
         options.realDevices = realDevices ?? (options.hub == nil)
         if options.fleetAgentAccess, options.hub == nil || options.realDevices {
             throw DaemonOptionError(message: "--fleet-agent-access needs --hub and cannot be combined with --real-devices.")
+        }
+        if options.fleetEmulator != nil {
+            guard options.fleetAgentsOnly, !options.demo, options.bootAVDs.isEmpty, options.deviceSet == nil,
+                  options.physicalSimulators.isEmpty else {
+                throw DaemonOptionError(message: "--fleet-emulator requires --fleet-agents-only and a private Android home. Omit --boot-avd and --device-set.")
+            }
+            options.androidOnly = true
         }
         if options.fleetSimulator != nil {
             guard options.fleetAgentsOnly, !options.demo, !options.androidOnly, options.bootAVDs.isEmpty,
