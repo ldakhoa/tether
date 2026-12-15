@@ -1,10 +1,12 @@
 import Foundation
+import Synchronization
 import TetherAndroid
 import TetherCore
 
 protocol FleetWorkerSlot: DeviceBackend {
     var created: DeviceDescriptor { get }
     func retire() async throws
+    nonisolated func verifyForClaim(warm: Bool) throws
 }
 
 extension FleetSimulatorSlot: FleetWorkerSlot {}
@@ -31,7 +33,13 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     private let sdk: AndroidSDK
     private let files: FleetAVDHome.Files
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
-    private var process: DedicatedEmulator?
+    // Only this actor writes the handle. Admission runs synchronously
+    // on DeviceSessions so it can check the child without yielding a grant.
+    private let childHandle = Mutex<DedicatedEmulator?>(nil)
+    private var process: DedicatedEmulator? {
+        get { childHandle.withLock { $0 } }
+        set { childHandle.withLock { $0 = newValue } }
+    }
     private var state: DeviceState = .shutdown
     private var busy = false
     private var retired = false
@@ -65,6 +73,14 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         self.created = device
         self.files = files
         changes.send([device])
+    }
+
+    nonisolated func verifyForClaim(warm: Bool) throws {
+        try files.verify()
+        if warm {
+            guard let child = childHandle.withLock({ $0 }) else { throw DeviceError.notBooted(created.name) }
+            try child.verify()
+        }
     }
 
     func devices() async throws -> [DeviceDescriptor] {

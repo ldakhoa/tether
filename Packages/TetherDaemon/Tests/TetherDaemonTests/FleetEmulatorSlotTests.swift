@@ -12,8 +12,11 @@ struct FleetEmulatorSlotTests {
         try manager.createDirectory(at: state, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: state) }
         let slot = try await FleetEmulatorSlot.create(in: state, template: "phone", runtime: image)
+        try slot.verifyForClaim(warm: false)
+        #expect(throws: DeviceError.self) { try slot.verifyForClaim(warm: true) }
         let unexpected = state.appending(path: "FleetAVDs/unexpected")
         try Data([42]).write(to: unexpected)
+        #expect(throws: DaemonOptionError.self) { try slot.verifyForClaim(warm: false) }
         await #expect(throws: DaemonOptionError.self) { try await slot.retire() }
         #expect(try await slot.devices().isEmpty)
         await #expect(throws: DeviceError.self) { try await slot.boot(slot.created.id) }
@@ -86,6 +89,7 @@ struct FleetClipboardLiveTests {
         var session: (any DeviceSession)?
         do {
             try await slot.warmUp()
+            try slot.verifyForClaim(warm: true)
             let connected = try await slot.openSession(for: slot.created.id)
             session = connected
             // Keep any unexpected contents out of Swift Testing diagnostics.

@@ -152,7 +152,17 @@ public enum Daemon {
             var admission = SessionAdmission(
                 loadLimit: options.loadLimit, agentDevices: options.agentDevices, readings: { load.latest() }
             )
-            admission.workerReady = { (try? FleetWorkerCapacity.check(at: state)) != nil }
+            if let slot {
+                admission.workerReady = {
+                    do {
+                        try FleetWorkerCapacity.check(at: state)
+                        try slot.verifyForClaim(warm: options.fleetWorkerWarm)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+            }
             sessions = await DeviceSessions.serving(
                 registry, grace: options.sessionGrace, fleetAgentsOnly: options.fleetAgentsOnly, afterSingleUse: singleUse,
                 admission: admission

@@ -103,6 +103,11 @@ actor FleetSimulatorSlot: DeviceBackend {
     // The worker may have waited hours since daemon startup. Re-read
     // the preference at the provider boundary, after identity validation.
     // Shutdown and retirement must remain available when access is denied.
+    nonisolated func verifyForClaim(warm _: Bool) throws {
+        try deviceSet?.verifyIdentity()
+        try checkPasteboard()
+    }
+
     private nonisolated func checkPasteboard() throws {
         guard !syncs() else {
             throw DeviceError.operationFailed(SimulatorPasteboardSync.turnOff + " before using a dedicated simulator.")

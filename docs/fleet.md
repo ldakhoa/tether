@@ -658,8 +658,10 @@ Keep it off when developers need to use Web Remote on this host.
 Android worker, the daemon checks for at least 4 GiB free on its state
 volume and refuses critical macOS memory pressure. Missing readings also
 stop the operation. The Mac repeats this check at the first grant,
-including on prebooted workers and with load limits off. Refusal leaves
-the original idle deadline in effect. A later capacity drop alone does
+including on prebooted workers and with load limits off. At grant the
+Mac also rechecks the private storage identity, simulator pasteboard
+policy and, for warm Android devices, the emulator process and ports.
+Refusal leaves the original idle deadline in effect. A later capacity drop alone does
 not revoke an active lease. Cleanup remains available. This is a local safety
 floor. Size storage for the actual image, installed apps and concurrent
 jobs. The check reserves no space and does not coordinate multiple daemons.

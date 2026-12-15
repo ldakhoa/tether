@@ -17,7 +17,7 @@ public enum SessionWording {
         case .shuttingDown:
             return "\(deviceName) is shutting down after the previous session. Try again shortly."
         case .workerUnavailable:
-            return "The Mac could not confirm enough free disk space and memory for this worker. Check the Mac or try another device."
+            return "The Mac could not confirm this worker is ready. Check its device, free disk space and memory, or try another device."
         case .shutdownFailed:
             return "The Mac could not shut down \(deviceName). Ask its operator to check the device before restarting remote access."
         case .notHeld:
