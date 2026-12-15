@@ -4,6 +4,39 @@ import Testing
 
 @Suite("Worker preparation shutdown")
 struct DaemonShutdownTests {
+    @Test func enablingSyncAfterAdmissionStopsTheGenerationAndBlocksReplenishment() async {
+        let shutdown = DaemonShutdown()
+        let (events, stop) = AsyncStream<Void>.makeStream()
+        let first = Mutex(true)
+        let monitor = shutdown.monitorPasteboard(stop: stop) {
+            first.withLock { initial in
+                defer { initial = false }
+                return !initial
+            }
+        }
+        #expect(await monitor.value)
+        #expect(shutdown.requested)
+        if case .terminated = stop.yield(()) {} else { Issue.record("Worker still accepting events") }
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == nil)
+        await #expect(throws: CancellationError.self) {
+            try await shutdown.prepare { Issue.record("Worker replenished after sync was enabled") }
+        }
+    }
+
+    @Test func normalRetirementCancelsOnlyItsOwnMonitor() async {
+        let shutdown = DaemonShutdown()
+        let (events, stop) = AsyncStream<Void>.makeStream()
+        let monitor = shutdown.monitorPasteboard(stop: stop) { false }
+        monitor.cancel()
+        #expect(await monitor.value == false)
+        #expect(!shutdown.requested)
+        stop.yield(())
+        stop.finish()
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() != nil)
+    }
+
     @Test func stoppedBeforeBootNeverStartsAProvider() async {
         let shutdown = DaemonShutdown()
         shutdown.request()

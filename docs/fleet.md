@@ -665,10 +665,15 @@ jobs. The check reserves no space and does not coordinate multiple daemons.
 an isolated test hub. Without [pool restrictions](#restrict-device-control-by-pool),
 any enabled device-control token on the hub can take the first lease.
 In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
-launch. The daemon checks this preference at startup, before boot and when
-opening a device session. It leaves the setting unchanged. Keep it off for the
-lifetime of the worker. An open session cannot prevent a later preference change.
-Shutdown and retirement remain available even when sync is enabled.
+launch. Keep this setting off for the worker's entire lifetime. The daemon
+checks at startup, before boot, before advertising and when opening a session.
+While serving a dedicated simulator it also polls about once per second.
+If it detects sync, the daemon disconnects, attempts retirement and exits
+with an error without replenishing the worker. Check for confirmed retirement
+before restarting. It leaves the Mac preference unchanged. Polling cannot
+prevent clipboard exposure between checks or detect every brief change.
+Use a dedicated Mac account with sync disabled and no sensitive clipboard
+contents.
 Unset `TETHER_SIM_DEVICE_SET` and
 omit `--device-set`. Choose exact installed identifiers from
 `xcrun simctl list devicetypes` and `xcrun simctl list runtimes`.

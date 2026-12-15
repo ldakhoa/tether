@@ -244,6 +244,9 @@ public enum Daemon {
                 let ms = duration.seconds * 1000 + duration.attoseconds / 1_000_000_000_000_000
                 output.emit("warmed", "Disposable device booted.", fields: ["boot_ms": String(ms)])
             }
+            if options.fleetSimulator != nil, SimulatorPasteboardSync.isOn() {
+                throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before advertising a dedicated simulator.")
+            }
             if options.pair {
                 pairing = try await browser.startBrowserPairing(.init())
             } else if options.web {
@@ -290,6 +293,7 @@ public enum Daemon {
             await sessions?.expireUnusedWorker(after: idle)
             output.emit("waiting", "Unused worker will retire after \(Int(idle)) seconds.")
         }
+        let pasteboardMonitor = options.fleetSimulator == nil ? nil : shutdown.monitorPasteboard(stop: stop)
         if !shutdown.requested { hubLink?.start() }
         if let notice = DaemonPasteboardNotice.notice(options: options) {
             output.emit("simulator_pasteboard_sync", notice)
@@ -341,6 +345,11 @@ public enum Daemon {
 
         var iterator = stops.makeAsyncIterator()
         let retiredNormally = await iterator.next() != nil
+        pasteboardMonitor?.cancel()
+        let syncEnabled = await pasteboardMonitor?.value == true
+        if syncEnabled {
+            output.emit("simulator_pasteboard_sync", "Pasteboard sync enabled. Stopping the dedicated simulator.")
+        }
         input?.cancel()
         boot?.cancel()
         await boot?.value
@@ -370,6 +379,9 @@ public enum Daemon {
             output.emit("retired", "Deleted \(slot.created.name) (\(slot.created.id)).")
         } else {
             await temporary.deleteOwn(using: registry)
+        }
+        if syncEnabled {
+            throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before restarting the dedicated worker.")
         }
         guard retiredNormally, slot != nil, let sessions else { return false }
         return await sessions.workerClaimed
@@ -443,6 +455,26 @@ final class DaemonShutdown: Sendable {
             return state.preparation
         }
         pending?.cancel()
+    }
+
+    /// Keep checking once a session is open. Finish the stream and latch
+    /// shutdown even if a normal release races this check. Never replenish
+    /// a worker that may have shared the Mac's clipboard.
+    func monitorPasteboard(
+        stop: AsyncStream<Void>.Continuation,
+        syncs: @escaping @Sendable () -> Bool = { SimulatorPasteboardSync.isOn() }
+    ) -> Task<Bool, Never> {
+        Task {
+            while !Task.isCancelled {
+                if syncs() {
+                    request()
+                    stop.finish()
+                    return true
+                }
+                do { try await Task.sleep(for: .seconds(1)) } catch { break }
+            }
+            return false
+        }
     }
 
     func prepare(_ operation: @escaping @Sendable () async throws -> Void) async throws {
