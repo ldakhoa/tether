@@ -1570,12 +1570,15 @@ test('watch counts distinct arrivals and finds the latest failure across interle
   socket.emit({ ...first, step: -1 });
   assert.equal(context.latest.received, 2);
   assert.equal(context.latest.failure.id, 'flow:1');
+  assert.equal(context.latest.targets.map((target: { id: string }) => target.id).join(','), 'flow:2,flow:1');
   assert.equal(context.latest.failure.step, 1);
   for (let step = 2; step <= 100; step++) socket.emit({ ...first, step, status: 'passed' });
   assert.equal(context.latest.received, 101);
   assert.equal(context.latest.failure.id, 'flow:2');
+  assert.equal(context.latest.targets.length, 1);
   socket.emit({ ...first, step: 101, status: 'passed' });
   assert.equal(context.latest.failure, undefined);
+  assert.equal(context.latest.targets.length, 0);
   socket.emit({ verification, result: { status: 'unavailable' } });
   assert.equal(context.latest.failure.id, 'verify:3');
   assert.equal(context.latest.failure.step, undefined);
@@ -1584,6 +1587,27 @@ test('watch counts distinct arrivals and finds the latest failure across interle
   assert.equal(context.latest.failure.id, 'verify:4');
   assert.equal(context.latest.failure.step, 2);
   assert.equal(context.latest.received, 102);
+  assert.equal(context.latest.targets.length, 2);
+});
+
+test('watch failure navigation merges verification reports and removes recovered attempts', () => {
+  const { context, socket } = watchPage();
+  vm.runInContext('connectWatchDashboard(view => globalThis.latest = view)', context);
+  const event = { verification, flow: verification.flow, step: 2, action: 'tap', status: 'failed' };
+  const other = { flow: verification.flow, step: 2, action: 'visible', status: 'failed' };
+  socket.emit(event);
+  socket.emit(other);
+  socket.emit({ verification, result: { status: 'failed', step: 2 } });
+  const locations = () => Array.from(context.latest.targets, (target: { id: string; step: number }) => [target.id, target.step]);
+  assert.deepEqual(locations(), [['flow:3', 2], ['verify:3', 2]]);
+  socket.emit({ ...other, status: 'running' });
+  assert.deepEqual(locations(), [['verify:3', 2]]);
+  socket.emit({ ...other, status: 'passed' });
+  socket.emit({ ...other, step: 3, status: 'running' });
+  socket.emit({ state: 'lagged' });
+  assert.deepEqual(locations(), [['verify:3', 2]]);
+  socket.emit({ ...other, step: 3 });
+  assert.deepEqual(locations(), [['verify:3', 2], ['flow:3', 3]]);
 });
 
 test('watch retains verified files after 100 rows and uses only explicit local copy and download actions', async () => {

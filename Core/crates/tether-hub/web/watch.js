@@ -81,16 +81,19 @@ const connectWatchDashboard = (() => {
     });
     const note = missed ? 'Some updates may be missing · Not saved' : 'Up to 100 steps · Not saved';
     if (draw) {
-      let failure;
+      const targets = [];
       for (const group of groups) {
         for (const row of group.rows) {
-          if (row.failure > (failure?.order ?? 0)) failure = { order: row.failure, id: group.id, step: row.step };
+          if (row.failure && row.step !== group.result?.step) {
+            targets.push({ order: row.failure, id: group.id, step: row.step });
+          }
         }
-        if (group.result?.failure > (failure?.order ?? 0)) {
-          failure = { order: group.result.failure, id: group.id, step: group.result.step };
+        if (group.result?.failure) {
+          targets.push({ order: group.result.failure, id: group.id, step: group.result.step });
         }
       }
-      draw({ groups, note, received, failure });
+      targets.sort((left, right) => left.order - right.order);
+      draw({ groups, note, received, targets, failure: targets.at(-1) });
       return;
     }
     const following = inspector.scrollHeight - inspector.clientHeight - inspector.scrollTop < 32;
