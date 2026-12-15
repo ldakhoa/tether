@@ -289,14 +289,15 @@ async fn cancelling_kills_the_build() {
             _ = token.cancelled() => None,
         }
     };
-    let pid_file = stub.pid.clone();
+    let compile = BuildEvent::Log("CompileSwift normal arm64 ContentView.swift".into());
     let cancel = async {
+        // The shell writes the PID after echoing the log, but the async
+        // reader may not have delivered that line yet. Cancellation drops
+        // the reader. Exercise cancellation after both events are observable.
         eventually(|| {
-            pid_file.exists()
-                && !std::fs::read_to_string(&pid_file)
-                    .unwrap()
-                    .trim()
-                    .is_empty()
+            std::fs::read_to_string(&stub.pid)
+                .is_ok_and(|pid| pid.trim().parse::<i32>().is_ok_and(|pid| pid > 0))
+                && steps.lock().unwrap().contains(&compile)
         })
         .await;
         token.cancel();
@@ -319,9 +320,7 @@ async fn cancelling_kills_the_build() {
     assert!(gone(), "sleep {pid} is still running");
     let steps = steps.lock().unwrap();
     assert!(steps.contains(&BuildEvent::Step(BuildStep::Building)));
-    assert!(steps.contains(&BuildEvent::Log(
-        "CompileSwift normal arm64 ContentView.swift".into()
-    )));
+    assert!(steps.contains(&compile));
 }
 
 /// Builds a real fixture app for the simulator. Opt in with `TETHER_BUILD_TESTS=1`; it needs
