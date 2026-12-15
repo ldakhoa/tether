@@ -115,6 +115,7 @@ E160 Local signed cold simulator regression after custom set locking at ed2983e7
 E161 Hosted 64254f74 iOS failure after launch and marker verification, separate frame and stopped provider results.
 E162 Bounded iOS fixture timing, local 26.3 suite and synthetic deadline tests at 5c177a7b.
 E163 U2 L4–6 · Local pool contention and crash fencing in FleetWorkerPoolTests.swift, daemon supervision and CLI forwarding tests at 3c42484c.
+E164 U2 L5–6 · Android 15 local replenishment via Scripts/test-flow-fleet.mjs and preflight refusal tests in FleetWorkerPoolTests.swift.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
