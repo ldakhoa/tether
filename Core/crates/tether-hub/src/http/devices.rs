@@ -355,7 +355,13 @@ async fn relay(
     } else {
         Platform::Android
     };
-    let hello: Reply = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)).await??;
+    // A claim can be in progress on the Mac. Propagate an abandoned
+    // client immediately, before accepting any input or publishing Ready.
+    let hello: Reply = tokio::select! {
+        biased;
+        _ = client.read_u8() => return Ok(()),
+        result = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)) => result??,
+    };
     let session = target.summary["sessionId"].as_str().unwrap();
     let ready = matches!(hello, Reply::Ready);
     let reply = if let Some(cold) = cold

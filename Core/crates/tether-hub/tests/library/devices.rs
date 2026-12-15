@@ -21,6 +21,7 @@ use super::{add, admin, apk, ok, send, watch_message};
 struct TestMac {
     dedicated: bool,
     replaced: Arc<AtomicBool>,
+    stall_claim: Arc<AtomicBool>,
     retire_on_release: Arc<AtomicBool>,
     retired: Arc<AtomicBool>,
     resume_release: Arc<tokio::sync::Notify>,
@@ -102,6 +103,9 @@ impl DeviceAgent for TestMac {
         }
         self.captures.store(0, Ordering::SeqCst);
         self.held.store(true, Ordering::SeqCst);
+        if self.stall_claim.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 
@@ -1226,6 +1230,22 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
         !held.load(Ordering::SeqCst)
     })
     .await;
+    // Disconnect after reservation but before the provider finishes
+    // preparing. Both sides must retire this claim before its 10 s timeout.
+    retirement.stall_claim.store(true, Ordering::SeqCst);
+    let abandoned = dial.open(&route, key).await.unwrap();
+    eventually("claim in preparation", async || held.load(Ordering::SeqCst)).await;
+    drop(abandoned);
+    timeout(
+        Duration::from_secs(3),
+        eventually("abandoned claim released", async || {
+            !held.load(Ordering::SeqCst)
+        }),
+    )
+    .await
+    .unwrap();
+    retirement.stall_claim.store(false, Ordering::SeqCst);
+
     // Reuse the same ID on the same live Mac. The old connection must
     // close without requiring another tool call or revoking the token.
     let mut stale = WsByteStream::new(dial.open(&route, key).await.unwrap());
