@@ -2399,6 +2399,32 @@ async function testPicker(hosts: unknown[], platform = 'ios') {
   return { page, render, opened, view, machines, devices };
 }
 
+test('automation-only Macs stay visible but cannot be used for manual builds or quick open', async () => {
+  const phone = { ...device('A', 'booted'), kind: 'simulator' };
+  const studio = mac('Studio', { sessions: true, devices: [phone] });
+  const worker = { ...studio, browser_disabled: true };
+  const { machines, devices, page, opened, view, render } = await testPicker([worker]);
+  const host = machines().hosts[0];
+  assert.equal(host.available, 0);
+  assert.equal(host.blocked, true);
+  assert.equal(host.note, 'Reserved for automation');
+  machines().select('Studio');
+  assert.equal(machines().hosts.length, 1);
+  assert.equal(view.workspace().searchDevices('').length, 0);
+  machines().browse!();
+  const entry = devices().groups[0].entries[0];
+  assert.equal(entry.available, false);
+  assert.equal(entry.status.text, 'Reserved for automation');
+  await entry.open();
+  render([studio]);
+  const previouslyAvailable = devices().groups[0].entries[0];
+  assert.equal(previouslyAvailable.available, true);
+  render([worker]);
+  await previouslyAvailable.open();
+  assert.deepEqual(opened, []);
+  assert.deepEqual(page.posted, []);
+});
+
 test('the build picker respects platform, hiding, CPU admission, boot exceptions and memory-only limits', async () => {
   const phone = { ...device('A', 'booted'), kind: 'simulator' };
   const stopped = { ...phone, id: 'B', state: 'shutdown' };

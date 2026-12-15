@@ -5,6 +5,7 @@ export interface SelectOption {
 }
 
 export interface DeviceRow {
+  browserDisabled?: boolean;
   key: string;
   name: string;
   host: string;
@@ -89,6 +90,7 @@ export function shareSessionURL(href: string | null, current: string): string | 
 }
 
 export interface MacRow {
+  browserDisabled?: boolean;
   create?: (() => Promise<void>) | null;
   rescan?: { pending: boolean; wait: number; request: (() => Promise<void>) | null } | null;
   inventory?: { label: string; available: string[]; missing: string[] } | null;

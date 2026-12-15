@@ -333,9 +333,9 @@ buildLibrary = (() => {
         const card = cardModel(host, now);
         const available = result.groups.reduce((count, group) =>
           count + group.entries.filter(({ device }) => buildDevice(device, host, fleet).available).length, 0);
-        const blocked = card.over && !available;
+        const blocked = card.browserDisabled || (card.over && !available);
         hosts.push({ ...card, id: host.id, name: host.name, blocked, available, compatible: result.count,
-          note: blocked ? overloadText(host) : card.note });
+          note: card.browserDisabled ? 'Reserved for automation' : blocked ? overloadText(host) : card.note });
       }
       return { ...base, hosts,
         select: id => {

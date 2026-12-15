@@ -108,6 +108,10 @@ function browserName() {
 }
 
 async function open(host, device, buildId, sessionId, automatic = false, action = null) {
+  if (host.browser_disabled) {
+    say('This Mac is reserved for automation.');
+    return;
+  }
   busy = true;
   try {
     const base = `/h/${encodeURIComponent(host.id)}/`;
@@ -315,6 +319,10 @@ function deviceStatus(device, host, me, now) {
   if (device.state === 'unavailable') {
     const reason = typeof device.unavailable_reason === 'string' ? device.unavailable_reason.trim() : '';
     return { text: reason ? `Unavailable: ${reason}` : 'Unavailable', tone: 'off' };
+  }
+  if (host.browser_disabled) {
+    const usage = device.session ? sessionText(device.session, me, now) : '';
+    return { text: usage ? `Reserved for automation · ${usage}` : 'Reserved for automation', tone: 'off' };
   }
   if (host.sessions !== true) return { text: STATES[device.state] || device.state, tone: '' };
   if (device.session && typeof device.session === 'object') {
@@ -650,7 +658,7 @@ function deviceRow(host, device, canOpen, now, me) {
   label.append(element('div', `status ${status.tone}`.trim(), status.text));
   const waits = startText(device, host, me);
   if (waits) label.append(element('div', 'status waits', waits));
-  const openButton = button('Open', canOpen, () => open(host, device), `open:${host.id}:${device.id}`);
+  const openButton = button('Open', canOpen && !host.browser_disabled, () => open(host, device), `open:${host.id}:${device.id}`);
   if (!lastFleet?.accounts) {
     row.append(label, openButton);
     return row;
@@ -929,6 +937,7 @@ function cardModel(host, now) {
   const parts = [];
   if (host.connected) {
     parts.push('Connected');
+    if (host.browser_disabled) parts.push('Automation only');
     if (host.tether_version) parts.push(`Tether ${host.tether_version}`);
     if (load && load.starting_device) parts.push('Starting a device');
   } else {
@@ -945,6 +954,7 @@ function cardModel(host, now) {
     note = overloadText(host);
   }
   return {
+    browserDisabled: !!host.browser_disabled,
     state: parts.join(' · '),
     inventory: runtimeInventory(host),
     level,
@@ -970,7 +980,7 @@ function card(host, canOpen, now) {
   const heading = element('div');
   heading.append(element('h2', '', host.name));
   heading.append(element('span', host.connected ? 'state connected' : 'state', model.state));
-  title.append(heading, button('Open Mac', host.connected && canOpen, () => open(host, null), `open:${host.id}`));
+  title.append(heading, button('Open Mac', host.connected && canOpen && !host.browser_disabled, () => open(host, null), `open:${host.id}`));
   section.append(title);
 
   const metrics = element('dl', 'metrics');
@@ -978,7 +988,7 @@ function card(host, canOpen, now) {
   mark.append(element('dt', '', 'Load'));
   const markValue = element('dd', `mark ${model.level}`, model.levelText);
   mark.append(markValue);
-  metrics.append(mark, metric('Processor', model.cpu), metric('Memory', model.memory), metric('Free devices', model.free));
+  metrics.append(mark, metric('Processor', model.cpu), metric('Memory', model.memory), metric(model.browserDisabled ? 'Free for automation' : 'Free devices', model.free));
   section.append(metrics);
   section.append(element('p', model.over ? 'note over' : 'note', model.note));
   if (model.inventory) {
@@ -1006,7 +1016,7 @@ function publishDashboard() {
   const now = fleet.now ?? Date.now() / 1000;
   const overview = !macsView.hidden;
   const manage = (host, device) => {
-    if (!overview || fleet.role !== 'admin' || fleet.page === false || !host.connected || !host.sessions || !host.manages_devices) return null;
+    if (!overview || host.browser_disabled || fleet.role !== 'admin' || fleet.page === false || !host.connected || !host.sessions || !host.manages_devices) return null;
     if (device && (device.session || device.start || !['booted', 'shutdown'].includes(device.state)
       || !['simulator', 'emulator'].includes(device.kind))) return null;
     return async () => {
@@ -1054,6 +1064,7 @@ function publishDashboard() {
         key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name, factor: formFactor(device),
         detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
         waiting: startText(device, host, me), favorite: !!device.favorite, hidden: !!device.hidden,
+        browserDisabled: !!host.browser_disabled,
         open: () => open(host, device),
         toggleFavorite: fleet.accounts ? () => updateDevice(host, device, { action: 'favorite', enabled: !device.favorite }) : null,
         edit: fleet.role === 'admin' ? () => editDevice(host, device) : null,

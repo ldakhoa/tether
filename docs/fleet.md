@@ -619,7 +619,10 @@ the MCP client each opt in separately:
 alongside `--fleet-agent-access` to either standalone command above. Use a separate
 state directory and restrict device tokens to trusted automation. The daemon uses
 an empty in-memory pairing store, refuses browser pairing and takeover, and leaves
-its local MCP socket closed. A token can still request live watch and approved
+its local MCP socket closed. When the Mac advertises automation-only mode,
+the hub also denies Web Remote and pairing requests, including administrator
+requests. The dashboard shows capacity for automation and excludes this Mac
+from manual build testing. A token can still request live watch and approved
 tools. The flag does not limit which Fleet device tokens have access, prevent local
 OS users or other daemons from operating devices, or reset device data between jobs.
 Keep it off when developers need to use Web Remote on this host.

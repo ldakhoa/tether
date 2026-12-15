@@ -52,7 +52,7 @@ export function Device({ device, canOpen, checkbox }: { device: DeviceRow; canOp
           <Button variant="ghost" size="icon-sm" aria-label={`Edit details for ${device.name} on ${device.host}`}
             onClick={device.edit}><Ellipsis size={17} aria-hidden /></Button>
         </Tooltip>}
-        <Button variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen}
+        <Button variant="outline" size="sm" data-list-item="main" data-list-key={`device:${device.key}`} className="ml-1" onClick={device.open} disabled={!canOpen || device.browserDisabled}
           aria-describedby={statusId} aria-label={`Open ${device.name} on ${device.host}`}>Open</Button>
       </div>}
     </div>
@@ -71,7 +71,7 @@ export function MacCard({ mac, children, noteId, availability }: {
   mac: Omit<MacRow, 'open'>; children: ReactNode; noteId?: string; availability?: string;
 }) {
   const measurements = [['Load', mac.levelText], ['Processor', mac.cpu], ['Memory', mac.memory],
-    availability ? ['For this build', availability] : ['Free devices', mac.free]];
+    availability ? ['For this build', availability] : [mac.browserDisabled ? 'Free for automation' : 'Free devices', mac.free]];
   return (
     <div className="fleet-card px-4 py-3">
       <div className="flex items-center gap-3">
@@ -225,7 +225,7 @@ export function Overview({ fleet }: { fleet: FleetView }) {
         </div>
         <div className="grid gap-3">
           {fleet.hosts.map(mac => <MacCard key={mac.id} mac={mac}>
-            <Button variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected} onClick={mac.open}>Open Mac</Button>
+            <Button variant="outline" size="sm" disabled={!fleet.canOpen || !mac.connected || mac.browserDisabled} onClick={mac.open}>Open Mac</Button>
           </MacCard>)}
           {!fleet.hosts.length && <p className="text-secondary">No Macs have been added to this fleet yet.</p>}
         </div>
