@@ -43,3 +43,13 @@ jobs:
             curl -fsS -H 'Host: fleet.example.org' "$base$route" -o "$RUNNER_TEMP/response"
             test -s "$RUNNER_TEMP/response"
           done
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Verify local setup, Web Remote and authenticated watch on a fresh volume
+        run: |
+          set -euo pipefail
+          id=$(docker run -d --network host -e TETHER_HUB_LISTEN=127.0.0.1:48641 tether-hub:test)
+          trap 'docker rm -fv "$id" >/dev/null' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:48641/healthz | grep -qx ok
+          node --test Tools/tether-distribution/hub/smoke.mjs
