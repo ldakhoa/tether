@@ -857,3 +857,20 @@ async fn replaced_device_cancels_only_its_lease_and_stays_busy_until_release() {
     assert!(queued.disconnected.is_cancelled());
     assert!(!replacement.disconnected.is_cancelled());
 }
+
+#[tokio::test]
+async fn full_control_channel_does_not_consume_a_circuit_slot() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let sender = lock(&shared.hosts)["one"].sender.clone();
+    for _ in 0..sender.capacity() {
+        sender.try_send(HubMessage::Rescan).unwrap();
+    }
+    let lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    assert!(matches!(lease.open().await, Err(CircuitError::Busy)));
+    assert!(lock(&shared.circuits).is_empty());
+    assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
+    while let Ok(message) = receiver.try_recv() {
+        assert!(matches!(message, HubMessage::Rescan));
+    }
+}

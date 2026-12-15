@@ -1265,7 +1265,18 @@ impl Shared {
     ) -> Result<Circuit, CircuitError> {
         let circuit = secrets::random_secret();
         let (deliver, delivered) = oneshot::channel();
-        let (sender, connection) = {
+        let message = match agent {
+            Some((device, _)) => HubMessage::OpenAgentCircuit {
+                circuit: circuit.clone(),
+                device: device.to_owned(),
+                library_transfers: true,
+                watch_edge: Some(tether_hub_link::watch::EDGE),
+            },
+            None => HubMessage::OpenCircuit {
+                circuit: circuit.clone(),
+            },
+        };
+        let connection = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
             if let Some((device, revision)) = agent {
@@ -1285,6 +1296,12 @@ impl Shared {
             if host.pending_circuits >= MAX_PENDING_CIRCUITS {
                 return Err(CircuitError::Busy);
             }
+            // Dispatch under the same lock as identity, ownership and load
+            // checks. claim_circuit takes this lock before reading circuits,
+            // so even an immediate response sees the registered request.
+            host.sender
+                .try_send(message)
+                .map_err(|_| CircuitError::Busy)?;
             host.pending_circuits += 1;
             lock(&self.circuits).insert(
                 circuit.clone(),
@@ -1295,7 +1312,7 @@ impl Shared {
                     deliver,
                 },
             );
-            (host.sender.clone(), host.connection)
+            host.connection
         };
         let _wait = CircuitWait {
             shared: self,
@@ -1303,18 +1320,6 @@ impl Shared {
             connection,
             circuit: &circuit,
         };
-        let message = match agent {
-            Some((device, _)) => HubMessage::OpenAgentCircuit {
-                circuit: circuit.clone(),
-                device: device.to_owned(),
-                library_transfers: true,
-                watch_edge: Some(tether_hub_link::watch::EDGE),
-            },
-            None => HubMessage::OpenCircuit {
-                circuit: circuit.clone(),
-            },
-        };
-        sender.try_send(message).map_err(|_| CircuitError::Busy)?;
         match tokio::time::timeout(CIRCUIT_CLAIM_TIMEOUT, delivered).await {
             Ok(Ok(circuit)) => Ok(circuit),
             Ok(Err(_)) => Err(CircuitError::NotConnected),
