@@ -34,7 +34,7 @@ struct Target {
 }
 
 fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
-    let mut hosts = shared.agent_listing();
+    let mut hosts = shared.agent_listing(hash);
     let fleet = shared.fleet();
     fleet
         .team

@@ -280,6 +280,7 @@ struct CircuitWait<'a> {
 
 #[cfg(test)]
 mod circuit_tests;
+mod pools;
 mod queue;
 
 impl Drop for CircuitWait<'_> {
@@ -349,6 +350,7 @@ pub struct Shared {
     /// How many devices agents may keep started on one Mac; `None` lets each Mac work it out
     /// from its memory.
     pub agent_devices: Option<u32>,
+    pools: pools::Pools,
     registry: Mutex<Registry>,
     hosts: Mutex<HashMap<String, LiveHost>>,
     circuits: Mutex<HashMap<String, PendingCircuit>>,
@@ -455,6 +457,10 @@ impl Shared {
             sign_ins: crate::accounts::SignIns::default(),
             uploads: Arc::new(tokio::sync::Semaphore::new(4)),
             inspections: tokio::sync::Semaphore::new(4),
+            pools: pools::Pools::load(
+                state.path(),
+                std::env::var_os("TETHER_HUB_REQUIRE_DEVICE_POOLS").is_some(),
+            )?,
             state,
             history,
             policy,
@@ -809,19 +815,26 @@ impl Shared {
     }
 
     pub fn device_listing(&self, include_builds: bool) -> Vec<serde_json::Value> {
-        self.build_listing(include_builds, false)
+        self.build_listing(include_builds, None)
     }
 
     /// Internal agent selection snapshot. Never expose connection generations
     /// or provisional agent reservations as Mac-reported browser sessions.
-    pub(crate) fn agent_listing(&self) -> Vec<serde_json::Value> {
-        self.build_listing(false, true)
+    pub(crate) fn agent_listing(&self, hash: &str) -> Vec<serde_json::Value> {
+        self.build_listing(false, Some(hash))
     }
 
-    fn build_listing(&self, include_builds: bool, for_agents: bool) -> Vec<serde_json::Value> {
+    fn build_listing(
+        &self,
+        include_builds: bool,
+        agent_hash: Option<&str>,
+    ) -> Vec<serde_json::Value> {
         self.refresh();
         let last_seen = self.history.last_seen();
         let fleet = self.fleet();
+        let agent = agent_hash
+            .and_then(|hash| fleet.team.device_token_id(hash))
+            .map(|id| (id, fleet.team.mac_token_ids().collect::<HashMap<_, _>>()));
         // Members are named as the hub names them now, not as the Mac heard it at pairing.
         let names: HashMap<String, String> = fleet
             .identities()
@@ -890,7 +903,21 @@ impl Shared {
                     "device_agent": live.is_some_and(|host| host.device_agent),
                     "devices": devices,
                 });
-                if for_agents && let Some(host) = live {
+                // Only this snapshot emits revisions. Every inspection, immediate
+                // claim and queued claim resolves its target here before admission.
+                // A reconnect creates new revisions even for an identical device.
+                if let (Some((token, macs)), Some(host)) = (&agent, live) {
+                    let mode = if host.single_use {
+                        pools::Mode::SingleUse
+                    } else if host.agents_only {
+                        pools::Mode::AgentsOnly
+                    } else {
+                        pools::Mode::Shared
+                    };
+                    if !self.pools.allows(macs.get(host.token_hash.as_str()).copied(), token, mode) {
+                        row["device_agent"] = false.into();
+                        return row;
+                    }
                     row["agents_only"] = host.agents_only.into();
                     row["single_use"] = (host.single_use && devices.len() == 1).into();
                     row["agent_load"] = level(fresh).into();

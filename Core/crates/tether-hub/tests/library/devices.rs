@@ -1242,3 +1242,102 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
     unsupervised.stop().await;
     fleet.stop().await;
 }
+
+#[tokio::test]
+async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
+    let mut fleet = Fleet::start("device-pools").await;
+    let cookie = admin(&fleet).await;
+    let issue = async |name: &str, host: bool| {
+        ok(send(
+            &fleet,
+            &cookie,
+            "POST",
+            "/api/account",
+            json!({
+                "action":"token","name":name,"host":host,"devices":!host,"write":false
+            }),
+        )
+        .await)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let host = issue("Worker", true).await;
+    let allowed = issue("Allowed", false).await;
+    let other = issue("Other", false).await;
+    let settings = ok(fleet.get("/api/account", &cookie).await);
+    let id = |name: &str| {
+        &settings["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["id"]
+    };
+    let policy = fleet.state_dir.join("device-pools.json");
+    let configure = |mode: &str| {
+        std::fs::write(
+            &policy,
+            json!([{"mac":id("Worker"),"mode":mode,"tokens":[id("Allowed")]}]).to_string(),
+        )
+        .unwrap()
+    };
+    configure("shared");
+    fleet.restart().await;
+    let page = PageServer::start("mac").await;
+    let actions = Arc::new(TestMac::default());
+    let mac = fleet
+        .connect_actions(&host, &page, actions.clone(), true)
+        .await;
+    let list = async |hub: &Fleet, key: &str| {
+        ok(hub
+            .send(
+                "GET",
+                "/api/v1/devices",
+                &[("authorization", &format!("Bearer {key}"))],
+                "",
+            )
+            .await)
+    };
+    eventually("authorized device", async || {
+        list(&fleet, &allowed).await["items"][0]["sessionId"].is_string()
+    })
+    .await;
+    let snapshot = list(&fleet, &allowed).await;
+    let session = snapshot["items"][0]["sessionId"].as_str().unwrap();
+    let rev = snapshot["items"][0]["revision"].as_str().unwrap();
+    assert_eq!(list(&fleet, &other).await["items"], json!([]));
+    for path in [
+        format!("/api/v1/devices/{session}"),
+        format!("/api/v1/devices/{session}?revision={rev}&wait=2"),
+        format!("/api/v1/sessions/{session}/screenshot"),
+    ] {
+        assert_eq!(
+            fleet
+                .send(
+                    "GET",
+                    &path,
+                    &[("authorization", &format!("Bearer {other}"))],
+                    ""
+                )
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+    }
+    mac.stop().await;
+    configure("single_use");
+    fleet.restart().await;
+    let mac = fleet.connect_actions(&host, &page, actions, true).await;
+    eventually("shared Mac visible", async || {
+        fleet
+            .get("/api/fleet", &cookie)
+            .await
+            .text()
+            .contains("Phone + Pro")
+    })
+    .await;
+    assert_eq!(list(&fleet, &allowed).await["items"], json!([]));
+    mac.stop().await;
+    fleet.stop().await;
+}

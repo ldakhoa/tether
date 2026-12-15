@@ -504,6 +504,19 @@ impl Team {
         self.scoped_key(hash, write, false)
     }
 
+    pub(crate) fn device_token_id(&self, hash: &str) -> Option<&str> {
+        self.scoped_key(hash, false, true).map(|(_, id)| id)
+    }
+
+    pub(crate) fn mac_token_ids(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.people
+            .iter()
+            .filter(|owner| owner.role == Role::Admin)
+            .flat_map(|owner| owner.tokens.iter())
+            .filter(|token| token.host.is_some() && token.expires.is_none_or(|until| until > now()))
+            .map(|token| (token.hash.as_str(), token.id.as_str()))
+    }
+
     pub fn device_key(&self, hash: &str) -> Option<&str> {
         self.scoped_key(hash, false, true).map(|(key, _)| key)
     }
