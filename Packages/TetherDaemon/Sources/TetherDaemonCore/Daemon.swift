@@ -78,7 +78,7 @@ public enum Daemon {
             throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before starting a dedicated simulator.")
         }
         try checkCapacity(state)
-        return try FleetWorkerPool(pool)
+        return try FleetWorkerPool(pool, state: state)
     }
 
     private static func serve(
@@ -97,9 +97,9 @@ public enum Daemon {
         let reservation = try reserveWorker(
             pool: options.fleetWorkerPool, state: state, simulator: options.fleetSimulator != nil
         )
-        // A log correlation ID is never used for admission or cleanup.
+        // The generation identifies a reservation but grants no access.
         let dedicated = options.fleetSimulator != nil || options.fleetEmulator != nil
-        var generation = dedicated ? ["worker_generation": UUID().uuidString] : [:]
+        var generation = dedicated ? ["worker_generation": reservation?.generation ?? UUID().uuidString] : [:]
         if let reservation {
             generation["pool_slot"] = String(reservation.number)
             output.emit("pool_reserved", "Reserved local worker capacity.", fields: generation)

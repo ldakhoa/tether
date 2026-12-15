@@ -7,6 +7,10 @@ import Synchronization
 /// the process never frees capacity while its guest might still be running.
 final class FleetWorkerPool: Sendable {
     static let marker = ".tether-occupied"
+    static let attribute = "dev.tether.fleet.worker.v1"
+    let generation = UUID().uuidString
+    private let state: URL
+    private let record: [UInt8]
     private let released = Mutex(false)
     let number: Int
     private let root: URL
@@ -24,8 +28,30 @@ final class FleetWorkerPool: Sendable {
         return handle
     }
 
-    init(_ root: URL) throws {
+    private static func identity(_ handle: FileHandle) throws -> String {
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else {
+            throw DaemonOptionError(message: "Cannot identify the Fleet worker directory.")
+        }
+        return "\(info.st_dev):\(info.st_ino)"
+    }
+
+    // The marker stays empty so retirement still uses a single rmdir.
+    // The CLI checks these identities without reading paths from disk.
+    private func checkRecord() throws {
+        var bytes = [UInt8](repeating: 0, count: record.count)
+        let count = bytes.withUnsafeMutableBytes {
+            fgetxattr(marker.fileDescriptor, Self.attribute, $0.baseAddress, $0.count, 0, 0)
+        }
+        guard count == record.count, bytes == record else {
+            throw DaemonOptionError(message: "Fleet worker generation changed. Inspect the pool before reuse.")
+        }
+    }
+
+    init(_ root: URL, state: URL) throws {
         self.root = root
+        self.state = state
+        let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
         let pool = try Self.openDirectory(AT_FDCWD, root.path)
         defer { withExtendedLifetime(pool) {} }
         for index in 1...16 {
@@ -48,6 +74,14 @@ final class FleetWorkerPool: Sendable {
             number = index
             slot = candidate
             marker = try Self.openDirectory(candidate.fileDescriptor, Self.marker)
+            let identities = try [stateDirectory, slot, marker].map(Self.identity)
+            record = Array(([generation, name] + identities).joined(separator: ":").utf8)
+            let saved = record.withUnsafeBytes {
+                fsetxattr(marker.fileDescriptor, Self.attribute, $0.baseAddress, $0.count, 0, XATTR_CREATE)
+            }
+            guard saved == 0 else {
+                throw DaemonOptionError(message: "Cannot record the Fleet worker generation. Inspect the slot and extended attribute support.")
+            }
             try verify()
             return
         }
@@ -59,14 +93,12 @@ final class FleetWorkerPool: Sendable {
         defer { withExtendedLifetime(pool) {} }
         let current = try Self.openDirectory(pool.fileDescriptor, String(number))
         let occupant = try Self.openDirectory(current.fileDescriptor, Self.marker)
-        for (original, found) in [(slot, current), (marker, occupant)] {
-            var a = stat()
-            var b = stat()
-            guard fstat(original.fileDescriptor, &a) == 0, fstat(found.fileDescriptor, &b) == 0,
-                  a.st_dev == b.st_dev, a.st_ino == b.st_ino else {
-                throw DaemonOptionError(message: "Fleet worker slot changed. Inspect the pool before reuse.")
-            }
+        let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
+        let identities = try [stateDirectory, current, occupant].map(Self.identity)
+        guard record == Array(([generation, String(number)] + identities).joined(separator: ":").utf8) else {
+            throw DaemonOptionError(message: "Fleet worker directories changed. Inspect the pool before reuse.")
         }
+        try checkRecord()
     }
 
     /// Called only after successful provider retirement. Never recursively
