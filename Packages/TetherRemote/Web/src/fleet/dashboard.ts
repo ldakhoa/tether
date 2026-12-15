@@ -73,7 +73,8 @@ export type BuildPicker = {
   close: () => void;
   select: (hostId: string | null) => void;
 } & ({
-  hosts: Array<Omit<MacRow, 'open'> & { blocked: boolean }>;
+  hosts: Array<Omit<MacRow, 'open'> & { blocked: boolean; available?: number; compatible?: number }>;
+  browse?: () => void;
 } | {
   host: string | null;
   words: string;

@@ -2371,7 +2371,7 @@ test('the app breadcrumb selects its catalog and lets the user change apps', asy
 async function testPicker(hosts: unknown[], platform = 'ios') {
   const page = fleetPage(address => {
     if (address === '/api/v1/builds/23') return { status: 200, body: { ...sampleBuild, platform } };
-    if (address.endsWith('config.json')) return { status: 200, body: { hostId: 'test' } };
+    if (address.endsWith('config.json')) return { status: 200, body: { hostId: 'test', versions: { max: 13 } } };
     if (address.endsWith('pairing')) return { status: 200, body: { code: '123456' } };
     return { status: 401, body: {} };
   }, '?build=23');
@@ -2420,6 +2420,9 @@ test('the build picker respects platform, hiding, CPU admission, boot exceptions
   assert.match(machines().hosts[0].note, /processor/);
   assert.match(machines().hosts[1].state, /Starting a device/);
   assert.equal(machines().hosts[1].free, '2 of 4');
+  assert.deepEqual(Array.from(machines().hosts, item => [item.available, item.compatible]), [[0, 1], [1, 1], [1, 2], [0, 1]]);
+  machines().select('CPU');
+  assert.equal(machines().hosts.length, 4);
   machines().select('Memory');
   const entries = devices().groups[0].entries;
   assert.deepEqual(Array.from(entries, entry => entry.available), [true, false]);
@@ -2429,6 +2432,50 @@ test('the build picker respects platform, hiding, CPU admission, boot exceptions
   assert.equal(machines().hosts.length, 4);
   const android = await testPicker(targets, 'android');
   assert.deepEqual(Array.from(android.machines().hosts, host => host.id), ['Other']);
+});
+
+test('all Macs build selection scopes identical device IDs and follows live eligibility and search', async () => {
+  const phone = { ...device('A', 'booted'), kind: 'simulator', name: 'Office Phone' };
+  const first = mac('First', { sessions: true, devices: [phone, { ...phone, id: 'x', hidden: true }] });
+  const second = mac('Second', { sessions: true, devices: [phone, { ...phone, id: 'y', kind: 'physical' }] });
+  const { machines, devices, render, page, opened } = await testPicker([first, second]);
+  const stale = machines();
+  render([first]);
+  stale.browse!();
+  assert.equal(machines().hosts.length, 1);
+  render([first, second]);
+  machines().browse!();
+  assert.equal(devices().host, 'All Macs');
+  const entries = devices().groups[0].entries;
+  assert.equal(entries.length, 2);
+  assert.notEqual(entries[0].key, entries[1].key);
+  devices().find('office SECOND', 'iOS 26.0');
+  assert.equal(devices().groups[0].entries.length, 1);
+  const target = devices().groups[0].entries[0];
+  assert.equal(target.host, 'Second');
+  render([first, { ...second, overload: { cpu: true } }]);
+  await target.open();
+  await devices().groups[0].entries[0].open();
+  assert.deepEqual(page.posted, []);
+  render([first]);
+  assert.equal(devices().groups.length, 0);
+  render([first, second]);
+  await devices().groups[0].entries[0].open();
+  assert.deepEqual(opened, ['/h/Second/?device=A&build=23#pair=123456']);
+});
+
+test('the picker resumes the exact personal hold on an overloaded Mac and excludes expired holds', async () => {
+  const session = { holder: 'member', member: { id: 'm_me' }, state: 'waiting', id: 'held', until: NOW + 60 };
+  const phone = { ...device('A', 'booted'), kind: 'simulator', session };
+  const host = mac('Lab', { sessions: true, overload: { cpu: true }, devices: [
+    phone, { ...phone, id: 'B', session: { ...session, until: NOW } },
+  ] });
+  const { machines, devices, opened } = await testPicker([host]);
+  assert.equal(machines().hosts[0].available, 1);
+  machines().select('Lab');
+  assert.equal(devices().groups[0].entries[1].available, false);
+  await devices().groups[0].entries[0].open();
+  assert.deepEqual(opened, ['/h/Lab/?device=A&build=23&session=held#pair=123456']);
 });
 
 test('test devices filter by original name and version, update holds live and reject stale opens', async () => {

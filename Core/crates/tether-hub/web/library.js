@@ -293,12 +293,23 @@ buildLibrary = (() => {
       : build.platform === 'android' && device.platform === 'android' && device.kind !== 'physical';
   }
 
+  function buildDevice(device, host, fleet) {
+    const status = deviceStatus(device, host, fleet.member_id, fleet.now);
+    const session = status.tone === 'mine' ? device.session : null;
+    const expired = session?.state === 'waiting' && Number.isFinite(session.until) &&
+      session.until <= (fleet.now ?? sessionReportTime / 1000) + (Date.now() - sessionReportTime) / 1000;
+    return {
+      status: expired ? { text: 'Session expiry pending', tone: 'off' } : status,
+      available: !expired && !['held', 'off'].includes(status.tone),
+      sessionId: session?.id,
+    };
+  }
+
   function picker() {
     const choice = testing;
     const fleet = lastFleet;
     if (!choice || !fleet?.accounts || fleet.page === false) return null;
-    const { build, hostId, words, version } = choice;
-    const me = fleet.member_id;
+    const { build, hostId, words, version, allHosts } = choice;
     const now = fleet.now ?? Date.now() / 1000;
     const accepts = device => compatible(build, device);
     const change = next => {
@@ -310,38 +321,46 @@ buildLibrary = (() => {
       id: build.id, title: `${build.name} · ${title(build)}`, close: () => change(null),
       select: id => change({ build, hostId: id, words: '', version: '' }),
     };
-    if (hostId === null) {
+    if (hostId === null && !allHosts) {
       const hosts = [];
       for (const host of fleet.hosts) {
         const result = findDevices({ ...fleet, hosts: [host] }, { words: '', version: '' }, accepts);
         if (!result.count) continue;
         const card = cardModel(host, now);
-        const blocked = card.over && !result.groups.some(group => group.entries.some(({ device }) =>
-          !['held', 'off'].includes(deviceStatus(device, host, me, now).tone)));
-        hosts.push({ ...card, id: host.id, name: host.name, blocked });
+        const available = result.groups.reduce((count, group) =>
+          count + group.entries.filter(({ device }) => buildDevice(device, host, fleet).available).length, 0);
+        const blocked = card.over && !available;
+        hosts.push({ ...card, id: host.id, name: host.name, blocked, available, compatible: result.count,
+          note: blocked ? overloadText(host) : card.note });
       }
-      return { ...base, hosts };
+      return { ...base, hosts,
+        select: id => {
+          if (lastFleet === fleet && hosts.some(host => host.id === id && !host.blocked)) base.select(id);
+        },
+        browse: () => {
+          if (lastFleet === fleet && hosts.length) change({ ...choice, allHosts: true });
+        },
+      };
     }
     const host = fleet.hosts.find(item => item.id === hostId && item.connected);
-    const result = findDevices({ ...fleet, hosts: host ? [host] : [] }, { words, version }, accepts);
+    const result = findDevices(allHosts ? fleet : { ...fleet, hosts: host ? [host] : [] }, { words, version }, accepts);
     if (version && !result.versions.includes(version)) result.versions.push(version);
     return {
-      ...base, host: host?.name ?? null, words, version,
+      ...base, host: allHosts ? 'All Macs' : host?.name ?? null, words, version,
       versions: result.versions.map(value => ({ value, label: versionLabel(value) })),
       find: (words, version) => change({ ...choice, words, version }),
       groups: result.groups.map(group => ({
         key: group.key, label: group.label,
-        entries: group.entries.map(({ device }) => {
-          const status = deviceStatus(device, host, me, now);
-          const available = !['held', 'off'].includes(status.tone);
+        entries: group.entries.map(({ device, host }) => {
+          const { status, available, sessionId } = buildDevice(device, host, fleet);
           return {
-            key: device.id, name: device.name, platform: device.platform, host: host.name, available,
-            detail: deviceDetail(host, device), status, waiting: startText(device, host, me),
+            key: JSON.stringify([host.id, device.id]), name: device.name, platform: device.platform, host: host.name, available,
+            detail: deviceDetail(host, device), status, waiting: startText(device, host, fleet.member_id),
             favorite: !!device.favorite, toggleFavorite: null, edit: null,
             open: async () => {
-              if (!available || testing !== choice || lastFleet !== fleet) return;
+              if (!available || testing !== choice || lastFleet !== fleet || busy || !buildDevice(device, host, fleet).available) return;
               change(null);
-              await open(host, device, build.id);
+              await open(host, device, build.id, sessionId);
             },
           };
         }),
@@ -362,13 +381,14 @@ buildLibrary = (() => {
     for (const { entries } of available.groups) {
       for (const { device, host } of entries) {
         if (!compatible(build, device)) continue;
-        const state = deviceStatus(device, host, fleet.member_id, fleet.now);
+        const { status: state, available, sessionId } = buildDevice(device, host, fleet);
         const row = element('li');
         const text = element('div', 'device', device.name);
         text.append(element('div', 'detail', `${systemText(device)} · ${host.name}`), element('div', `status ${state.tone}`, state.text));
-        row.append(text, button('Open', !['off', 'held'].includes(state.tone), () => {
+        row.append(text, button('Open', available, () => {
+          if (busy || !buildDevice(device, host, fleet).available) return;
           dialog.close();
-          open(host, device, build.id);
+          open(host, device, build.id, sessionId);
         }));
         list.append(row);
       }
