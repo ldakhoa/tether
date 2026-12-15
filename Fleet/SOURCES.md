@@ -119,6 +119,7 @@ E164 U2 L5–6 · Android 15 local replenishment via Scripts/test-flow-fleet.mjs
 E165 U2 L6 · doctor/worker.rs, CLI integration and FleetWorkerPoolLiveTests check a single logged pool slot during stopped Android provisioning, retirement and process loss.
 E166 Hosted cec6c761 · Core run 49623067499 and Fleet image run 49623067470, including YAML release uncertainty and authenticated watch on a fresh volume.
 E167 CI · fleet-frame.yml runs worker contention, measurement, simulator cleanup and probe regression checks.
+E168 Local L4–6 · 6c2f267e parallel warm Android worker test, Fleet/watch-pair-pool-2026-12-16.json and WATCH-MEASUREMENTS.md.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

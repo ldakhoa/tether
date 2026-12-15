@@ -160,7 +160,9 @@ capacity or interactive latency budgets.
 Use the same local builds, with Android SDK and the API 35 Google APIs
 arm64 image installed. Run on a dedicated test Mac with room for two
 additional headless emulators. The harness checks for normal macOS memory
-pressure and 12 GiB free before starting each member of the pair.
+pressure and 12 GiB free before starting each member of the warm pair.
+If macOS reports warning pressure, it waits up to 30 one-second intervals
+for normal pressure. Critical or unknown readings stop the test immediately.
 These are conservative test conditions. They do not set production
 capacity. The run can also start single workers sequentially for idle
 expiry and native suite checks.
@@ -176,6 +178,9 @@ concurrent stream measurement. The single-device native suites that
 follow still boot their own emulators in sequence.
 
 Two daemon processes use different host tokens and private AVD homes.
+Both use one local pool with slots 1 and 16. Check that two occupancy
+markers exist while both leases are live and only the second remains
+after the first daemon retires. Both must be absent after the second exits.
 The first MCP client holds its device while the second worker boots.
 A different control token must be refused on that pinned device. Its
 next request explicitly allows the other revision as an alternative.
@@ -250,6 +255,30 @@ Pressure stayed normal across 66 samples. Both guests exited independently.
 The marked decline in emulator CPU makes timing relative to boot important.
 A single quiet final interval cannot establish steady-state CPU. Repeat
 under sustained input before selecting concurrency limits.
+
+### Two local pool slots, 16 December 2026
+
+[Raw counters](watch-pair-pool-2026-12-16.json) from harness 6c2f267e
+and debug binaries built at 0823f94b. Repeat the warm pair command with
+`TETHER_TEST_FLEET_LOGIN=1 TETHER_TEST_TWO_WORKER_WINDOWS=3`. One M5 Pro,
+18 logical CPUs, 24 GiB, macOS 27.2.1, Android 15, Emulator 37.3.10.
+Another emulator process was already running outside the test. Its resource
+usage is excluded from the process samples but contributes to host pressure.
+
+| Window | Wall ms | Both emulators CPU % | Both daemons CPU % | Hub CPU % | Slot 1 guest peak RSS MiB | Slot 16 guest peak RSS MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 10684 | 909.0 | 45.8 | 0.6 | 2083.4 | 2833.6 |
+| 2 | 10691 | 833.9 | 52.7 | 0.5 | 1935.1 | 2189.0 |
+| 3 | 10703 | 710.0 | 43.7 | 0.4 | 1752.8 | 2785.9 |
+
+Two earlier attempts stopped at warning pressure before provisioning
+the pair. The successful trial needed no wait before either start.
+All 33 samples during the 32,078 ms of simultaneous Watch showed warning
+pressure. Both viewers received a 591 × 1280 PNG, then 1 and 38 more
+respectively without scripted input. After slot 1 retired, slot 16 retained
+its guest and served a new viewer. Both markers and private homes cleared.
+This validates independent retirement under pressure. It cannot establish
+a safe density or steady-state frame rate.
 
 ### Local warm pair, 16 December 2026
 
