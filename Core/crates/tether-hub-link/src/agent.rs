@@ -204,6 +204,9 @@ pub enum Admission {
     Capacity,
 }
 
+/// Definitive pre-grant response from the hub. No request reached the Mac.
+pub const RESERVED: &str = "Device already in use.";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClaimError {
     #[error("{0}")]

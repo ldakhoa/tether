@@ -111,7 +111,9 @@ tether flow run smoke.yaml --hub https://hub.example.com --model 'iPhone 17' --m
   `--build`, use an already installed app. A launch supports named arguments, not an environment
   or a positional argument list. See [supported actions](#replaying-on-a-fleet-device).
 - `--parallel 1` through `--parallel 16` distributes independent files across free, visible
-  simulators or emulators, preferring running devices. Give `--build` or `--platform ios|android`,
+  simulators or emulators. The runner deprioritizes over-limit Macs and cold devices
+  waiting on another boot. It favors running devices and spreads comparable jobs
+  across Macs using recent load reports. Give `--build` or `--platform ios|android`,
   not both. Don't combine this with `--session` or `--device`. No more devices are selected than
   runnable files. Each ready device takes the next file. A failed setup or device error retires
   that worker; others can take **unstarted** files. A failed flow is never retried. Product
@@ -155,15 +157,18 @@ until shutdown, not just until the flow ends. It doesn't change the Mac's prefer
 shows the request, not a guarantee that every device used it. Check **Devices** for the active
 reduced-service mode on a running simulator.
 
-**Waiting for the Mac.** `--admission-timeout` gives each selected device its own wait budget
+**Waiting for the Mac.** `--admission-timeout` gives each worker its own wait budget
 in seconds (default 600; 0 for one attempt, otherwise 0.001–86400). A Mac can report high CPU
 or memory use, critically low memory, another start ahead of this one, or no room under the
-[agent device limit](fleet.md#when-a-mac-is-full). The CLI prints the reason to stderr, releases
-any hold and tries the same session again after two seconds if time remains. People waiting to
-start a device go first. Changing reasons does not restart the timer.
+[agent device limit](fleet.md#when-a-mac-is-full). Before the first grant, a parallel
+worker can switch to an unused match if admission must wait or the hub reports an
+existing reservation. Workers share up to one spare per worker from the initial list.
+They keep the same deadline. Explicit device and session pins always stay on target.
+After a grant, an explicit wait response before boot releases the hold and retries
+the same target after two seconds if time remains. People waiting to start go first.
 
 This only applies **before** the Mac starts the device. It doesn't cut short a boot, install or
-step. A device held by someone else, a denial, a lost connection or an unconfirmed release
+step. A Mac ownership denial, a lost connection or an unconfirmed release
 stops that worker without retrying. Update the hub and Mac together: a Mac that doesn't support
 the start check can refuse to boot. If the wait expires, a single-device run exits 2. With
 `--parallel`, other workers can still finish the suite; waiters stop when the last file is taken.

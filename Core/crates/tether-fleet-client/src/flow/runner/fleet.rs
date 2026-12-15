@@ -63,12 +63,12 @@ struct Device {
 impl Device {
     fn hold(
         fleet: &Fleet,
-        selection: &Selection,
+        selection: &mut Selection,
+        mut alternate: impl FnMut() -> Option<Selection>,
         label: &str,
         drained: &CancellationToken,
         mut before_boot: impl FnMut(&mut Self) -> Result<(), &'static str>,
     ) -> Result<Option<Self>, &'static str> {
-        let row = &selection.row;
         let runtime = Builder::new_current_thread()
             .enable_all()
             .build()
@@ -83,7 +83,10 @@ impl Device {
         };
         let deadline = Instant::now() + fleet.admission_timeout;
         let mut last = None;
+        let mut switched = false;
+        let mut granted = false;
         loop {
+            let row = &selection.row;
             let claim = device.runtime.block_on(async {
                 let connect = async {
                     if last.is_some() {
@@ -107,20 +110,40 @@ impl Device {
                     biased;
                     _ = fleet.stop.cancelled() => Err(CANCELLED),
                     _ = drained.cancelled() => Ok(None),
-                    _ = sleep_until(deadline), if last.is_some() => Err(EXPIRED),
+                    _ = sleep_until(deadline), if last.is_some() || switched => Err(EXPIRED),
                     result = connect => result,
                 }
             })?;
+            // Only explicit admission responses may redirect a worker. A lost
+            // connection or a boot attempt permanently rules out reselection.
+            let available_elsewhere = match &claim {
+                Some(Err(ClaimError::Waiting(_))) => true,
+                Some(Err(ClaimError::Refused(message))) => {
+                    message == tether_hub_link::agent::RESERVED
+                }
+                _ => false,
+            };
+            if !granted
+                && available_elsewhere
+                && Instant::now() < deadline
+                && let Some(next) = alternate()
+            {
+                *selection = next;
+                switched = true;
+                diagnostic!("{label}: trying another matching device before dispatch.");
+                continue;
+            }
             let reason = match claim {
                 None => return Ok(None),
                 Some(Err(ClaimError::Refused(_))) => return Err(REFUSED),
                 Some(Err(ClaimError::Waiting(reason))) => reason,
                 Some(Ok(connection)) => {
+                    granted = true;
                     device.connection = Some(connection);
                     if drained.is_cancelled() {
                         return Ok(None);
                     }
-                    if last.is_some() && Instant::now() >= deadline {
+                    if (last.is_some() || switched) && Instant::now() >= deadline {
                         return Err(EXPIRED);
                     }
                     let tier = fleet.service_tier.as_ref().filter(|_| {
@@ -137,7 +160,7 @@ impl Device {
                     if drained.is_cancelled() {
                         return Ok(None);
                     }
-                    if last.is_some() && Instant::now() >= deadline {
+                    if (last.is_some() || switched) && Instant::now() >= deadline {
                         return Err(EXPIRED);
                     }
                     let mut boot = request("boot_device", json!({"admission":"immediate"}));
@@ -373,7 +396,7 @@ pub(in crate::flow) fn run_fleet(
     if fleet.live && options.private {
         diagnostic!("live sharing disabled because a flow uses secrets");
     }
-    let devices = match fleet.devices(pending.len()) {
+    let mut devices = match fleet.devices(pending.len()) {
         Ok(devices) => devices,
         Err(message) => {
             for (index, _, case) in pending {
@@ -383,25 +406,37 @@ pub(in crate::flow) fn run_fleet(
             return;
         }
     };
+    let workers = fleet
+        .parallel
+        .unwrap_or(1)
+        .min(devices.len())
+        .min(pending.len());
+    let alternates = Mutex::new(VecDeque::from(devices.split_off(workers)));
     let ci = recording.ci;
     let recording = Mutex::new(recording);
     let queue = Mutex::new(pending);
     let drained = CancellationToken::new();
     let failure = Mutex::new("No available fleet device remained to run this flow.");
     std::thread::scope(|scope| {
-        for (slot, selection) in devices.into_iter().enumerate() {
+        for (slot, mut selection) in devices.into_iter().enumerate() {
+            let alternates = &alternates;
             let (fleet, queue, recording, failure) = (&fleet, &queue, &recording, &failure);
             let drained = &drained;
             scope.spawn(move || {
-                let row = &selection.row;
                 let mut label = format!("Device {}", slot + 1);
-                if !options.private {
-                    label.push_str(&format!(" ({})", row.name));
-                }
-                let prepare = || {
-                    let Some(mut device) =
-                        Device::hold(fleet, &selection, &label, drained, |_| Ok(()))?
-                    else {
+                let mut prepare = || {
+                    let held = Device::hold(
+                        fleet,
+                        &mut selection,
+                        || alternates.lock().unwrap().pop_front(),
+                        &label,
+                        drained,
+                        |_| Ok(()),
+                    );
+                    if !options.private {
+                        label.push_str(&format!(" ({})", selection.row.name));
+                    }
+                    let Some(mut device) = held? else {
                         return Ok(None);
                     };
                     if drained.is_cancelled() {
@@ -428,6 +463,7 @@ pub(in crate::flow) fn run_fleet(
                         return;
                     }
                 };
+                let row = &selection.row;
                 let mut runner = Runner {
                     driver,
                     watch: None,

@@ -92,7 +92,7 @@ impl Hub {
         };
         let first = if let Some(wait) = self.pressure(letter, "hold") {
             wait
-        } else if self.refuse == "hold" {
+        } else if self.refuse == "hold" || (self.refuse == "first_hold" && letter == "A") {
             denial()
         } else {
             Reply::Ready
@@ -943,6 +943,77 @@ fn never_takes_over_or_guesses_a_target() {
     assert_eq!(ran.code, 0);
     assert_eq!(trace.payload("/device")["platform"], "android");
     assert_eq!(trace.actions()[0], "D:hold");
+}
+
+#[test]
+fn parallel_reselects_only_before_the_first_grant_and_reports_the_actual_worker() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let args = ["run.yml", "--parallel", "1", "--platform", "ios"];
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        ..Hub::waiting([("hold", Admission::Load)])
+    };
+    let (ran, trace) = hub.run(&world, &args, &[("TETHER_HUB_RUN_TOKEN", REPORT)]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(
+        trace.actions(),
+        [
+            "A:hold",
+            "A:waiting",
+            "B:hold",
+            "B:check_flow",
+            "B:go_back",
+            "B:disconnect_device"
+        ]
+    );
+    assert!(
+        ran.json()["flows"][0]["device"]
+            .as_str()
+            .unwrap()
+            .contains("Test B")
+    );
+    assert_eq!(trace.payload("/device")["deviceId"], "B".repeat(43));
+
+    for (flags, expected) in [
+        (args.as_slice(), 0),
+        (&["run.yml", "--device", "Test A"][..], 2),
+        (
+            &[
+                "run.yml",
+                "--parallel",
+                "1",
+                "--platform",
+                "ios",
+                "--admission-timeout",
+                "0",
+            ][..],
+            2,
+        ),
+    ] {
+        let mut a = row("A");
+        let mut b = row("B");
+        a["host"] = json!("first");
+        b["host"] = json!("second");
+        let hub = Hub {
+            devices: vec![a, b],
+            refuse: "first_hold",
+            refusal: agent::RESERVED,
+            ..Hub::default()
+        };
+        let (ran, trace) = hub.run(&world, flags, &[]);
+        assert_eq!(ran.code, expected, "{trace:?}");
+        assert_eq!(trace.actions().contains(&"B:go_back"), expected == 0);
+        assert!(!trace.actions().contains(&"A:go_back"));
+    }
+    let hub = Hub {
+        devices: vec![row("A"), row("B")],
+        close: "go_back",
+        ..Hub::default()
+    };
+    let (ran, trace) = hub.run(&world, &args, &[]);
+    assert_eq!(ran.code, 2, "{trace:?}");
+    assert_eq!(trace.actions(), ["A:hold", "A:check_flow", "A:go_back"]);
 }
 
 #[test]

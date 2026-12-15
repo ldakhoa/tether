@@ -216,7 +216,7 @@ pub fn external(
         Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
     let execute = || -> Result<i32, String> {
-        let selection = fleet.devices(1)?.remove(0);
+        let mut selection = fleet.devices(1)?.remove(0);
         let row = &selection.row;
         let candidates = inventory(row.is_emulator(), row.is_shut_down())?;
         if candidates.is_empty() {
@@ -224,16 +224,24 @@ pub fn external(
         }
         let drained = CancellationToken::new();
         let mut boot_id = None;
-        let mut device = Device::hold(&fleet, &selection, "External suite", &drained, |device| {
-            let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce, PROOF_WAIT)?;
-            let (id, _) = identify(&candidates, &nonce, &proof)?;
-            if boot_id.get_or_insert(id.clone()) != &id {
-                return Err(MISMATCH);
-            }
-            Ok(())
-        })?
+        let mut device = Device::hold(
+            &fleet,
+            &mut selection,
+            || None,
+            "External suite",
+            &drained,
+            |device| {
+                let nonce = uuid::Uuid::new_v4().simple().to_string();
+                let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce, PROOF_WAIT)?;
+                let (id, _) = identify(&candidates, &nonce, &proof)?;
+                if boot_id.get_or_insert(id.clone()) != &id {
+                    return Err(MISMATCH);
+                }
+                Ok(())
+            },
+        )?
         .ok_or(LOST)?;
+        let row = &selection.row;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let tag = device.local_tag(local::CHECK, &nonce, PROOF_WAIT)?;
         let (held, _) = identify(&candidates, &nonce, &tag)?;

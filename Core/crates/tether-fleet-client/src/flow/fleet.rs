@@ -442,7 +442,9 @@ impl Fleet {
             candidates.truncate(1);
         }
         if let Some(limit) = self.parallel {
-            rank_parallel(&mut candidates, limit.min(count));
+            // Up to one alternate per worker in a shared pool. The runner
+            // starts only the requested number of workers.
+            rank_parallel(&mut candidates, 2 * limit.min(count));
         } else if candidates.len() != 1 {
             return Err("multiple matching fleet devices; use --session or --device".into());
         } else if candidates[0].busy {
