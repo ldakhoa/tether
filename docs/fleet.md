@@ -936,6 +936,8 @@ To wait for a pinned device, pass its revision and `waitSeconds` (1–300) to MC
 for that device on the current Mac connection. After a queued grant, the
 same account's remaining requests move behind other accounts already waiting
 for that device. Each account keeps its own request order across tokens.
+When the first request expires while a device is free, the next eligible
+request can take its turn even if the expired caller has yet to resume.
 The hub checks the queue deadline again before sending the request to the
 Mac. The budget covers queueing through dispatch. A dispatched request may
 still be waiting for the Mac to answer when that budget ends. A different device can proceed.
