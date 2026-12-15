@@ -136,6 +136,49 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     }
     let (mut receiver, one) = connect("one");
     let (_other, two) = connect("two");
+    // One request can wait across two Macs but never dispatches both.
+    let choices = || {
+        [
+            ("one", "a", one["a"].as_str()),
+            ("two", "a", two["a"].as_str()),
+        ]
+        .into_iter()
+    };
+    for cancel in [true, false] {
+        let left = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        let right = shared.reserve_agent("two", "a", &two["a"]).unwrap();
+        let mut waiting = Box::pin(shared.wait_any(choices(), "qa", Duration::from_secs(5)));
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("both Macs are busy"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(lock(&shared.hosts)["one"].queue.pending("a"));
+        assert!(lock(&shared.hosts)["two"].queue.pending("a"));
+        if cancel {
+            drop(waiting);
+            drop(right);
+        } else {
+            drop(right);
+            let (index, selected) = waiting.await.unwrap();
+            assert_eq!(index, 1);
+            assert_eq!(selected.host, "two");
+            assert!(matches!(
+                shared.reserve_agent("two", "a", &two["a"]),
+                Err(CircuitError::Busy)
+            ));
+        }
+        assert!(!lock(&shared.hosts)["one"].queue.pending("a"));
+        assert!(!lock(&shared.hosts)["two"].queue.pending("a"));
+        drop(left);
+    }
+    let (index, first) = shared
+        .wait_any(choices(), "qa", Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(index, 0);
+    assert!(shared.reserve_agent("two", "a", &two["a"]).is_ok());
+    drop(first);
     for id in ["missing", "physical"] {
         assert!(matches!(
             shared.reserve_agent("one", id, &one["a"]),

@@ -225,6 +225,11 @@ impl From<&'static str> for ClaimError {
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Ready,
+    /// Hub-only response to an explicit choice among revision-bound targets.
+    Selected {
+        session: String,
+        revision: String,
+    },
     Waiting {
         reason: Admission,
     },

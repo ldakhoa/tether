@@ -65,6 +65,50 @@ impl LiveHost {
 }
 
 impl Shared {
+    /// Poll tickets in this task only. Dropping the losing futures removes
+    /// all their tickets before the caller can dispatch to the selected Mac.
+    pub(crate) async fn wait_any<'a>(
+        &'a self,
+        candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+        principal: &str,
+        wait: Duration,
+    ) -> Result<(usize, AgentLease<'a>), CircuitError> {
+        let deadline = Instant::now() + wait;
+        let mut pending = Vec::new();
+        for (index, (host, device, revision)) in candidates.enumerate() {
+            pending.push(Box::pin(async move {
+                self.wait_agent(host, device, revision, principal, wait)
+                    .await
+                    .map(|lease| (index, lease))
+            }));
+        }
+        let mut failure = CircuitError::NotConnected;
+        while !pending.is_empty() {
+            // select_all may reorder its remaining futures when a stale
+            // candidate drops out. Keep the original priority on every poll.
+            let (index, result) = std::future::poll_fn(|cx| {
+                for (index, ticket) in pending.iter_mut().enumerate() {
+                    if let std::task::Poll::Ready(result) = ticket.as_mut().poll(cx) {
+                        return std::task::Poll::Ready((index, result));
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .await;
+            if Instant::now() >= deadline {
+                return Err(CircuitError::TimedOut);
+            }
+            drop(pending.remove(index));
+            match result {
+                Ok(selected) => return Ok(selected),
+                Err(CircuitError::TimedOut) => return Err(CircuitError::TimedOut),
+                Err(CircuitError::Busy) => failure = CircuitError::Busy,
+                Err(_) => {}
+            }
+        }
+        Err(failure)
+    }
+
     pub(crate) async fn wait_agent<'a>(
         &'a self,
         id: &'a str,

@@ -100,14 +100,40 @@ fn wait_budget(query: Option<&str>, revision: &str) -> Option<Duration> {
     let Some(wait) = parts.next() else {
         return Some(Duration::ZERO);
     };
-    let digits = wait.strip_prefix("wait=")?;
-    if parts.next().is_some() || digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if parts.next().is_some() {
+        return None;
+    }
+    wait_duration(wait)
+}
+
+fn wait_duration(field: &str) -> Option<Duration> {
+    let digits = field.strip_prefix("wait=")?;
+    if digits.len() > 3 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let seconds = digits.parse::<u64>().ok()?;
     (1..=300)
         .contains(&seconds)
         .then(|| Duration::from_secs(seconds))
+}
+
+/// The order is the caller's preference. Never expand the candidate set
+/// beyond explicit, currently authorized discovery revisions.
+fn choices(mut devices: Vec<Target>, query: &str) -> Option<(Vec<Target>, Duration)> {
+    let mut fields = query.split('&');
+    let wait = wait_duration(fields.next()?)?;
+    let mut targets = Vec::new();
+    for field in fields {
+        if targets.len() == 4 {
+            return None;
+        }
+        let (session, revision) = field.strip_prefix("candidate=")?.split_once('.')?;
+        let index = devices.iter().position(|device| {
+            device.summary["sessionId"] == session && device.revision == revision
+        })?;
+        targets.push(devices.swap_remove(index));
+    }
+    (!targets.is_empty()).then_some((targets, wait))
 }
 
 pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body> {
@@ -172,21 +198,34 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     } else {
         return error(&shared, StatusCode::NOT_FOUND, "No such device operation.");
     };
-    let Some(target) = devices
-        .into_iter()
-        .find(|target| target.summary["sessionId"] == session)
-    else {
-        return error(&shared, StatusCode::NOT_FOUND, "No such virtual device.");
-    };
-    if let Some(action) = inspection {
-        return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
-    }
-    let Some(wait) = wait_budget(request.uri().query(), &target.revision) else {
-        return error(
-            &shared,
-            StatusCode::CONFLICT,
-            "Check the revision and queue wait. List devices again.",
-        );
+    let flexible = inspection.is_none() && session == "any";
+    let (targets, wait) = if flexible {
+        let Some(selection) = choices(devices, request.uri().query().unwrap_or_default()) else {
+            return error(
+                &shared,
+                StatusCode::CONFLICT,
+                "Check candidates and wait. List devices again.",
+            );
+        };
+        selection
+    } else {
+        let Some(target) = devices
+            .into_iter()
+            .find(|target| target.summary["sessionId"] == session)
+        else {
+            return error(&shared, StatusCode::NOT_FOUND, "No such virtual device.");
+        };
+        if let Some(action) = inspection {
+            return inspect::read(&shared, &hash, &target, action.to_owned(), request).await;
+        }
+        let Some(wait) = wait_budget(request.uri().query(), &target.revision) else {
+            return error(
+                &shared,
+                StatusCode::CONFLICT,
+                "Check the revision and queue wait. List devices again.",
+            );
+        };
+        (vec![target], wait)
     };
     let Some(accept) = websocket_accept(headers) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Expected a WebSocket.");
@@ -208,7 +247,10 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         .await;
         let mut client = Circuit::new(client);
         let admission = if wait.is_zero() {
-            shared.reserve_agent(&target.host, &target.device, &target.revision)
+            let target = &targets[0];
+            shared
+                .reserve_agent(&target.host, &target.device, &target.revision)
+                .map(|lease| (0, lease))
         } else {
             // One wait budget per account, even when CI rotates credentials.
             let Some(principal) = shared.device_principal(&hash) else {
@@ -219,13 +261,13 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                 _ = shared.shutdown.cancelled() => return,
                 _ = revoked(&shared, &hash) => return,
                 _ = client.read_u8() => return,
-                result = shared.wait_agent(&target.host, &target.device, &target.revision, &principal, wait) => result,
+                result = shared.wait_any(targets.iter().map(|t| (t.host.as_str(), t.device.as_str(), t.revision.as_str())), &principal, wait) => result,
             }
         };
         if !shared.allows_device_agent(&hash) {
             return;
         }
-        let lease = match admission {
+        let (index, lease) = match admission {
             Ok(lease) => lease,
             Err(
                 reason @ (crate::fleet::CircuitError::Busy | crate::fleet::CircuitError::TimedOut),
@@ -248,6 +290,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             }
             Err(_) => return,
         };
+        let target = &targets[index];
         let opened = tokio::select! {
             biased;
             _ = shared.shutdown.cancelled() => return,
@@ -284,7 +327,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             _ = shared.shutdown.cancelled() => {}
             _ = lease.disconnected.cancelled() => {}
             _ = revoked(&shared, &hash) => {}
-            _ = relay(&shared, &hash, target.summary["sessionId"].as_str().unwrap(), platform, client, Circuit::new(circuit.socket)) => {}
+            _ = relay(&shared, &hash, target, flexible, platform, client, Circuit::new(circuit.socket)) => {}
         }
     });
     switching(accept)
@@ -299,14 +342,28 @@ async fn revoked(shared: &Shared, hash: &str) {
 async fn relay(
     shared: &Arc<Shared>,
     hash: &str,
-    session: &str,
+    target: &Target,
+    flexible: bool,
     platform: Platform,
     mut client: Circuit,
     mut host: Circuit,
 ) -> io::Result<()> {
     let hello: Reply = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)).await??;
-    send(&mut client, &hello, MAX_REQUEST).await?;
-    if !matches!(hello, Reply::Ready) {
+    let session = target.summary["sessionId"].as_str().unwrap();
+    let ready = matches!(hello, Reply::Ready);
+    let reply = if flexible && ready {
+        Reply::Selected {
+            session: session.into(),
+            revision: target.revision.clone(),
+        }
+    } else if matches!(hello, Reply::Selected { .. }) {
+        // Never let a Mac choose a different target for the client.
+        return Ok(());
+    } else {
+        hello
+    };
+    send(&mut client, &reply, MAX_REQUEST).await?;
+    if !ready {
         return Ok(());
     }
     let mut watch = live::Watch::default();
@@ -576,5 +633,34 @@ fn queue_wait_is_bounded_and_requires_the_exact_revision() {
         "revision=new&other=1",
     ] {
         assert!(wait_budget(Some(query), "new").is_none());
+    }
+}
+
+#[test]
+fn queue_rejects_unknown_duplicate_or_stale_choices_before_claiming() {
+    let devices = || {
+        (0..5)
+            .map(|i| Target {
+                host: format!("host{i}"),
+                device: "same".into(),
+                revision: "rev".into(),
+                summary: json!({"sessionId":i.to_string()}),
+            })
+            .collect()
+    };
+    let (rows, wait) = choices(devices(), "wait=5&candidate=2.rev&candidate=0.rev").unwrap();
+    assert_eq!(rows[0].host, "host2");
+    assert_eq!(rows[1].host, "host0");
+    assert_eq!(wait, Duration::from_secs(5));
+    for query in [
+        "wait=0&candidate=1.rev",
+        "wait=2",
+        "wait=1&candidate=1.rev&candidate=1.rev",
+        "wait=1&candidate=0.rev&candidate=1.stale",
+        "wait=1&candidate=0.rev&candidate=9.rev",
+        "wait=1&candidate=1.rev&wait=2",
+        "wait=1&candidate=1.rev&candidate=2.rev&candidate=3.rev&candidate=4.rev&candidate=0.rev",
+    ] {
+        assert!(choices(devices(), query).is_none());
     }
 }
