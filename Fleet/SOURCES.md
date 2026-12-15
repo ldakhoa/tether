@@ -44,6 +44,7 @@ E78 records the local Android replenishment retest after the release fix.
 E79 and E80 cover L6 and L7 using the [provider contract](PROVIDERS.md).
 E81 and E82 cover observed Mac holder changes and a two-daemon restart.
 E83 repeats local virtual device checks. E84 records hosted checks and runner capacity failure.
+E85 and E86 cover L1 stale browser access and the hub side of session confirmation.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
