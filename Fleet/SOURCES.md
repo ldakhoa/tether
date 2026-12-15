@@ -165,6 +165,7 @@ E210 Chrome QA boot and session continuity with Scripts/fixtures/fleet-browser.m
 E211 P0-03 / P1-01 · Composite action 74ad7980, docs ececcfc7. Local loopback tests in .github/actions/fleet-flow/test.py.
 E212 P0-01 and P1-03 · Hosted PR checks for 82c268aa, dashboard 49658889016 and hub image 49658889015.
 E213 P0-03 / P1-01 · 8558dc0c, Scripts/fixtures/fleet-action.mjs, docs/fleet-cli.md and opt-in fleet-devices.yml. Local Android 15.
+E214 P0-03 · c6627c89, FleetDeviceSet.verifyForAccess and FleetSimulatorSlotTests. Local iOS 26.3 stopped private set and fake device operations.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

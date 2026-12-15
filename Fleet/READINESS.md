@@ -1659,6 +1659,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E213 · Local 8558dc0c · Android API 35 arm64 Google APIs, Node 24.22.3, Java 25. Run docs/fleet-cli.md three-generation command with TETHER_TEST_FLEET_ACTION=1. Passed in 120.63 s. Signed login survived process restart on the first guest. Replacement lacked its token and key. Third job used the Run flows script against loopback with a generated APK and single_use while offline between workers. Verified run and build IDs, Android platform, CI commit, JSON, JUnit, nonempty summary, no token or origin in step output and retirement of all three guests. actionlint passed. The same account ran both native jobs. No hosted Android, full composite Action installation, real application or iOS inference.
 
+- E214 · P0-03 · At 5dec62f5 four fake-provider assertions reproduced admission, boot and session open despite extra unlisted UUID storage. c6627c89 requires exactly the expected directory owned by this user, checks without following symlinks, and keeps shutdown and retirement available. Extra storage blocks final release. Local iOS 26.3 checked stopped provisioning, storage validation and retirement. Workflow verifier required and found 14 ownership, 9 pool and 1 live simulator passes. Five verifier tests passed. Extra directory and symlink cases are fake tests. Same-UUID directory replacement and private boot remain unverified.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
