@@ -857,21 +857,29 @@ fn tunnel(p: &Parsed) -> Built {
 }
 
 fn check_agents_only(p: &Parsed) -> Result<(), String> {
-    if let Some(spec) = p.value("fleet-simulator") {
+    if p.value("fleet-simulator").is_some() && p.value("fleet-emulator").is_some() {
+        return Err("Specify only one Fleet device per worker.".into());
+    }
+    for option in ["fleet-simulator", "fleet-emulator"] {
+        let Some(spec) = p.value(option) else {
+            continue;
+        };
         if !p.has("fleet-agents-only")
             || p.has("demo")
-            || p.has("android-only")
+            || (option == "fleet-simulator" && p.has("android-only"))
             || p.value("device-set").is_some()
             || !p.values("boot-avd").is_empty()
         {
-            return Err("--fleet-simulator requires a dedicated --fleet-agents-only iOS host with its own device set".into());
+            return Err(format!(
+                "--{option} requires a dedicated --fleet-agents-only host with its own device storage"
+            ));
         }
         if !spec.split_once('@').is_some_and(|(model, runtime)| {
             !model.is_empty() && !runtime.is_empty() && !runtime.contains('@')
         }) {
-            return Err(
-                "--fleet-simulator needs a device type ID and runtime ID separated by @".into(),
-            );
+            return Err(format!(
+                "--{option} needs a device type ID and runtime ID separated by @"
+            ));
         }
     }
     if !p.has("fleet-agents-only") {
@@ -1031,6 +1039,7 @@ fn serve(p: &Parsed) -> Built {
         fleet_agent_access: p.has("fleet-agent-access"),
         fleet_agents_only: p.has("fleet-agents-only"),
         fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
+        fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
         allow_display_sleep: p.has("allow-display-sleep"),
         real_devices,
         device_sessions: p.has("device-sessions"),
@@ -1116,6 +1125,7 @@ fn hub(p: &Parsed) -> Built {
             fleet_agent_access: p.has("fleet-agent-access"),
             fleet_agents_only: p.has("fleet-agents-only"),
             fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
+            fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
             real_devices,
             device_sound,
             browser_microphone: p.has("browser-microphone"),
@@ -1157,6 +1167,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "fleet-agent-access",
     "fleet-agents-only",
     "fleet-simulator",
+    "fleet-emulator",
     "real-devices",
     "no-real-devices",
     "device-sound",
@@ -3774,6 +3785,11 @@ pub static COMMANDS: &[Cmd] = &[
                 "Read this Mac's host token for --hub from a file only you can read (chmod 600); without it, from TETHER_HUB_TOKEN.",
             ),
             Opt::value(
+                "fleet-emulator",
+                "profile@system-image",
+                "With --fleet-agents-only, create a private Android emulator, retire it after the first lease and exit.",
+            ),
+            Opt::value(
                 "fleet-simulator",
                 "type-id@runtime-id",
                 "With --fleet-agents-only, create a private simulator, retire it after the first lease and exit.",
@@ -3930,6 +3946,11 @@ pub static COMMANDS: &[Cmd] = &[
             Opt::flag(
                 "allow-display-sleep",
                 "With --join: keep this Mac awake while it is joined but let its display sleep (by default both stay awake).",
+            ),
+            Opt::value(
+                "fleet-emulator",
+                "profile@system-image",
+                "With --fleet-agents-only, create a private Android emulator, retire it after the first lease and exit.",
             ),
             Opt::value(
                 "fleet-simulator",
@@ -5838,6 +5859,7 @@ mod tests {
                 fleet_agent_access: true,
                 fleet_agents_only: false,
                 fleet_simulator: None,
+                fleet_emulator: None,
                 ..Default::default()
             }))
         );
@@ -6391,6 +6413,7 @@ mod tests {
                 fleet_agent_access: false,
                 fleet_agents_only: false,
                 fleet_simulator: None,
+                fleet_emulator: None,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -6442,6 +6465,7 @@ mod tests {
                 fleet_agent_access: false,
                 fleet_agents_only: false,
                 fleet_simulator: None,
+                fleet_emulator: None,
                 allow_display_sleep: false,
                 real_devices: None,
                 device_sessions: false,
@@ -6498,6 +6522,16 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+        let emulator = [&dedicated[..], &["--fleet-emulator", "phone@image"]].concat();
+        assert!(matches!(built("serve", &emulator).unwrap().action,
+            Action::Serve(request) if request.fleet_emulator.as_deref() == Some("phone@image")));
+        for extra in [
+            vec!["--demo"],
+            vec!["--fleet-simulator", "phone@runtime"],
+            vec!["--boot-avd", "shared"],
+        ] {
+            assert!(built("serve", &[&emulator[..], &extra].concat()).is_err());
         }
         let slot = [&dedicated[..], &["--fleet-simulator", "phone@runtime"]].concat();
         assert!(

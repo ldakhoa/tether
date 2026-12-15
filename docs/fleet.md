@@ -631,6 +631,39 @@ is unexpected or nonempty. Fleet never adopts an orphan
 from an earlier process. This preview has no automatic crash recovery, warm
 replenishment or guarantee of isolation from host services and other OS users.
 
+**Single-use Android emulator (experimental).** On a dedicated Mac account
+with a separate test hub, choose an installed native system image and a Tether
+profile. The example uses the phone profile and API 35 on Apple silicon.
+Set `TETHER_HUB_TOKEN` for this worker. Unset `TETHER_SIM_DEVICE_SET`.
+Omit `--boot-avd` and `--fleet-simulator`.
+
+```sh
+tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-only \
+  --state-dir "$HOME/Library/Application Support/Tether/android-worker-1" \
+  --fleet-emulator phone@system-images/android-35/google_apis/arm64-v8a/
+```
+
+The daemon creates a UUID-named AVD in a new `FleetAVDs` directory under
+its state directory. Use a separate state directory per worker. Any authorized
+device token on this hub can consume the lease, even before boot. The worker
+uses a headless child with snapshots disabled and requires authenticated gRPC.
+It checks the child process and listening ports before opening a session.
+Agent approvals still apply.
+
+For a native suite on this Mac, set `ANDROID_AVD_HOME` **in the runner
+environment** to the absolute path of `FleetAVDs` inside the daemon state
+directory. Run `tether-fleet run` as the same macOS user with the same
+Android SDK and platform-tools. Before boot the runner matches the private
+AVD name. After boot it checks the local emulator and supplies the assigned
+serial in `ANDROID_SERIAL`. Never hardcode a port.
+
+After release, wait for the retirement event and a successful daemon exit.
+If `FleetAVDs` already exists, the worker refuses to start. Keep that worker
+offline until an operator has verified the creation log, stopped any remaining
+owned emulator and inspected the directory. Never point this directory at a
+developer AVD. Host clipboard behavior, shared host services and recovery after
+a crash still need validation. Use synthetic data only.
+
 Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device

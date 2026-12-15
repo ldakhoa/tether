@@ -764,6 +764,10 @@ lets device tokens control this Mac's virtual devices. On dedicated hosts add
 On a dedicated test hub, add `--fleet-simulator type-id@runtime-id` for one new iOS
 simulator and one lease. Disable Simulator pasteboard sync first. The daemon
 exits after teardown. Check the retirement message and exit status.
+For a disposable Android worker use `--fleet-emulator profile@system-image`
+instead. Use a separate state directory per worker. A leftover `FleetAVDs`
+directory requires operator inspection. Neither worker mode limits which
+authorized device token on that hub may claim the device.
 Use `--device-sessions` with `--session-grace
 <duration>` (keep each device for one holder at a time, as a joined Mac always does; every agent is
 one holder, and `release_device` gives a device back), `--load-limit <percent|off>` (no free device
