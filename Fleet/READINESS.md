@@ -1582,6 +1582,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E175 · [Hosted Core](https://github.com/ldakhoa/tether/actions/runs/49628918921) at a49b56f5 passed 2,204 on macOS, 250 Linux hub and protocol and 136 Linux standalone tests with overlap. Both platforms ignored the manual history benchmark. Slot doctor and proof timeout classification passed on both. These precede E171 and E174. Separately the b10ea4d0 Fleet CLI passed the signed cold iOS 26.3 suite locally in 39.35 s, including fresh and retained state, final proof, JUnit, Watch and confirmed test simulator deletion. No dedicated iOS boot.
 
+- E176 · Local debug build through 7f48f5e9 · android-suite with TETHER_TEST_FLEET_WORKER, TETHER_TEST_FLEET_WARM, TETHER_TEST_FLEET_LOGIN and TETHER_TEST_WORKER_LEASE_EXPIRY all set to 1 passed in 113.55 s. Boot samples 16,550, 15,480, 14,900 and 16,013 ms. Signed login survived restart, old token excluded after policy restart and replacement had no login token or key. A separate 10 s lease expired during one native command. CLI exited 2, child gone, report aborted with environment failure, Watch retired and private device removed. E171 remains a simulated exit race. First scheduled build stopped while waiting on memory pressure before Android provisioning, excluded from test counts.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

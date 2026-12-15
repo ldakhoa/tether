@@ -127,6 +127,7 @@ E172 Hosted a49b56f5 · Fleet dashboard 49628918914 and hub image 49628918936.
 E173 GitHub setup-node v7.2.0 action.yml at 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce, migration from Node 20 action runtime in the four Fleet workflows.
 E174 U2 L3 · queue.rs and release_before_head_expiry_does_not_require_polling_the_stalled_owner in circuit_tests.rs.
 E175 Hosted Core 49628918921 at a49b56f5 and local b10ea4d0 signed iOS probe using the default simulator set.
+E176 P0-03 P1-02 · Android 15 warm login, policy rotation and lease expiry on b10ea4d0 CLI with 7f48f5e9 hub.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
