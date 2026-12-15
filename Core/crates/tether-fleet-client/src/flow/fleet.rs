@@ -262,6 +262,9 @@ impl Fleet {
             }
             .into());
         }
+        if local && parallel.is_some() {
+            return Err("--parallel is only available for flow files".into());
+        }
         if parallel.is_some() && platform.is_none() && build_id.is_none() {
             return Err("--parallel requires --build or --platform".into());
         }
@@ -369,12 +372,16 @@ impl Fleet {
         self.select_devices(&bytes, count, &HashSet::new())
     }
 
-    pub async fn refresh(&self, excluded: &HashSet<String>) -> Result<Vec<Selection>, String> {
+    pub async fn refresh(
+        &self,
+        count: usize,
+        excluded: &HashSet<String>,
+    ) -> Result<Vec<Selection>, String> {
         let bytes = self
             .client
             .get_hub_async("/api/v1/devices", "application/json", 4 * 1024 * 1024)
             .await?;
-        self.select_devices(&bytes, 1, excluded)
+        self.select_devices(&bytes, count, excluded)
     }
 
     fn select_devices(
@@ -462,6 +469,9 @@ impl Fleet {
             candidates.push(entry);
         }
         if candidates.is_empty() {
+            if self.queue_seconds.is_some() {
+                return Ok(Vec::new());
+            }
             return Err(
                 "no matching fleet device available; check the platform, state and selection"
                     .into(),

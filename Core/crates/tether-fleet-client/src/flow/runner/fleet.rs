@@ -52,6 +52,7 @@ fn request(tool: &str, arguments: Value) -> Request {
 }
 
 struct Alternates {
+    queued_at: Option<Instant>,
     initial: Mutex<VecDeque<Selection>>,
     // Never offer an earlier target again, even if a newer revision appears.
     assigned: Mutex<HashSet<String>>,
@@ -80,7 +81,7 @@ impl Alternates {
                 _ = fleet.stop.cancelled() => None,
                 _ = drained.cancelled() => None,
                 _ = sleep_until(deadline) => None,
-                result = fleet.refresh(&excluded) => result.ok(),
+                result = fleet.refresh(1, &excluded) => result.ok(),
             }
         })?;
         let mut assigned = self.assigned.lock().unwrap();
@@ -119,7 +120,10 @@ impl Device {
             video: None,
             flow: 0,
         };
-        let deadline = Instant::now() + fleet.admission_timeout;
+        let started = alternates
+            .and_then(|pool| pool.queued_at)
+            .unwrap_or_else(Instant::now);
+        let deadline = started + fleet.admission_timeout;
         let mut queued = None;
         if let Some(seconds) = fleet.queue_seconds {
             let mut others = std::mem::take(&mut selection.alternatives);
@@ -127,7 +131,15 @@ impl Device {
                 .chain(&others)
                 .map(|s| Ok((s.row.id.as_str(), s.revision.as_deref().ok_or(REFUSED)?)))
                 .collect::<Result<Vec<_>, &'static str>>()?;
-            let queue_deadline = deadline.min(Instant::now() + Duration::from_secs(seconds + 25));
+            let expires = started + Duration::from_secs(seconds);
+            let remaining = expires.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(EXPIRED);
+            }
+            // The wire protocol uses whole seconds. The original admission
+            // deadline still bounds the claim and transport handshake.
+            let seconds = remaining.as_secs_f64().ceil() as u64;
+            let queue_deadline = deadline.min(expires + Duration::from_secs(25));
             let Some((connection, index, cold)) = device.runtime.block_on(async {
                 tokio::select! {
                     biased;
@@ -462,6 +474,45 @@ impl Driver for Device {
     }
 }
 
+/// A disposable host can disappear between retirement and the next boot.
+/// Poll only before the first ticket. Once submitted, keep its place and
+/// never issue a second claim, even if the connection outcome is unknown.
+fn discover(
+    fleet: &Fleet,
+    count: usize,
+    started: Option<Instant>,
+) -> Result<Vec<Selection>, String> {
+    let Some((start, seconds)) = started.zip(fleet.queue_seconds) else {
+        return fleet.devices(count);
+    };
+    let deadline = start + Duration::from_secs(seconds);
+    let runtime = Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Cannot start fleet discovery.")?;
+    runtime.block_on(async {
+        let excluded = HashSet::new();
+        let find = async {
+            loop {
+                let rows = fleet
+                    .refresh(count, &excluded)
+                    .await
+                    .map_err(|error| format!("cannot list fleet devices: {error}"))?;
+                if !rows.is_empty() {
+                    return Ok(rows);
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = fleet.stop.cancelled() => Err(CANCELLED.into()),
+            _ = sleep_until(deadline) => Err(EXPIRED.into()),
+            result = find => result,
+        }
+    })
+}
+
 pub(in crate::flow) fn run_fleet(
     flows: &[Flow],
     cases: &mut [Case],
@@ -480,7 +531,11 @@ pub(in crate::flow) fn run_fleet(
     if fleet.live && options.private {
         diagnostic!("live sharing disabled because a flow uses secrets");
     }
-    let mut devices = match fleet.devices(pending.len()) {
+    if pending.is_empty() {
+        return;
+    }
+    let queued_at = fleet.queue_seconds.map(|_| Instant::now());
+    let mut devices = match discover(&fleet, pending.len(), queued_at) {
         Ok(devices) => devices,
         Err(message) => {
             for (index, _, case) in pending {
@@ -504,6 +559,7 @@ pub(in crate::flow) fn run_fleet(
         }
     }
     let alternates = Alternates {
+        queued_at,
         assigned: Mutex::new(devices.iter().map(|d| d.row.id.clone()).collect()),
         initial: Mutex::new(devices.split_off(workers).into()),
     };

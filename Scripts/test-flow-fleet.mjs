@@ -527,13 +527,24 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             return expected === 0 ? JSON.parse(child.output) : child.errors
         }
     }
+    async function stopDemoMac() {
+        assert.ok(!liveName)
+        daemon.kill('SIGTERM')
+        await daemon.done
+        assert.equal(daemon.exitCode, 0)
+        await until('no advertised devices', async () => (await inventoryRows()).length === 0)
+        return async () => {
+            daemon = startDaemon()
+            return until('fresh demo host', async () => (await devices()).find(row => row.state === 'booted'))
+        }
+    }
     async function addDemoMac() {
         assert.ok(!liveName)
         const other = await account({ action: 'token', name: 'Neighbor', host: true, write: false })
         startDaemon(other, 'neighbor', join(directory, 'neighbor.sock'))
         return until('second demo Mac', async () => (await devices()).find(row => row.host === 'Neighbor' && row.state === 'booted'))
     }
-    return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -731,6 +742,31 @@ test('parallel flow queue respects model, competing claims and pinned targets', 
     assert.equal(flows[0].status, 'passed')
     assert.ok((await devices()).find(row => row.sessionId === left.sessionId).busy)
     await first.call(left.sessionId, 'disconnect_device')
+})
+
+test('queued flow waits through an empty inventory before claiming a fresh worker', async context => {
+    const { stopDemoMac, run, finish } = await fleet(context)
+    const restart = await stopDemoMac()
+    const args = ['smoke.yml', '--parallel', '1', '--platform', 'ios']
+    const immediate = run(...args)
+    await immediate.done
+    assert.equal(immediate.exitCode, 2)
+    assert.match(immediate.output + immediate.errors, /no matching fleet device/)
+    const expired = run(...args, '--queue-seconds', '1')
+    await expired.done
+    assert.equal(expired.exitCode, 2)
+    assert.match(expired.output + expired.errors, /admission timed out/)
+    const cancelled = run(...args, '--queue-seconds', '10')
+    await delay(350)
+    assert.ok(cancelled.kill('SIGINT'))
+    await cancelled.done
+    assert.equal(cancelled.exitCode, 130)
+    const job = run(...args, '--queue-seconds', '8')
+    await delay(700)
+    assert.equal(job.exitCode, null)
+    const fresh = await restart()
+    const flows = await finish(job, 0, fresh, 'booted')
+    assert.equal(flows[0].status, 'passed')
 })
 
 test('queued flow uses the cold device selected by the hub and releases it', async context => {

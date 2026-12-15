@@ -164,13 +164,21 @@ are busy, use an updated hub and add `--queue-seconds` to a parallel flow run.
 tether-fleet flow run ./flows --platform android --parallel 2 --queue-seconds 60 --admission-timeout 90
 ```
 
-Choose 1–300 whole seconds within the admission budget. Each worker queues on
+Choose 1–300 whole seconds within the admission budget. If no eligible
+candidate appears in the initial inventory, the runner checks again once per
+second within that same budget. This covers the gap between retiring a
+disposable worker and advertising its replacement. Invalid responses and
+transport errors end discovery. Without this flag an empty inventory still
+fails immediately.
+
+Once candidates appear, each worker queues on
 up to four distinct matching devices from one discovery, preferring free targets.
-The groups do not overlap. Each ticket counts against the account and Mac
-limits. One reservation wins per worker. The hub cancels sibling tickets and
+The groups do not overlap. Only waiting tickets count against account
+and Mac queue limits. Idle devices without earlier tickets remain available
+when another device has filled the queue. One reservation wins per worker. The hub cancels sibling tickets and
 checks the winner's boot state again before requesting the Mac circuit.
 The runner checks the returned session and revision against that worker's list.
-It does not follow new devices, move to another group or retry an uncertain grant.
+After submission it does not follow new devices, move to another group or retry an uncertain grant.
 A device that disappears can leave fewer choices. A single-use worker consumed
 by another job will require fresh discovery. Explicit pins and external native
 suites do not accept this option.
