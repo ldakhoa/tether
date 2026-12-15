@@ -515,6 +515,22 @@ revision. This extra worker never boots. If retirement fails, inspect
 the image at the reported path before removing it. The normal pair
 of cold jobs runs on the regular temporary volume.
 
+To restart a disposable hub while its reserved Android device boots, run
+
+```sh
+TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_WORKER_BOOT_LOSS=1 \
+  FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+The test requires one cold worker. It checks for a busy, booting
+device twice, three seconds apart, then kills only its test hub and
+restarts it on the same port and state directory. A missed boot window
+fails the test. The CLI must exit 2 before the native command starts.
+The test checks for a missing command marker, empty run history,
+retirement and deletion of the private AVD before the next jobs.
+Admission failures before command startup have no run record, so
+retain CLI diagnostics for this case.
+
 For hub loss during a warm single-use lease, run
 
 ```sh

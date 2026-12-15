@@ -62,6 +62,12 @@ jobs:
           TETHER_TEST_WORKER_HOST_LOSS: '1'
           TETHER_TEST_FLEET_WORKER: '1'
         run: bash Scripts/test-flow-live.sh android-suite
+      - name: Restart the test hub during an Android worker boot and verify retirement
+        env:
+          TETHER_TEST_FLEET_WORKER: '1'
+          TETHER_TEST_WORKER_BOOT_LOSS: '1'
+          TETHER_TEST_FLEET_LOGIN: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify Android login isolation and interrupt a command at pool expiry
         env:
           TETHER_TEST_FLEET_WORKER: '1'

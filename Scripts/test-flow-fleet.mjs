@@ -50,6 +50,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     if (hostLoss) assert.ok(worker && !replenish && !parallel && !storage, 'host loss requires one isolated worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
     if (offlineRetirement) assert.ok(warm && !replenish && !hostLoss, 'hub loss requires a single warm Android worker')
+    const bootLoss = process.env.TETHER_TEST_WORKER_BOOT_LOSS === '1'
+    if (bootLoss) assert.ok(worker && !warm && !hostLoss && !storage && !parallel,
+        'boot loss requires one cold Android worker')
     const workerExpiry = process.env.TETHER_TEST_WORKER_LEASE_EXPIRY === '1'
     if (workerExpiry) assert.ok(warm && !parallel && !replenish && !hostLoss && !offlineRetirement,
         'lease expiry requires a single warm Android worker without fault injection')
@@ -317,7 +320,11 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
         await daemon.done
         assert.equal(daemon.signalCode, null, 'worker terminated by signal during retirement')
-        assert.equal(daemon.exitCode, 0)
+        if (daemon.exitCode !== 0) {
+            const reason = ['Unconfirmed cleanup', 'still in use', 'Another emulator', 'Another process',
+                'cannot be removed', 'Fleet emulator to exit'].find(hint => (daemon.output + daemon.errors).includes(hint))
+            assert.fail('Worker retirement failed: ' + (reason ?? 'unknown reason'))
+        }
         assert.match(daemon.output, /"event"\s*:\s*"retired"/)
         assert.ok(!existsSync(privateAVDs))
     }
@@ -452,6 +459,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                     await confirmRetirement()
                     progress(`Storage refusal and recovery verified at ${before} and ${low} MiB`)
                 })
+            }
+            if (bootLoss) {
+                daemon = startDaemon()
+                await interruptBoot(await liveTarget())
             }
             if (offlineRetirement) {
                 daemon = startDaemon()
@@ -783,6 +794,34 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         await until('successor release', async () => (await devices()).some(row =>
             row.sessionId === sessionId && row.revision === revision && !row.busy))
         progress('Concurrent pinned claims, owner loss, retired Watch and successor release verified')
+    }
+    async function interruptBoot(target) {
+        const writer = await account({ action: 'token', name: 'Interrupted boot', host: false, write: true })
+        const marker = join(directory, 'unexpected-dispatch')
+        const child = start('tether-fleet', ['run', '--hub', origin, '--session', target.sessionId,
+            '--capabilities', 'single_use', '--', '/usr/bin/touch', marker], {
+            ...deviceEnv, ANDROID_AVD_HOME: privateAVDs,
+            TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token,
+        })
+        await until('claimed worker booting', async () => {
+            assert.equal(child.exitCode, null, 'runner exited before boot interruption')
+            const row = (await devices()).find(row => row.sessionId === target.sessionId)
+            assert.notEqual(row?.state, 'booted', 'missed boot interruption window')
+            return row?.state === 'booting' && row.busy
+        }, 300)
+        // Give the guest time to start. Refuse to report boot coverage
+        // if this host has already moved past the requested phase.
+        await delay(3000)
+        assert.ok((await devices()).some(row => row.sessionId === target.sessionId
+            && row.state === 'booting' && row.busy), 'lost boot interruption window')
+        await crashHub()
+        await restartHub()
+        await until('interrupted admission', () => child.exitCode !== null, 600)
+        assert.equal(child.exitCode, 2)
+        await confirmRetirement()
+        assert.ok(!existsSync(marker))
+        assert.deepEqual((await (await read('runs')).json()).items, [])
+        progress('Hub restart during cold boot retired the worker without dispatching the command')
     }
     async function expireCommand(target) {
         assert.equal(target.maxLeaseSeconds, 10)
