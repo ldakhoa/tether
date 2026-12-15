@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
-import { confirmNativeShutdown, interruptShutdown } from './fixtures/fleet-shutdown.mjs'
+import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
 import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -37,6 +37,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
+    const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
+    if (sharedBootLoss) {
+        assert.ok(liveName && !worker && suite, 'boot interruption requires a shared cold suite')
+        assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run boot and timeout checks separately')
+    }
     const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
     if (shutdownLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
     const shutdownRace = shutdownLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
@@ -580,6 +585,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const target = await liveTarget()
         async function checkSuite() {
             const first = await externalSuite(target)
+            if (sharedBootLoss) {
+                interruptedRuns.add(first)
+                return interruptBoot(target, 'shared-loss')
+            }
             if (!worker) return
             for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
             if (replenish) {
@@ -922,8 +931,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const writer = await account({ action: 'token', name: 'Interrupted boot ' + fault, host: false, write: fault !== 'read-only' })
         const marker = join(directory, 'unexpected-dispatch')
         const child = start('tether-fleet', ['run', '--hub', origin, '--session', target.sessionId,
-            '--capabilities', 'single_use', '--', '/usr/bin/touch', marker], {
-            ...deviceEnv, ANDROID_AVD_HOME: privateAVDs,
+            ...(worker ? ['--capabilities', 'single_use'] : []), '--', '/usr/bin/touch', marker], {
+            ...deviceEnv, ...(worker ? { ANDROID_AVD_HOME: privateAVDs } : {}),
             TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token,
         })
         if (fault === 'read-only') {
@@ -937,9 +946,21 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             progress('Read-only reporting token refused before command dispatch')
             return
         }
+        let pending
+        if (fault === 'shared-loss') {
+            const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
+            pending = join(directory, 'daemon', 'FleetShutdown', key)
+        }
+        let prior
         await until('claimed worker booting', async () => {
             assert.equal(child.exitCode, null, 'runner exited before boot interruption')
             const row = (await devices()).find(row => row.sessionId === target.sessionId)
+            if (pending && row) {
+                const phase = row.state + ', busy=' + row.busy + ', marker=' + existsSync(pending)
+                if (prior !== phase) progress('Second boot ' + phase)
+                prior = phase
+                if (row.busy && existsSync(pending) && row.state !== 'booted') return true
+            }
             assert.notEqual(row?.state, 'booted', 'missed boot interruption window')
             return row?.state === 'booting' && row.busy
         }, 300)
@@ -954,10 +975,23 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.deepEqual(preparing.watchSessionIds, [])
         // Give the guest time to start. Refuse to report boot coverage
         // if this host has already moved past the requested phase.
-        await delay(3000)
-        assert.ok((await devices()).some(row => row.sessionId === target.sessionId
-            && row.state === 'booting' && row.busy), 'lost boot interruption window')
-        if (fault === 'cancel') {
+        if (worker) {
+            await delay(3000)
+            assert.ok((await devices()).some(row => row.sessionId === target.sessionId
+                && row.state === 'booting' && row.busy), 'lost boot interruption window')
+        }
+        if (fault === 'shared-loss') {
+            const challenger = await captureAgent({ newToken: true })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            assert.equal(child.exitCode, null)
+            assert.equal((await detail()).flows[0].status, 'pending')
+            assert.ok(!existsSync(marker))
+            await verifyQuarantine({
+                daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress,
+                restart: () => { daemon = startDaemon(); return daemon },
+            })
+            challenger.agent.stdin.end()
+        } else if (fault === 'cancel') {
             assert.ok(child.kill('SIGINT'))
         } else if (fault === 'stop') {
             assert.ok(daemon.kill('SIGTERM'))
@@ -968,7 +1002,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('interrupted admission', () => child.exitCode !== null, 600)
         await child.done
         assert.equal(child.exitCode, fault === 'cancel' ? 130 : 2)
-        await confirmRetirement()
+        if (worker) await confirmRetirement()
         assert.ok(!existsSync(marker))
         assert.ok(child.errors.includes('The command did not start. Device cleanup is unconfirmed.'))
         // The hub can still be offline when the runner sends its final
@@ -994,7 +1028,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(final.flows[0].status, 'not-run')
         assert.equal(final.flows[0].startedAt, null)
         progress('Interrupted report closed by ' + final.finishedBy)
-        progress(fault + ' during cold boot retired the worker without dispatching the command')
+        progress(fault + ' during cold boot ' + (worker ? 'retired the worker' : 'quarantined the device') + ' without dispatching the command')
     }
     async function expireCommand(target) {
         assert.equal(target.maxLeaseSeconds, 10)

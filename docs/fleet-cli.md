@@ -516,6 +516,21 @@ A fresh daemon must be able to run the second command on that same device.
 See [shared device recovery](fleet.md#recover-a-shared-device-after-interrupted-shutdown)
 for the manual procedure on a real host.
 
+To interrupt a shared Fleet agent boot before command dispatch, run
+either of these separately from the shutdown drills.
+
+```sh
+TETHER_TEST_SHARED_BOOT_LOSS=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
+TETHER_TEST_SHARED_BOOT_LOSS=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+After one successful suite and shutdown, the test starts a second job on
+the same device. It checks the native boot and pending job, kills only the
+temporary daemon and reconnects using the same state. The replacement must
+deny a competing token, the command must never run and the report must mark
+the job aborted with cleanup unconfirmed. The harness retires its own test
+device on exit. Production recovery still requires operator verification.
+
 To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.
 

@@ -3,24 +3,39 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, rmdirSync } from 'node:fs'
 
-function stopped({ guest, pid, deviceSet, liveName }) {
-    if (guest) return guest.gone(pid)
+function simulatorState({ deviceSet, liveName }) {
     const inventory = JSON.parse(execFileSync('xcrun', [
         'simctl', '--set', deviceSet, 'list', 'devices', '-j',
     ], { timeout: 15_000 }))
     const matches = Object.values(inventory.devices).flat().filter(row => row.udid === process.env.TETHER_SIM_UDIDS)
     assert.equal(matches.length, 1)
     assert.equal(matches[0].name, liveName)
-    return matches[0].state === 'Shutdown'
+    return matches[0].state
+}
+
+function stopped(native) {
+    return native.guest ? native.guest.gone(native.pid) : simulatorState(native) === 'Shutdown'
 }
 
 export function confirmNativeShutdown(native) {
     assert.ok(stopped(native), 'native device still running')
 }
 
-export async function interruptShutdown({ daemon, marker, pending, challenger, inventoryRows,
-    restart, native, until, progress }) {
-    assert.ok(existsSync(marker), 'missed the native shutdown window')
+export async function waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until }) {
+    if (android) {
+        const { guestPID } = await import('./fleet-host-loss.mjs')
+        await until('native emulator launch', () => guestPID(daemon.pid, target.name, { launching: true }))
+    } else {
+        await until('native simulator boot', () => {
+            const state = simulatorState({ deviceSet, liveName })
+            assert.notEqual(state, 'Booted', 'missed simulator boot window')
+            return state === 'Booting'
+        })
+    }
+}
+
+export async function verifyQuarantine({ daemon, marker, pending, challenger, inventoryRows, restart, until, progress }) {
+    assert.ok(existsSync(marker), 'missed the pending operation window')
     assert.ok(daemon.kill('SIGKILL'))
     await daemon.done
     assert.equal(daemon.signalCode, 'SIGKILL')
@@ -36,6 +51,13 @@ export async function interruptShutdown({ daemon, marker, pending, challenger, i
     assert.equal(blocked.busy, false)
     assert.match(await challenger.call(blocked.sessionId, 'connect_device', { revision: blocked.revision }, true), /already in use/)
     progress('Replacement Mac denied the quarantined device after SIGKILL')
+
+    return { row, blocked, replacement, offline }
+}
+
+export async function interruptShutdown(options) {
+    const { native, challenger, until, marker, restart, progress } = options
+    const { row, blocked, replacement, offline } = await verifyQuarantine(options)
 
     // Native shutdown may outlive both the daemon and its connector.
     // A power-state update alone cannot prove that the previous owner finished cleanup.

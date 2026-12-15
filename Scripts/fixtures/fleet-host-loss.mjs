@@ -7,15 +7,23 @@ import { join } from 'node:path'
 
 // Observe the child of our specific daemon. Never send a termination
 // signal by PID or infer ownership from a free emulator port.
-export function guestPID(parent, name) {
+export function guestPID(parent, name, { launching = false } = {}) {
     const rows = execFileSync('/bin/ps', ['-axo', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 3000 })
     const ids = rows.split('\n').map(line => line.trim().split(/\s+/, 3))
         .filter(([, ppid, command]) => Number(ppid) === parent && command.endsWith('/qemu-system-aarch64-headless'))
+    if (launching && !ids.length) return undefined
     assert.equal(ids.length, 1)
     const pid = Number(ids[0][0])
     assert.ok(Number.isSafeInteger(pid) && pid > 1)
     const ini = join(process.env.HOME, 'Library/Caches/TemporaryItems/avd/running', 'pid_' + pid + '.ini')
-    const fields = readFileSync(ini, 'utf8').split(/\r?\n/)
+    let contents
+    try {
+        contents = readFileSync(ini, 'utf8')
+    } catch (error) {
+        if (launching && error.code === 'ENOENT') return undefined
+        throw error
+    }
+    const fields = contents.split(/\r?\n/)
     assert.ok(fields.includes('avd.id=' + name) || fields.includes('avd.name=' + name))
     return pid
 }
