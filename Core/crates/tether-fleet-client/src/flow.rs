@@ -42,9 +42,14 @@ pub const OPTIONS: &[Opt] = &[
         "Check only. Apply one reviewed selector patch to a new YAML copy with --write-copy.",
     ),
     Opt::value(
+        "edit-expect",
+        "step:group:entry:edit",
+        "Check only. Edit one check on a copy, e.g. 2:appear:1:ignore-numbers or 3:gone:2:remove.",
+    ),
+    Opt::value(
         "write-copy",
         "file",
-        "Check only. Save the validated flow with --selector-patch. Never overwrites a file.",
+        "Check only. Save a validated --selector-patch or --edit-expect copy. Never overwrites a file.",
     ),
     Opt::value(
         "from",
@@ -209,7 +214,10 @@ pub const OPTIONS: &[Opt] = &[
 
 pub fn validate(parsed: &Parsed) -> Result<(), String> {
     let mode = parsed.positionals.first().map(String::as_str);
-    if parsed.value("selector-patch").is_some() || parsed.value("write-copy").is_some() {
+    if ["selector-patch", "edit-expect", "write-copy"]
+        .iter()
+        .any(|name| parsed.value(name).is_some())
+    {
         return patch::validate(parsed);
     }
     report::validate_summary(parsed)?;
@@ -324,7 +332,7 @@ pub fn run(
         }
         report::finish(&cases, globals.json, parsed, Recording::default())
     };
-    if parsed.value("selector-patch").is_some() {
+    if parsed.value("write-copy").is_some() {
         let result = patch::validate(parsed)
             .and_then(|()| options(parsed))
             .and_then(|(variables, _)| patch::save(parsed, &variables));

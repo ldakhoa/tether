@@ -689,6 +689,105 @@ fn selector_patch_checks_one_copy_offline_without_overwriting_any_path() {
 }
 
 #[test]
+fn edit_one_expected_change_offline_and_verify_the_copy() {
+    let home = tempdir().unwrap();
+    let root = home.path();
+    let source = "# Tùy chọn\r\nsteps:\r\n  - back\r\n  - tap: Save # Keep\r\n    expect:\r\n      appear:\r\n        - text: Page 1\r\n          role: text\r\n        - id: done\r\n      gone: [{id: loading}]\r\n  - visible: Saved\r\n";
+    fs::write(root.join("test.yml"), source).unwrap();
+    let edit = |input: &str, change: &str, output: &str, code| {
+        invoke(
+            cli(root).args([
+                "flow",
+                "check",
+                input,
+                "--edit-expect",
+                change,
+                "--write-copy",
+                output,
+            ]),
+            code,
+        );
+    };
+    for invalid in [
+        "0:appear:1:remove",
+        "2:gone:0:remove",
+        "2:gone:2:remove",
+        "2:gone:1:ignore-numbers",
+        "2:appear:1:delete",
+        "2:appear:1:remove:extra",
+        "1:appear:1:remove",
+        "02:appear:1:remove",
+    ] {
+        edit("test.yml", invalid, "bad.yml", 2);
+    }
+    edit("test.yml", "2:appear:1:remove", "test.yml", 2);
+    edit("test.yml", "2:appear:1:ignore-numbers", "relaxed.yml", 0);
+    let copy = fs::read_to_string(root.join("relaxed.yml")).unwrap();
+    assert!(copy.starts_with(source.split("expect:").next().unwrap()));
+    assert!(copy.ends_with("\r\n  - visible: Saved\r\n"));
+    assert!(copy.contains(r#""ignore_numbers":true"#));
+    edit("relaxed.yml", "2:appear:1:ignore-numbers", "bad.yml", 2);
+    edit("relaxed.yml", "2:gone:1:remove", "short.yml", 0);
+    edit("short.yml", "2:appear:2:remove", "one.yml", 0);
+    edit("one.yml", "2:appear:1:remove", "none.yml", 0);
+    let last = fs::read_to_string(root.join("none.yml")).unwrap();
+    assert!(last.contains(r#"{"tap":"Save"}"#));
+    assert!(!last.contains("expect"));
+    assert_eq!(fs::read_to_string(root.join("test.yml")).unwrap(), source);
+    for (index, source) in [
+        "steps: [{tap: Save, expect: {gone: [{text: Page1}]}}]",
+        "steps:\n  - tap: Save\n    expect:\n      gone:\n        - text: Page1\n",
+        "steps:\n  - tap: Save\n    expect:\n      gone:\n        - text: 'Page 1' # trailing\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        fs::write(root.join("inline.yml"), source).unwrap();
+        for action in ["remove", "ignore-numbers"] {
+            edit(
+                "inline.yml",
+                &format!("1:gone:1:{action}"),
+                &format!("out-{index}-{action}.yml"),
+                0,
+            );
+        }
+    }
+    for source in [
+        "steps: [{tap: Save, expect: {appear: [{text: Ready}]}}]",
+        "steps: [{tap: Save, expect: {appear: [{text: Page1}, {text: Page2, ignore_numbers: true}]}}]",
+        "steps: [{tap: Save, expect: {visible: Ready}}]",
+        "steps: [{tap: Save, expect: {appear: [&name {text: Page1}]}}]",
+    ] {
+        fs::write(root.join("guard.yml"), source).unwrap();
+        edit("guard.yml", "1:appear:1:ignore-numbers", "bad.yml", 2);
+    }
+    fs::write(root.join("conflict.yml"), "steps: [{tap: Save, expect: {appear: [{text: Page1, role: text}], gone: [{text: Page2}]}}]").unwrap();
+    invoke(cli(root).args(["flow", "check", "conflict.yml"]), 0);
+    edit("conflict.yml", "1:gone:1:ignore-numbers", "bad.yml", 2);
+    for extra in [
+        ["--selector-patch", "patch.json"],
+        ["--secret", "PRIVATE"],
+        ["--edit-expect", "2:gone:1:remove"],
+    ] {
+        invoke(
+            cli(root)
+                .args([
+                    "flow",
+                    "check",
+                    "test.yml",
+                    "--edit-expect",
+                    "2:appear:1:remove",
+                    "--write-copy",
+                    "bad.yml",
+                ])
+                .args(extra),
+            2,
+        );
+    }
+    assert!(!root.join("bad.yml").exists());
+}
+
+#[test]
 fn check_is_offline_sorted_and_bounded_and_run_has_no_local_fallback() {
     let home = tempdir().unwrap();
     let folder = home.path().join("flows");

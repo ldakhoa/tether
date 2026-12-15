@@ -5,7 +5,7 @@ mod files;
 mod tests;
 mod variables;
 mod yaml;
-pub(super) use yaml::selector_range;
+pub(super) use yaml::step_range;
 
 use super::{Bindings, Flow, Step, format::MAX_STEPS};
 use crate::spec::Parsed;

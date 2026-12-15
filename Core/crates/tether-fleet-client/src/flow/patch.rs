@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tether_core::flow::format::{Action, Target};
 
-use super::{Bindings, Flow, OPTIONS, Parsed, import::selector_range};
+use super::{Bindings, Flow, OPTIONS, Parsed, import::step_range};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,20 +20,22 @@ pub(super) fn validate(parsed: &Parsed) -> Result<(), String> {
     if parsed.positionals.len() != 2
         || parsed.positionals[0] != "check"
         || !parsed.rest.is_empty()
-        || parsed.values("selector-patch").len() != 1
+        || parsed.values("selector-patch").len() + parsed.values("edit-expect").len() != 1
         || parsed.values("write-copy").len() != 1
     {
         return Err(
-            "use flow check <one file> --selector-patch <patch.json> --write-copy <new.yaml>"
+            "use flow check <one file> with either --selector-patch or --edit-expect and --write-copy <new.yaml>"
                 .into(),
         );
     }
     for option in OPTIONS {
-        if !matches!(option.long, "selector-patch" | "write-copy" | "var")
-            && (parsed.has(option.long) || parsed.value(option.long).is_some())
+        if !matches!(
+            option.long,
+            "selector-patch" | "edit-expect" | "write-copy" | "var"
+        ) && (parsed.has(option.long) || parsed.value(option.long).is_some())
         {
             return Err(format!(
-                "--{} cannot be used with --selector-patch",
+                "--{} cannot be used with --write-copy",
                 option.long
             ));
         }
@@ -54,9 +56,13 @@ fn read(path: &str, limit: u64) -> Result<String, String> {
 
 pub(super) fn save(parsed: &Parsed, variables: &Bindings) -> Result<Flow, String> {
     let original = read(&parsed.positionals[1], 1_048_576)?;
-    let patch = read(parsed.value("selector-patch").unwrap(), 8192)?;
     let output = parsed.value("write-copy").unwrap();
-    let (flow, copy) = replace(original, &patch, output, variables)?;
+    let (flow, copy) = if let Some(edit) = parsed.value("edit-expect") {
+        edit_expect(original, edit, output, variables)?
+    } else {
+        let patch = read(parsed.value("selector-patch").unwrap(), 8192)?;
+        replace(original, &patch, output, variables)?
+    };
     let parent = Path::new(output)
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -73,6 +79,80 @@ fn document(source: &str) -> Result<Value, String> {
     let yaml: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(source).map_err(|_| "invalid flow YAML")?;
     serde_json::to_value(yaml).map_err(|_| "invalid flow document".into())
+}
+
+fn edit_expect(
+    mut source: String,
+    edit: &str,
+    output: &str,
+    variables: &Bindings,
+) -> Result<(Flow, String), String> {
+    let invalid = "use --edit-expect STEP:appear|gone:ENTRY:remove|ignore-numbers with positions starting at 1";
+    let mut parts = edit.split(':');
+    let position = |part: Option<&str>| {
+        let raw = part.ok_or(invalid)?;
+        let number = raw.parse::<usize>().map_err(|_| invalid)?;
+        if raw != number.to_string() {
+            return Err(invalid);
+        }
+        number.checked_sub(1).ok_or(invalid)
+    };
+    let index = position(parts.next())?;
+    let group = parts
+        .next()
+        .filter(|name| matches!(*name, "appear" | "gone"))
+        .ok_or(invalid)?;
+    let entry = position(parts.next())?;
+    let operation = parts.next().ok_or(invalid)?;
+    if parts.next().is_some() {
+        return Err(invalid.into());
+    }
+    let original = Flow::parse(output, &source, variables)?;
+    let missing = "no matching touch expectation in this flow";
+    let step = original.steps.get(index).ok_or(missing)?;
+    if !matches!(step.action, Action::Touch { .. }) || step.expect.is_none() {
+        return Err(missing.into());
+    }
+    let mut expected = document(&source)?;
+    let step = &mut expected["steps"][index];
+    let checks = step["expect"].as_object_mut().ok_or(missing)?;
+    let entries = checks
+        .get_mut(group)
+        .and_then(Value::as_array_mut)
+        .ok_or(missing)?;
+    let item = entries.get_mut(entry).ok_or(missing)?;
+    match operation {
+        "remove" => {
+            entries.remove(entry);
+            if entries.is_empty() {
+                checks.remove(group);
+            }
+        }
+        "ignore-numbers" => {
+            if item["ignore_numbers"] == true || !item["text"].is_string() {
+                return Err("choose an exact text check containing a number".into());
+            }
+            item["ignore_numbers"] = Value::Bool(true);
+        }
+        _ => return Err(invalid.into()),
+    }
+    let empty = checks
+        .values()
+        .all(|value| value.as_array().is_some_and(Vec::is_empty));
+    let replacement = if empty {
+        step.as_object_mut().ok_or(missing)?.remove("expect");
+        step.to_string()
+    } else {
+        step["expect"].to_string()
+    };
+    let unsupported = "cannot isolate this expectation in the YAML source; edit it manually";
+    let range =
+        step_range(&source, index, (!empty).then_some("expect"), false).ok_or(unsupported)?;
+    source.replace_range(range, &replacement);
+    if source.len() > 1_048_576 || document(&source).as_ref() != Ok(&expected) {
+        return Err(unsupported.into());
+    }
+    Ok((Flow::parse(output, &source, variables)?, source))
 }
 
 fn suggested(value: &Value) -> bool {
@@ -137,7 +217,7 @@ fn replace(
     }
     *target = edit.value;
     let unsupported = "cannot isolate this selector in the YAML source; edit the selector manually";
-    let range = selector_range(&source, index, &step.name, *nested).ok_or(unsupported)?;
+    let range = step_range(&source, index, Some(&step.name), *nested).ok_or(unsupported)?;
     source.replace_range(range, &target.to_string());
     if source.len() > 1_048_576 || document(&source).as_ref() != Ok(&expected) {
         return Err(unsupported.into());

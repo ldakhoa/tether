@@ -138,9 +138,13 @@ fn node(events: &mut Events<'_>, depth: usize) -> Result<Node, usize> {
             while !matches!(events.as_slice().first(), Some((Event::SequenceEnd, _))) {
                 let item = node(events, depth + 1)?;
                 last = item.last;
+                range.end = item.range.end;
                 items.push(item);
             }
-            events.next();
+            let (_, location) = events.next().ok_or(line)?;
+            if location.end.index() > location.start.index() {
+                range.end = location.start.index() + 1;
+            }
             Data::List(items)
         }
         _ => return Err(line),
@@ -180,10 +184,10 @@ fn events(source: &str) -> Result<Events<'_>, usize> {
     Ok(events.into_iter())
 }
 
-pub(crate) fn selector_range(
+pub(crate) fn step_range(
     source: &str,
     index: usize,
-    action: &str,
+    action: Option<&str>,
     nested: bool,
 ) -> Option<std::ops::Range<usize>> {
     let mut events = events(source).ok()?;
@@ -191,7 +195,12 @@ pub(crate) fn selector_range(
     if events.next().is_some() {
         return None;
     }
-    let args = root.get("steps")?.list()?.get(index)?.get(action)?;
+    let step = root.get("steps")?.list()?.get(index)?;
+    let args = if let Some(name) = action {
+        step.get(name)?
+    } else {
+        step
+    };
     let target = if nested { args.get("target")? } else { args };
     let start = target.range.start;
     let end = target.range.end;
