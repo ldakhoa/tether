@@ -567,6 +567,13 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   input-to-picture and concurrent load separately. Twelve demo cases
   passed, two disk-gated video cases passed on a separate APFS volume.
 
+- E41 · Hosted 47ac969c, 2026-12-15. Core and Linux 49530399347,
+  dashboard 49530399254, image 49530399270 and iOS 49530399373
+  passed. On iOS 26.5 the Watch test took 20.65 s and the cold
+  external suite took 171.55 s with no skips. CoreDevice preview
+  again fell back to devicectl. This predates the E38 ADB fix,
+  E39 grant rotation harness and E40 instrumentation.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
