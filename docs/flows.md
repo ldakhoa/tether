@@ -333,6 +333,12 @@ numbers. If step details never reached the hub, the link opens the flow instead.
 use **Copy failure link** to share the same location with a teammate who has access. Use
 **Previous failure** and **Next failure** to move through the report without leaving it.
 
+Turn on **Failures only** to hide successful and unfinished flows. If several causes appear,
+choose one beside the switch. The navigation buttons now move only between those failures.
+With single-key shortcuts enabled, press **J** for the next failure or **K** for the previous
+one. From the top of the report these keys open the first or last failure. To switch causes
+and jump to the first matching step, use the cause buttons under the run summary.
+
 ## Review a code suite offline
 
 Use `tether` or `tether-fleet` to plan a migration without loading a project, running source

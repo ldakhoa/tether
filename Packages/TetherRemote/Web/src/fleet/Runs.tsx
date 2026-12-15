@@ -2,11 +2,14 @@ import { Button, buttonVariants } from './components/ui/button.tsx';
 import { Switch } from './components/ui/switch.tsx';
 import { Badge } from './components/ui/badge.tsx';
 import { CircleCheck, CircleDashed, CircleX, ClipboardCopy, Download, ExternalLink, Eye, ListChecks, Play, Smartphone, TriangleAlert } from 'lucide-react';
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { Choice, FilterShortcuts } from './Filters.tsx';
+import { listMove } from './listKeys.ts';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { elapsed, expectationEdit, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
+import { adjacentFailure, elapsed, expectationEdit, failureCause, failureReview, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, runLink } from './dashboard.ts';
 import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
@@ -151,7 +154,7 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
   const subtitle = [flow.file, device?.deviceName || device?.deviceId, device?.platform,
     flow.durationMs != null && elapsed(flow.durationMs), flow.skipReason].filter(Boolean).join(' · ');
   return (
-    <article id={`flow-${flow.idx}`} tabIndex={-1} className="fleet-card min-w-0 px-4 py-3 wrap-anywhere focus:ring-2 focus:ring-ring">
+    <article id={`flow-${flow.idx}`} data-run-flow={flow.idx} tabIndex={-1} className="fleet-card min-w-0 px-4 py-3 wrap-anywhere focus:ring-2 focus:ring-ring">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[13px] font-semibold">{flow.idx + 1}. {flow.name}</h3>
         <Outcome result={flow} />
@@ -198,7 +201,9 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
 }
 
 function Details({ run }: { run: RunDetails }) {
-  const [failuresOnly, setFailuresOnly] = useState(false);
+  const [filter, setFilter] = useState<string | null>(null);
+  const shortcuts = useContext(FilterShortcuts);
+  const report = useRef<HTMLDivElement>(null);
   const opened = useRef(false);
   useLayoutEffect(() => {
     if (opened.current) return;
@@ -207,20 +212,34 @@ function Details({ run }: { run: RunDetails }) {
     opened.current = true;
     if (document.activeElement === document.body && !document.querySelector('dialog[open], [role="menu"]')) jumpToFailure(target);
   }, [run]);
-  const failures = reviewFailures(run.flows);
-  const positions = new Map(failures.map((failure, index) => [failure.flow, index]));
-  const flows = failuresOnly && failures.length ? run.flows.filter(flow => positions.has(flow.idx)) : run.flows;
-  return <div className="flex flex-col gap-3">
+  const { causes, cause, failures, positions, visible } = failureReview(run.flows, filter);
+  const navigate = useEffectEvent((event: KeyboardEvent) => {
+    if ((event.key !== 'j' && event.key !== 'k') || event.repeat || !listMove(event, false, shortcuts)) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || !report.current?.getClientRects().length
+      || (target !== document.body && !report.current.contains(target))
+      || target.isContentEditable || target.closest('input, textarea, select, video, audio, [role="textbox"], [role="combobox"]')
+      || document.querySelector('dialog[open], [role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"]')) return;
+    const index = target.closest<HTMLElement>('[data-run-flow]')?.dataset.runFlow;
+    const destination = adjacentFailure(failures, index === undefined ? null : Number(index), event.key);
+    if (!destination) return;
+    event.preventDefault();
+    jumpToFailure(destination);
+  });
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => navigate(event);
+    document.addEventListener('keydown', handle);
+    return () => document.removeEventListener('keydown', handle);
+  }, []);
+  return <div ref={report} className="flex flex-col gap-3">
     <Summary run={run} expanded />
     {failures.length > 0 && <div role="group" aria-label="Jump to first failure by cause" className="flex flex-wrap items-center gap-2">
       <span className="text-xs text-secondary">Jump to</span>
-      {(['product', 'flaky', 'environment', 'unknown'] as const).map(cause => {
-        const matches = failures.filter(item => item.cause === cause);
-        if (!matches.length) return null;
-        const label = { product: 'Product', flaky: 'Flaky', environment: 'Environment', unknown: 'Unclassified' }[cause];
-        return <Button key={cause} variant="outline" size="sm" title={matches[0].label}
-          onClick={() => jumpToFailure(matches[0].target)}>{label} <span className="text-secondary tabular-nums">{matches.length}</span></Button>;
-      })}
+      {causes.map(({ value, label, first, count }) => <Button key={value} variant="outline" size="sm" title={first.label}
+        onClick={() => {
+          if (cause && cause !== value) flushSync(() => setFilter(value));
+          jumpToFailure(first.target);
+        }}>{label} <span className="text-secondary tabular-nums">{count}</span></Button>)}
     </div>}
     {!!run.live?.length && <div className="fleet-card divide-y divide-separator px-4">
       {run.live.map(device => <div key={device.href} className="flex items-center gap-3 py-3">
@@ -241,13 +260,17 @@ function Details({ run }: { run: RunDetails }) {
         {[device.deviceName || device.deviceId, device.cold && 'Cold start', done && `Reset: ${done}`, failed && `Failed: ${failed}`].filter(Boolean).join(' · ')}
       </p>;
     })}
-    <div className="mt-2 flex items-center justify-between gap-2">
-      <h2 className="text-base font-semibold">Flows</h2>
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <h2 className="mr-auto text-base font-semibold">Flows <span role="status" className="text-xs font-normal text-secondary tabular-nums">
+        {filter !== null && failures.length > 0 && `${visible.length} of ${run.flows.length}`}
+      </span></h2>
       {failures.length > 0 && <div className="flex items-center gap-2 text-xs">Failures only
-        <Switch aria-label="Failures only" checked={failuresOnly} onCheckedChange={setFailuresOnly} />
+        <Switch aria-label="Failures only" checked={filter !== null} onCheckedChange={checked => setFilter(checked ? '' : null)} />
       </div>}
+      {filter !== null && causes.length > 1 && <Choice className="w-full sm:w-auto" ariaLabel="Filter failed flows by cause" value={cause}
+        options={[{ value: '', label: 'All causes' }, ...causes]} onValueChange={setFilter} />}
     </div>
-    {flows.map(flow => {
+    {visible.map(flow => {
       const position = positions.get(flow.idx);
       return <Timeline key={flow.idx} flow={flow}
         failure={position === undefined ? undefined : runLink(run.id, flow.idx, firstFailedStep(flow))}
