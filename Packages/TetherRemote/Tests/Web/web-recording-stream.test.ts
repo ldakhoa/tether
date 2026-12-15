@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { Mirror } from '../../Web/src/lib/mirror.ts';
 import type { Device, StreamInfo } from '../../Web/src/types.ts';
 
-async function fixture(context: TestContext, platform: Device['platform'] = 'ios', limit?: number) {
+async function fixture(context: TestContext, platform: Device['platform'] = 'ios', limit?: number, link = 'local') {
   context.mock.timers.enable({ apis: ['setTimeout'] });
   const events = new Map<string, (event: object) => void>();
   const requests: { longSide: number; signal: AbortSignal; accept: () => boolean; reject: (error: Error) => void }[] = [];
@@ -12,7 +12,7 @@ async function fixture(context: TestContext, platform: Device['platform'] = 'ios
   const connection = {
     protocolVersion: 5,
     isConnected: true,
-    config: { fleetHub: true, fleetVideoLink: 'local', streamSizes: { ios: limit } },
+    config: { fleetHub: true, fleetVideoLink: link, streamSizes: platform === 'android' ? { android: limit, ios: 600 } : { ios: limit } },
     on(name: string, callback: (event: object) => void) {
       events.set(name, callback);
       return () => events.delete(name);
@@ -170,10 +170,35 @@ test('failed upgrades leave the working stream in place and disconnects reject p
   assert.equal(mirror.recordingFrame(), null);
 });
 
-test('Android keeps the normal adaptive stream', async context => {
-  const { mirror, requests } = await fixture(context, 'android');
+for (const [link, limit, expected] of [
+  ['local', undefined, 4096], ['external', undefined, 1000], ['lan', undefined, 1280],
+  ['local', 1600, 1600], ['external', 0, 4096], ['local', 8192, 4096],
+] as const) {
+  test(`Android recording respects ${link} and operator size ${limit} before restoring adaptive sizing`, async context => {
+    const { mirror, requests, draw, canvas, stops } = await fixture(context, 'android', limit, link);
+    const controller = new AbortController();
+    const pending = mirror.prepareRecording(controller.signal);
+    assert.deepEqual(requests.map(request => request.longSide), [400, expected]);
+    requests[1].accept();
+    const height = Math.min(2880, expected);
+    await draw(2, height);
+    assert.equal(await pending, true);
+    assert.equal(canvas.height, height);
+    assert.equal(mirror.recordingFrame()?.image.height, height);
+    controller.abort();
+    assert.ok(requests[2].longSide <= 400);
+    requests[2].accept();
+    assert.deepEqual(stops, [1, 2]);
+  });
+}
+
+test('Android cancellation before the first sharp frame rejects late stream replacements', async context => {
+  const { mirror, requests, canvas } = await fixture(context, 'android');
   const controller = new AbortController();
-  assert.equal(await mirror.prepareRecording(controller.signal), false);
+  const pending = mirror.prepareRecording(controller.signal);
   controller.abort();
-  assert.equal(requests.length, 1);
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(requests[1].accept(), false);
+  assert.equal(canvas.height, 400);
+  assert.equal(mirror.streamId, 1);
 });

@@ -492,9 +492,9 @@ export class Mirror {
   async prepareRecording(signal: AbortSignal): Promise<boolean> {
     signal.throwIfAborted();
     const platform = this.#device?.platform;
-    if (this.#preview || this.isModel3D || (platform !== 'ios' && platform !== 'ipadOs')) return false;
+    if (this.#preview || this.isModel3D || (platform !== 'ios' && platform !== 'ipadOs' && platform !== 'android')) return false;
     if (this.#recording || !this.recordingFrame()) throw new Error('Wait for a live picture before recording.');
-    const longSide = streamLongSide(this.#connection.config, platform, 0);
+    const longSide = streamLongSide(this.#connection.config, platform, platform === 'android' ? 4096 : 0);
     await new Promise<void>((ready, fail) => {
       const recording = { longSide, ready, fail };
       this.#recording = recording;

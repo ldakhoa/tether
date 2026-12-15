@@ -521,10 +521,11 @@ recording is saved on that Mac and downloaded by the browser that made it. No ot
 the Mac are reachable that way.
 
 On a fleet, the browser records the device picture without sound. Use the recording control or
-⇧⌘Y to start and stop. On iPhone and iPad the page requests the screen's own resolution, even in
-a small window. [Stream limits](#browsers-and-the-stream) still apply. The visible device frame
-adds pixels around the screen. A foldable in 3D records the rendered view instead. Wait for the
-timer before starting your test; you can cancel while the picture is being prepared. The original
+⇧⌘Y to start and stop. On iPhone, iPad and Android the page requests the screen's own resolution
+even in a small window, subject to [stream limits](#browsers-and-the-stream). The visible device
+frame adds pixels around the screen. The browser scales down large pictures to fit the encoder
+budget and a maximum of 4,096 pixels on the longer side. A foldable in 3D records the rendered
+view instead. Wait for the timer before starting your test. You can cancel during setup. The original
 frame size stays fixed if you rotate or fold the device. The browser automatically stops and
 saves when it receives 512 MiB of encoded video. The last frames can push the file over that
 size. Start another recording to continue.
@@ -550,7 +551,8 @@ either H.264 decoder but never switches to MJPEG. **MJPEG** skips both. The stre
 encrypted in all three modes.
 
 The mirror normally adapts to its displayed size, requesting no more than 2,560 pixels on the
-longer side (576 in the Grid). A fleet iPhone or iPad recording can request more until it stops.
+longer side (576 in the Grid). Fleet recordings can request more on iPhone, iPad and Android.
+The mirror resumes adapting to the window when you stop or cancel.
 The encoder never enlarges a smaller screen. A fleet hub can suggest a
 [lower limit for the connection](fleet.md#live-picture-quality).
 
