@@ -1540,6 +1540,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E154 · Local P1-02, c6fc6501. At 64254f74 a fake hub dropped the final disconnect reply after a passing YAML flow and the CLI returned 0. Lost connections after grant and refused or missing release acknowledgements now produce exit 2 on otherwise successful runs. Product failures retain 1, signals keep their code and flow results stay intact. JSON flags the uncertainty, JUnit adds one release error and hub finish includes the warning. Covered late screenshot loss, parallel workers and cancellation. CLI integration passed 198 tests and Fleet client and standalone passed 141. Formatting and strict Clippy passed. Loopback evidence only. Confirmation is distinct from worker disposal and abandoned-grant reconciliation.
 
+- E155 · Local P1-02. Rebuilt the standalone daemon and both debug CLIs after c6fc6501. Scripts/test-flow-fleet.mjs passed 27 loopback integrations in 60.14 s including Chrome and demo hardware. A three-second pool deadline ended a live YAML lease, freed the booted demo device and produced exit 2, a JSON warning, JUnit cleanup error and a client-finished aborted environment run on the hub. The expiry case passed again in 3.97 s with the added reporting credential output check at 07aa101b. This covers interrupted control, not proof of native shutdown.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

@@ -106,6 +106,7 @@ E151 Local iOS suite, signed fixture and simulated launch timeout tests at 287b3
 E152 Local queue revision regression in fleet/circuit_tests.rs at eb18b11b.
 E153 Local hub admission and expiry regressions at aed7263f.
 E154 Local Fleet CLI release acknowledgement failures, including product and signal precedence at c6fc6501.
+E155 Local pool expiry integration at 07aa101b with c6fc6501 binaries.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
