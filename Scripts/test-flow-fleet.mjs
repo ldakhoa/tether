@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -80,9 +80,11 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         execFileSync('python3', ['Packages/TetherAndroid/Scripts/make-test-apk.py', '--fleet',
             join(directory, 'isolation.apk')], { timeout: 15000 })
     }
+    let publicOrigin
     const serve = (listen, env) => start('tether', [
         'hub', 'serve', '--listen', listen, '--state-dir', 'hub',
         '--load-limit', 'off', '--agent-devices', String(cap),
+        ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
     ], env)
     const listening = hub => until('loopback hub', () => {
         assert.equal(hub.signalCode, null, 'hub terminated')
@@ -102,17 +104,52 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         return response
     }
     async function account(body) {
-        const response = await request(`account ${body.action}`, `${origin}/api/account`, {
-            method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+        const endpoint = publicOrigin ?? origin
+        const response = await request(`account ${body.action}`, `${endpoint}/api/account`, {
+            method: 'POST', headers: { origin: endpoint, cookie, 'content-type': 'application/json' },
             body: JSON.stringify(body), redirect: 'error',
         })
         assert.ok(response.ok, `account setup: ${response.status}`)
-        cookie = response.headers.get('set-cookie')?.split(';')[0] ?? cookie
+        const header = response.headers.get('set-cookie')
+        if (publicOrigin && body.action === 'sign_in') {
+            const flags = header?.toLowerCase().split(';').slice(1).map(flag => flag.trim()) ?? []
+            assert.ok(['secure', 'httponly', 'path=/'].every(flag => flags.includes(flag)))
+            assert.ok(!flags.some(flag => flag.startsWith('domain=')))
+        }
+        cookie = header?.split(';')[0] ?? cookie
         return response.json()
     }
     await account({ action: 'setup', name: 'Admin', email: 'admin@example.com', password: randomBytes(24).toString('hex') })
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
+    if (process.env.TETHER_TEST_FLEET_HTTPS === '1' && liveName) {
+        assert.ok(!suite, 'HTTPS test requires a frame run')
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        const { proxy } = await import('./fixtures/fleet-https.mjs')
+        publicOrigin = await proxy(context, directory, address, children)
+        hub.kill('SIGINT')
+        await hub.done
+        assert.equal(hub.exitCode, 0)
+        assert.equal(await listening(serve(address)), address)
+        cookie = ''
+        const password = randomBytes(24).toString('hex')
+        await account({ action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password })
+        cookie = ''
+        await account({ action: 'sign_in', email: 'qa@example.com', password })
+        assert.ok(cookie.startsWith('__Host-tether-hub='))
+        control = await account({ action: 'token', name: 'QA device', host: false, write: false, devices: true })
+        // Check the Watch authorization gates before the timed claim.
+        const watch = publicOrigin + '/api/watch/' + randomUUID()
+        for (const [headers, status] of [
+            [{ origin: publicOrigin }, 401],
+            [{ origin: 'https://other.invalid', cookie }, 403],
+        ]) {
+            const denied = await request('watch authorization', watch, { headers, redirect: 'error' })
+            await denied.body?.cancel()
+            assert.equal(denied.status, status)
+        }
+        progress('Second account signed in over HTTPS and Watch access checks passed')
+    }
     progress('Test credentials issued')
     const deviceEnv = liveName ? Object.fromEntries(['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_AVD_HOME', 'TMPDIR']
         .filter(key => process.env[key]).map(key => [key, process.env[key]])) : {}
@@ -145,9 +182,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     let daemon = startDaemon()
     async function watchFrame(link, sample) {
         const url = new URL(link)
-        assert.equal(url.origin, origin)
+        assert.equal(url.origin, publicOrigin ?? origin)
+        assert.equal(url.pathname, '/watch')
         assert.match(url.hash, /^#[a-f0-9-]{36}$/)
-        const socket = new WebSocket(`ws://${address}/api/watch/${url.hash.slice(1)}`, { headers: { origin, cookie } })
+        const viewer = url.origin
+        const socket = new WebSocket(`${viewer.replace(/^http/, 'ws')}/api/watch/${url.hash.slice(1)}`,
+            { headers: { origin: viewer, cookie } })
         socket.binaryType = 'arraybuffer'
         let frame
         socket.onmessage = event => {
@@ -180,7 +220,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         return inventoryRows()
     }
     async function inventoryRows() {
-        const response = await request('device inventory', `${origin}/api/v1/devices`, {
+        const response = await request('device inventory', `${publicOrigin ?? origin}/api/v1/devices`, {
             headers: { authorization: `Bearer ${control.token}` },
             redirect: 'error',
         })
@@ -223,7 +263,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             if (previous !== status) {
                 progress(status)
                 if (!matches.length && events.has('hub_connected')) {
-                    const response = await request('host snapshot', origin + '/api/fleet', { headers: { cookie }, redirect: 'error' })
+                    const response = await request('host snapshot', (publicOrigin ?? origin) + '/api/fleet', { headers: { cookie }, redirect: 'error' })
                     assert.ok(response.ok)
                     const { hosts } = await response.json()
                     progress('Connected hosts ' + hosts.filter(host => host.connected).length +
@@ -611,6 +651,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             await until('device release', async () => (await devices()).some(device =>
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             context.diagnostic('Fleet Watch ' + JSON.stringify({
+                transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
                 platform, attempt, width: sample.width, height: sample.height,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),

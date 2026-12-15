@@ -61,3 +61,27 @@ ios,8,589,1280,4.96,243.74
 ios,9,589,1280,4.71,249.46
 ios,10,589,1280,4.45,250.94
 ```
+
+## Optional local reverse proxy check
+
+Use Node 26, OpenSSL 3 and Caddy 2 on PATH with the builds above.
+Run one platform at a time. Do not disable TLS verification.
+
+```sh
+TETHER_TEST_FLEET_HTTPS=1 FLOW_ANDROID_API=35 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+TETHER_TEST_FLEET_HTTPS=1 FLOW_IOS=26-3 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+```
+
+The harness sets up the operator locally, creates an invitation, then
+restarts the hub with a public origin on loopback behind Caddy. Only the
+Node test process trusts the temporary self-signed IP certificate. No
+system trust changes or external DNS are needed. A separate QA account
+accepts the invitation and signs in again via HTTPS. The test checks
+cookie attributes, issues a device token, requires HTTP 401 without a
+session and 403 with a foreign origin at the Watch endpoint, and reads
+inventory over HTTPS. These two probes precede the WebSocket upgrade.
+The QA session then receives a PNG through authenticated WSS at the
+advertised Watch origin. The daemon and MCP client still connect directly
+over loopback. This does not exercise HTTPS on those Rust clients,
+cross-machine networking, browser cookie enforcement or user input.
+Keep these timings separate from the direct WS samples above.
