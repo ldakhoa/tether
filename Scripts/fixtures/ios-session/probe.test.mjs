@@ -67,7 +67,28 @@ test('an ambiguous launch timeout identifies the phase and never dispatches agai
     await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute),
         { message: 'worker check: ios launch seed timeout' })
     assert.deepEqual(calls.map(call => call[2]), ['bootstatus', 'install', 'get_app_container', 'launch'])
-    assert.deepEqual(calls.at(-1), ['xcrun', 'simctl', 'launch', id, 'dev.tether.sessionprobe', 'seed', 120000])
+    assert.deepEqual(calls.at(-1), ['xcrun', 'simctl', 'launch', id, 'dev.tether.sessionprobe', 'seed', 240000])
+})
+
+test('only the first launch can borrow time and the total deadline still applies', async t => {
+    const dataPath = mkdtempSync(join(tmpdir(), 'slow-launch-'))
+    t.after(() => rmSync(dataPath, { recursive: true, force: true }))
+    const data = join(dataPath, 'Containers', 'Data', 'Application', 'sandbox')
+    mkdirSync(join(data, 'Documents'), { recursive: true })
+    const launches = []
+    let elapsed = 0
+    function execute(_, [, command, , , mode], options) {
+        if (command === 'get_app_container') return data
+        if (command === 'launch') {
+            launches.push([mode, options.timeout])
+            elapsed += mode === 'seed' ? 180_000 : 90_000
+            writeFileSync(join(data, 'Documents', mode), mode === 'seed' ? 'seeded' : 'resumed')
+        }
+        return ''
+    }
+    await checkLogin(id, name, list({ ...row, dataPath }), execute, () => elapsed)
+    assert.deepEqual(launches, [['seed', 240_000], ['resume', 120_000], ['reinstall', 120_000]])
+    assert.equal(elapsed, 360_000)
 })
 
 test('slow commands share one deadline and never start another operation after expiry', async () => {
@@ -101,5 +122,6 @@ test('a missing terminate reply after seed prevents grant, relaunch and reinstal
     await assert.rejects(checkLogin(id, name, list({ ...row, dataPath }), execute, () => elapsed),
         { message: 'worker check: ios terminate seed timeout' })
     assert.deepEqual(calls.map(([command]) => command), ['bootstatus', 'install', 'get_app_container', 'launch', 'terminate'])
+    assert.deepEqual(calls.at(-2), ['launch', 180_000])
     assert.deepEqual(calls.at(-1), ['terminate', 80_000])
 })

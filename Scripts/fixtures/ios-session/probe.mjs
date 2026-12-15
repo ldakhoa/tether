@@ -19,7 +19,10 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
     function sim(command, ...args) {
         const started = now()
         const stage = command.replaceAll('_', '-') + ' ' + phase
-        const timeout = Math.min(120_000, Math.floor(deadline - started))
+        // On a hosted cold boot even the first launch acknowledgement can
+        // exceed two minutes. Borrow from the same budget, never replay it.
+        const limit = command === 'launch' && phase === 'seed' ? 240_000 : 120_000
+        const timeout = Math.min(limit, Math.floor(deadline - started))
         if (timeout <= 0) throw new Error('worker check: ios ' + stage + ' deadline')
         console.error('worker check: ios ' + stage)
         try {

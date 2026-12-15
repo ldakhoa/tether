@@ -513,6 +513,10 @@ permission must be undecided. The app writes synthetic markers, and
 the driver grants the app camera permission using simctl. Both markers
 and the grant must survive process termination and an in-place reinstall.
 The app never opens the camera. Each invocation creates a different device.
+The fixture shares a 480-second budget across its simctl commands and status
+checks. The first launch can use up to 240 seconds on a cold simulator.
+Other commands get at most 120 seconds each. A timed-out command fails
+the check without retrying it.
 This reproduces why reinstalling on a shared simulator cannot establish
 a clean CI session. It does not test the dedicated worker's private set,
 external identity providers or clipboard isolation.
