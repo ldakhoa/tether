@@ -141,6 +141,8 @@ E186 Hosted iOS at 0d8e96e9, local listening tests at 2492f48f.
 E187 Local P1-01, L2–4. Automatic queue selection in 0b5e5467 and ab06f753.
 E188 Local demo loopback CLI and hub checks, debug binaries rebuilt at 4211665a.
 E189 Local P1-01 and L3–4 at 0ec17e77 and e80e75cb. See hub library device tests and Scripts/test-flow-fleet.mjs.
+E190 L3 and P1-02, d9ca337c and d3d5053c. Local loopback hub, dialer and CLI tests.
+E191 Local P1-04 and L3. Caddy and virtual devices on one Mac with a96fa252 and d9ca337c debug binaries. Commands in docs/fleet-proxy.md.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
