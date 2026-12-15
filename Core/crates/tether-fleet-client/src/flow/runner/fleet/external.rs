@@ -19,6 +19,7 @@ use crate::flow::{
 use crate::{http_client::HttpClient, spec::Parsed};
 
 const DEADLINE: &str = "External command exceeded its time limit.";
+const PROOF_TIMEOUT: &str = "Device ownership check timed out.";
 const PROOF_WAIT: Duration = Duration::from_secs(5);
 
 fn command_limit(value: Option<&str>) -> Result<Duration, &'static str> {
@@ -61,6 +62,7 @@ impl Device {
             &self.runtime,
             &self.stop,
             limit.min(PROOF_WAIT),
+            PROOF_TIMEOUT,
             connection.request(&check),
         ) {
             Ok(Reply::Done { text }) => Ok(text),
@@ -355,6 +357,33 @@ mod tests {
         assert!(identify(&entries, &nonce, "other").is_err());
         entries.push(("Test".into(), "emulator-5556".into()));
         assert!(identify(&entries, &nonce, &tag).is_err());
+    }
+
+    #[test]
+    fn proof_timeout_is_distinct_from_transport_loss_and_cancellation() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let stop = CancellationToken::new();
+        let check = || {
+            wait(
+                &runtime,
+                &stop,
+                Duration::from_millis(2),
+                PROOF_TIMEOUT,
+                std::future::pending::<Result<(), ()>>(),
+            )
+        };
+        assert_eq!(check(), Err(PROOF_TIMEOUT));
+        assert_eq!(
+            wait(&runtime, &stop, PROOF_WAIT, PROOF_TIMEOUT, async {
+                Err::<(), _>("private")
+            }),
+            Err(LOST)
+        );
+        stop.cancel();
+        assert_eq!(check(), Err(super::super::CANCELLED));
     }
 
     #[test]

@@ -34,13 +34,14 @@ fn wait<Output>(
     runtime: &Runtime,
     stop: &CancellationToken,
     limit: Duration,
+    timeout_message: &'static str,
     operation: impl Future<Output = Result<Output, impl Sized>>,
 ) -> Result<Output, &'static str> {
     runtime.block_on(async {
         tokio::select! {
             biased;
             _ = stop.cancelled() => Err(CANCELLED),
-            result = tokio::time::timeout(limit, operation) => result.map_err(|_| LOST)?.map_err(|_| LOST),
+            result = tokio::time::timeout(limit, operation) => result.map_err(|_| timeout_message)?.map_err(|_| LOST),
         }
     })
 }
@@ -305,6 +306,7 @@ impl Device {
             &self.runtime,
             &self.stop,
             Duration::from_secs(seconds),
+            LOST,
             connection.replay_observing(request, |reply| {
                 if let (Some(video), Some(time)) = (&mut self.video, time) {
                     video.gesture(request, reply, time);
@@ -381,6 +383,7 @@ impl Device {
             &self.runtime,
             &self.stop,
             Duration::from_secs(15),
+            LOST,
             connection.share(&fleet.dialer),
         )
         .map_err(|_| {
@@ -400,6 +403,7 @@ impl Device {
                     &self.runtime,
                     &CancellationToken::new(),
                     Duration::from_secs(5),
+                    LOST,
                     connection.request(&disconnect)
                 ),
                 Ok(Reply::Released)
