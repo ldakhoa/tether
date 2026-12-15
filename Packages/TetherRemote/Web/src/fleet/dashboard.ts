@@ -321,6 +321,16 @@ export function failureReview(flows: RunFlow[], filter: string | null) {
   return { causes, cause, failures, positions, visible };
 }
 
+export function previewGroups(flows: RunFlow[]) {
+  const { causes, failures } = failureReview(flows, null);
+  const byFlow = new Map(failures.map(item => [item.flow, item.cause]));
+  const groups = causes.map(({ value, label }) => ({
+    value, label, flows: flows.filter(flow => byFlow.get(flow.idx) === value),
+  }));
+  const remaining = flows.filter(flow => !byFlow.has(flow.idx));
+  return { groups, remaining };
+}
+
 export function adjacentFailure(failures: { flow: number; target: string }[], current: number | null, key: string) {
   if (key === 'j') return failures.find(item => current === null || item.flow > current)?.target;
   if (key === 'k') {

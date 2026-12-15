@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { adjacentFailure, commands, destinations, elapsed, expectationEdit, failureReview, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, previewGroups, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
@@ -1258,6 +1258,27 @@ test('failure review keeps navigation and counts scoped to the selected cause ac
   assert.equal(failureReview(flows, '').visible.length, 5);
   assert.equal(failureReview(flows, 'flaky').visible[0].idx, 0);
   assert.equal(failureReview(flows, 'unknown').visible[0].idx, 10);
+});
+
+test('run previews lead with grouped failures, preserving identities, step links and original report order', () => {
+  const flows = [
+    { idx: 0, name: 'Home', status: 'passed' },
+    { idx: 1, name: 'Boot', status: 'aborted', failureKind: 'environment' },
+    { idx: 3, name: 'Retry', status: 'failed', failureKind: 'product', flaky: true },
+    { idx: 5, name: 'Login', status: 'failed', steps: [{ name: 'Tap', status: 'failed', failureKind: 'product', durationMs: 2 }] },
+    { idx: 6, name: 'Timeout', status: 'failed' },
+    { idx: 7, name: 'Login', status: 'failed', failureKind: 'product' },
+    { idx: 9, name: 'Settings', status: 'running' },
+  ];
+  const { groups, remaining } = previewGroups(flows);
+  assert.deepEqual(groups.map(group => [group.label, group.flows.map(flow => flow.idx)]),
+    [['Product', [5, 7]], ['Flaky', [3]], ['Environment', [1]], ['Unclassified', [6]]]);
+  assert.equal(firstFailedStep(groups[0].flows[0]), 0);
+  assert.deepEqual(remaining.map(flow => flow.idx), [0, 9]);
+  assert.deepEqual(flows.map(flow => flow.idx), [0, 1, 3, 5, 6, 7, 9]);
+  assert.deepEqual(previewGroups(remaining), { groups: [], remaining });
+  assert.deepEqual(previewGroups([]), { groups: [], remaining: [] });
+  assert.deepEqual(previewGroups(groups[0].flows).remaining, []);
 });
 
 test('a live run stays readable when the selected cause disappears and navigation skips passed flows', () => {
