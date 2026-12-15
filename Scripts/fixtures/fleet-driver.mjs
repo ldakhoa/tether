@@ -106,6 +106,11 @@ if (platform === 'android') {
     assert.equal(serial, undefined)
     const listing = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], { timeout: 10000 }))
     assert.ok(Object.values(listing.devices).flat().some(device => device.udid === id))
+    if (isolation === 'ios-login') {
+        const { checkLogin } = await import('./ios-session/probe.mjs')
+        await checkLogin(id, loginProbe, listing)
+        writeFileSync('login-ios', '', { flag: 'wx' })
+    }
 }
 writeFileSync('ready', '', { flag: 'wx' })
 for (let attempt = 0; attempt < 600 && !existsSync('finish'); attempt++) await delay(100)

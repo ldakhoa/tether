@@ -34,6 +34,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const directory = mkdtempSync(join(tmpdir(), 'tf-'))
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
+    const iosLogin = process.env.TETHER_TEST_IOS_LOGIN === '1'
+    if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
     const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
     if (loginProbe) assert.ok(worker, 'login isolation requires a private Android worker')
     const privateAVDs = join(directory, 'daemon', 'FleetAVDs')
@@ -86,6 +88,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         children.push(child)
         return child
     }
+    if (iosLogin) execFileSync('bash', ['Scripts/fixtures/ios-session/build.sh', directory], { timeout: 30000 })
     if (worker) {
         if (loginProbe) {
             execFileSync('bash', ['Scripts/fixtures/android-session/build.sh', join(directory, 'login.apk')],
@@ -706,13 +709,18 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : process.env.TETHER_SIM_UDIDS,
-            ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : [])], env)
+            ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
+            ...(iosLogin ? ['ios-login', liveName] : [])], env)
         await until('suite driver to confirm its native device', () => {
-            const stage = child.exitCode !== null && worker
-                ? child.errors.match(/worker check: [a-z ]+/g)?.at(-1) : undefined
+            const stage = child.exitCode !== null && (worker || iosLogin)
+                ? child.errors.match(/worker check: [a-z0-9 -]+/g)?.at(-1) : undefined
             assert.equal(child.exitCode, null, stage || 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
         }, 2200)
+        if (iosLogin) {
+            assert.ok(existsSync(join(directory, 'login-ios')))
+            progress('iOS sandbox, Keychain and camera fresh at first launch and retained on reinstall')
+        }
         if (loginProbe) {
             assert.ok(existsSync(join(directory, previousRun ? 'login-verify' : 'login-seed')))
             progress(previousRun ? 'Replacement has no login token or key' : 'Signed login survived process restart')

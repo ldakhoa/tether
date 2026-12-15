@@ -424,6 +424,23 @@ It waits for a PNG frame through the authenticated watch connection, checks that
 runner cannot take the device, then verifies the JUnit cases and release. The test removes
 the temporary device and hub state on exit.
 
+To check iOS reinstall behavior, repeat the cold suite on fresh simulators.
+
+```sh
+TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
+```
+
+The native driver verifies the assigned UDID and generated device name.
+It installs a temporary simulator app with a test-only Keychain group.
+The first launch must find no session file or Keychain entry and camera
+permission must be undecided. The app writes synthetic markers, and
+the driver grants the app camera permission using simctl. Both markers
+and the grant must survive process termination and an in-place reinstall.
+The app never opens the camera. Each invocation creates a different device.
+This reproduces why reinstalling on a shared simulator cannot establish
+a clean CI session. It does not test the dedicated worker's private set,
+external identity providers or clipboard isolation.
+
 To test idle expiry followed by two disposable Android jobs on the same Mac, run
 
 ```sh
