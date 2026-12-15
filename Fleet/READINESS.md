@@ -45,7 +45,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 
 | ID · source | Observable acceptance | Status and implementation | Evidence and remaining work |
 |---|---|---|---|
-| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. Unify browser admission, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
+| L1 · U2 S #1087 | Race browser, agent and CI on one target. Exactly one grant binds principal, Mac connection, device and generation. Stale release or renew cannot affect its successor. | Partial · H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, Mac holds | E4 covers competing agent requests. E28 rejects Mac-reported holders before dispatch. E45 fences delayed browser stream starts. E46 covers queued input and screenshots. E67 fixes reentrant takeover and batch revocation. E72 cancels live leases on observed identity loss. Unify browser admission, test independent users and live takeover, add explicit renew/expiry and crash recovery. Mac remains final authority. |
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. E44 queues parallel CI files. E54 isolates saturated queues from idle siblings. E56 waits for initial supply and E57 covers circuit limits and E58 tests 1,024 grants. Open changes after ticket submission, long-term starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | E48 rechecks fresh pressure at reservation and dispatch. E57 tests circuit saturation. E58 checks late load changes. H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. E36 adds disposable host capacity gates. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
@@ -880,6 +880,18 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   Full Remote runs had six issues then one, including WebSocket timeouts
   before pairing and a listener address conflict. An instrumented run
   after 4ab818c8 passed 377. Intermittent failures remain open.
+
+- E72 · Local L1 and L2, b3979c27. Before the fix, a changed model with
+  the same ID left the original lease live. Immediate and queued leases
+  now use per-device cancellation tied to the Mac connection. The unit
+  regression covers a changed model, removal, unaffected sibling, boot
+  state, delayed drop and replacement. A loopback WebSocket with a fake
+  Mac closed and released its hold on a model change without a new call.
+  The same credential could connect again. Passed 165 hub tests, one
+  ignored benchmark, Clippy and a separate repeat of the socket test.
+  No proof for replacement with identical metadata and no inventory gap.
+  Cancellation cannot undo a dispatched operation. E71 also passed 377
+  Remote tests without instrumentation at 013ce2f9. Root cause still open.
 
 ## Measurement and release protocol
 

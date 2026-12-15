@@ -36,6 +36,7 @@ termination and E67 covers L1 takeover and revocation. E68 records hosted
 checks and E69 covers AUTH for agent spectators and idle tabs.
 E70 covers AUTH and L1 roster ordering and administrator authority.
 E71 repeats the local Android worker check and tracks loopback failures.
+E72 covers L1 and L2 for a replacement on the same Mac connection.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
