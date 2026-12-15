@@ -730,7 +730,10 @@ must support custom device sets too. For example, pass
 assigned `TETHER_DEVICE_ID`. Tools limited to the default device set may fail.
 
 Fleet creates a private `.tether-pending` directory inside the set before it
-asks CoreSimulator to create a device. It removes the marker after a successful
+asks CoreSimulator to create a device. Keep both the set and marker private
+to the worker account. Replacing the marker with another directory or
+granting group or other access blocks retirement. The worker checks the
+original marker identity and removes the marker after a successful
 delete and an empty inventory check. If the same simulator briefly remains
 in the inventory after a successful delete, Fleet checks again after 100,
 200 and 400 ms. A missing delete acknowledgement keeps the worker in

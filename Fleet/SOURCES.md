@@ -49,6 +49,8 @@ E87 and E88 cover negotiated Mac admission and Chrome on a demo Fleet.
 E89 repeats local HTTPS and WSS checks on iOS and Android virtual devices.
 E90 and E91 cover a separate admin browser and the initial hold deadline.
 E92 exercises explicit agent takeover and browser ownership after MCP exit.
+E93 covers marker identity and permissions for L6 simulator cleanup.
+E94 records hosted checks through E86 only.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
