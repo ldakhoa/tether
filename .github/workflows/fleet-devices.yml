@@ -40,6 +40,11 @@ jobs:
         env:
           TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify shared iOS quarantine after daemon loss during shutdown
+        env:
+          TETHER_TEST_SHUTDOWN_LOSS: '1'
+          TETHER_TEST_SUITE_TIMEOUT: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
       - name: Check iPhone gestures and silent recording
         run: bash Scripts/test-flow-live.sh ios
       - name: Check simulator service tiers
@@ -53,6 +58,11 @@ jobs:
           TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify shared Android quarantine after daemon loss during shutdown
+        env:
+          TETHER_TEST_SHUTDOWN_LOSS: '1'
+          TETHER_TEST_SUITE_TIMEOUT: '1'
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Check Android worker heartbeat and idle guest exit
         run: bash Scripts/test-flow-live.sh android-idle

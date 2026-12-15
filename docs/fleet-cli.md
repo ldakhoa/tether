@@ -717,7 +717,8 @@ The manual Fleet virtual devices workflow combines this check with
 Tools 35.0.0 under `ANDROID_HOME` to sign the disposable test APK.
 The selected emulator API does not change these build dependencies.
 The workflow requires the default branch, `TETHER_DEVICE_CI=1` and
-the `tether-virtual-devices` runner group.
+the `tether-virtual-devices` runner group. It also runs the shared daemon
+crash recovery drill separately after each platform’s normal cold suite.
 
 For daemon loss with a leased but stopped Android device, run
 
