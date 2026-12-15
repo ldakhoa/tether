@@ -6,8 +6,8 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { PreviewDialog, usePreviewSelection } from './PreviewDialog.tsx';
 import { Tooltip } from './components/ui/tooltip.tsx';
 import { CopyLink } from './CopyLink.tsx';
-import { elapsed, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
-import type { RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
+import { elapsed, expectationEdit, failureCause, firstFailedStep, linkedRunTarget, outcomeLabel, requestedServices, reviewFailures, runLink } from './dashboard.ts';
+import type { FailedExpectation, RunDetails, RunFlow, RunList, RunResults, RunSummary, SelectorSuggestion } from './dashboard.ts';
 
 function Outcome({ result }: { result: Pick<RunSummary, 'status' | 'failureKind' | 'flaky'> }) {
   const cause = failureCause(result);
@@ -63,7 +63,7 @@ function Summary({ run, expanded = false, preview }: { run: RunSummary; expanded
   );
 }
 
-function Snippet({ text, action, filename }: { text: string; action: string; filename?: string }) {
+function Snippet({ text, action, filename, description }: { text: string; action: string; filename?: string; description?: string }) {
   const [label, setLabel] = useState(action);
   async function copy() {
     try {
@@ -75,7 +75,7 @@ function Snippet({ text, action, filename }: { text: string; action: string; fil
   }
   return <div className="mt-1 flex flex-wrap items-center gap-2">
     <pre className="min-w-0 flex-1 basis-40 select-text">{text}</pre>
-    <Button variant="outline" size="sm" onClick={copy}>
+    <Button variant="outline" size="sm" onClick={copy} aria-label={description ? `${label} · ${description}` : undefined}>
       <ClipboardCopy size={12} aria-hidden /><span aria-live="polite">{label}</span>
     </Button>
     {filename && <a download={filename} href={`data:application/json;charset=utf-8,${encodeURIComponent(text)}`}
@@ -83,6 +83,31 @@ function Snippet({ text, action, filename }: { text: string; action: string; fil
       <Download size={12} aria-hidden />Download
     </a>}
   </div>;
+}
+
+function ReviewCheck({ step, check }: { step: number; check: FailedExpectation }) {
+  const remove = expectationEdit(step, check, 'remove');
+  const relax = expectationEdit(step, check, 'ignore-numbers');
+  if (!remove) return null;
+  const position = `Step ${step}, ${check.group} #${check.entry}`;
+  const reason = check.group === 'appear'
+    ? check.before ? 'Already visible' : 'Did not appear'
+    : check.before ? 'Already absent' : 'Did not go away';
+  return <details className="mt-2 text-xs">
+    <summary className="cursor-pointer font-medium">{reason} · <code className="whitespace-nowrap">{check.group} #{check.entry}</code>{' '}
+      <span className="whitespace-nowrap text-accent-text">Review edit</span>
+    </summary>
+    <p className="mt-2 text-secondary">Check step {step} in the original revision. Replace <code>original.yaml</code> with its path, then review the diff and replay the copy.</p>
+    {check.before && <p className="mt-2 text-warning">No touch was sent. Check the starting screen first.</p>}
+    {relax && <>
+      <h5 className="mt-3 font-medium">Ignore numbers</h5>
+      <p className="text-secondary">Keep the surrounding text. Use only if the value is unimportant.</p>
+      <Snippet text={relax} action="Copy command" description={`Ignore numbers · ${position}`} />
+    </>}
+    <h5 className="mt-3 font-medium">Remove check</h5>
+    <p className="text-secondary">Removing the last check leaves this touch without an expected change.</p>
+    <Snippet text={remove} action="Copy command" description={`Remove check · ${position}`} />
+  </details>;
 }
 
 function Suggestion({ yaml, patch, position }: SelectorSuggestion & { position: number }) {
@@ -156,6 +181,7 @@ function Timeline({ flow, failure, previous, next }: { flow: RunFlow; failure?: 
             <div className="flex flex-wrap items-center justify-between gap-1.5"><span className="font-medium">{step.name}</span><Outcome result={step} /></div>
             <p className="mt-1 text-xs text-secondary">{[elapsed(step.durationMs), step.evidence, step.reachNote].filter(Boolean).join(' · ')}</p>
             {step.message && <p className="mt-2 whitespace-pre-wrap">{step.message}</p>}
+            {step.expectations?.map(check => <ReviewCheck key={`${check.group}:${check.entry}`} step={index + 1} check={check} />)}
             {step.suggestions?.length ? <div className="mt-3"><h4 className="text-xs font-semibold">Selectors to review</h4>
               {step.suggestions.map((suggestion, position) => <Suggestion key={`${position}:${suggestion.yaml}`} {...suggestion} position={position} />)}
             </div> : null}

@@ -889,6 +889,32 @@ steps:
   does not copy their labels. If missing device state alone prevents a decision, the runner
   reports an environment error. Update older device hosts before using state checks.
 
+### Review a failed expected change
+
+In **Runs**, open the failed step. **Review edit** identifies the entry in
+`appear` or `gone` and explains whether the condition was already true before
+the touch or still unmet afterward. If no touch was sent, check the starting
+screen first. A recorded run shares the positions, timing relative to the
+touch and whether a check can ignore numbers. This metadata omits labels,
+IDs and field values. Runs with secret steps omit these details entirely.
+
+Both CLIs can apply one edit offline. Replace `original.yaml` with the original
+revision of your flow and include any public `--var` overrides. For example,
+to accept changing numbers in the second expected addition on step three, run
+
+```sh
+tether-fleet flow check original.yaml --edit-expect 3:appear:2:ignore-numbers --write-copy review.yaml
+diff -u original.yaml review.yaml
+```
+
+Positions start at 1. Use `3:gone:1:remove` to drop the first expected removal
+on step three. Removing the final entry removes the whole `expect` check.
+The tool validates both versions, rejects conflicting checks and never
+overwrites a file. The affected `expect` mapping (the entire step for the
+last removal) is rewritten inline and can lose comments. Check the diff and
+replay the copy before accepting the edit. A different revision may have an
+unrelated check at the same position. Keep copies outside CI suite folders.
+
 ## Actions
 
 Each line below is an independent example. `launch`, `type`, `key` and `button` accept a string

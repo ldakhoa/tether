@@ -194,6 +194,21 @@ export interface SelectorSuggestion {
   patch?: [{ op: 'replace'; path: string; value: Record<string, string | boolean | number> }];
 }
 
+export interface FailedExpectation {
+  group: 'appear' | 'gone';
+  entry: number;
+  before: boolean;
+  numeric: boolean;
+}
+
+export function expectationEdit(step: number, check: FailedExpectation, edit: 'remove' | 'ignore-numbers') {
+  if (!Number.isSafeInteger(step) || step < 1 || step > 10000 ||
+      !Number.isSafeInteger(check.entry) || check.entry < 1 || check.entry > 64 ||
+      (check.group !== 'appear' && check.group !== 'gone') ||
+      (edit !== 'remove' && (edit !== 'ignore-numbers' || check.numeric !== true))) return null;
+  return `tether-fleet flow check original.yaml --edit-expect ${step}:${check.group}:${check.entry}:${edit} --write-copy review.yaml`;
+}
+
 export interface RunFlow extends Outcome {
   attempts?: Array<{ outcome: 'passed' | 'environment' | 'product'; durationMs: number; steps: number }>;
   idx: number;
@@ -207,7 +222,7 @@ export interface RunFlow extends Outcome {
   movie?: { note?: string; play?: () => void } | null;
   steps?: Array<Outcome & {
     name: string; durationMs: number; evidence?: string; reachNote?: string;
-    message?: string; suggestions?: SelectorSuggestion[];
+    message?: string; suggestions?: SelectorSuggestion[]; expectations?: FailedExpectation[];
   }>;
 }
 

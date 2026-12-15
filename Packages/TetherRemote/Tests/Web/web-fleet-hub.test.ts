@@ -7,11 +7,25 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 import type { Dashboard, FleetView } from '../../Web/src/fleet/dashboard.ts';
-import { commands, destinations, elapsed, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
+import { commands, destinations, elapsed, expectationEdit, filterMembers, firstFailedStep, linkedRunTarget, memberFocusOrder, outcomeLabel, requestedServices, reviewFailures, runLink, shareSessionURL } from '../../Web/src/fleet/dashboard.ts';
 import { Connection, versionsMessage } from '../../Web/src/lib/connection.ts';
 import { RemoteRequestError } from '../../Web/src/types.ts';
 import { Credentials } from '../../Web/src/lib/credentials.ts';
 import { HostUnreachable, loadConfig, streamLongSide } from '../../Web/src/lib/transport.ts';
+
+test('review commands contain only bounded step and check positions and a known edit', () => {
+  const check = { group: 'gone', entry: 2, before: false, numeric: true } as const;
+  assert.equal(expectationEdit(3, check, 'ignore-numbers'),
+    'tether-fleet flow check original.yaml --edit-expect 3:gone:2:ignore-numbers --write-copy review.yaml');
+  assert.equal(expectationEdit(3, { ...check, numeric: false }, 'ignore-numbers'), null);
+  assert.match(expectationEdit(1, { ...check, group: 'appear', entry: 64 }, 'remove')!, /1:appear:64:remove/);
+  for (const entry of [0, -1, 1.5, NaN, 65, '1; echo' as never]) {
+    assert.equal(expectationEdit(3, { ...check, entry }, 'remove'), null);
+  }
+  assert.equal(expectationEdit(10001, check, 'remove'), null);
+  assert.equal(expectationEdit(1, { ...check, group: 'gone; echo' as never }, 'remove'), null);
+  assert.equal(expectationEdit(1, check, 'other' as never), null);
+});
 
 test('member focus returns by identity, then forward and back through only actionable search results', () => {
   const people = ['first', 'self', 'second', 'third', 'fourth'].map(id => ({
