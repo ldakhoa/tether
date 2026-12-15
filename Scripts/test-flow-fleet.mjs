@@ -50,9 +50,11 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     if (hostLoss) assert.ok(worker && !replenish && !parallel && !storage, 'host loss requires one isolated worker')
     const offlineRetirement = process.env.TETHER_TEST_WORKER_HUB_LOSS === '1'
     if (offlineRetirement) assert.ok(warm && !replenish && !hostLoss, 'hub loss requires a single warm Android worker')
+    const interruptedRuns = new Set()
+    const deniedWriter = process.env.TETHER_TEST_WORKER_READ_ONLY === '1'
     const bootLoss = process.env.TETHER_TEST_WORKER_BOOT_LOSS === '1'
-    if (bootLoss) assert.ok(worker && !warm && !hostLoss && !storage && !parallel,
-        'boot loss requires one cold Android worker')
+    if (bootLoss || deniedWriter) assert.ok(worker && !warm && !hostLoss && !storage && !parallel,
+        'admission tests require one cold Android worker')
     const workerExpiry = process.env.TETHER_TEST_WORKER_LEASE_EXPIRY === '1'
     if (workerExpiry) assert.ok(warm && !parallel && !replenish && !hostLoss && !offlineRetirement,
         'lease expiry requires a single warm Android worker without fault injection')
@@ -460,9 +462,15 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                     progress(`Storage refusal and recovery verified at ${before} and ${low} MiB`)
                 })
             }
-            if (bootLoss) {
+            if (deniedWriter) {
                 daemon = startDaemon()
-                await interruptBoot(await liveTarget())
+                await interruptBoot(await liveTarget(), 'read-only')
+            }
+            if (bootLoss) {
+                for (const fault of ['cancel', 'restart']) {
+                    daemon = startDaemon()
+                    await interruptBoot(await liveTarget(), fault)
+                }
             }
             if (offlineRetirement) {
                 daemon = startDaemon()
@@ -817,33 +825,77 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         agent.stdin.end()
         progress('Hub restarted during retirement without readmitting the spent worker')
     }
-    async function interruptBoot(target) {
-        const writer = await account({ action: 'token', name: 'Interrupted boot', host: false, write: true })
+    async function interruptBoot(target, fault) {
+        const writer = await account({ action: 'token', name: 'Interrupted boot ' + fault, host: false, write: fault !== 'read-only' })
         const marker = join(directory, 'unexpected-dispatch')
         const child = start('tether-fleet', ['run', '--hub', origin, '--session', target.sessionId,
             '--capabilities', 'single_use', '--', '/usr/bin/touch', marker], {
             ...deviceEnv, ANDROID_AVD_HOME: privateAVDs,
             TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token,
         })
+        if (fault === 'read-only') {
+            await until('reporting permission denial', () => child.exitCode !== null, 300)
+            await child.done
+            assert.equal(child.exitCode, 2)
+            assert.ok(child.errors.includes('Cannot create the Fleet run. The command did not start.'))
+            await confirmRetirement()
+            assert.ok(!existsSync(marker))
+            assert.deepEqual((await (await read('runs')).json()).items, [])
+            progress('Read-only reporting token refused before command dispatch')
+            return
+        }
         await until('claimed worker booting', async () => {
             assert.equal(child.exitCode, null, 'runner exited before boot interruption')
             const row = (await devices()).find(row => row.sessionId === target.sessionId)
             assert.notEqual(row?.state, 'booted', 'missed boot interruption window')
             return row?.state === 'booting' && row.busy
         }, 300)
+        const items = (await (await read('runs')).json()).items.filter(item => !interruptedRuns.has(item.id))
+        assert.equal(items.length, 1)
+        const interruptedRun = items[0].id
+        interruptedRuns.add(interruptedRun)
+        const detail = async () => (await read('runs/' + interruptedRun)).json()
+        const preparing = await detail()
+        assert.equal(preparing.status, 'running')
+        assert.equal(preparing.flows[0].status, 'pending')
+        assert.deepEqual(preparing.watchSessionIds, [])
         // Give the guest time to start. Refuse to report boot coverage
         // if this host has already moved past the requested phase.
         await delay(3000)
         assert.ok((await devices()).some(row => row.sessionId === target.sessionId
             && row.state === 'booting' && row.busy), 'lost boot interruption window')
-        await crashHub()
-        await restartHub()
+        if (fault === 'cancel') {
+            assert.ok(child.kill('SIGINT'))
+        } else {
+            await crashHub()
+            await restartHub()
+        }
         await until('interrupted admission', () => child.exitCode !== null, 600)
-        assert.equal(child.exitCode, 2)
+        await child.done
+        assert.equal(child.exitCode, fault === 'cancel' ? 130 : 2)
         await confirmRetirement()
         assert.ok(!existsSync(marker))
-        assert.deepEqual((await (await read('runs')).json()).items, [])
-        progress('Hub restart during cold boot retired the worker without dispatching the command')
+        assert.ok(child.errors.includes('The command did not start. Device cleanup is unconfirmed.'))
+        // The hub can still be offline when the runner sends its final
+        // report. In that case the persisted heartbeat deadline closes it.
+        const final = await until('interrupted preparation report', async () => {
+            const row = await detail()
+            if (row.status !== 'running') return row
+            await delay(1000)
+        }, 190)
+        assert.equal(final.status, 'aborted')
+        if (fault === 'cancel') {
+            assert.equal(final.finishedBy, 'client')
+            assert.equal(final.exitCode, 130)
+            assert.equal(final.failureKind, null)
+        } else {
+            assert.equal(final.failureKind, 'environment')
+        }
+        assert.match(final.errorMessage, /cleanup is unconfirmed/)
+        assert.equal(final.flows[0].status, 'not-run')
+        assert.equal(final.flows[0].startedAt, null)
+        progress('Interrupted report closed by ' + final.finishedBy)
+        progress(fault + ' during cold boot retired the worker without dispatching the command')
     }
     async function expireCommand(target) {
         assert.equal(target.maxLeaseSeconds, 10)
@@ -906,7 +958,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.ok(existsSync(join(directory, previousRun ? 'login-verify' : 'login-seed')))
             progress(previousRun ? 'Replacement has no login token or key' : 'Signed login survived process restart')
         }
-        const { items } = await (await read('runs')).json()
+        const items = (await (await read('runs')).json()).items.filter(item => !interruptedRuns.has(item.id))
         assert.equal(items.length, previousRun ? 2 : 1)
         const run = items.find(item => item.id !== previousRun)
         const report = async () => (await read(`runs/${run.id}`)).json()

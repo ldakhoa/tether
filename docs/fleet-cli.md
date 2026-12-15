@@ -393,9 +393,18 @@ JUnit results and reports an interrupted run with exit code 2. Device release, v
 collection and reporting can take additional time. Processes that detach into another
 group are outside this guarantee.
 
-Open **Runs** to follow the external command from startup. If live sharing is enabled,
-the device and write tokens must belong to the same member for the watch link to appear.
-Once the command exits, Fleet replaces the running command with the cases from its report.
+Open **Runs** to follow setup and execution. After proving the device is local,
+the runner creates one report before boot or installation. A pending command
+has not started. The same report survives admission retries. If setup fails,
+the CLI tries to close it as aborted. When a hub supporting heartbeats is
+unreachable, check again after the reporting deadline. A closed report alone
+does not establish cleanup. Check the Mac's retirement event for disposable
+workers. Failures before locality verification or run creation still require
+CLI diagnostics.
+
+With live sharing enabled, the device and write tokens must belong to the same
+member for the watch link to appear. Once the command exits, Fleet replaces
+the running command with the cases from its report.
 
 Without `--junit`, Runs shows one result based on the exit status. With it, choose a new file
 path for each run. See the JUnit limits below. The CLI returns the child's exit status.
@@ -522,14 +531,20 @@ TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_WORKER_BOOT_LOSS=1 \
   FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
 ```
 
-The test requires one cold worker. It checks for a busy, booting
-device twice, three seconds apart, then kills only its test hub and
-restarts it on the same port and state directory. A missed boot window
-fails the test. The CLI must exit 2 before the native command starts.
-The test checks for a missing command marker, empty run history,
-retirement and deletion of the private AVD before the next jobs.
-Admission failures before command startup have no run record, so
-retain CLI diagnostics for this case.
+The test uses two fresh cold workers in sequence. For each it checks
+for a busy, booting device twice, three seconds apart. A missed boot
+window fails the test. The first runner receives SIGINT and must report
+exit 130. The second loses its test hub, which restarts on the same port
+and state directory. The runner must exit 2. Neither command may start.
+The test checks for aborted reports, retirement and deletion of the
+private AVD before the next jobs. If the runner loses the connection
+before reporting, allow three minutes for heartbeat expiry.
+
+Set `TETHER_TEST_WORKER_READ_ONLY=1` with `TETHER_TEST_FLEET_WORKER=1`
+to test a valid device token paired with a read-only reporting token.
+The runner must exit 2, leave no Run or command marker, and allow the
+private worker to retire. The dedicated workflow runs this case before
+the two interruptions.
 
 For hub loss during a warm single-use lease, run
 
