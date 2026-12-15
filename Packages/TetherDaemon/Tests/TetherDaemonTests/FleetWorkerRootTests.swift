@@ -44,3 +44,39 @@ struct FleetWorkerRootTests {
         #expect(throws: DaemonOptionError.self) { try FleetWorkerRoot(state) }
     }
 }
+
+@Test(arguments: ["--fleet-emulator", "--fleet-simulator"])
+func dedicatedProviderRejectsUnsafeStateBeforeCreatingStorage(option: String) async throws {
+    let manager = FileManager.default
+    let state = manager.temporaryDirectory.appending(path: UUID().uuidString)
+    try manager.createDirectory(at: state, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? manager.removeItem(at: state) }
+
+    func expectRefusal(_ reason: String, at path: URL) async throws {
+        let daemon = try TestDaemon(arguments: [
+            "--no-real-devices", "--hub", "http://127.0.0.1:1", "--state-dir", path.path,
+            "--fleet-agent-access", "--fleet-agents-only", option, "phone@runtime",
+        ], demo: false, environment: ["TETHER_HUB_TOKEN": "thub_host_test", "TETHER_SIM_DEVICE_SET": ""])
+        let event = try await daemon.event("error")
+        #expect(event["message"]?.contains(reason) == true)
+        #expect(!daemon.output.contains("provisioned"))
+    }
+
+    do {
+        let owner = try FleetWorkerRoot(state)
+        defer { withExtendedLifetime(owner) {} }
+        try await expectRefusal("Cannot lock the worker state", at: state)
+    }
+    let other = state.appending(path: option == "--fleet-emulator" ? "FleetDevices" : "FleetAVDs")
+    try manager.createDirectory(at: other, withIntermediateDirectories: false)
+    try await expectRefusal("Cannot exclude existing", at: state)
+    try manager.removeItem(at: other)
+    try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: state.path)
+    try await expectRefusal("Worker state must remain private", at: state)
+    try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: state.path)
+    let link = state.appending(path: "link")
+    try manager.createSymbolicLink(at: link, withDestinationURL: state)
+    try await expectRefusal("Cannot open the private worker", at: link)
+    try manager.removeItem(at: link)
+    #expect(try manager.contentsOfDirectory(atPath: state.path).isEmpty)
+}
