@@ -17,7 +17,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, videoSettings = {}, liveName, deviceSet, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, dedicated = false, cap = 2, leaseLimit, videoSettings = {}, liveName, deviceSet, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -141,6 +141,21 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const host = await account({ action: 'token', name: 'Demo', host: true, write: false })
     let control = await account({ action: 'token', name: 'Control', host: false, write: false, devices: true })
     const adminControl = control
+    if (leaseLimit !== undefined) {
+        assert.ok(!liveName && !dedicated)
+        const response = await request('pool token IDs', origin + '/api/account', { headers: { cookie } })
+        assert.ok(response.ok)
+        const { tokens } = await response.json()
+        const tokenID = name => tokens.find(item => item.name === name).id
+        hub.kill('SIGINT')
+        await hub.done
+        assert.equal(hub.exitCode, 0)
+        writeFileSync(join(directory, 'hub', 'device-pools.json'), JSON.stringify([{
+            mac: tokenID('Demo'), mode: 'shared', tokens: [tokenID('Control')], max_lease_seconds: leaseLimit,
+        }]), { flag: 'wx' })
+        hub = serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })
+        assert.equal(await listening(hub), address)
+    }
     if (process.env.TETHER_TEST_FLEET_HTTPS === '1' && liveName) {
         assert.ok(!suite, 'HTTPS test requires a frame run')
         const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
@@ -849,7 +864,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until, claim, query, stopAgent })
     }
-    return { browserContention, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { browserContention, assertWatchEnded, recoverHub, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1072,6 +1087,39 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('pool lifetime ends a live Watch and fences the expired agent from its successor', async context => {
+    const { devices, captureAgent, watchFrame, assertWatchEnded } = await fleet(context, { leaseLimit: 4 })
+    const row = (await devices()).find(device => device.state === 'booted')
+    assert.equal(row.maxLeaseSeconds, 4)
+    const { sessionId, revision } = row
+    const first = await captureAgent({ uploadBuild: false })
+    const second = await captureAgent({ uploadBuild: false })
+    const session = await first.call(sessionId, 'connect_device', { revision })
+    assert.ok(await watchFrame(session.watchUrl))
+    const busy = async () => (await devices()).find(device => device.sessionId === sessionId)?.busy
+    assert.equal(await busy(), true)
+    await until('pool deadline', async () => (await busy()) === false, 90)
+    await assertWatchEnded(session.watchUrl)
+    const next = await second.call(sessionId, 'connect_device', { revision })
+    assert.notEqual(session.watchUrl, next.watchUrl)
+    await first.call(sessionId, 'query_ui_tree', {}, true)
+    assert.equal(await busy(), true)
+    assert.ok(await watchFrame(next.watchUrl))
+    await second.call(sessionId, 'disconnect_device')
+    await until('successor release', async () => (await busy()) === false)
+})
+
+test('pool lifetime interrupts an active flow as an environment failure', async context => {
+    const { devices, run, finish } = await fleet(context, { leaseLimit: 3 })
+    const row = (await devices()).find(device => device.state === 'booted')
+    const child = run('hold.yml', '--session', row.sessionId)
+    await until('live flow hold', async () => (await devices()).some(device =>
+        device.sessionId === row.sessionId && device.busy))
+    const flows = await finish(child, 2, row, 'booted')
+    assert.equal(flows.length, 1)
+    assert.equal(flows[0].problem.kind, 'environment')
+})
 
 test('hub process loss fences the prior owner and generation on the surviving Mac', async context => {
     const { devices, recoverHub } = await fleet(context)
