@@ -2,6 +2,8 @@ pub(super) mod junit;
 pub use junit::import_junit;
 
 use std::path::Path;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use http::StatusCode;
@@ -59,7 +61,9 @@ pub(super) fn screen(result: Option<&Value>) -> Result<(Vec<u8>, &'static str), 
 }
 
 struct Run {
-    client: HttpClient,
+    client: Arc<HttpClient>,
+    // Disconnecting the channel ends the reporting thread, including on errors.
+    heartbeat: Option<mpsc::Sender<()>>,
     id: String,
     private: bool,
 }
@@ -191,7 +195,8 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Run {
-    fn create(client: HttpClient, body: Value, private: bool) -> Result<Self, String> {
+    fn create(client: HttpClient, mut body: Value, private: bool) -> Result<Self, String> {
+        body["heartbeat"] = json!(true);
         let bytes = client.post_hub(RUNS, body.to_string().into_bytes(), StatusCode::CREATED)?;
         let response: Value =
             serde_json::from_slice(&bytes).map_err(|_| "invalid JSON response")?;
@@ -199,8 +204,9 @@ impl Run {
             .as_str()
             .filter(|id| valid_id(id))
             .ok_or("invalid run id")?;
-        let run = Self {
-            client,
+        let mut run = Self {
+            client: Arc::new(client),
+            heartbeat: None,
             id: id.to_owned(),
             private,
         };
@@ -209,7 +215,28 @@ impl Run {
                 run.abort("Update the Fleet hub to report test cases from a running command.")
             );
         }
+        if response["heartbeat"] == true {
+            run.start_heartbeat(Duration::from_secs(30))
+                .map_err(|_| run.abort("Could not start Fleet run reporting."))?;
+        }
         Ok(run)
+    }
+
+    fn start_heartbeat(&mut self, period: Duration) -> std::io::Result<()> {
+        let (stop, receive) = mpsc::channel();
+        let client = Arc::clone(&self.client);
+        let path = format!("{RUNS}/{}/heartbeat", self.id);
+        std::thread::Builder::new()
+            .name("fleet-run-heartbeat".into())
+            .spawn(move || {
+                // Heartbeats carry no action or result. A transient loss may
+                // recover on the next tick. The hub rejects expired reports.
+                while let Err(mpsc::RecvTimeoutError::Timeout) = receive.recv_timeout(period) {
+                    let _ = client.post_hub(&path, b"{}".to_vec(), StatusCode::OK);
+                }
+            })?;
+        self.heartbeat = Some(stop);
+        Ok(())
     }
 
     fn abort(&self, message: &str) -> String {
@@ -606,11 +633,83 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reporting_recovers_from_a_missed_tick_and_stops_with_its_run() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let mut run = Run {
+            client: Arc::new(HttpClient::hub(&origin, "--hub", Some("report-token")).unwrap()),
+            heartbeat: None,
+            id: "00000000-0000-4000-8000-00000000a001".into(),
+            private: true,
+        };
+        let client = Arc::downgrade(&run.client);
+        let path = format!("POST {RUNS}/{}/heartbeat HTTP/1.1", run.id);
+        run.start_heartbeat(Duration::from_millis(20)).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        for status in ["503 Unavailable", "200 OK"] {
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(std::time::Instant::now() < deadline);
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let headers = reader
+                .by_ref()
+                .lines()
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect::<Vec<_>>();
+            assert_eq!(headers[0], path);
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("authorization: Bearer report-token"))
+            );
+            assert!(
+                headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case("content-length: 2"))
+            );
+            let mut body = [0; 2];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(&body, b"{}");
+            if status == "200 OK" {
+                drop(run.heartbeat.take());
+            }
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: 11\r\n\r\n{{\"ok\":true}}"
+            )
+            .unwrap();
+        }
+        drop(run);
+        while client.upgrade().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn ten_thousand_step_reports_use_the_larger_limit_only_on_results() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let run = Run {
-            client: HttpClient::hub(&origin, "--hub", Some("report-token")).unwrap(),
+            client: Arc::new(HttpClient::hub(&origin, "--hub", Some("report-token")).unwrap()),
+            heartbeat: None,
             id: "00000000-0000-4000-8000-00000000a001".into(),
             private: false,
         };
