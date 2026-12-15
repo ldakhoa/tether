@@ -42,6 +42,7 @@ impl HostActions for TestMac {
     async fn devices(&self) -> Vec<DeviceSummary> {
         let mut devices = StandIn::new("Virtual").devices.clone();
         let mut android = devices[0].clone();
+        devices[0].model = Some("Phone + Pro".into());
         android.id = "test-emulator".into();
         android.kind = "emulator".into();
         android.platform = "Android".into();
@@ -203,6 +204,29 @@ async fn session_reads_validate_identity_format_and_exclusive_hold_before_return
         list().await["items"].as_array().unwrap().len() == 2
     })
     .await;
+    let selected = ok(get(
+        "/api/v1/devices?platform=ios&kind=simulator&model=Phone+%2B+Pro&minOs=25.10&maxOs=26",
+    )
+    .await);
+    assert_eq!(selected["items"].as_array().unwrap().len(), 1);
+    assert_eq!(selected["items"][0]["model"], "Phone + Pro");
+    assert!(selected["items"][0]["capabilities"].is_array());
+    assert_eq!(
+        ok(get("/api/v1/devices?platform=android&model=Phone+%2B+Pro").await)["items"],
+        json!([])
+    );
+    for query in [
+        "platform=ios&platform=android",
+        "maxOs=26..1",
+        "capabilities=unknown",
+        "random=x",
+    ] {
+        assert_eq!(
+            get(&format!("/api/v1/devices?{query}")).await.status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0);
     let devices = list().await;
     let path = |kind: &str| {
         let item = devices["items"]

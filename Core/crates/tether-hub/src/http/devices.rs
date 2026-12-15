@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::device_filter::DeviceFilter;
 use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
@@ -41,6 +42,15 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
     let mut targets = Vec::new();
     for host in hosts.iter().filter(|host| host["device_agent"] == true) {
         let id = host["id"].as_str()?;
+        let capabilities: Vec<_> = [
+            ("manages_devices", "manage_devices"),
+            ("ends_sessions", "end_session"),
+            ("transfers_sessions", "transfer_session"),
+            ("disconnect_grace", "disconnect_grace"),
+        ]
+        .into_iter()
+        .filter_map(|(flag, name)| (host[flag] == true).then_some(name))
+        .collect();
         for entry in host["devices"].as_array()? {
             let device = entry["id"].as_str()?;
             if !matches!(entry["kind"].as_str(), Some("simulator" | "emulator"))
@@ -56,7 +66,7 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 "host": host["name"], "name": entry["originalName"].as_str().unwrap_or(entry["name"].as_str()?),
                 "displayName": entry["name"], "platform": entry["platform"], "osVersion": entry["os_version"],
                 "state": entry["state"], "kind": entry["kind"], "busy": !entry["session"].is_null() || entry["reserved"] == true,
-                "serviceTier": entry["service_tier"],
+                "serviceTier": entry["service_tier"], "model": entry["model"], "capabilities": capabilities,
                 "hidden": entry["hidden"] == true, "favorite": entry["favorite"] == true,
             });
             targets.push(Target {
@@ -102,7 +112,24 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
     };
     let path = request.uri().path();
     if path == "/api/v1/devices" {
-        let items: Vec<_> = devices.into_iter().map(|target| target.summary).collect();
+        let mut fields = serde_json::Map::new();
+        for (key, value) in form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes()) {
+            if fields
+                .insert(key.into_owned(), Value::String(value.into_owned()))
+                .is_some()
+            {
+                return error(&shared, StatusCode::BAD_REQUEST, "Repeated device filter.");
+            }
+        }
+        let filter = match DeviceFilter::parse(&fields) {
+            Ok(filter) => filter,
+            Err(message) => return error(&shared, StatusCode::BAD_REQUEST, message),
+        };
+        let items: Vec<_> = devices
+            .into_iter()
+            .map(|target| target.summary)
+            .filter(|row| filter.matches(row))
+            .collect();
         return json_response(&shared, StatusCode::OK, json!({"items": items}));
     }
     let (session, inspection) = if let Some(session) = path.strip_prefix("/api/v1/devices/") {
