@@ -5,8 +5,14 @@
 !Core
 Core/target
 Core/build
+!Packages/TetherWebShared
+!Fleet/Web
+Fleet/Web/node_modules
+Fleet/Web/dist
 !Packages/TetherRemote/Web
 Packages/TetherRemote/Web/node_modules
 Packages/TetherRemote/Web/src/pkg
 !Tools/tether-distribution/rust-notices.mjs
 **/.DS_Store
+**/.env*
+**/.npmrc

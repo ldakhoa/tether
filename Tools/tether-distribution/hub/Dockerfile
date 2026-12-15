@@ -10,7 +10,7 @@
 # docs/fleet.md says how to run it behind a proxy that serves HTTPS.
 
 ARG RUST_VERSION=1.100
-ARG NODE_VERSION=22
+ARG NODE_VERSION=24
 
 # Rust, with what the browser client's WebAssembly needs besides: ring compiles C for wasm32
 # with clang and archives it with llvm-ar. Any clang of the base's Debian release will do, so
@@ -65,10 +65,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM node AS page
 WORKDIR /src/Packages/TetherRemote/Web
 COPY Packages/TetherRemote/Web/package.json Packages/TetherRemote/Web/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY Fleet/Web/package.json Fleet/Web/package-lock.json /src/Fleet/Web/
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund \
+ && npm --prefix /src/Fleet/Web ci --no-audit --no-fund
+COPY Packages/TetherWebShared /src/Packages/TetherWebShared
+COPY Fleet/Web /src/Fleet/Web
 COPY Packages/TetherRemote/Web ./
 COPY --from=wasm /out/pkg src/pkg
-RUN npm run --silent build
+RUN npm run --silent build \
+ && cd ../Sources/TetherRemoteHost/Web \
+ && test -s index.html && test -s dashboard/ui.js && test -s dashboard/ui.css \
+ && test -s dashboard/selectorReview.js && test -s dashboard/THIRD-PARTY-LICENSES.txt
 
 # glibc and libgcc, and nothing else: no shell, no package manager.
 FROM gcr.io/distroless/cc-debian13:nonroot
