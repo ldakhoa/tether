@@ -847,6 +847,11 @@ connection. One-off HTTP inspections use the same reservation. A second agent,
 even with the same token, must wait for release and try again. The device list
 reports `busy: true` during this interval, including while the Mac is deciding
 whether to grant control. The Mac still checks ownership, permissions and load.
+If the Mac reports that the device disappeared or its identity changed, the
+hub cancels that device’s agent connection or inspection. A change in boot
+state alone keeps the reservation. Rediscover the device and check the
+result of any pending action before proceeding. A replacement with identical
+metadata and no reported gap is indistinguishable from the original.
 If the Mac reconnects, start a fresh request. Reservations belong to a single
 connection and do not survive a hub restart.
 

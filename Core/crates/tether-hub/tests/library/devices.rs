@@ -20,6 +20,7 @@ use super::{add, admin, apk, ok, send, watch_message};
 #[derive(Clone, Default)]
 struct TestMac {
     dedicated: bool,
+    replaced: Arc<AtomicBool>,
     held: Arc<AtomicBool>,
     captures: Arc<AtomicUsize>,
     inspection: Option<Arc<Inspection>>,
@@ -43,7 +44,11 @@ impl HostActions for TestMac {
     async fn devices(&self) -> Vec<DeviceSummary> {
         let mut devices = StandIn::new("Virtual").devices.clone();
         let mut android = devices[0].clone();
-        devices[0].model = Some("Phone + Pro".into());
+        devices[0].model = Some(if self.replaced.load(Ordering::SeqCst) {
+            "Replacement".into()
+        } else {
+            "Phone + Pro".into()
+        });
         android.id = "test-emulator".into();
         android.kind = "emulator".into();
         android.platform = "Android".into();
@@ -1059,6 +1064,7 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
     let page = PageServer::start("mac").await;
     let actions = Arc::new(TestMac::default());
     let held = actions.held.clone();
+    let replaced = actions.replaced.clone();
     let ordinary = fleet
         .connect_actions(
             &fleet.add_mac("Browser"),
@@ -1188,6 +1194,28 @@ async fn only_opted_in_hosts_and_device_tokens_can_open_a_device_circuit() {
     );
     drop(emulator);
     eventually("release after launch", async || {
+        !held.load(Ordering::SeqCst)
+    })
+    .await;
+    // Reuse the same ID on the same live Mac. The old connection must
+    // close without requiring another tool call or revoking the token.
+    let mut stale = WsByteStream::new(dial.open(&route, key).await.unwrap());
+    assert!(matches!(
+        agent::receive(&mut stale, MAX_REPLY).await.unwrap(),
+        Reply::Ready
+    ));
+    replaced.store(true, Ordering::SeqCst);
+    mac.devices_changed();
+    assert!(
+        timeout(
+            Duration::from_secs(5),
+            agent::receive::<Reply>(&mut stale, MAX_REPLY)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    eventually("release after device replacement", async || {
         !held.load(Ordering::SeqCst)
     })
     .await;

@@ -159,7 +159,7 @@ pub struct LiveHost {
     pairings: HashMap<u64, oneshot::Sender<Result<String, String>>>,
     ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
     pending_circuits: usize,
-    agent_leases: HashSet<String>,
+    agent_leases: HashMap<String, (String, CancellationToken)>,
     queue: queue::Queue,
     agent_revisions: HashMap<String, String>,
 }
@@ -711,7 +711,7 @@ impl Shared {
             pairings: HashMap::new(),
             ends: HashMap::new(),
             pending_circuits: 0,
-            agent_leases: HashSet::new(),
+            agent_leases: HashMap::new(),
             queue: queue::Queue::default(),
             agent_revisions: HashMap::new(),
         };
@@ -808,6 +808,14 @@ impl Shared {
                 }
             }
             host.refresh_agent_revisions(&devices);
+            // Stop live agent and inspection traffic on identity loss, even
+            // when the Mac stays online. Keep the slot until the request
+            // drops its lease so teardown cannot release a successor.
+            for (device, (revision, cancelled)) in &host.agent_leases {
+                if !host.matches_agent(device, revision) {
+                    cancelled.cancel();
+                }
+            }
             host.devices = devices;
             host.queue.refresh();
         }
@@ -991,7 +999,7 @@ impl Shared {
                         if let Some(revision) = host.agent_revisions.get(&device.id) {
                             row["devices"][index]["revision"] = revision.clone().into();
                         }
-                        if host.agent_leases.contains(&device.id) || host.queue.pending(&device.id) {
+                        if host.agent_leases.contains_key(&device.id) || host.queue.pending(&device.id) {
                             row["devices"][index]["reserved"] = true.into();
                         }
                     }
@@ -1221,18 +1229,33 @@ impl Shared {
         if host.pending_circuits >= MAX_PENDING_CIRCUITS
             || !host.available_for_agent(device)
             || host.queue.pending(device)
-            || !host.agent_leases.insert(device.to_owned())
+            || host.agent_leases.contains_key(device)
         {
             return Err(CircuitError::Busy);
         }
-        Ok(AgentLease {
+        Ok(self.grant_locked(host, id, device, revision))
+    }
+
+    fn grant_locked<'a>(
+        &'a self,
+        host: &mut LiveHost,
+        id: &'a str,
+        device: &'a str,
+        revision: &str,
+    ) -> AgentLease<'a> {
+        let disconnected = host.cancel.child_token();
+        host.agent_leases.insert(
+            device.to_owned(),
+            (revision.to_owned(), disconnected.clone()),
+        );
+        AgentLease {
             shared: self,
             host: id,
             device,
             revision: revision.to_owned(),
             connection: host.connection,
-            disconnected: host.cancel.clone(),
-        })
+            disconnected,
+        }
     }
 
     async fn request_circuit(

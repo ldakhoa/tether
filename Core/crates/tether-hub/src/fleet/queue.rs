@@ -54,7 +54,7 @@ impl Drop for Ticket<'_> {
 impl LiveHost {
     fn free_for(&self, device: &str, ready: &Arc<Notify>) -> bool {
         self.pending_circuits < super::MAX_PENDING_CIRCUITS
-            && !self.agent_leases.contains(device)
+            && !self.agent_leases.contains_key(device)
             && self
                 .queue
                 .0
@@ -224,7 +224,6 @@ impl Shared {
                     }
                     let pressure = host.overloaded_until(self.load_limit);
                     if pressure.is_none() && host.free_for(device, &ticket.ready) {
-                        host.agent_leases.insert(device.to_owned());
                         // Under the grant lock, give already waiting accounts
                         // their turn before this account wins again. Stable
                         // partition preserves each account's arrival order and
@@ -233,14 +232,7 @@ impl Shared {
                         host.queue.0.sort_by_key(|entry| {
                             entry.device == device && entry.principal == principal
                         });
-                        return Ok(AgentLease {
-                            shared: self,
-                            host: id,
-                            device,
-                            revision: revision.to_owned(),
-                            connection: ticket.connection,
-                            disconnected: disconnected.clone(),
-                        });
+                        return Ok(self.grant_locked(host, id, device, revision));
                     }
                     pressure.map(Instant::from_std)
                 };

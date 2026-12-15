@@ -269,8 +269,8 @@ async fn only_unsent_flexible_opens_can_change_macs() {
                 panic!("unexpected message");
             };
             assert!(shared.reserve_agent("one", "b", &one["b"]).is_err());
-            assert!(!lock(&shared.hosts)["one"].agent_leases.contains("a"));
-            assert!(lock(&shared.hosts)["two"].agent_leases.contains("a"));
+            assert!(!lock(&shared.hosts)["one"].agent_leases.contains_key("a"));
+            assert!(lock(&shared.hosts)["two"].agent_leases.contains_key("a"));
             // The second Mac received the request but lost its reply.
             drop(shared.claim_circuit(&circuit, "two").unwrap());
             assert!(matches!(opened.await, Err(CircuitError::NotConnected)));
@@ -826,4 +826,34 @@ fn queued_rosters_cannot_restore_a_removed_administrator() {
         shared.outgoing_control(HubMessage::Rescan),
         HubMessage::Rescan
     ));
+}
+
+#[tokio::test]
+async fn replaced_device_cancels_only_its_lease_and_stays_busy_until_release() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "one");
+    let first = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let queued = shared
+        .wait_agent("one", "b", &revisions["b"], "qa", Duration::from_secs(2))
+        .await
+        .unwrap();
+    let mut devices = lock(&shared.hosts)["one"].devices.clone();
+    devices[0].state = "shutdown".into();
+    shared.set_devices("one", first.connection, devices.clone());
+    assert!(!first.disconnected.is_cancelled());
+    devices[0].model = Some("replacement".into());
+    shared.set_devices("one", first.connection, devices.clone());
+    assert!(first.disconnected.is_cancelled());
+    assert!(!queued.disconnected.is_cancelled());
+    let new = lock(&shared.hosts)["one"].agent_revisions["a"].clone();
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &new),
+        Err(CircuitError::Busy)
+    ));
+    drop(first);
+    let replacement = shared.reserve_agent("one", "a", &new).unwrap();
+    devices.remove(1);
+    shared.set_devices("one", replacement.connection, devices);
+    assert!(queued.disconnected.is_cancelled());
+    assert!(!replacement.disconnected.is_cancelled());
 }

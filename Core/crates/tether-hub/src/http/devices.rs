@@ -306,6 +306,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             Platform::Android
         };
         tokio::select! {
+            biased;
             _ = shared.shutdown.cancelled() => {}
             _ = lease.disconnected.cancelled() => {}
             _ = revoked(&shared, &hash) => {}
