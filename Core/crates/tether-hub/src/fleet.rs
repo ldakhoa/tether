@@ -358,6 +358,7 @@ pub enum CircuitError {
     Overloaded,
     NotConnected,
     Busy,
+    QueueExpired,
     TimedOut,
     Unknown,
     WrongHost,

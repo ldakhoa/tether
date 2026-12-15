@@ -292,7 +292,10 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             Err(reason) => {
                 // A circuit timeout has an ambiguous outcome. Only explicit
                 // pre-dispatch failures may prompt another attempt.
-                if matches!(reason, CircuitError::Busy | CircuitError::Overloaded) {
+                if matches!(
+                    reason,
+                    CircuitError::Busy | CircuitError::Overloaded | CircuitError::QueueExpired
+                ) {
                     refuse_admission(&mut client, reason, false).await;
                 }
                 return;
@@ -321,7 +324,7 @@ async fn refuse_admission(client: &mut Circuit, reason: CircuitError, queued: bo
         CircuitError::Overloaded => Reply::Waiting {
             reason: agent::Admission::Load,
         },
-        CircuitError::TimedOut => Reply::Failed {
+        CircuitError::QueueExpired => Reply::Failed {
             message: "Device queue wait expired.".into(),
         },
         CircuitError::Busy => Reply::Failed {

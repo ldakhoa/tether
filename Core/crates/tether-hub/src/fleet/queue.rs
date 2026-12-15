@@ -79,20 +79,25 @@ impl<'a> AgentLease<'a> {
         let mut remaining = candidates.enumerate().filter(|(i, _)| *i != selected);
         let (mut index, mut lease) = (selected, self);
         loop {
-            let cold = if flexible_until.is_some() {
-                Some(lease.cold().ok_or(CircuitError::NotConnected)?)
+            if flexible_until.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(CircuitError::QueueExpired);
+            }
+            let cold = flexible_until.and_then(|_| lease.cold());
+            let reason = if flexible_until.is_some() && cold.is_none() {
+                // Inventory invalidated this grant before open was polled.
+                // Once open starts, a disconnect can mean a lost reply.
+                CircuitError::NotConnected
             } else {
-                None
-            };
-            let opened = tokio::select! {
-                biased;
-                _ = lease.disconnected.cancelled() => return Err(CircuitError::NotConnected),
-                result = lease.open() => result,
-            };
-            let reason = match opened {
-                Ok(circuit) => return Ok((index, lease, circuit, cold)),
-                Err(reason @ (CircuitError::Busy | CircuitError::Overloaded)) => reason,
-                Err(reason) => return Err(reason),
+                let opened = tokio::select! {
+                    biased;
+                    _ = lease.disconnected.cancelled() => return Err(CircuitError::NotConnected),
+                    result = lease.open() => result,
+                };
+                match opened {
+                    Ok(circuit) => return Ok((index, lease, circuit, cold)),
+                    Err(reason @ (CircuitError::Busy | CircuitError::Overloaded)) => reason,
+                    Err(reason) => return Err(reason),
+                }
             };
             drop(lease);
             let Some(deadline) = flexible_until else {
@@ -145,12 +150,12 @@ impl Shared {
             })
             .await;
             if Instant::now() >= deadline {
-                return Err(CircuitError::TimedOut);
+                return Err(CircuitError::QueueExpired);
             }
             drop(pending.remove(index));
             match result {
                 Ok(selected) => return Ok(selected),
-                Err(CircuitError::TimedOut) => return Err(CircuitError::TimedOut),
+                Err(CircuitError::QueueExpired) => return Err(CircuitError::QueueExpired),
                 Err(CircuitError::Busy) => failure = CircuitError::Busy,
                 Err(_) => {}
             }
@@ -172,7 +177,7 @@ impl Shared {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
             if Instant::now() >= deadline {
-                return Err(CircuitError::TimedOut);
+                return Err(CircuitError::QueueExpired);
             }
             // Only waiting consumes queue slots. An idle device with no
             // earlier tickets remains usable even when a sibling is saturated.
@@ -220,7 +225,7 @@ impl Shared {
                     // timeout_at polls its inner future before the timer.
                     // A release and the deadline may both be ready on wake.
                     if Instant::now() >= deadline {
-                        return Err(CircuitError::TimedOut);
+                        return Err(CircuitError::QueueExpired);
                     }
                     let pressure = host.overloaded_until(self.load_limit);
                     if pressure.is_none() && host.free_for(device, &ticket.ready) {
@@ -245,6 +250,6 @@ impl Shared {
         };
         timeout_at(deadline, acquire)
             .await
-            .map_err(|_| CircuitError::TimedOut)?
+            .map_err(|_| CircuitError::QueueExpired)?
     }
 }

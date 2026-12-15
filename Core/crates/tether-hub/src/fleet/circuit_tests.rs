@@ -274,6 +274,8 @@ async fn only_unsent_flexible_opens_can_change_macs() {
             // The second Mac received the request but lost its reply.
             drop(shared.claim_circuit(&circuit, "two").unwrap());
             assert!(matches!(opened.await, Err(CircuitError::NotConnected)));
+        } else if flexible == Some(0) {
+            assert!(matches!(opened.await, Err(CircuitError::QueueExpired)));
         } else {
             assert!(matches!(opened.await, Err(CircuitError::Overloaded)));
         }
@@ -523,7 +525,7 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
     }
     tokio::time::sleep(Duration::from_millis(60)).await;
     drop(held);
-    assert!(matches!(late.await, Err(CircuitError::TimedOut)));
+    assert!(matches!(late.await, Err(CircuitError::QueueExpired)));
     drop(shared.reserve_agent("one", "b", &one["b"]).unwrap());
 
     let barrier = std::sync::Barrier::new(8);
@@ -568,7 +570,7 @@ async fn agent_leases_are_exclusive_and_scoped_to_the_mac_connection() {
         shared
             .wait_agent("one", "a", &one["a"], "other", Duration::from_millis(1))
             .await,
-        Err(CircuitError::TimedOut)
+        Err(CircuitError::QueueExpired)
     ));
     // Three principals arrive in bursts. Each gets a turn before the
     // oldest principal's second ticket, with FIFO inside each principal.
@@ -872,5 +874,32 @@ async fn full_control_channel_does_not_consume_a_circuit_slot() {
     assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
     while let Ok(message) = receiver.try_recv() {
         assert!(matches!(message, HubMessage::Rescan));
+    }
+}
+
+#[tokio::test]
+async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
+    for flexible in [false, true] {
+        let (_folder, shared) = agent_hub();
+        let (mut first, one) = agent_host(&shared, "one");
+        let (mut second, two) = agent_host(&shared, "two");
+        let choices = [
+            ("one", "a", one["a"].as_str()),
+            ("two", "a", two["a"].as_str()),
+        ];
+        let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+        shared.set_devices("one", lease.connection, vec![]);
+        let deadline = flexible.then(|| tokio::time::Instant::now() + Duration::from_secs(2));
+        let mut open = Box::pin(lease.open_selected(0, choices.into_iter(), deadline));
+        if flexible {
+            tokio::select! {
+                _ = &mut open => panic!("available sibling should receive the request"),
+                message = second.recv() => assert!(matches!(message, Some(HubMessage::OpenAgentCircuit { .. }))),
+            }
+        } else {
+            assert!(matches!(open.await, Err(CircuitError::NotConnected)));
+            assert!(second.try_recv().is_err());
+        }
+        assert!(first.try_recv().is_err());
     }
 }
