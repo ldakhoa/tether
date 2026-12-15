@@ -1653,6 +1653,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E210 · P0-04 and UX · Local 96e71e18 on c4d225e7 host code. With agent-browser on PATH and Google Chrome, TETHER_TEST_FLEET_BROWSER=1 node --test --test-name-pattern="browser cold boot|two browser accounts|shared shutdown|reconnecting a Mac" Scripts/test-flow-fleet.mjs passed 4 on Node 24.22.3. Temporary QA account opened Fake iPad, clicked Start, saw the owned canvas, retained its session ID, busy hold and marker through reload, then ended the session. Hub confirmed idle shutdown and the marker cleared. Real browser and loopback hub with synthetic inventory. Native-device browser crash recovery remains unverified. Hosted d537f8e7 dashboard 49655648945, Docker 49655648908 and both Linux Core jobs passed. GitHub could not acquire macOS ARM64 runners for Core 152940159604 and iOS 152940158597. Both workflows concluded failure after 15 min 2 s without those jobs running.
 
+- E211 · P0-03 and P1-01 · Before 74ad7980 a local loopback Action test requesting single_use attempted a shared worker. The composite Action now checks worker-policy and queue-seconds before upload, passes restrictions to the CLI and retains any and zero wait by default. Local bash -n and shellcheck passed. Python action tests with the debug CLI passed 11 including ineligible shared workers, missing revision, a later eligible worker pinned to its generation and timeout without relaxing policy. Isolation applies per lease. Files and retries on the same lease can share state. See ececcfc7 for separate invocations and dedicated hub policy. No hosted device claim.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
