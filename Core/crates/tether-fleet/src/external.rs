@@ -59,13 +59,11 @@ pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, S
         if let Some(path) = std::env::var_os("DEVELOPER_DIR") {
             command.env("DEVELOPER_DIR", path);
         }
-        let (_, json) = probe::read(
-            command.args(["simctl", "list", "devices", "available", "--json"]),
-            Duration::from_secs(12),
-            8 * 1024 * 1024,
-        )
-        .filter(|(ok, _)| *ok)
-        .ok_or("Cannot list available simulators with simctl.")?;
+        let set = std::env::var_os("TETHER_SIM_DEVICE_SET");
+        simulator_inventory(&mut command, set.as_deref().map(std::path::Path::new))?;
+        let (_, json) = probe::read(&mut command, Duration::from_secs(12), 8 * 1024 * 1024)
+            .filter(|(ok, _)| *ok)
+            .ok_or("Cannot list available simulators with simctl.")?;
         simulators(&json, shutdown)
     }
 }
@@ -82,6 +80,21 @@ fn configured(folder: &std::path::Path) -> Result<Vec<(String, String)>, String>
         })
         .filter_map(|file| Some((file.file_stem()?.to_str()?.to_owned(), String::new())))
         .collect())
+}
+
+fn simulator_inventory(
+    command: &mut std::process::Command,
+    set: Option<&std::path::Path>,
+) -> Result<(), String> {
+    command.arg("simctl");
+    if let Some(path) = set.filter(|p| !p.as_os_str().is_empty()) {
+        if !path.is_absolute() || !path.is_dir() {
+            return Err("TETHER_SIM_DEVICE_SET must name an existing absolute directory.".into());
+        }
+        command.arg("--set").arg(path);
+    }
+    command.args(["list", "devices", "available", "--json"]);
+    Ok(())
 }
 
 fn simulators(text: &str, shutdown: bool) -> Result<Vec<(String, String)>, String> {
@@ -144,6 +157,33 @@ fn emulators(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_simulator_sets_do_not_fall_back_to_the_default() {
+        let root = tempfile::tempdir().unwrap();
+        let set = root.path().join("Fleet devices");
+        let mut command = std::process::Command::new("xcrun");
+        assert!(simulator_inventory(&mut command, Some(&set)).is_err());
+        assert!(simulator_inventory(&mut command, Some(std::path::Path::new("."))).is_err());
+        std::fs::create_dir(&set).unwrap();
+        let mut command = std::process::Command::new("xcrun");
+        simulator_inventory(&mut command, Some(&set)).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "simctl",
+                "--set",
+                set.to_str().unwrap(),
+                "list",
+                "devices",
+                "available",
+                "--json"
+            ]
+        );
+        let mut command = std::process::Command::new("xcrun");
+        simulator_inventory(&mut command, None).unwrap();
+        assert_eq!(command.get_args().nth(1).unwrap(), "list");
+    }
+
     #[test]
     fn only_online_local_emulators_reach_the_console() {
         let rows = "List of devices attached\nserial device\nemulator-5554 offline\nlocalhost:5555 device\nemulator-invalid device\nemulator-5556 device\n";

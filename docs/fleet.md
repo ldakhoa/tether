@@ -584,6 +584,43 @@ tools. The flag does not limit which Fleet device tokens have access, prevent lo
 OS users or other daemons from operating devices, or reset device data between jobs.
 Keep it off when developers need to use Web Remote on this host.
 
+**Single-use iOS simulator (experimental).** Use a dedicated macOS account and
+an isolated test hub. Any enabled device token on the hub can take the first
+lease. In Simulator, turn off **Edit → Automatically Sync Pasteboard** before
+launch. The daemon checks this preference at startup and leaves it unchanged.
+Keep it off for the lifetime of the worker. Unset `TETHER_SIM_DEVICE_SET` and
+omit `--device-set`. Choose exact installed identifiers from
+`xcrun simctl list devicetypes` and `xcrun simctl list runtimes`.
+
+```sh
+# Supply the host credential in TETHER_HUB_TOKEN.
+tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-only \
+  --state-dir "$HOME/Library/Application Support/Tether/ci-worker-1" \
+  --fleet-simulator com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-26-3
+```
+
+The daemon locks the private `FleetDevices` directory under its state directory,
+requires an empty simulator set and exposes only the newly created simulator.
+Existing tool approvals still apply. A single device lease covers one connected
+agent or suite. Even a release before boot consumes the worker. A later command
+needs a new worker, with a new device ID. Wait for the daemon's retirement message
+and successful exit before considering cleanup complete. A runner's release
+acknowledgement alone does not establish deletion.
+
+For `tether-fleet run` on the same Mac, set `TETHER_SIM_DEVICE_SET` **only in
+the runner environment** to the absolute path of `FleetDevices` in the daemon
+state directory. Native identity checks then query that set. The child driver
+must support custom device sets too. For example, pass
+`--set "$TETHER_SIM_DEVICE_SET"` before the `simctl` subcommand and use the
+assigned `TETHER_DEVICE_ID`. Tools limited to the default device set may fail.
+
+If startup reports leftover devices, stop other workers using that state directory
+and inspect `xcrun simctl --set "$STATE/FleetDevices" list devices`, where `STATE`
+is the configured state directory. Compare the identifier with the creation log.
+Keep the worker offline if ownership is uncertain. Fleet never adopts an orphan
+from an earlier process. This preview has no automatic crash recovery, warm
+replenishment or guarantee of isolation from host services and other OS users.
+
 Start with `get_testing_guide`, then `list_devices`. Choose a free simulator or emulator and
 pass its `sessionId` to `connect_device` and all subsequent device calls. When the list
 includes a `revision`, also pass it to `connect_device`. If the hub has seen the device
