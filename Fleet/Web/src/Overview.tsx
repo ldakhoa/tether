@@ -214,7 +214,8 @@ export function Overview({ fleet }: { fleet: FleetView }) {
       {selection.bar}
       {!fleet.groups.length && <div className="fleet-card flex flex-col items-center gap-2 px-6 py-7 text-center">
         <Laptop size={30} strokeWidth={1.45} className="text-secondary" aria-hidden />
-        {filtered ? <Button variant="outline" onClick={clear}>Clear Filters</Button>
+        {fleet.allHidden ? <Button variant="outline" onClick={() => find(finding, true)}>Show hidden devices</Button>
+          : filtered ? <Button variant="outline" onClick={clear}>Clear Filters</Button>
           : <p className="max-w-sm text-secondary">{connected ? 'Devices will appear here when a Mac reports them.' : 'Connect a Mac to make its devices available here.'}</p>}
       </div>}
       <div>

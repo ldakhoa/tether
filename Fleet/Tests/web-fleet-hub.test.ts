@@ -2112,6 +2112,56 @@ test('bulk favorites target exact visible devices on each Mac and reject stale o
   assert.equal(page.posted.length, 1);
 });
 
+test('only admins can distinguish an all-hidden inventory from an empty fleet', async () => {
+  const hosts = [mac('Lab', { devices: [model('phone', { hidden: true })] })];
+  const fleet = mixedFleet({ accounts: true, role: 'admin', hosts });
+  const page = fleetPage(() => ({ status: 200, body: fleet }));
+  await settle();
+  const view = dashboard(page);
+  assert.equal(view.workspace().allHidden, true);
+  assert.match(view.workspace().found, /are hidden/);
+  page.render({ ...fleet, role: 'viewer' });
+  assert.equal(view.workspace().allHidden, false);
+  assert.doesNotMatch(view.workspace().found, /hidden/);
+  page.render({ ...fleet, hosts: [] });
+  assert.equal(view.workspace().allHidden, false);
+  page.render(fleet);
+  view.workspace().find({ words: '', version: '' }, true);
+  assert.equal(view.workspace().allHidden, false);
+  assert.equal(view.workspace().total, 1);
+});
+
+test('bulk visibility checks current admin, filters, identity and visibility again before posting', async () => {
+  const hosts = [mac('Lab', { devices: [model('same', { name: 'Phone' })] }),
+    mac('Studio', { devices: [model('same', { name: 'Phone', hidden: true })] })];
+  const fleet = mixedFleet({ accounts: true, role: 'admin', device_views: [], hosts });
+  const page = fleetPage(address => address === '/api/account'
+    ? { status: 200, body: {} } : { status: 200, body: fleet });
+  await settle();
+  const view = dashboard(page);
+  const current = view.workspace();
+  const views = current.deviceViews!;
+  const lab = 'Lab\nsame', studio = 'Studio\nsame';
+  assert.match((await views.setHidden!([studio], false))!, /no longer listed/);
+  current.find({ words: '', version: '' }, true);
+  const entries = view.workspace().groups.flatMap(group => group.entries);
+  assert.equal(entries.find(item => item.key === lab)?.hidden, false);
+  assert.equal(entries.find(item => item.key === studio)?.hidden, true);
+  assert.match((await views.setHidden!([lab, studio], true))!, /no longer listed/);
+  assert.equal(await views.setHidden!([lab, lab], true), null);
+  assert.equal(await views.setHidden!([studio], false), null);
+  assert.deepEqual(page.posted.map(post => post.body), [
+    { action: 'set_visibility', member: 'm_me', hidden: true, devices: { Lab: ['same'] } },
+    { action: 'set_visibility', member: 'm_me', hidden: false, devices: { Studio: ['same'] } },
+  ]);
+  page.render({ ...fleet, role: 'viewer' });
+  assert.equal(view.workspace().deviceViews!.setHidden, undefined);
+  assert.match((await views.setHidden!([lab], true))!, /changed/);
+  page.render({ ...fleet, member_id: 'different' });
+  assert.match((await views.setHidden!([lab], true))!, /changed/);
+  assert.equal(page.posted.length, 2);
+});
+
 test('saved device views reopen live filters, keep names private and ignore old accounts', async () => {
   const filters = { words: 'Test Pixel', group: 'mac', availability: 'free', version: 'Android 16' };
   const record = { id: 'private-id', name: 'My private lab', filters };

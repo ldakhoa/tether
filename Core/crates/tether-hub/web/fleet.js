@@ -483,18 +483,25 @@ function deviceViews(fleet) {
       },
     })),
     link: `${location.origin}${href(finding)}`,
-    async setFavorites(keys, enabled) {
-      if (!current() || macsView.hidden) return 'Your account or page changed. Refresh the page.';
+    setFavorites(keys, enabled) {
+      return this.changeSelection(keys, { action: 'set_favorites', enabled });
+    },
+    setHidden: fleet.role === 'admin' ? function(keys, hidden) {
+      return this.changeSelection(keys, { action: 'set_visibility', hidden });
+    } : undefined,
+    async changeSelection(keys, changes) {
+      if (!current() || macsView.hidden || (changes.action === 'set_visibility' && lastFleet.role !== 'admin')) return 'Your account or page changed. Refresh the page.';
       const pending = new Set(keys);
       if (!pending.size) return 'Select devices first.';
       const devices = Object.create(null);
       for (const group of findDevices(lastFleet, finding).groups) {
         for (const { host, device } of group.entries) {
+          if (changes.action === 'set_visibility' && changes.hidden === !!device.hidden) continue;
           if (pending.delete(`${host.id}\n${device.id}`)) (devices[host.id] ??= []).push(device.id);
         }
       }
       if (pending.size) return 'Some selected devices are no longer listed. Check the selection and try again.';
-      const edit = { action: 'set_favorites', devices, enabled };
+      const edit = { ...changes, devices };
       if (new TextEncoder().encode(JSON.stringify({ ...edit, member })).length > 4096) {
         return 'Selection too large. Choose fewer devices at a time.';
       }
@@ -534,11 +541,15 @@ function findDevices(fleet, wanted, accept) {
   const favorites = [];
   const terms = wanted?.words.toLowerCase().split(/\s+/).filter(Boolean);
   let total = 0;
+  let excludedHidden = false;
   let count = 0;
   for (const host of fleet.hosts) {
     if (!host.connected || !Array.isArray(host.devices)) continue;
     for (const device of host.devices) {
-      if (device.hidden && !(fleet.role === 'admin' && showHidden.checked)) continue;
+      if (device.hidden && !(fleet.role === 'admin' && showHidden.checked)) {
+        if (fleet.role === 'admin') excludedHidden = true;
+        continue;
+      }
       if (accept && !accept(device)) continue;
       total++;
       if (!wanted) continue;
@@ -571,13 +582,14 @@ function findDevices(fleet, wanted, accept) {
     groups.sort((first, second) => first.label.localeCompare(second.label, undefined, { numeric: true }));
   } else groups.sort((first, second) => compareVersions(first.key, second.key));
   if (favorites.length) groups.unshift({ key: 'favorites', label: 'Favorites', entries: favorites });
-  return { total, count, versions: [...versions].sort(compareVersions), groups };
+  return { total, count, allHidden: !total && excludedHidden, versions: [...versions].sort(compareVersions), groups };
 }
 
 /** The line that says how many devices are shown, read out when it changes. */
 function foundText(result, wanted) {
   const asked = Boolean(wanted.words.trim() || wanted.version || wanted.availability || wanted.factor || wanted.favorites);
   const plural = (count) => (count === 1 ? '1 device' : `${count} devices`);
+  if (result.allHidden) return 'All devices on connected Macs are hidden.';
   if (result.total === 0) return 'No connected Mac has a device to offer.';
   if (!asked) return plural(result.total);
   if (!result.count && wanted.favorites) return 'No favorites match. Turn off Favorites only to see other devices.';
@@ -1015,7 +1027,7 @@ function publishDashboard() {
     runs: runHistory?.snapshot() ?? null,
     role: fleet.role, accounts: !!fleet.accounts, canOpen: fleet.page !== false,
     sessions,
-    finding, found: foundText(result, finding), total: result.total, hidden: !!showHidden.checked,
+    finding, found: foundText(result, finding), total: result.total, allHidden: result.allHidden, hidden: !!showHidden.checked,
     groupings: choices(GROUPINGS), availability: choices(AVAILABILITY), factors: choices(FACTOR_OPTIONS), deviceViews: deviceViews(fleet),
     versions: versions.map(value => ({ value, label: versionLabel(value) })),
     searchDevices: words => {
@@ -1041,7 +1053,7 @@ function publishDashboard() {
       entries: group.entries.map(({ host, device }) => ({
         key: `${host.id}\n${device.id}`, name: device.name, platform: device.platform, host: host.name, factor: formFactor(device),
         detail: deviceDetail(host, device), status: deviceStatus(device, host, me, now),
-        waiting: startText(device, host, me), favorite: !!device.favorite,
+        waiting: startText(device, host, me), favorite: !!device.favorite, hidden: !!device.hidden,
         open: () => open(host, device),
         toggleFavorite: fleet.accounts ? () => updateDevice(host, device, { action: 'favorite', enabled: !device.favorite }) : null,
         edit: fleet.role === 'admin' ? () => editDevice(host, device) : null,

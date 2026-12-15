@@ -14,6 +14,7 @@ export interface DeviceRow {
   status: { tone: string; text: string };
   waiting: string;
   favorite: boolean;
+  hidden?: boolean;
   open: () => Promise<void>;
   toggleFavorite: (() => Promise<void>) | null;
   remove: (() => Promise<void>) | null;
@@ -130,6 +131,7 @@ export function toggleFavoritesOnly({ finding, find, hidden }: FleetView) {
 }
 
 export interface DeviceViews {
+  setHidden?: (keys: string[], hidden: boolean) => Promise<string | null>;
   setFavorites: (keys: string[], enabled: boolean) => Promise<string | null>;
   items: Array<{ id: string; name: string; filters: DeviceFilters; active: boolean; open: () => void }>;
   link: string;
@@ -155,6 +157,7 @@ export interface FleetView {
   factors?: SelectOption[];
   availability?: SelectOption[];
   found: string;
+  allHidden?: boolean;
   total: number;
   hidden: boolean;
   versions: SelectOption[];

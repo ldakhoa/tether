@@ -366,9 +366,13 @@ address from the same network peer cause a progressively longer wait. The hub an
 - **Settings → Profile** changes your name and password. **Settings → Tokens** creates an API
   token with view, build write or virtual device control access. Only administrators can issue a token for a Mac. Save it when
   it appears; it won't be shown a second time. Revoking a Mac's token disconnects that Mac.
-- On the Macs page, select a star to put a device in your Favorites. An administrator can use
-  **…** to change its display name or hide it from the list. Showing hidden devices is an
-  administrator option. Neither setting restricts access or changes a name used in automation.
+- In **Devices**, use the star to add a personal favorite. Choose **Select** to update
+  multiple devices across Macs. Shift-click a second checkbox to select a range of visible
+  rows. The checkbox in the action bar selects all matching devices, including collapsed groups.
+- Administrators can choose **Hide…** or **Show…** for a selection. Review the affected
+  devices and Macs before confirming. Hiding changes the team's default list and leaves
+  access and active sessions unchanged. Turn on **Show hidden** to find hidden devices.
+  Use the device menu to change a display name without affecting automation.
 
 ### Shared invitations without accounts
 
