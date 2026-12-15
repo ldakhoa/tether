@@ -737,6 +737,20 @@ the generation UUID, slot number and filesystem identities of the state,
 slot and marker directories. The daemon verifies the record before warmup,
 admission and release. It removes the marker only after confirmed retirement.
 Changing or stripping the record prevents normal reuse.
+
+The daemon writes the record in a temporary `.tether-preparing-<UUID>`
+directory and publishes it by exclusive rename before creating a guest.
+Use a local filesystem with extended attributes and exclusive rename support.
+A stopped process may leave a preparation directory. It cannot authorize
+a guest or consume a slot. The daemon leaves it untouched.
+
+Startup checks all numbered slots before taking the first free one. If a
+published record still identifies this state directory, startup fails even
+if no guest files exist yet. Renaming the directory preserves its identity.
+Keep using the original pool and state directory during recovery. Moving
+to another pool, recreating the directory or losing the record can break
+that association. Existing occupancy markers still block their own slots.
+
 Use [doctor worker](fleet-cli.md#check-a-host-locally) with
 `--pool-slot "$pool/1"` for slot 1 to check both the marker and guest state.
 If cleanup is uncertain, stop automatic restarts and keep the slot closed.
