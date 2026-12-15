@@ -49,7 +49,7 @@ with the Mac. A snapshot and a stable device ID do not confer an exclusive lease
 | L2 · U2 D #1085 | Match platform, kind, model, OS bounds and required capabilities. Reject unknown required fields and incompatible builds. Explicit host/device pins never move. | Partial · H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/library.rs | E5 covers discovery and E6 covers preselection in C/src/flow/fleet.rs. E7 checks reported revisions at claim. E32 checks real Android worker policy selection. Verify other real hosts, per-device capabilities and hidden hardware. |
 | L3 · U2 S | Bound queue size and wait. Serve oldest compatible requests fairly across principals. Disjoint pools progress. Cancelled or timed-out requests never receive a grant. | Partial · H/src/fleet/queue.rs and MCP waitSeconds | E13 verifies bounded per-Mac queues and FIFO per pinned device. E15 limits pending claims across an account’s tokens. E35 rotates waiting accounts per device. E42 queues explicit MCP alternatives. E44 queues parallel CI files. Open dynamic replenishment, long-term starvation and memory stress. |
 | L4 · U2 S #588 #585 | Use fresh CPU, RAM, disk, device limits and in-flight boots. Prefer ready capacity. Retry another eligible target only before dispatch. After ambiguous dispatch report uncertainty and never replay. | Partial · H/src/fleet.rs load, C/src/flow/runner/fleet.rs | E48 rechecks fresh pressure at reservation and dispatch. H/tests/sessions.rs load checks, local cold smoke E2 and parallel ranking E13. E14 verifies bounded fallback against a stub hub. E27 covers a bounded refresh after contention. E15 checks the load age boundary. E36 adds disposable host capacity gates. Test failed boot, old Mac reconnect, lost acknowledgement and exact one action. Distinguish explicit new test attempts. |
-| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. E32 adds explicit worker filters. E34 adds credential grants. E39 verifies one-host grant rotation. E47 blocks browser entry to dedicated workers. Verify multi-host denial, provisioning provenance, limits and cleanup. |
+| L5 · U2 S | Developer pool keeps shared state and requires approvals. Dedicated CI permits policy-bounded warm stock, replenishment and disposable instances. Never erase an existing developer device for CI. | Partial · DaemonOptions, DeviceSessions and HubLink | E2 verifies local identity. E8 covers host access. E10 verifies reinstall behavior. E12 covers the iOS slot provider. E26 covers private Android storage and child ownership. E29 exercises separate users. E32 adds explicit worker filters. E34 adds credential grants. E39 verifies one-host grant rotation. E47 blocks browser entry to dedicated workers. E50 verifies one prebooted slot. Automatic replenishment remains open. Verify multi-host denial, provisioning provenance, limits and cleanup. |
 | L6 · U2 S | Clean sessions verify reset, apps, data, clipboard, permissions and network state before reuse. Expiry, owner exit, lost heartbeat, restart and shutdown release or quarantine. Destroy only owned ephemeral devices. | Partial · R host disconnect grace, explicit flow reset and E18 dedicated worker marker | E9, E17 and E21 cover external command timeout. E11 and E12 fence released boots and single-use hosts. E18 blocks restarts after interrupted provisioning. E30 and E31 cover unused worker expiry. No automatic crash cleanup proof. Fence late messages, reconcile abandoned grants on restart, retry cleanup idempotently and test failures at every transition. |
 | L7 · U2 D R3 | A fake second provider advertises capabilities, reserves, prepares, renews, cancels and disposes through one contract. No provider secrets reach clients. | Open · Tether device backends and H host registry | Define provider boundary, ownership and error semantics. Test unsupported operations, timeouts and escaping cancellation. Commercial integration remains deferred. |
 | AUTH · U4 R3 #1378 #1252 | Exercise admin, developer, QA, viewer, read/write/device tokens and lost roles on every transport. Expired, used or revoked invitations and resets fail. No reusable token in logs or database exports. | Partial · H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx | H/src/accounts.rs stores Link.hash and supports pending-link revocation. H/tests/accounts.rs, proxy.rs, web-fleet-tokens. Verify scopes, invite lifecycle, demotion during actions, CSRF, trusted proxies and recovery backups end to end. |
@@ -655,6 +655,23 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
   formatting and Clippy clean. Loopback tests with synthetic load saw
   HTTP conflict and retryable Load with zero Mac claims. Run multi-Mac
   saturation tests and measure CPU, RAM and disk during replenishment.
+
+- E49 · Hosted 67307c55, 2026-12-15. [iOS 26.5](https://github.com/ldakhoa/tether/actions/runs/49539654870/job/152525124604)
+  passed both frame and cold suite with zero skipped. One 589×1280 Watch
+  sample took 130.86 ms from request to grant and 1700.92 ms from grant to
+  PNG. CoreDevice preview unavailable, devicectl fallback. Core and Linux
+  (49539654803), dashboard (49539654726) and Docker (49539654740) passed.
+  This SHA predates E47–48. No hosted Android or rendered latency result.
+- E50 · Local d2e83df2 and 84f59dbb, 2026-12-15. Unattended browser
+  discovery advertised clear_app_data despite denial. Now both that tool
+  and uninstall_app are absent and direct calls refused. Daemon suite
+  passed 100 with four skipped. CLI passed 351 and Clippy. A DEBUG Android
+  15 run with TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 and
+  Scripts/test-flow-live.sh android-suite booted three fresh private AVDs
+  in 15943, 13651 and 15012 ms before advertisement. Idle retirement,
+  seed job, credential rotation, next job, Watch and cleanup passed.
+  This run preceded the attendance fix. iOS warmup covered with fakes only.
+  Host pasteboard sync enabled, left unchanged. No pool density claim.
 
 ## Measurement and release protocol
 
