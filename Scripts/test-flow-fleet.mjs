@@ -36,6 +36,8 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const privateAVDs = join(directory, 'daemon', 'FleetAVDs')
     const warm = worker && process.env.TETHER_TEST_FLEET_WARM === '1'
+    const replenish = process.env.TETHER_TEST_FLEET_REPLENISH === '1'
+    if (replenish) assert.ok(warm, 'replenishment needs a warm Android worker')
     if (worker) {
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -136,6 +138,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         '--allow-display-sleep', '--hub', origin, '--state-dir', state, '--socket', endpoint,
         '--fleet-agent-access', ...(dedicated || worker ? ['--fleet-agents-only'] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
+        ...(replenish ? ['--fleet-worker-limit', '2'] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
@@ -193,7 +196,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.ok(!existsSync(privateAVDs))
         await until('single-use device removed', async () => (await inventoryRows()).length === 0)
     }
-    async function liveTarget() {
+    async function liveTarget(generation = 1) {
         const expected = suite && !warm ? 'shutdown' : 'booted'
         let previous
         const target = await until(`${expected} test device`, async () => {
@@ -235,9 +238,9 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.equal((await devices()).length, 1)
             if (warm) {
                 const times = daemon.output.split('\n').filter(line => line.includes('"warmed"')).map(line => JSON.parse(line).boot_ms)
-                assert.equal(times.length, 1)
-                assert.match(times[0], /^\d+$/)
-                progress('Private worker boot ms ' + times[0])
+                assert.equal(times.length, generation)
+                assert.match(times.at(-1), /^\d+$/)
+                progress('Private worker boot ms ' + times.at(-1))
             }
             assert.ok(target.capabilities.includes('single_use'))
             assert.ok(target.capabilities.includes('agents_only'))
@@ -255,6 +258,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             await liveTarget()
             await confirmRetirement()
             assert.match(daemon.output, /"event"\s*:\s*"waiting"/)
+            assert.doesNotMatch(daemon.output, /"event"\s*:\s*"replenishing"/)
             progress('Unclaimed worker retired')
             daemon = startDaemon()
         }
@@ -263,6 +267,20 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             const first = await externalSuite(target)
             if (!worker) return
             for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
+            if (replenish) {
+                const second = await liveTarget(2)
+                assert.notEqual(second.name, target.name)
+                assert.notEqual(second.sessionId, target.sessionId)
+                await externalSuite(second, first)
+                const events = daemon.output.trim().split('\n').map(line => JSON.parse(line).event)
+                const lifecycle = ['provisioned', 'warmed', 'retired', 'replenishing', 'stopped']
+                assert.deepEqual(events.filter(event => lifecycle.includes(event)), [
+                    'provisioned', 'warmed', 'retired', 'replenishing',
+                    'provisioned', 'warmed', 'retired', 'stopped',
+                ])
+                progress('Two fresh devices retired by one daemon')
+                return
+            }
             // Rotate the device grant while the host is fully retired.
             // The previous token stays valid for the account but may no
             // longer discover, inspect or claim the replacement worker.
@@ -437,7 +455,10 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         assert.deepEqual(completed.flows.map(flow => [flow.name, flow.status]), [
             ['Native identity', 'passed'], ['Optional check', 'skipped'],
         ])
-        if (worker) {
+        if (replenish && !previousRun) {
+            await until('replacement after retirement', () => daemon.output.includes('"replenishing"'), 900)
+            assert.equal(daemon.exitCode, null)
+        } else if (worker) {
             await confirmRetirement()
         } else {
             await until('suite hold release', async () => (await held())?.busy === false)

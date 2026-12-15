@@ -51,6 +51,12 @@ jobs:
         env:
           TETHER_TEST_FLEET_WORKER: '1'
         run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify bounded Android replenishment and idle retirement
+        env:
+          TETHER_TEST_FLEET_WORKER: '1'
+          TETHER_TEST_FLEET_WARM: '1'
+          TETHER_TEST_FLEET_REPLENISH: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
       - name: Check airplane mode and browser replay on Android
         run: bash Scripts/test-flow-live.sh network
       - name: Check emulator recovery and both screen transports
