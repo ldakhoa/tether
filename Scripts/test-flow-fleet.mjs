@@ -176,6 +176,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
     async function confirmRetirement() {
         await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
         await daemon.done
+        assert.equal(daemon.signalCode, null, 'worker terminated by signal during retirement')
         assert.equal(daemon.exitCode, 0)
         assert.match(daemon.output, /"event"\s*:\s*"retired"/)
         assert.ok(!existsSync(privateAVDs))
