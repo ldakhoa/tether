@@ -58,6 +58,42 @@ struct FleetSimulatorSlotTests {
         #expect(try await source.devices() == original)
     }
 
+    @Test func unlistedDeviceAfterProvisioningBlocksClaimsButAllowsCleanup() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetClaim-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set, syncs: { false }
+        )
+        let id = provider.created.id
+        let own = set.directory.appending(path: id.rawValue)
+        #expect(throws: DaemonOptionError.self) { try set.verifyForAccess(deviceID: "invalid") }
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: false) }
+        try manager.createSymbolicLink(at: own, withDestinationURL: root)
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: false) }
+        try manager.removeItem(at: own)
+        try manager.createDirectory(at: own, withIntermediateDirectories: false)
+        try provider.verifyForClaim(warm: false)
+        let extra = set.directory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: extra, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: false) }
+        await #expect(throws: DaemonOptionError.self) { try await provider.boot(id) }
+        try manager.removeItem(at: extra)
+        try await provider.boot(id)
+        try manager.createSymbolicLink(at: extra, withDestinationURL: root.appending(path: "missing"))
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: true) }
+        await #expect(throws: DaemonOptionError.self) { try await provider.openSession(for: id) }
+        try await provider.shutdown(id)
+        try manager.removeItem(at: own)
+        await #expect(throws: DaemonOptionError.self) { try await provider.retire() }
+        #expect(try manager.destinationOfSymbolicLink(atPath: extra.path) == root.appending(path: "missing").path)
+        try manager.removeItem(at: extra)
+        try await provider.retire()
+    }
+
     @Test func retryAfterDeletionOnlyConfirmsTheOriginalEmptySet() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "FleetRetry-" + UUID().uuidString)
@@ -306,6 +342,7 @@ struct FleetSimulatorSlotLiveTests {
         let visible = try await provider.devices()
         #expect(visible == [provider.created])
         #expect(provider.created.state == .shutdown)
+        try set.verifyForAccess(deviceID: provider.created.id.rawValue)
         checkDoctor(set, occupied: true)
         let alias = set.directory.deletingLastPathComponent().appending(path: "alias")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: set.directory)

@@ -52,6 +52,7 @@ public final class FakeBackend: DeviceBackend {
     private let simulatorAppActions: AppActionKinds
     private let makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)?
     private let deviceCatalog: DeviceCatalog
+    private let useSimulatorUUIDs: Bool
 
     /// `simulatorAppActions` is what the sessions of its simulators offer as app actions (see
     /// `FakeSession.setAppActions`); phones and emulators offer none, as real ones do. `catalog` is
@@ -59,10 +60,12 @@ public final class FakeBackend: DeviceBackend {
     public init(
         id: String = "fake", displayName: String = "Fake Devices", devices: [DeviceDescriptor]? = nil,
         simulatorAppActions: AppActionKinds = [], catalog: DeviceCatalog = FakeBackend.sampleCatalog,
+        useSimulatorUUIDs: Bool = false,
         makeSession: (@Sendable (DeviceDescriptor) -> FakeSession?)? = nil
     ) {
         let devices = devices ?? Self.sampleDevices(backendID: id)
         self.deviceCatalog = catalog
+        self.useSimulatorUUIDs = useSimulatorUUIDs
         self.id = id
         self.displayName = displayName
         self.simulatorAppActions = simulatorAppActions
@@ -190,8 +193,9 @@ public final class FakeBackend: DeviceBackend {
                 throw DeviceError.operationFailed("An Android emulator with the AVD ID \(avdID) already exists. Choose another name.")
             }
             state.createdCount += 1
+            let simulatorID = useSimulatorUUIDs ? UUID().uuidString : "FAKE-NEW-\(state.createdCount)"
             let device = DeviceDescriptor(
-                id: DeviceID(isAndroid ? avdID : "FAKE-NEW-\(state.createdCount)"), name: name,
+                id: DeviceID(isAndroid ? avdID : simulatorID), name: name,
                 kind: isAndroid ? .emulator : .simulator, platform: template.platform,
                 osVersion: runtime.version, modelName: template.shortName, modelIdentifier: template.modelIdentifier,
                 state: .shutdown, backendID: id

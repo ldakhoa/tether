@@ -106,7 +106,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     // the preference at the provider boundary, after identity validation.
     // Shutdown and retirement must remain available when access is denied.
     nonisolated func verifyForClaim(warm _: Bool) throws {
-        try deviceSet?.verifyIdentity()
+        try deviceSet?.verifyForAccess(deviceID: created.id.rawValue)
         try checkPasteboard()
     }
 
@@ -122,7 +122,7 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     func boot(_ target: DeviceID, options: BootOptions) async throws {
         try await perform(target) {
-            try self.checkPasteboard()
+            try self.verifyForClaim(warm: false)
             if let deviceSet = self.deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
             try await $0.boot(target, options: options)
         }
@@ -134,7 +134,7 @@ actor FleetSimulatorSlot: DeviceBackend {
 
     func openSession(for target: DeviceID) async throws -> any DeviceSession {
         try await perform(target) {
-            try self.checkPasteboard()
+            try self.verifyForClaim(warm: false)
             return try await $0.openSession(for: target)
         }
     }

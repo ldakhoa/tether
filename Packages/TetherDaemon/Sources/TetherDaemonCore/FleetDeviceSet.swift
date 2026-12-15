@@ -77,6 +77,21 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         }
     }
 
+    // An unavailable runtime can hide a second simulator from CoreSimulator.
+    // Recheck the set after idle waits without blocking shutdown or retirement.
+    func verifyForAccess(deviceID: String) throws {
+        try verifyIdentity()
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { UUID(uuidString: $0) != nil }
+        var info = stat()
+        guard let expected = UUID(uuidString: deviceID), names.count == 1,
+              UUID(uuidString: names[0]) == expected,
+              fstatat(descriptor, names[0], &info, AT_SYMLINK_NOFOLLOW) == 0,
+              info.st_mode & S_IFMT == S_IFDIR, info.st_uid == geteuid() else {
+            throw DaemonOptionError(message: "Unexpected simulator storage. Inspect the dedicated Fleet device set.")
+        }
+    }
+
     /// Create before the first provider mutation. A process exit releases
     /// flock, but cannot clear this marker. Never follow a substituted link.
     func beginProvisioning() throws {

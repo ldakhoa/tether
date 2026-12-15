@@ -23,6 +23,7 @@ REQUIRED = {
         "retryAfterDeletionOnlyConfirmsTheOriginalEmptySet()",
         "substitutedMarkerCannotDeleteAnotherDirectory()",
         "unavailableSimulatorAndReplacedSetBlockRecovery()",
+        "unlistedDeviceAfterProvisioningBlocksClaimsButAllowsCleanup()",
         "unrelatedDevicesRemainHiddenAndUntouched()",
     ),
     "TetherDaemonTests.FleetWorkerPoolTests": (
