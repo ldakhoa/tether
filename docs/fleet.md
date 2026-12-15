@@ -86,6 +86,17 @@ also contain account details, password hashes, hashed access credentials and [lo
 
 ## Running the hub
 
+**Upgrades and rollback.** Run heartbeats add a nullable deadline and an
+index to `hub.sqlite3`. Before upgrading, drain active jobs, stop the hub
+and copy the entire private state directory, including the library and
+any SQLite sidecar files. Keep the matching previous binaries and web
+assets. Verify a restore on an isolated host with outbound delivery disabled.
+Older hubs refuse a newer database schema. For rollback stop the upgraded
+hub, preserve its state separately and restore the previous snapshot and
+binaries together. Changes since the snapshot will be missing, including
+credential revocations. Reconcile access and pending deliveries before
+reopening the service. Never point two hubs at the same state directory.
+
 The hub serves Tether's browser page, so it needs the built page as well as itself. From a
 checkout of Tether:
 
@@ -474,6 +485,22 @@ changes. A product failure means a check failed; an environment problem means th
 perform the test. **Failures only** hides other flows. Expand a flow to see each step. When the
 runner opts in with `--share-selectors`, **Copy Selector** copies a proposed change; the page
 never applies it or runs it for you.
+
+When both ends support heartbeats, the CLI requests `"heartbeat": true`
+on `POST /api/v1/runs`. After the hub echoes the flag, the CLI sends
+`{}` to `POST /api/v1/runs/<id>/heartbeat` using its reporting credential
+every 30 seconds, plus request time. The hub gives the runner 180 seconds
+from creation or the last successful heartbeat. Late results and heartbeats
+receive HTTP 409. The hub checks deadlines at startup and every ten
+maintenance ticks (normally about ten seconds). It marks expired runs
+**Aborted** with an environment failure and retires their Watch feeds.
+Runs created without negotiation retain the older 24-hour inactivity
+threshold checked during pruning.
+
+A reporting outage can leave local tests running after the report expires.
+Check the runner, Mac ownership and cleanup logs before retrying. A
+heartbeat does not extend a command timeout or grant control of a device.
+A live but stalled reporter can continue sending heartbeats.
 
 For a running report with [live sharing](flows.md#sharing-a-live-run), choose **Watch** beside
 the device. Each device accepts up to four signed-in browser tabs, including Viewers. A watch

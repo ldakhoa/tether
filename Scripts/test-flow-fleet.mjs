@@ -567,11 +567,12 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         for (const file of ['second.yml', 'first.yaml']) {
             writeFileSync(join(directory, 'flows', file), 'steps: [{absent: MissingExample}]\n')
         }
-        return async function invoke(args, { write = false, expected = 0 } = {}) {
+        return async function invoke(args, { write = false, expected = 0, background = false } = {}) {
             const child = start('tether-fleet', [...args, '--json'], {
                 TETHER_HUB_API_TOKEN: write ? writer.token : control.token,
                 ...(args[0] === 'flow' ? { TETHER_HUB_RUN_TOKEN: writer.token } : {}),
             })
+            if (background) return child
             await until('standalone completion', () => child.exitCode !== null || child.signalCode !== null)
             await child.done
             for (const secret of [host.token, control.token, writer.token]) {
@@ -657,6 +658,41 @@ if (process.env.TETHER_LIVE_FRAME) {
                 grantToPngMs: +(sample.received - granted).toFixed(2),
             }))
         }
+    })
+}
+
+if (process.env.TETHER_TEST_RUN_EXPIRY === '1') {
+    test('a killed runner releases its device before the independent reporting deadline', { timeout: 260_000 }, async context => {
+        const { standalone, origin, cold, devices, read } = await fleet(context)
+        const invoke = await standalone()
+        await invoke(['login', origin])
+        const child = await invoke(['flow', 'run', 'hold.yml', '--session', cold.sessionId], { background: true })
+        const target = async () => (await devices()).find(row => row.sessionId === cold.sessionId)
+        await until('active device', async () => (await target())?.busy)
+        const [run] = (await (await read('runs')).json()).items
+        assert.equal(run.status, 'running')
+        const detail = async () => (await read('runs/' + run.id)).json()
+        // Cross one 30 s heartbeat before killing the real CLI. Check that
+        // the original 180 s deadline was extended, then wait for expiry.
+        await delay(35_000)
+        assert.ok(child.kill('SIGKILL'))
+        await child.done
+        assert.equal(child.signalCode, 'SIGKILL')
+        await until('Mac cleanup', async () => {
+            const row = await target()
+            return row && !row.busy && row.state === 'shutdown'
+        })
+        const afterOriginal = (run.createdAt + 195) * 1000
+        await delay(Math.max(0, afterOriginal - Date.now()))
+        assert.equal((await detail()).status, 'running')
+        const final = await until('report expiry', async () => {
+            const report = await detail()
+            if (report.status === 'aborted') return report
+            await delay(1000)
+        }, 40)
+        assert.equal(final.finishedBy, 'hub')
+        assert.equal(final.failureKind, 'environment')
+        assert.match(final.errorMessage, /cleanup is unconfirmed/)
     })
 }
 
