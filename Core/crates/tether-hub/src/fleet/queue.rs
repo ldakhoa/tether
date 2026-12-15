@@ -9,6 +9,7 @@ pub(super) struct Queue(Vec<Entry>);
 
 struct Entry {
     device: String,
+    revision: String,
     principal: String,
     ready: Arc<Notify>,
 }
@@ -24,8 +25,16 @@ impl Queue {
         }
     }
 
+    pub(super) fn inventory_changed(&mut self, revisions: &super::HashMap<String, String>) {
+        // Wake every waiter, including those about to be removed. A stale
+        // task may be slow to resume and must not reserve a replacement
+        // device or consume the account's queue budget in the meantime.
+        self.refresh();
+        self.0
+            .retain(|entry| revisions.get(&entry.device) == Some(&entry.revision));
+    }
+
     pub(super) fn refresh(&self) {
-        // Also wake non-head tickets to reject disappeared or replaced devices.
         for entry in &self.0 {
             entry.ready.notify_one();
         }
@@ -199,6 +208,7 @@ impl Shared {
             }
             host.queue.0.push(Entry {
                 device: device.into(),
+                revision: revision.into(),
                 principal: principal.into(),
                 ready: ready.clone(),
             });

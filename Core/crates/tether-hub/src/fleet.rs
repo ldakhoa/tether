@@ -888,7 +888,7 @@ impl Shared {
                 }
             }
             host.devices = devices;
-            host.queue.refresh();
+            host.queue.inventory_changed(&host.agent_revisions);
         }
     }
 

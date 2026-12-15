@@ -1158,3 +1158,52 @@ async fn dispatch_checks_deadline_and_captures_the_last_power_state() {
         assert_eq!(lock(&shared.hosts)["mac"].pending_circuits, 0);
     }
 }
+
+#[tokio::test]
+async fn replaced_device_drops_stale_tickets_before_their_tasks_resume() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let first = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let sibling = shared.reserve_agent("one", "b", &revisions["b"]).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let enqueue = |device| shared.wait_agent("one", device, &revisions[device], "qa", deadline);
+    let mut stale = Box::pin(enqueue("a"));
+    let mut valid = Box::pin(enqueue("b"));
+    for ticket in [&mut stale, &mut valid] {
+        tokio::select! {
+            biased;
+            _ = ticket => panic!("granted while held"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    let (connection, mut rows) = {
+        let hosts = lock(&shared.hosts);
+        (hosts["one"].connection, hosts["one"].devices.clone())
+    };
+    rows[0].model = Some("new model".into());
+    rows[1].state = "shutdown".into();
+    shared.set_devices("one", connection, rows);
+    let new = lock(&shared.hosts)["one"].agent_revisions["a"].clone();
+    assert_ne!(new, revisions["a"]);
+    assert!(first.disconnected.is_cancelled());
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &new),
+        Err(CircuitError::Busy)
+    ));
+    drop(first);
+    drop(sibling);
+    // Neither waiter has been polled since the inventory change.
+    let next = shared.reserve_agent("one", "a", &new).unwrap();
+    assert!(matches!(
+        shared.reserve_agent("one", "b", &revisions["b"]),
+        Err(CircuitError::Busy)
+    ));
+    assert!(matches!(stale.await, Err(CircuitError::NotConnected)));
+    assert!(valid.await.is_ok());
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &new),
+        Err(CircuitError::Busy)
+    ));
+    drop(next);
+    assert!(receiver.try_recv().is_err());
+}
