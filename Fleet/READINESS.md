@@ -1574,6 +1574,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E171 · Local b10ea4d0. At a49b56f5 a fake hub revoked the claim at child exit but acknowledged disconnect. The real CLI returned 0 and published passed. Now the CLI requests a fresh proof of the same booted device and ownership after child exit and before video retrieval. Refusal publishes an aborted environment failure without JUnit or video upload. Regression covers exit 0 becoming 2, exit 17 preserved, single execution and confirmed disconnect. All 144 Fleet CLI and client tests and strict Clippy passed. Verification has its own five-second limit after child exit. No claim of live takeover reproduction.
 
+- E172 · Hosted a49b56f5 · [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49628918914) built and ran 144 tests on Node 24 with zero skips. GitHub warned that setup-node v4 still targets the deprecated Node 20 action runtime. [Image](https://github.com/ldakhoa/tether/actions/runs/49628918936) passed fresh-volume setup, Web Remote and authenticated Watch. These precede E171.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
