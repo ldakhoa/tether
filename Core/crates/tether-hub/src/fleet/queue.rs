@@ -161,6 +161,24 @@ impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
             async move { wait.await.map(|lease| (index, lease)) },
         ));
     }
+
+    /// Poll after the earlier tickets. A losing probe must never acquire a
+    /// queue position or turn a later invalidation into a saturation error.
+    pub(crate) fn probe_idle(&mut self, (host, device, revision): (&'a str, &'a str, &'a str)) {
+        let index = self.count;
+        self.count += 1;
+        let shared = self.shared;
+        let deadline = self.deadline;
+        self.pending.push(Box::pin(async move {
+            if Instant::now() >= deadline {
+                return Err(CircuitError::QueueExpired);
+            }
+            shared
+                .reserve_agent(host, device, revision)
+                .map(|lease| (index, lease))
+                .map_err(|_| CircuitError::NotConnected)
+        }));
+    }
 }
 
 impl<'a> Future for WaitGroup<'a, '_> {

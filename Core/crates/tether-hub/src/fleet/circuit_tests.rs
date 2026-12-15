@@ -1374,3 +1374,49 @@ async fn added_supply_keeps_indices_cancellation_and_the_original_deadline() {
     drop(left);
     assert!(first.try_recv().is_err() && second.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn idle_probes_never_queue_or_pass_a_waiter_and_preserve_selection_order() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let (mut first, one) = agent_host(&shared, "one");
+    let (mut second, two) = agent_host(&shared, "two");
+    let (mut third, three) = agent_host(&shared, "three");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let choices = [("one", "a", one["a"].as_str())];
+    let left = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    let right = shared.reserve_agent("two", "a", &two["a"]).unwrap();
+    let mut group = shared.wait_any(choices.into_iter(), "auto", deadline);
+    assert!((&mut group).now_or_never().is_none());
+    group.probe_idle(("two", "a", &two["a"]));
+    assert!((&mut group).now_or_never().is_none());
+    assert!(!lock(&shared.hosts)["two"].queue.pending("a"));
+    let mut earlier = Box::pin(shared.wait_agent("two", "a", &two["a"], "qa", deadline));
+    assert!((&mut earlier).now_or_never().is_none());
+    drop(right);
+    group.probe_idle(("two", "a", &two["a"]));
+    assert!((&mut group).now_or_never().is_none());
+    let granted = earlier.await.unwrap();
+    group.probe_idle(("three", "a", "stale"));
+    assert!((&mut group).now_or_never().is_none());
+    group.probe_idle(("three", "a", &three["a"]));
+    let (index, lease) = group.await.unwrap();
+    assert_eq!(index, 4);
+    assert!(!lock(&shared.hosts)["one"].queue.pending("a"));
+    drop(lease);
+    drop(granted);
+
+    // Release of an original target during discovery takes priority.
+    let mut group = shared.wait_any(choices.into_iter(), "auto", deadline);
+    assert!((&mut group).now_or_never().is_none());
+    drop(left);
+    group.probe_idle(("three", "a", &three["a"]));
+    let (index, lease) = group.await.unwrap();
+    assert_eq!(index, 0);
+    drop(lease);
+    let mut expired = shared.wait_any(std::iter::empty(), "auto", tokio::time::Instant::now());
+    expired.probe_idle(("three", "a", &three["a"]));
+    assert!(matches!(expired.await, Err(CircuitError::QueueExpired)));
+    assert!(shared.reserve_agent("three", "a", &three["a"]).is_ok());
+    assert!(first.try_recv().is_err() && second.try_recv().is_err() && third.try_recv().is_err());
+}

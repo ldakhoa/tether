@@ -12,7 +12,8 @@ use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
 use tether_hub_link::device_filter::DeviceFilter;
 use tether_hub_link::dial::{
-    AUTOMATIC_QUEUE_HEADER, QUEUE_REFRESH_HEADER, QUEUE_REMAINING_HEADER, QueueMode,
+    AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
+    QUEUE_REMAINING_HEADER, QueueMode,
 };
 use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -174,6 +175,27 @@ fn choices(
     (!seen.is_empty()).then_some((targets, wait, seen))
 }
 
+// The second opt-in is separate so older clients never receive a fifth
+// request and older hubs can still honor the original refresh extension.
+fn refresh_slots(headers: &http::HeaderMap, mode: QueueMode, submitted: usize) -> Option<usize> {
+    let enabled = |name: &'static str| {
+        let mut values = headers.get_all(name).iter();
+        match (values.next(), values.next()) {
+            (None, _) => Some(false),
+            (Some(value), None) if mode == QueueMode::Automatic && value == "1" => Some(true),
+            _ => None,
+        }
+    };
+    // Count stale submissions too, even if they never received tickets.
+    let available = 4usize.checked_sub(submitted)?;
+    match (enabled(QUEUE_REFRESH_HEADER)?, enabled(QUEUE_IDLE_HEADER)?) {
+        (false, false) => Some(0),
+        (false, true) => None,
+        (true, false) => Some(available),
+        (true, true) => Some(available + MAX_IDLE_PROBES),
+    }
+}
+
 // New runners send a finer remaining budget alongside the old whole-second
 // query. The extra header can only shorten an automatic queue request.
 fn remaining_wait(headers: &http::HeaderMap, mode: QueueMode, wait: Duration) -> Option<Duration> {
@@ -295,14 +317,8 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         };
         (vec![target], wait, QueueMode::Explicit, HashSet::new())
     };
-    let mut refresh = headers.get_all(QUEUE_REFRESH_HEADER).iter();
-    let slots = match (refresh.next(), refresh.next()) {
-        (None, _) => 0,
-        (Some(value), None) if mode == QueueMode::Automatic && value == "1" => {
-            // Count even stale candidates in the original request.
-            4 - seen.len()
-        }
-        _ => return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue refresh."),
+    let Some(slots) = refresh_slots(headers, mode, seen.len()) else {
+        return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue refresh.");
     };
     let Some(wait) = remaining_wait(headers, mode, wait) else {
         return error(&shared, StatusCode::BAD_REQUEST, "Invalid queue budget.");
@@ -389,7 +405,11 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
                     target.summary["sessionId"] == session && target.revision == revision
                 }) {
                     let added = slot.get_or_init(|| target);
-                    waiting.append(added.identity());
+                    if seen.len() <= 4 {
+                        waiting.append(added.identity());
+                    } else {
+                        waiting.probe_idle(added.identity());
+                    }
                 }
             }
         } else {
@@ -915,4 +935,25 @@ fn remaining_wait_is_bounded_unambiguous_and_cannot_extend_the_queue() {
     assert_eq!(remaining_wait(&headers, QueueMode::Explicit, budget), None);
     headers.append(QUEUE_REMAINING_HEADER, "2".parse().unwrap());
     assert_eq!(check(&headers), None);
+}
+
+#[test]
+fn idle_probes_require_both_opt_ins_and_preserve_legacy_slot_limits() {
+    let mut headers = http::HeaderMap::new();
+    let slots = |headers: &http::HeaderMap, n| refresh_slots(headers, QueueMode::Automatic, n);
+    assert_eq!(slots(&headers, 1), Some(0));
+    headers.insert(QUEUE_IDLE_HEADER, "1".parse().unwrap());
+    assert_eq!(slots(&headers, 4), None);
+    headers.insert(QUEUE_REFRESH_HEADER, "1".parse().unwrap());
+    assert_eq!(slots(&headers, 4), Some(4));
+    assert_eq!(slots(&headers, 1), Some(7));
+    assert_eq!(slots(&headers, 5), None);
+    assert_eq!(refresh_slots(&headers, QueueMode::Explicit, 1), None);
+    headers.append(QUEUE_IDLE_HEADER, "1".parse().unwrap());
+    assert_eq!(slots(&headers, 1), None);
+    headers.insert(QUEUE_IDLE_HEADER, "2".parse().unwrap());
+    assert_eq!(slots(&headers, 1), None);
+    headers.remove(QUEUE_IDLE_HEADER);
+    assert_eq!(slots(&headers, 4), Some(0));
+    assert_eq!(slots(&headers, 1), Some(3));
 }

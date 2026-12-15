@@ -235,6 +235,16 @@ pub enum QueueMode {
     Automatic,
 }
 
+/// Additional submissions after four queue slots may only take idle capacity.
+pub const QUEUE_IDLE_HEADER: &str = "tether-queue-idle";
+pub const MAX_IDLE_PROBES: usize = 4;
+
+enum Refresh {
+    Disabled,
+    Append,
+    AppendAndProbe,
+}
+
 pub const QUEUE_REFRESH_HEADER: &str = "tether-queue-refresh";
 pub const QUEUE_REMAINING_HEADER: &str = "tether-queue-remaining-ms";
 pub const AUTOMATIC_QUEUE_HEADER: &str = "tether-automatic-queue";
@@ -270,7 +280,8 @@ impl Dialer {
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, config, None, false).await
+        self.connect(path, token, config, None, Refresh::Disabled)
+            .await
     }
 
     /// Automatic queues keep the whole-second query for older hubs. Measure
@@ -281,8 +292,14 @@ impl Dialer {
         token: &str,
         deadline: Instant,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, websocket_config(), Some(deadline), false)
-            .await
+        self.connect(
+            path,
+            token,
+            websocket_config(),
+            Some(deadline),
+            Refresh::Disabled,
+        )
+        .await
     }
 
     /// Only opt in when the caller handles QueueRefresh before a grant.
@@ -292,8 +309,32 @@ impl Dialer {
         token: &str,
         deadline: Instant,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
-        self.connect(path, token, websocket_config(), Some(deadline), true)
-            .await
+        self.connect(
+            path,
+            token,
+            websocket_config(),
+            Some(deadline),
+            Refresh::Append,
+        )
+        .await
+    }
+
+    /// New hubs may continue asking for idle alternatives once all four
+    /// ticket slots have been submitted. Older hubs ignore the extra header.
+    pub async fn open_queue_with_idle_probes(
+        &self,
+        path: &str,
+        token: &str,
+        deadline: Instant,
+    ) -> Result<WebSocketStream<HubStream>, DialError> {
+        self.connect(
+            path,
+            token,
+            websocket_config(),
+            Some(deadline),
+            Refresh::AppendAndProbe,
+        )
+        .await
     }
 
     async fn transport(&self) -> Result<HubStream, DialError> {
@@ -342,7 +383,7 @@ impl Dialer {
         token: &str,
         config: tokio_tungstenite::tungstenite::protocol::WebSocketConfig,
         deadline: Option<Instant>,
-        refresh: bool,
+        refresh: Refresh,
     ) -> Result<WebSocketStream<HubStream>, DialError> {
         // A late reply to a sent upgrade may still describe a live grant.
         // Spend the queue budget on transport only until we send the upgrade.
@@ -376,10 +417,12 @@ impl Dialer {
                 if ms == 0 {
                     return Err(DialError::QueueExpired);
                 }
-                let request = if refresh {
-                    request.header(QUEUE_REFRESH_HEADER, "1")
-                } else {
-                    request
+                let request = match refresh {
+                    Refresh::Disabled => request,
+                    Refresh::Append => request.header(QUEUE_REFRESH_HEADER, "1"),
+                    Refresh::AppendAndProbe => request
+                        .header(QUEUE_REFRESH_HEADER, "1")
+                        .header(QUEUE_IDLE_HEADER, "1"),
                 };
                 request
                     .header(AUTOMATIC_QUEUE_HEADER, "1")
