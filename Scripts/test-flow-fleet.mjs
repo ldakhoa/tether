@@ -438,7 +438,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { target, devices, watchFrame, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { target, devices, watchFrame, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -483,7 +483,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         writeFileSync(join(app, 'Program'), 'demo fixture', { mode: 0o755 })
         return execFileSync('/usr/bin/zip', ['-qr', '-', 'Notes.app'], { cwd: directory, env: {} })
     }
-    async function captureAgent({ uploadBuild = true, newToken = false } = {}) {
+    async function captureAgent({ uploadBuild = true, newToken = false, credential = control } = {}) {
         let buildId
         if (!liveName && uploadBuild) {
             const body = new FormData()
@@ -494,9 +494,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.ok(upload.ok, `upload: ${upload.status}`)
             buildId = (await upload.json()).id
         }
-        const credential = newToken
-            ? await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
-            : control
+        if (newToken) credential = await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
         const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
             ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
             TETHER_HUB_API_TOKEN: credential.token,
@@ -527,7 +525,57 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
             assert.equal(Boolean(reply.isError), failure, `${name}: ${text}`)
             return text.startsWith('{') ? JSON.parse(text) : text
         }
-        return { agent, call, buildId }
+        const claim = (sessionId, revision) => ask('tools/call', {
+            name: 'connect_device', arguments: { sessionId, revision },
+        })
+        return { agent, call, buildId, claim }
+    }
+    async function raceClaims({ sessionId, revision }) {
+        const clients = await Promise.all([
+            captureAgent({ uploadBuild: false }),
+            captureAgent({ uploadBuild: false, credential: adminControl, newToken: adminControl === control }),
+        ])
+        const replies = await Promise.all(clients.map(client => client.claim(sessionId, revision)))
+        assert.equal(replies.filter(reply => !reply.isError).length, 1)
+        const winner = replies.findIndex(reply => !reply.isError)
+        const loser = 1 - winner
+        assert.match(replies[loser].content[0].text, /already in use/)
+        const original = JSON.parse(replies[winner].content[0].text)
+        assert.equal(original.sessionId, sessionId)
+        assert.ok(await watchFrame(original.watchUrl))
+        const next = clients[loser]
+        assert.match(await next.call(sessionId, 'connect_device', { revision, waitSeconds: 1 }, true), /queue wait expired/)
+        const owner = clients[winner].agent
+        const [successor] = await Promise.all([
+            next.call(sessionId, 'connect_device', { revision, waitSeconds: 8 }).then(session => {
+                assert.ok(owner.killed, 'second grant before the first owner was killed')
+                return session
+            }),
+            delay(150).then(async () => {
+                assert.ok(owner.kill('SIGKILL'))
+                await owner.done
+                assert.equal(owner.signalCode, 'SIGKILL')
+            }),
+        ])
+        try {
+            assert.equal(successor.sessionId, sessionId)
+            assert.notEqual(successor.watchUrl, original.watchUrl)
+            const url = new URL(original.watchUrl)
+            const retired = new WebSocket(url.origin.replace(/^http/, 'ws') + '/api/watch/' + url.hash.slice(1),
+                { headers: { origin: url.origin, cookie } })
+            try {
+                const [message] = await once(retired, 'message', { signal: AbortSignal.timeout(5000) })
+                assert.equal(JSON.parse(message.data).state, 'ended')
+            } finally {
+                retired.close()
+            }
+            assert.ok(await watchFrame(successor.watchUrl))
+        } finally {
+            await next.call(sessionId, 'disconnect_device')
+        }
+        await until('successor release', async () => (await devices()).some(row =>
+            row.sessionId === sessionId && row.revision === revision && !row.busy))
+        progress('Concurrent pinned claims, owner loss, retired Watch and successor release verified')
     }
     async function externalSuite(target, previousRun) {
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
@@ -673,7 +721,7 @@ async function fleet(context, { android = false, mixed = false, dedicated = fals
         }
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1], busy, inspect, until, claim, query, stopAgent })
     }
-    return { browserContention, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { browserContention, raceClaims, run, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -708,7 +756,11 @@ if (process.env.TETHER_LIVE_FRAME) {
             deviceSet = dirname(container)
             if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
         }
-        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon } = await fleet(context, { android, liveName, deviceSet, suite })
+        const { target, devices, captureAgent, watchFrame, checkInspection, externalSuite, hub, daemon, raceClaims } = await fleet(context, { android, liveName, deviceSet, suite })
+        if (process.env.TETHER_TEST_FLEET_RACE === '1') {
+            assert.ok(!suite, 'contention needs a booted frame target')
+            await raceClaims(target)
+        }
         if (suite) return externalSuite()
         const { call, agent } = await captureAgent()
         const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)
@@ -873,6 +925,11 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('simultaneous pinned claims recover after killing the winning MCP process', async context => {
+    const { devices, raceClaims } = await fleet(context)
+    await raceClaims((await devices()).find(row => row.state === 'booted'))
+})
 
 test('reconnecting a Mac fences old MCP actions and preserves its neighbor', async context => {
     const { devices, captureAgent, addDemoMac, stopDemoMac } = await fleet(context)
