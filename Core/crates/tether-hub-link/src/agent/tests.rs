@@ -453,3 +453,5 @@ async fn disconnect_interrupts_provider_preparation_without_waiting_for_claim_ti
         released(&mac).await;
     }
 }
+
+mod provider;
