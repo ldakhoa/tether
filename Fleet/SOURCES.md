@@ -229,6 +229,7 @@ E274 AUTH / L1 · c3383c6c checks the reverse path under backpressure. Rebuilt l
 E275 P0-03 / P1-02 · Hosted efb3b3a3 iOS 26.5 passed both private accounts, shared runner proof timed out after installation.
 E276 PERF / P1-02 · c6524c17 adds iOS suite scheduling gap and total host CPU observations, including failures.
 E277 L1 / L2 / L7 · 4a726956 and aa6dd08b reject duplicate device IDs in Swift and Rust. Local provider fakes.
+E278 L1 / L2 / L7 · 4c8946ba requires complete direct provider lookup for pinned actions. Local iOS and Android MCP contention and recovery.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
