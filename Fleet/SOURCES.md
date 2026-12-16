@@ -431,6 +431,8 @@ E405 BETA · User question on 16 Dec about launch readiness. See the proposed in
 
 E406 SAFE-WS · Core/crates/tether-hub-link/src/{protocol,byte_stream,watch}.rs, tether-hub/src/http/devices.rs and tests/{hub.rs,support/mod.rs}. See PROVIDERS.md for circuit verification. From Core run cargo test --offline --locked -p tether-hub-link -p tether-hub -p tether-fleet-client. Repeat the holds_back_a_mac test with --nocapture. Rebuild both debug CLIs and repeat the E388 guest commands.
 
+E407 SAFE-WS · Packages/TetherRemote/Sources/TetherRemoteKit/RemoteChannel.swift and Tests/TetherRemoteTests/RemoteChannelTests.swift. Run Scripts/heavy.sh swift test --package-path Packages/TetherRemote -j 4 -Xswiftc -warnings-as-errors on macOS. The loopback listener uses a fresh relay identity for each pair and synthetic binary messages.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
