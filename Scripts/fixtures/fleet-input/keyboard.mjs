@@ -27,16 +27,21 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
             const hidden = value.includes('Pulse keyboard hidden')
             assert.ok(!(shown && hidden), 'Conflicting keyboard states')
             const observed = now()
-            if (observed >= deadline) {
-                throw new Error('Pulse did not confirm ' + stage + '. Tree read ' + reads + ' took ' +
-                    Math.round(observed - start) + ' ms and reached the ' + budget + ' ms deadline.')
-            }
             const field = value.includes('Pulse input')
             // The app echoes the full edited value, excluding suggestions,
             // partial matches and a successful delivery to the wrong control.
             const matched = value.includes('Pulse value [' + (typed ? text : '') + ']')
             const focused = value.includes('Pulse value [] focused')
-            snapshot = { field, shown, hidden, matched, focused, empty: value.includes('Pulse value []'), digits: value.includes(text) }
+            const current = { field, shown, hidden, matched, focused, empty: value.includes('Pulse value []'), digits: value.includes(text) }
+            if (observed >= deadline) {
+                // Record only fixture predicates. A late match is a failure,
+                // but distinguish it from a stale or unrelated screen.
+                const states = { previous: snapshot ?? null, late: current }
+                throw new Error('Pulse did not confirm ' + stage + '. Tree read ' + reads + ' took ' +
+                    Math.round(observed - start) + ' ms and reached the ' + budget + ' ms deadline. ' +
+                    JSON.stringify(states))
+            }
+            snapshot = current
             if ((shown || hidden) && field && matched) {
                 if (visible === shown) return shown
                 if (visible === undefined && focused) {

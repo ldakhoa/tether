@@ -433,6 +433,8 @@ E406 SAFE-WS · Core/crates/tether-hub-link/src/{protocol,byte_stream,watch}.rs,
 
 E407 SAFE-WS · Packages/TetherRemote/Sources/TetherRemoteKit/RemoteChannel.swift and Tests/TetherRemoteTests/RemoteChannelTests.swift. Run Scripts/heavy.sh swift test --package-path Packages/TetherRemote -j 4 -Xswiftc -warnings-as-errors on macOS. The loopback listener uses a fresh relay identity for each pair and synthetic binary messages.
 
+E408 CI-FRAME · Scripts/test-flow-fleet.mjs, Scripts/fixtures/fleet-input/{session,keyboard}.mjs and their tests. Run the fixture step in fleet-frame.yml and the two E388 commands. Preserve errors both before and during release. Compare exact flag shapes including late matches and unrelated screens. Keep input, credentials, guest data and raw MCP errors out of the logs. The full GitHub job and step links apply only to 202de47e.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

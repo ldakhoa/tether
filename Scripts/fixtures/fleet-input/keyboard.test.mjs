@@ -83,11 +83,45 @@ test('identifies a late tree reply without logging the screen or accepting a lat
         }
         await assert.rejects(
             checkKeyboard('ios', query, () => {}, ms => { elapsed += ms }, () => elapsed),
-            { message: 'Pulse did not confirm an empty field. Tree read ' + (first ? 1 : 2) +
-                ' took ' + (first ? 10000 : 9800) + ' ms and reached the 10000 ms deadline.' },
+            error => {
+                const prefix = 'Pulse did not confirm an empty field. Tree read ' + (first ? 1 : 2) +
+                    ' took ' + (first ? 10000 : 9800) + ' ms and reached the 10000 ms deadline. '
+                assert.ok(error.message.startsWith(prefix))
+                const absent = { field: false, shown: false, hidden: false, matched: false,
+                    focused: false, empty: false, digits: false }
+                assert.deepEqual(JSON.parse(error.message.slice(prefix.length)), {
+                    previous: first ? null : absent,
+                    late: { ...absent, field: true, hidden: true, matched: true, empty: true },
+                })
+                return true
+            },
         )
         assert.equal(reads, first ? 1 : 2)
     }
+})
+
+test('a late Android echo cannot authorize dismissal or repeat typing', async () => {
+    const actions = []
+    let elapsed = 0, reads = 0
+    const send = name => {
+        if (name !== 'query_ui_tree') return actions.push(name)
+        if (actions.length === 0) return 'Pulse input Pulse keyboard hidden Pulse value []'
+        if (actions.length === 1) return 'Pulse input Pulse keyboard visible Pulse value []'
+        if (++reads === 1) return 'Pulse input Pulse keyboard hidden Pulse value [827] private text'
+        elapsed = 10000
+        return 'Pulse input Pulse keyboard visible Pulse value [827146] private text'
+    }
+    await assert.rejects(checkKeyboard('android', send, () => {}, ms => { elapsed += ms }, () => elapsed), error => {
+        assert.match(error.message, /typed text.*read 2.*9800 ms/)
+        assert.doesNotMatch(error.message, /private|827|Pulse input/)
+        const { previous, late } = JSON.parse(error.message.slice(error.message.indexOf('{')))
+        assert.equal(previous.hidden, true)
+        assert.equal(previous.matched, false)
+        assert.equal(late.shown, true)
+        assert.equal(late.matched, true)
+        return true
+    })
+    assert.deepEqual(actions, ['tap', 'type_text'])
 })
 
 test('first focus can precede the first iOS keyboard animation', async () => {

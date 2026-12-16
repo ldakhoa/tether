@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
+import { exerciseAndRelease, frameRefusal } from './fixtures/fleet-input/session.mjs'
 import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
@@ -927,7 +928,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         progress('MCP initialized')
         agent.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         async function call(sessionId, name, fields = {}, failure = false) {
-            const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } })
+            const started = performance.now()
+            const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } }).catch(error => {
+                if (!pulseScreenshots) throw error
+                const reason = error?.name === 'AbortError' ? 'reply timeout' : 'missing reply'
+                throw new Error(name + ' ' + reason + ' after ' + Math.round(performance.now() - started) + ' ms')
+            })
+            if (pulseScreenshots && reply.isError && !failure) {
+                throw new Error(name + ' reported ' + frameRefusal(reply.content?.[0]?.text) +
+                    ' after ' + Math.round(performance.now() - started) + ' ms')
+            }
             if (pulseScreenshots && name === 'screenshot') {
                 assert.ok(!reply.isError && reply.content[0].type === 'image')
                 assert.equal(reply.content[0].mimeType, 'image/png')
@@ -1946,23 +1956,30 @@ if (process.env.TETHER_LIVE_FRAME) {
         }
         for (let attempt = 1; attempt <= count; attempt++) {
             const sample = {}
+            const hostOffset = daemon.errors.length
             const wireStart = process.env.TETHER_TEST_FLEET_WIRE === '1' ? hub.errors.length : null
             const start = performance.now()
             const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
             const granted = performance.now()
-            try {
+            await exerciseAndRelease(async () => {
                 const observe = input ? async check => {
                     const taps = Number(process.env.TETHER_TEST_INPUT_SAMPLES ?? 10)
                     try {
                         sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }), taps)
                     } catch (error) {
                         if (keyboard) {
-                            check()
-                            const tree = JSON.stringify(await call(target.sessionId, 'query_ui_tree'))
-                            context.diagnostic('Pulse controls ' + JSON.stringify({
-                                field: tree.includes('Pulse input'), target: tree.includes('Fleet timing target'),
-                                hidden: tree.includes('Pulse keyboard hidden'), shown: tree.includes('Pulse keyboard visible'),
-                            }))
+                            // The observation is optional. A closed Watch or a
+                            // missing tree must not hide the original tap error.
+                            try {
+                                check()
+                                const tree = JSON.stringify(await call(target.sessionId, 'query_ui_tree'))
+                                context.diagnostic('Pulse controls ' + JSON.stringify({
+                                    field: tree.includes('Pulse input'), target: tree.includes('Fleet timing target'),
+                                    hidden: tree.includes('Pulse keyboard hidden'), shown: tree.includes('Pulse keyboard visible'),
+                                }))
+                            } catch {
+                                context.diagnostic('Pulse controls unavailable after the failed tap')
+                            }
                         }
                         throw error
                     }
@@ -1981,9 +1998,15 @@ if (process.env.TETHER_LIVE_FRAME) {
                         && device.revision === target.revision && device.busy), 'Watch lost its reservation')
                 }
                 await checkInspection(true)
-            } finally {
-                await call(target.sessionId, 'disconnect_device')
-            }
+            }, () => call(target.sessionId, 'disconnect_device')).catch(error => {
+                context.diagnostic('Frame session failed ' + JSON.stringify({
+                    platform, attempt, elapsedMs: Math.round(performance.now() - granted),
+                    receivedFrame: Boolean(sample.width), verifiedTaps: sample.inputMs?.length,
+                    verifiedKeyboard: sample.keyboard === 'verified', screenshot: Boolean(sample.screenshotBytes),
+                    endings: leaseEndings(daemon.errors.slice(hostOffset)),
+                }))
+                throw error
+            })
             await until('device release', async () => (await devices()).some(device =>
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             if (wireStart !== null) {
