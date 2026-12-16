@@ -45,6 +45,21 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
             }
         }
 
+        // Diagnostic only. Never use a missing path as proof of deletion,
+        // and never log the location where CoreSimulator moved user data.
+        mutating func removalStatus() -> String {
+            if removed() { return "deleted" }
+            let fd = directory.fileDescriptor
+            var held = stat()
+            var linked = stat()
+            var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            guard fstat(fd, &held) == 0,
+                  fcntl(fd, F_GETPATH, &path) == 0,
+                  lstat(path, &linked) == 0,
+                  held.st_dev == linked.st_dev, held.st_ino == linked.st_ino else { return "unconfirmed" }
+            return "linked"
+        }
+
         mutating func removed() -> Bool {
             guard let deletion else { return true }
             var event = kevent()
@@ -200,8 +215,14 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         try markerHandle.withLock { marker in
             try requireEmptySet()
             try verifyMarker(marker)
-            guard removalConfirmed() else {
-                throw DaemonOptionError(message: "The original Fleet simulator directory has not been removed.")
+            try deviceHandle.withLock { device in
+                guard var bound = device else { return }
+                defer { device = bound }
+                let root = bound.root.removalStatus()
+                let data = bound.data.removalStatus()
+                guard bound.removed() else {
+                    throw DaemonOptionError(message: "Fleet simulator removal unconfirmed (root: \(root), data: \(data)).")
+                }
             }
             guard unlinkat(descriptor, Self.pending, AT_REMOVEDIR) == 0 else {
                 throw DaemonOptionError(message: "Cannot clear the Fleet cleanup marker. Inspect \(directory.path).")

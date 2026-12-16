@@ -242,7 +242,8 @@ struct FleetSimulatorSlotTests {
         try set.bindDevice(id)
         try manager.moveItem(at: data, to: moved)
         try manager.removeItem(at: original)
-        #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        let error = #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        #expect(error?.message == "Fleet simulator removal unconfirmed (root: deleted, data: linked).")
         #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
         try manager.removeItem(at: moved)
         try set.confirmRetirement()
@@ -266,7 +267,8 @@ struct FleetSimulatorSlotTests {
         // Removing a replacement at the old path cannot confirm deletion of the original.
         try manager.createDirectory(at: original, withIntermediateDirectories: false)
         try manager.removeItem(at: original)
-        #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        let error = #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        #expect(error?.message == "Fleet simulator removal unconfirmed (root: linked, data: linked).")
         try #require(manager.fileExists(atPath: marker.path))
         #expect(manager.fileExists(atPath: moved.appending(path: "session").path))
         try manager.removeItem(at: moved)
