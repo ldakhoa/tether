@@ -161,6 +161,44 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         await sessions.endAll()
     }
 
+    @Test(arguments: ["missing", "disconnected", "replaced", "cancelled"])
+    func endingAHoldRequiresTheCurrentLinkAndSession(change: String) async throws {
+        let sessions = DeviceSessions { _ in Issue.record("Stopped a previously running device") }
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
+        let desk = PairingDesk(server: server)
+        // Drive the connector callbacks without dialing a real hub.
+        let current = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: nil)
+        let old = LinkHost(owner: link, generation: -1, desk: desk, sessions: sessions, registry: nil)
+        current.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        await current.members(ids: ["qa"], administrators: [], confirm: false)
+        let id = try #require(await desk.devices().first { $0.kind == .simulator }).id.rawValue
+        await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: true, isReal: false)])
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "qa", name: "Ana"), listener: SessionListener())
+        await sessions.show(tab, devices: [id])
+        let held = try #require(await sessions.state(of: id))
+        let target = held.sessionID.uuidString
+        if change == "disconnected" { current.statusChanged(status: .connecting) }
+        let request = change == "replaced" ? old : current
+        let refused = await Task {
+            if change == "cancelled" { withUnsafeCurrentTask { $0?.cancel() } }
+            return await request.endSession(memberId: "qa", deviceId: id,
+                                            sessionId: change == "missing" ? nil : target, administrator: false)
+        }.value
+        #expect(refused != nil)
+        #expect(await sessions.state(of: id) == held)
+        if change == "disconnected" {
+            current.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+            await current.members(ids: ["qa"], administrators: [], confirm: false)
+        }
+        #expect(await current.endSession(memberId: "qa", deviceId: id, sessionId: target, administrator: false) == nil)
+        #expect(await sessions.state(of: id) == nil)
+        await link.stop()
+        await sessions.endAll()
+    }
+
     @Test func aTokenTheLinkCannotSendFailsWithoutRetrying() async throws {
         let server = try await makeServer()
         defer { server.stop() }

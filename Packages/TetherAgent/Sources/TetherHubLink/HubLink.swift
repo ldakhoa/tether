@@ -510,14 +510,22 @@ final class LinkHost: FfiHubLinkHost {
     }
 
     func transferSession(memberId: String, name: String, deviceId: String, sessionId: String, replacement: String) async -> String? {
-        guard let sessions, !Task.isCancelled, owner?.isCurrent(generation: generation) == true,
-              let next = UUID(uuidString: replacement) else { return "Device sessions are unavailable." }
-        return await sessions.transferSession(deviceId, sessionID: sessionId, to: .member(id: memberId, name: name), replacement: next)
+        guard let sessions, let owner, let next = UUID(uuidString: replacement) else { return "Device sessions are unavailable." }
+        return await sessions.transferSession(
+            deviceId, sessionID: sessionId, to: .member(id: memberId, name: name), replacement: next,
+            current: owner.membershipCheck(generation: generation)
+        )
     }
 
     func endSession(memberId: String, deviceId: String, sessionId: String?, administrator: Bool) async -> String? {
         guard let sessions else { return "This Mac does not keep one person per device." }
-        return await sessions.endSession(ofMember: memberId, deviceId, sessionID: sessionId, administrator: administrator)
+        // Old hubs can only name a device. The same member may already have
+        // opened a successor by the time that request arrives.
+        guard let owner, let sessionId else { return "Refresh Fleet or end this session from the device." }
+        return await sessions.endSession(
+            ofMember: memberId, deviceId, sessionID: sessionId, administrator: administrator,
+            current: owner.membershipCheck(generation: generation)
+        )
     }
 
     private static func summary(_ report: HubSessionReport) -> FfiHubSession {

@@ -565,13 +565,14 @@ public actor DeviceSessions {
     }
 
     public func transferSession(
-        _ deviceID: String, sessionID: String, to administrator: SessionPerson, replacement: UUID
+        _ deviceID: String, sessionID: String, to administrator: SessionPerson, replacement: UUID,
+        current: @Sendable () -> Bool = { true }
     ) async -> String? {
         guard !Task.isCancelled, let member = administrator.memberID, isCurrentAdministrator(member), acceptsDevice(deviceID),
               var hold = holds[deviceID], hold.sessionID.uuidString == sessionID, replacement != hold.sessionID,
               hold.waitingUntil == nil, !hold.isExpired(at: clock.now),
               let previous = hold.holder.person, let owner = previous.memberID,
-              owner != member, fleetMembers?.contains(owner) == true else {
+              owner != member, fleetMembers?.contains(owner) == true, current(), !Task.isCancelled else {
             return "The session changed. Refresh and choose it again."
         }
         let showing = connections.values.filter { $0.person.key == previous.key && $0.shows(deviceID) }
@@ -669,13 +670,15 @@ public actor DeviceSessions {
     /// once, and shut down if the session started it. Returns the sentence the member is refused
     /// with when the session is not theirs (or there is none).
     public func endSession(
-        ofMember memberID: String, _ deviceID: String, sessionID: String? = nil, administrator: Bool = false
+        ofMember memberID: String, _ deviceID: String, sessionID: String? = nil, administrator: Bool = false,
+        current: @Sendable () -> Bool = { true }
     ) async -> String? {
         guard let hold = holds[deviceID], let person = hold.holder.person, let owner = person.memberID,
-              owner == memberID || (administrator && sessionID != nil && !Task.isCancelled && isCurrentAdministrator(memberID)) else {
+              owner == memberID || (administrator && sessionID != nil && isCurrentAdministrator(memberID)) else {
             return "You have no session on \(name(of: deviceID)) to end."
         }
-        if let sessionID, hold.sessionID.uuidString != sessionID {
+        guard sessionID == nil || hold.sessionID.uuidString == sessionID,
+              current(), !Task.isCancelled, !hold.isExpired(at: clock.now) else {
             return "The session changed. Refresh and choose it again."
         }
         let showing = connections.values.filter { $0.person.key == person.key && $0.shows(deviceID) }

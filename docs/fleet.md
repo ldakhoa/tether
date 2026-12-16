@@ -1591,7 +1591,12 @@ Sessions follow the same rule, both ways:
 | With sessions | From before sessions | The Mac keeps sessions for the people at its page, with its own grace period, and tells the hub nothing about them; each pairing the hub asks for is a person of its own. |
 | With sessions | With sessions | As described in [One person per device](#one-person-per-device). |
 
-So do the load limit, the agents' cap and ending a session from the hub:
+Current Macs require an exact session ID for **End** from the hub. If an older hub
+knows only the device, use **End Session** on the device page. A current hub
+accepts a device-only request from the holder of a reported legacy session
+only when the Mac lacks support for exact IDs.
+
+The load limit and the agents' cap also depend on both versions.
 
 | Mac | Hub | What happens |
 | --- | --- | --- |
