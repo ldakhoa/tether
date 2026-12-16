@@ -34,4 +34,6 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: Fleet/Web/package-lock.json
+      - name: Check the frozen Fleet comparison index
+        run: python3 -I Fleet/Tests/check_reference.py
       - run: make test-fleet-web

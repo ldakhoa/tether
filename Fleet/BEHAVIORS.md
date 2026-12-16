@@ -43,7 +43,7 @@ Review H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/lib
 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
-| [0.27.0 L429](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L429) | Validate announced capabilities against a common vocabulary and reject unknown required capabilities. | Open |
+| [0.27.0 L429](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L429) | Validate announced capabilities against a common vocabulary and reject unknown required capabilities. | Partial · E5–7, E387. Six host flags supported. Per-device feature reports, withdrawals and negative checks on older hosts remain open. |
 | [0.20.0 L813](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L813) | Refuse unscoped screenshots or network actions with multiple emulators and report the candidate count. | Open |
 | [0.20.0 L829](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L829) | Reconnect after hub restart and verify commands resolve the owned simulator alongside unrelated running devices. | Open |
 | [0.18.0 L1033](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L1033) | Disconnect a host and verify dashboard, CLI, MCP and automatic selection stop offering its devices. | Open |
@@ -202,7 +202,7 @@ Review .github/workflows/fleet-{devices,frame,web}.yml, .github/actions/fleet-fl
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
 | [Roadmap L28](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L28) | Replay a saved flow unattended in CI and inspect the resulting evidence. | Open |
-| [Roadmap L129](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L129) | Require first-frame smoke tests against real iOS and Android virtual devices in CI. | Partial · E333 on hosted iOS, E335 locally. Android PR check missing. |
+| [Roadmap L129](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L129) | Require first-frame smoke tests against real iOS and Android virtual devices in CI. | Partial · E333 earlier hosted iOS, E335 local, E385 and E387 failures. Verify both hosted fixtures including cleanup. Android agent CI alone cannot establish full Mac integration. |
 
 ## P1 · SET
 

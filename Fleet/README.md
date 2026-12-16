@@ -3,6 +3,9 @@
 See the [production readiness checklist](READINESS.md) for scope, evidence and remaining work.
 The [behavior checks](BEHAVIORS.md) track the pinned roadmap and release history.
 The [source register](SOURCES.md) covers documentation, CLI, API and linked work.
+Start a handoff with the [prioritized audit](READINESS.md#active-release-blockers-after-the-sessions-check).
+Run `python3 Fleet/Tests/check_reference.py` to check the comparison index.
+Supply the local Tapflow reference tree as an argument to check the pinned documents too.
 
 From the repository root, run `make test-fleet-web` with Node.js 22.18 or newer.
 It installs the locked dependencies, type-checks the dashboard, builds it into

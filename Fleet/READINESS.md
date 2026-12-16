@@ -60,6 +60,46 @@ evidence, unresolved differences and next checks. A running job is unverified.
    measurement protocol and release report. Review each increment and push
    only to fleet. Never merge into main without explicit user approval.
 
+### Active release blockers after the Sessions check
+
+The goal above still applies after a handoff. Start with the first unverified P0
+item that can advance. Use the original gates and case links for the full scope.
+Keep distinct results for local fixtures, real local guests, hosted CI and
+independent machines. Never promote a case using a build, an inventory count
+or a suite result without exercising that case. For each entry, the gate links
+its source, owner in the code, checks and remaining work. Record each change in
+the evidence ledger and adjust affected rows in BEHAVIORS and SOURCES.
+
+| Priority and source | Required observation | Status and implementation | Evidence and next check |
+|---|---|---|---|
+| P0 CI-FRAME · U4 #44 | A newly provisioned guest shows the known target, responds to one tap and retires. Interactive jobs must also confirm focus, keyboard transitions and exact text. Record failures by stage. | Failing · fleet-frame.yml, fleet-android-agent.yml, Scripts/fixtures/fleet-input and android-agent-ci. The Linux job exercises the Android agent directly. | E378–379, E385, E387. Diagnose missing blue frames and hosted iOS provisioning with positive foreground and cleanup proof. The direct DEX job cannot verify Mac ownership or complete Fleet paths. |
+| P0 L1 L3 L4 · U2 S | Simultaneous users, MCP and CI on the same target produce one authorized winner. A different device progresses. Stalled or cancelled tickets cannot strand capacity. A lost reply after dispatch never retargets the action. | Partial · H/src/fleet.rs reserves under the hosts lock, fleet/queue.rs rotates principals, H/src/http/devices.rs rechecks the token. Browser holds still depend on the Mac. | E247, E360, E384, E386. Exercise late admission and capacity changes on independent Macs with new and pinned clients. A single process or two demo daemons cannot establish this. |
+| P0 L2 · U2 D #1085 | Same Mac, same platform and model, only one device reports a required capability. Only that device may be selected. Withdrawing the capability before dispatch invalidates its revision. Old hosts and unknown requirements fail closed. | Gap · H/src/http/devices.rs currently repeats six host flags. DeviceSummary in tether-hub-link/src/protocol.rs lacks per-device capabilities. DeviceFilter validates host flags only. | E5–7, E387 static review. Verify provider advertisement, revision changes, CLI, flows and MCP. Keep build compatibility and exact pin checks. |
+| P0 L5 L6 · U2 U4 #588 | Expire or interrupt each stage of a cold or warm claim. Confirm guest exit and cleanup before replacing it. A different guest, device folder or Mac cannot be erased by recovery. | Partial · TetherDaemonCore FleetWorkerPool, FleetAVDHome, FleetEmulatorSlot and DeviceSessions. Interrupted workers require reconciliation. | E361–364, E383. Test pressure, boot races, login and clipboard isolation with both native providers. Keep shared developer state separate. |
+| P0 AUTH-MEMBER · U1 U4 #1327 | After removal keep media and comments, mask attribution and deny old credentials and same-email account ownership, including after restart. | Gap · H/src/library.sql stores a display string for builds and recordings. Only comments have an author ID. Existing names cannot prove ownership. | E380–382. Exercise duplicate names, renames, existing databases, in-flight contributions, migration interruption and both review clients. |
+| P0 SAFE-WS · U4 #1202 | Measure complete binary messages in each direction. Check exact limit and one byte over, a stalled stream, cancellation and a live neighbor. | Partial · tether-hub-link/src/byte_stream.rs, H/src/http/devices.rs. Separate the circuit chunk limit from the application payload and the control socket. | E367, E387. Capture per-leg counts on both native platforms. A successful submit does not establish delivery. |
+| P1 SES-RETURN · U3 #1087 | Confirm visible return notice, routed transfer, focus and no surprise claim on a stale URL. | Partial · Sessions.tsx, H/web/fleet.js and R/Web. Preserve 149ea404 and its later exact-hold guards. | E1, E336–337, E348, E355, E386. Exercise mobile and canvas with a person displaced by an administrator. |
+| P1 SET OPS UX1–3 · U3 U4 R4 | New team can install, reach a trusted HTTPS address, join, run a first test, diagnose a failure and recover without losing context. | Partial · F setup and doctor, docs/fleet-proxy.md, W and Web Remote. | E61, E143, E366, E381. Rehearse non-default ports, certificate renewal, backup and restore and the journeys below. |
+| P1 CONTRACT PERF · U1 U4 R1–5+ | Every comparison has positive and negative evidence or an explicitly unresolved difference. Publish the measured distributions and deployment limitations. | Open · SOURCES, BEHAVIORS, WATCH-MEASUREMENTS, CI workflows. | E338, E369, E387. Complete flags, translations, nested links, release regressions and Phase 5+ including actual USB, Intel and microphone proof. Keep billing and commercial integrations deferred. |
+
+**Journey checks.** Run UX1–3 with keyboard only, mouse and touch at desktop
+and 320–390 px widths, landscape, 200% zoom and a real mobile browser. Start
+from a deep link and from the sidebar. Check a visible current page, a clear
+next action, focus recovery on Escape, Back and row removal, filter retention
+and readable empty, loading and refusal states. Test stale role, missing
+artifact, disconnected host, expired hold and slow readback. Verify shortcut
+isolation while typing or in a dialog and that scrolling does not hide the
+only action. Never count a resized desktop as a mobile device. Preserve the
+existing shadcn dashboard and Web Remote canvas. Change completed UI only
+after a reproducible problem.
+
+**Inventory checks.** Run `python3 Fleet/Tests/check_reference.py` for the
+frozen keys and linked evidence. Pass a local checkout or extracted archive
+at the specified SHA as its sole argument to check document bytes, sections,
+operation headings and roadmap and release lines. No upstream code runs.
+The index is deliberately independent of evolving evidence and grouping.
+A later upstream reference belongs under Later upstream changes.
+
 ### P0 findings from the 16 Dec review
 
 These findings use user requirements U2 and U4 and the indicated local code at
@@ -2088,6 +2128,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E386 · SES / SES-RETURN / L1 / UX1 · 16 Dec continuation at 794f2411. Reviewed the original 149ea404 change and subsequent exact-hold guards. No uncommitted Sessions navigation changes. The checkout also contained pending review-attribution changes, debug-only wire counters and Android fixture diagnostics. Local Node 26.8.1 production builds and tests passed for Fleet (147) and Web Remote (798). The tests cover filtered neighbors, expired or replaced rows, safe sharing, exact link resume and refusal without fallback. Rebuilt standalone web assets. Both opt-in browser cases passed with the existing local debug binaries and isolated Chrome profiles on a demo Mac. QA resumed in another profile, an admin could not reuse that URL, End invalidated both profiles, replacement cancelled the old takeover prompt, a confirmed handoff displaced MCP, queued CI waited, and a cold guest released its marker. Swift test selection passed 151 methods, including a return notice at the protocol layer and the 69 required XML checks. The six hub sessions tests passed including ambiguous End and an older Mac. These are separate suites with overlapping cases. Check an actual browser notice on return, mobile Safari, canvas takeover, a mixed binary pair and app state after Wi-Fi loss. No hosted or native browser result from this run.
 
+- E387 · CONTRACT / L1–6 / CI-FRAME / SAFE-WS · 16 Dec review at 19b35777. Read H/src/fleet.rs, fleet/queue.rs, http/devices.rs, tether-hub-link/src/{protocol,device_filter}.rs, the contributor schema, workflow boundaries and prior evidence. See the active release blockers above. The local extracted reference matches the registered pin and tag metadata. Checked all 547 changelog bullets, 83 roadmap rows, 52 English pages with 353 second-level sections, 75 API and 19 CLI headings and 93 issue and PR IDs including the supplement. The document digest includes Korean pages. This checks identity only. After E386, 610 comparison rows were open, 19 partial and one local. No parity percentage. The earlier local interactive Android rerun with wire diagnostics failed before a blue frame. Its iOS counterpart passed once. On fbb42f47 [Core](https://github.com/ldakhoa/tether/actions/runs/49792695534) passed. The [hosted iOS job](https://github.com/ldakhoa/tether/actions/runs/49792695424/job/153404074193) failed interactive frame and worker provisioning steps. Its private login step succeeded. Other steps were still running at this checkpoint. Android failure recorded in E385.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
@@ -2116,6 +2158,7 @@ rollback, residual risks and unresolved blockers. No release while a required ca
   14 numbered ROADMAP references, 66 open issues and 10 contextual PRs. The seven
   additional numbered links were fetched individually. Pre-0.34 release regressions,
   transitive links and behavioral comparisons remain open under CONTRACT.
+- 2026-12-16 · E386 and E387 rechecked Sessions and refreshed the audit before additional implementation.
 - 2026-12-16 · E338 indexes the earlier 452 regression entries individually.
   Each remains open without a specific comparison. See the continuation priorities above.
 
