@@ -47,7 +47,7 @@ pub const CIRCUIT_CLAIM_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most bytes one binary message on a circuit carries. Writers split larger writes.
 pub const MAX_CIRCUIT_CHUNK: usize = 64 * 1024;
 
-/// The largest message either side accepts, on either kind of WebSocket.
+/// The largest control message either the hub or the Mac accepts.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
 /// The feature a hub lists in [`HubMessage::Welcome`] when it takes [`HostMessage::Load`].
@@ -479,15 +479,22 @@ pub fn truncate(text: &mut String) {
     }
 }
 
-/// Circuit writers send bounded chunks. Flush each immediately and keep the
-/// write buffer small so a slow reader holds back the writer.
-pub fn websocket_config() -> WebSocketConfig {
+/// Reject oversized frames as soon as the header arrives. Apply the same
+/// cap to a complete message split across multiple legal frames.
+pub(crate) fn socket_limits(message: usize, write: usize) -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(64 * 1024)
         .write_buffer_size(0)
-        .max_write_buffer_size(4 * MAX_CIRCUIT_CHUNK)
-        .max_message_size(Some(MAX_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+        .max_write_buffer_size(write)
+        .max_message_size(Some(message))
+        .max_frame_size(Some(message))
+}
+
+/// Both ends of every byte-stream circuit use bounded binary messages.
+/// Flush each chunk immediately so a slow reader holds back the writer.
+/// The application inside the circuit may have larger messages of its own.
+pub fn websocket_config() -> WebSocketConfig {
+    socket_limits(MAX_CIRCUIT_CHUNK, 4 * MAX_CIRCUIT_CHUNK)
 }
 
 /// Control JSON is sent as one frame. Tungstenite checks the entire encoded
@@ -498,7 +505,7 @@ pub fn control_socket_config(role: Role) -> WebSocketConfig {
         Role::Client => 14,
         Role::Server => 10,
     };
-    websocket_config().max_write_buffer_size(MAX_MESSAGE_BYTES + header)
+    socket_limits(MAX_MESSAGE_BYTES, MAX_MESSAGE_BYTES + header)
 }
 
 #[cfg(test)]

@@ -146,6 +146,15 @@ where
             }
             match ready!(Pin::new(&mut this.socket).poll_next(cx)) {
                 Some(Ok(Message::Binary(data))) => {
+                    // The protocol config rejects this before assembly.
+                    // Custom sockets must obey the same stream contract.
+                    if data.len() > MAX_CIRCUIT_CHUNK {
+                        this.read_ended = true;
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "a circuit message exceeds the chunk limit",
+                        )));
+                    }
                     if data.is_empty() {
                         this.read_ended = true;
                     } else {
@@ -244,6 +253,82 @@ mod tests {
         let a = WebSocketStream::from_raw_socket(a, Role::Client, config).await;
         let b = WebSocketStream::from_raw_socket(b, Role::Server, config).await;
         (WsByteStream::new(a), WsByteStream::new(b))
+    }
+
+    #[tokio::test]
+    async fn wire_size_circuit_caps_frames_and_complete_messages_in_both_directions() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{
+            error::CapacityError,
+            protocol::frame::{
+                Frame,
+                coding::{Data, OpCode},
+            },
+        };
+        let limit = MAX_CIRCUIT_CHUNK;
+        let config = Some(crate::protocol::websocket_config());
+        for (sender, receiver) in [(Role::Client, Role::Server), (Role::Server, Role::Client)] {
+            for extra in [0, 1] {
+                let (tx, rx) = tokio::io::duplex(limit + 64);
+                let mut peer = WebSocketStream::from_raw_socket(tx, sender, None).await;
+                let mut socket = WebSocketStream::from_raw_socket(rx, receiver, config).await;
+                peer.send(Message::binary(vec![1; limit])).await.unwrap();
+                assert_eq!(socket.next().await.unwrap().unwrap().len(), limit);
+                for (opcode, size, last) in [
+                    (Data::Binary, limit - 1, false),
+                    (Data::Continue, 1 + extra, true),
+                ] {
+                    let frame = Frame::message(vec![1; size], OpCode::Data(opcode), last);
+                    peer.send(Message::Frame(frame)).await.unwrap();
+                }
+                let message = socket.next().await.unwrap();
+                if extra == 0 {
+                    assert_eq!(message.unwrap().len(), limit);
+                } else {
+                    assert!(matches!(message,
+                        Err(WsError::Capacity(CapacityError::MessageTooLong { size, max_size }))
+                            if size == limit + 1 && max_size == limit
+                    ));
+                }
+            }
+
+            // A header alone must be enough. A peer that sends no body cannot
+            // force the receiver to wait for, or allocate, an oversized frame.
+            let (mut peer, rx) = tokio::io::duplex(14);
+            let mut socket = WebSocketStream::from_raw_socket(rx, receiver, config).await;
+            let masked = matches!(sender, Role::Client);
+            peer.write_all(&[0x82, if masked { 0xff } else { 0x7f }])
+                .await
+                .unwrap();
+            peer.write_u64((limit + 1) as u64).await.unwrap();
+            if masked {
+                peer.write_all(&[0; 4]).await.unwrap()
+            }
+            let reply =
+                tokio::time::timeout(std::time::Duration::from_secs(1), socket.next()).await;
+            assert!(matches!(reply,
+                Ok(Some(Err(WsError::Capacity(CapacityError::MessageTooLong { size, max_size }))))
+                    if size == limit + 1 && max_size == limit
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn wire_size_circuit_refuses_an_oversized_message_even_on_a_custom_socket() {
+        use futures_util::SinkExt;
+        let (tx, rx) = tokio::io::duplex(MAX_CIRCUIT_CHUNK + 64);
+        let mut peer = WebSocketStream::from_raw_socket(tx, Role::Client, None).await;
+        let mut stream =
+            WsByteStream::new(WebSocketStream::from_raw_socket(rx, Role::Server, None).await);
+        peer.send(Message::binary(vec![1; MAX_CIRCUIT_CHUNK + 1]))
+            .await
+            .unwrap();
+        let mut out = [0; 1];
+        assert_eq!(
+            stream.read(&mut out).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(out, [0]);
     }
 
     #[cfg(debug_assertions)]

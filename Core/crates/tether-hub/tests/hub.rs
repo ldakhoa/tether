@@ -691,10 +691,40 @@ async fn holds_back_a_mac_that_sends_faster_than_the_browser_reads() {
         "still sending: {stalled} then {later}"
     );
     assert!(stalled < 64 << 20, "{stalled} bytes in flight");
-    // And it flows again once the browser reads.
-    for _ in 0..64 {
-        socket.next().await.unwrap().unwrap();
-    }
+    // A separate circuit on the very same link can answer while this one
+    // is stalled. The reply must come from the Mac, not a hub-only endpoint.
+    let neighbor = async || {
+        let reply = tokio::time::timeout(
+            Duration::from_secs(5),
+            fleet.get("/h/studio-mac/config.json", &cookie),
+        )
+        .await
+        .expect("a blocked reader held up the next circuit");
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(reply.json()["hostId"], "host-a");
+    };
+    neighbor().await;
+
+    // Read past the data already buffered. A successful local read alone
+    // doesn't show that the sender made any more progress.
+    // Require twice the allowed idle drift after probing the other circuit.
+    let before_read = page.flooded.load(std::sync::atomic::Ordering::Relaxed);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while page.flooded.load(std::sync::atomic::Ordering::Relaxed) - before_read < 2 << 20 {
+            let frame = socket.next().await.unwrap().unwrap();
+            assert_eq!(frame.len(), 64 * 1024);
+        }
+    })
+    .await
+    .expect("the Mac never resumed sending");
+
+    // Stop reading again and drop the client without a close handshake.
+    // A real TCP producer must be released even without draining its data.
+    drop(socket);
+    tokio::time::timeout(Duration::from_secs(5), page.flood_ended.notified())
+        .await
+        .expect("the disconnected browser left a Mac writer running");
+    neighbor().await;
 }
 
 #[tokio::test]

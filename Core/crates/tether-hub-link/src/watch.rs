@@ -73,7 +73,7 @@ impl FrameSize {
 }
 
 pub fn socket_config() -> WebSocketConfig {
-    crate::protocol::websocket_config().max_write_buffer_size(FRAME_LIMIT + 1024)
+    crate::protocol::socket_limits(FRAME_LIMIT, FRAME_LIMIT + 1024)
 }
 
 #[derive(PartialEq, Serialize, Deserialize)]

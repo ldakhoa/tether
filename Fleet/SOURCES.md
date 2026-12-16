@@ -429,6 +429,8 @@ E404 CONTRACT L2 L7 · AGENT-OPERATIONS.md links to the three pinned declaration
 
 E405 BETA · User question on 16 Dec about launch readiness. See the proposed invitation criteria in READINESS.md, the five GitHub Actions links at E403 and E405, docs/fleet.md for isolated backup and restore, and fleet-devices.yml for the restricted self-hosted path. Collect all results against the same candidate before a go decision.
 
+E406 SAFE-WS · Core/crates/tether-hub-link/src/{protocol,byte_stream,watch}.rs, tether-hub/src/http/devices.rs and tests/{hub.rs,support/mod.rs}. See PROVIDERS.md for circuit verification. From Core run cargo test --offline --locked -p tether-hub-link -p tether-hub -p tether-fleet-client. Repeat the holds_back_a_mac test with --nocapture. Rebuild both debug CLIs and repeat the E388 guest commands.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

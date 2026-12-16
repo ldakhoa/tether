@@ -150,6 +150,21 @@ checks local device identity and ownership independently of hub admission.
    Device shutdown and disposal may finish later. Keep uncertain resources
    quarantined and never delete a developer device.
 
+## Transport bounds
+
+Send at most 65,536 bytes per binary WebSocket message on a data
+circuit in either direction. Split larger writes in order, without
+inserting an empty message. Empty binary messages end the writing side.
+Each peer checks both frame size and total message size after fragmentation.
+A reader that pauses must eventually block its own sender, while unrelated
+circuits on that connection continue to make progress.
+
+These bounds apply to the outer transport. An inner Web Remote message
+or an agent response may span many chunks. Control JSON can use 1 MiB
+per message. On Watch, send a single PNG of at most 1 MiB per frame
+within the negotiated dimensions. The viewer input limit is 128 bytes.
+Keep the encoded WebSocket header separate from the payload budget.
+
 ## Verification
 
 Run from Core with the repository build lock.
@@ -159,6 +174,8 @@ Run from Core with the repository build lock.
 ../Scripts/heavy.sh cargo test -p tether-core --lib missing_provider
 ../Scripts/heavy.sh swift test --package-path ../Packages/TetherCore --filter DeviceIdentityTests
 ../Scripts/heavy.sh cargo test -p tether-hub-link agent::tests
+../Scripts/heavy.sh cargo test -p tether-hub-link wire_size
+../Scripts/heavy.sh cargo test -p tether-hub --test hub holds_back_a_mac
 ../Scripts/heavy.sh cargo test -p tether-hub --test library devices::
 ```
 

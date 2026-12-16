@@ -15,11 +15,11 @@ use tether_hub_link::dial::{
     AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
     QUEUE_REMAINING_HEADER, QueueMode,
 };
-use tether_hub_link::protocol::{MAX_CIRCUIT_CHUNK, websocket_config};
+use tether_hub_link::protocol::websocket_config;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::{
     Body, ConnectionPermit, Shared, bearer, error, json_response, switching, websocket_accept,
@@ -31,14 +31,6 @@ mod live;
 mod outbound;
 
 type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
-
-fn agent_socket_config() -> WebSocketConfig {
-    // Reject oversized frames from the header, and enforce the same cap on
-    // a message split across multiple legal frames.
-    websocket_config()
-        .max_frame_size(Some(MAX_CIRCUIT_CHUNK))
-        .max_message_size(Some(MAX_CIRCUIT_CHUNK))
-}
 
 struct Target {
     host: String,
@@ -345,7 +337,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         let client = WebSocketStream::from_raw_socket(
             TokioIo::new(upgraded),
             Role::Server,
-            Some(agent_socket_config()),
+            Some(websocket_config()),
         )
         .await;
         let mut client = Circuit::new(client);
@@ -1010,59 +1002,4 @@ fn library_builds_require_a_matching_mobile_platform_and_kind() {
     }
     assert!(platform("physical", "iOS").is_none());
     assert!(build_platform(&json!({"kind":"simulator"})).is_none());
-}
-
-#[tokio::test]
-async fn wire_size_agent_caps_single_frames_and_reassembled_messages() {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::{
-        Error, Message,
-        error::CapacityError,
-        protocol::frame::{
-            Frame,
-            coding::{Data, OpCode},
-        },
-    };
-
-    let limit = MAX_CIRCUIT_CHUNK;
-    for extra in [0, 1] {
-        let (peer, host) = tokio::io::duplex(limit + 64);
-        let mut client = WebSocketStream::from_raw_socket(peer, Role::Client, None).await;
-        let mut server =
-            WebSocketStream::from_raw_socket(host, Role::Server, Some(agent_socket_config())).await;
-        if extra == 0 {
-            client.send(Message::binary(vec![1; limit])).await.unwrap();
-            assert_eq!(server.next().await.unwrap().unwrap().len(), limit);
-        }
-        for (opcode, size, last) in [
-            (Data::Binary, limit - 1, false),
-            (Data::Continue, 1 + extra, true),
-        ] {
-            let frame = Frame::message(vec![1; size], OpCode::Data(opcode), last);
-            client.send(Message::Frame(frame)).await.unwrap();
-        }
-        let message = server.next().await.unwrap();
-        if extra == 0 {
-            assert_eq!(message.unwrap().len(), limit);
-        } else {
-            assert!(matches!(
-                message,
-                Err(Error::Capacity(CapacityError::MessageTooLong { .. }))
-            ));
-        }
-    }
-
-    // The frame header alone must trigger rejection before buffering its payload.
-    let (mut peer, host) = tokio::io::duplex(14);
-    let mut server =
-        WebSocketStream::from_raw_socket(host, Role::Server, Some(agent_socket_config())).await;
-    peer.write_all(&[0x82, 0xff]).await.unwrap();
-    peer.write_u64((limit + 1) as u64).await.unwrap();
-    peer.write_all(&[0; 4]).await.unwrap();
-    drop(peer);
-    assert!(matches!(
-        server.next().await,
-        Some(Err(Error::Capacity(CapacityError::MessageTooLong { size, max_size })))
-            if size == limit + 1 && max_size == limit
-    ));
 }

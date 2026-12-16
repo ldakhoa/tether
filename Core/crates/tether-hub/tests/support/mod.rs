@@ -95,6 +95,7 @@ pub struct PageServer {
     pub seen: Arc<Mutex<Vec<Seen>>>,
     /// Bytes the flooding socket has handed to its socket.
     pub flooded: Arc<AtomicU64>,
+    pub flood_ended: Arc<tokio::sync::Notify>,
     pub settings: Arc<Mutex<Settings>>,
     /// When set, `/ws` answers with a page instead of a WebSocket.
     pub socket_as_page: Arc<std::sync::atomic::AtomicBool>,
@@ -105,6 +106,7 @@ struct Behaviour {
     host_id: String,
     seen: Arc<Mutex<Vec<Seen>>>,
     flooded: Arc<AtomicU64>,
+    flood_ended: Arc<tokio::sync::Notify>,
     settings: Arc<Mutex<Settings>>,
     socket_as_page: Arc<std::sync::atomic::AtomicBool>,
     flood: bool,
@@ -144,6 +146,7 @@ impl PageServer {
             host_id: host_id.to_owned(),
             seen: Arc::new(Mutex::new(Vec::new())),
             flooded: Arc::new(AtomicU64::new(0)),
+            flood_ended: Arc::default(),
             settings: Arc::new(Mutex::new(Settings::Good)),
             socket_as_page: Arc::default(),
             flood,
@@ -152,6 +155,7 @@ impl PageServer {
             address,
             seen: behaviour.seen.clone(),
             flooded: behaviour.flooded.clone(),
+            flood_ended: behaviour.flood_ended.clone(),
             settings: behaviour.settings.clone(),
             socket_as_page: behaviour.socket_as_page.clone(),
         };
@@ -185,6 +189,7 @@ async fn serve_page(mut stream: TcpStream, behaviour: Behaviour) {
         host_id,
         seen,
         flooded,
+        flood_ended,
         settings,
         socket_as_page,
         flood,
@@ -301,6 +306,7 @@ async fn serve_page(mut stream: TcpStream, behaviour: Behaviour) {
                 while socket.send(Message::Binary(chunk.clone())).await.is_ok() {
                     flooded.fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 }
+                flood_ended.notify_one();
                 return;
             }
             while let Some(Ok(message)) = socket.next().await {
