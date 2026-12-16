@@ -9,5 +9,19 @@
     <key>NSCameraUsageDescription</key><string>Check simulator permission state</string>
     <key>NSMicrophoneUsageDescription</key><string>Check simulator permission state</string>
     <key>NSLocationWhenInUseUsageDescription</key><string>Check simulator permission state</string>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array>
+                <dict>
+                    <key>UISceneConfigurationName</key><string>Probe</string>
+                    <key>UISceneDelegateClassName</key><string>ProbeScene</string>
+                </dict>
+            </array>
+        </dict>
+    </dict>
     <key>UILaunchScreen</key><dict/>
 </dict></plist>

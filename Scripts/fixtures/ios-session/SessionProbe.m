@@ -36,7 +36,6 @@ static BOOL checkLoginCookie(BOOL seed) {
 }
 
 @interface SessionProbe : UIResponder <UIApplicationDelegate>
-@property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, copy) void (^pendingCheck)(void);
 @end
 
@@ -99,9 +98,24 @@ static BOOL checkLoginCookie(BOOL seed) {
     return YES;
 }
 
-- (void)applicationDidBecomeActive:(UIApplication *)application {
-    void (^check)(void) = self.pendingCheck;
-    self.pendingCheck = nil;
+@end
+
+@interface ProbeScene : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, strong) UIWindow *window;
+@end
+
+@implementation ProbeScene
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
+      options:(UISceneConnectionOptions *)options {
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    self.window.rootViewController = [UIViewController new];
+    [self.window makeKeyAndVisible];
+}
+
+- (void)sceneDidBecomeActive:(UIScene *)scene {
+    SessionProbe *probe = (SessionProbe *)UIApplication.sharedApplication.delegate;
+    void (^check)(void) = probe.pendingCheck;
+    probe.pendingCheck = nil;
     if (check) check();
 }
 @end
