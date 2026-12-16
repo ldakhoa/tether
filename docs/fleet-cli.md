@@ -586,6 +586,13 @@ Android host, add `TETHER_TEST_AVD_IDLE_EXIT=1` to the Android command.
 This enables `--fleet-avd-idle-exit` and polls for the original emulator
 process to disappear while the device stays quarantined.
 
+For a longer check, use `TETHER_TEST_AVD_LONG_IDLE=1` with
+`TETHER_TEST_SHARED_COMMAND_LOSS=1`. The harness closes its Watch
+connection for 250 seconds while the native command holds the device.
+It checks the original emulator PID, busy revision and running report,
+then requests another frame before interrupting the daemon. This mode
+includes the SDK exit check. Allow up to 15 minutes.
+
 After the native identity check, a Watch frame and a rejected competing
 runner, the harness kills only its temporary daemon. The driver must exit
 without writing JUnit, Watch must end and the hub must show an aborted run
@@ -705,6 +712,18 @@ pass the sandbox, Keychain and camera checks above, receive a Watch frame
 and reject a competing command. Each retirement must clear the provisioning
 marker and leave no simulator UUID entries. If cleanup is uncertain, inspect
 the retained test directory using the [worker recovery instructions](fleet.md).
+
+To interrupt the first private iOS command after login checks, Watch
+and contention, run the same command with `TETHER_TEST_PRIVATE_COMMAND_LOSS=1`.
+This separate drill kills only the temporary worker. The driver must stop
+without writing JUnit. Expect the old Watch to end, the run to report an
+unconfirmed release and the old device to disappear from inventory.
+The doctor and replacement daemon must reject the original state both
+while the guest is booted and after the harness removes that test guest.
+The harness checks the original set, marker, device and data directories
+before issuing scoped shutdown and delete commands. Only after the second
+refusal does it discard its temporary marker. This simulates operator
+cleanup. Production recovery still requires inspection.
 Before each launch the driver checks that Simulator pasteboard sync is still
 off. On each private simulator the probe requires an empty general pasteboard
 at first launch, writes one local-only synthetic item and checks its type

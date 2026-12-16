@@ -57,6 +57,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const sharedHubLoss = process.env.TETHER_TEST_SHARED_HUB_LOSS === '1'
+    const privateLoss = process.env.TETHER_TEST_PRIVATE_COMMAND_LOSS === '1'
+    if (privateLoss) assert.ok(privateIOS && suite && !android, 'private interruption requires ios-private-suite')
     const commandLoss = process.env.TETHER_TEST_SHARED_COMMAND_LOSS === '1'
     const longIdle = process.env.TETHER_TEST_AVD_LONG_IDLE === '1'
     const idleExit = longIdle || process.env.TETHER_TEST_AVD_IDLE_EXIT === '1'
@@ -76,7 +78,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     if (shutdownHubLoss) assert.ok(!shutdownLoss, 'interrupt the hub and Mac separately')
     if (shutdownLoss || shutdownHubLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
     const shutdownRace = shutdownLoss || shutdownHubLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
-    if (commandLoss) {
+    if (commandLoss || privateLoss) {
         assert.ok(!shutdownRace && process.env.TETHER_TEST_SUITE_VIDEO !== '1')
     }
     if (sharedHubLoss) {
@@ -682,6 +684,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const target = await liveTarget()
         async function checkSuite() {
             const first = await externalSuite(target)
+            if (privateLoss) return
             if (privateIOS) {
                 for (const file of ['ready', 'finish', 'suite.xml', 'login-ios']) rmSync(join(directory, file))
                 await switchToQA()
@@ -1346,6 +1349,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
     }
     async function runExternalSuite(target, previousRun) {
+        const interruption = privateLoss && await import('./fixtures/ios-session/interruption.mjs')
+        const pin = privateLoss && interruption.pinSimulator(directory, privateSet, target)
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
         const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
         if (worker || privateIOS) args.push('--capabilities', 'single_use')
@@ -1415,10 +1420,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.ok(!existsSync(join(directory, 'conflict')))
         const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
         let pid = guest?.guestPID(daemon.pid, target.name)
-        if (commandLoss) {
+        if (commandLoss || privateLoss) {
             const challenger = await captureAgent({ newToken: true })
-            const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
-            const marker = join(directory, 'daemon', 'FleetShutdown', key)
             const driverPID = Number(readFileSync(join(directory, 'ready'), 'utf8'))
             assert.ok(Number.isSafeInteger(driverPID) && driverPID > 1)
             process.kill(driverPID, 0)
@@ -1452,17 +1455,33 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 progress('Same managed AVD and active lease delivered another frame after 250 seconds without Watch')
             }
             const interruptedAt = performance.now()
-            const { row } = await verifyQuarantine({
-                daemon, marker, pending: target, challenger, inventoryRows, until, progress,
-                restart: () => { daemon = startDaemon(); return daemon },
-            })
+            let row, marker, dispose
+            if (privateLoss) {
+                dispose = await interruption.interruptSimulator({
+                    pin, daemon, inventoryRows, startDaemon, until, start, directory,
+                    checkActive() {
+                        process.kill(driverPID, 0)
+                        assert.equal(child.exitCode, null)
+                        assert.equal(child.signalCode, null)
+                    },
+                })
+            } else {
+                const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
+                marker = join(directory, 'daemon', 'FleetShutdown', key)
+                row = (await verifyQuarantine({
+                    daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                    restart: () => { daemon = startDaemon(); return daemon },
+                })).row
+            }
             await until('interrupted command exit', () => child.exitCode !== null, 300)
             await child.done
             assert.equal(child.exitCode, 2)
             assert.throws(() => process.kill(driverPID, 0), { code: 'ESRCH' })
             assert.ok(!existsSync(join(directory, 'suite.xml')))
             await assertWatchEnded(origin + '/watch#' + active.watchSessionIds[0])
-            await assertStaleRevision(challenger, target)
+            if (privateLoss) {
+                await challenger.call(target.sessionId, 'connect_device', { revision: target.revision }, true)
+            } else await assertStaleRevision(challenger, target)
             challenger.agent.stdin.end()
             // A shared guest can outlive its daemon. Keep the marker in place.
             // The disposable device wrapper verifies process exit after teardown.
@@ -1479,8 +1498,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 } else progress(guest.gone(pid) ? 'Shared emulator exited before teardown'
                     : 'Shared emulator still running after 30 seconds, external cleanup required')
             }
-            assert.equal((await row()).state, 'unavailable')
-            assert.ok(existsSync(marker))
+            if (privateLoss) {
+                await dispose()
+                assert.ok(ios.emptySet(privateSet))
+                progress('Restart refused before and after explicit test simulator removal')
+            } else {
+                assert.equal((await row()).state, 'unavailable')
+                assert.ok(existsSync(marker))
+            }
             const final = await report()
             assert.equal(final.status, 'aborted')
             assert.equal(final.watchSessionIds, undefined)
@@ -1741,7 +1766,8 @@ if (process.env.TETHER_LIVE_FRAME) {
         assert.equal(process.env.TETHER_TEST_FLEET_WORKER, '1')
     }
     const privateIOS = process.env.TETHER_FRAME_MODE === 'private-suite'
-    const title = privateIOS ? 'live device sends a watch frame across two private iOS leases'
+    const title = process.env.TETHER_TEST_PRIVATE_COMMAND_LOSS === '1' ? 'live device sends a watch frame before private iOS daemon loss'
+        : privateIOS ? 'live device sends a watch frame across two private iOS leases'
         : suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
         : 'live device sends its first watch frame through the hub'
     const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000

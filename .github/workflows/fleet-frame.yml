@@ -105,6 +105,14 @@ jobs:
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
         run: bash Scripts/test-flow-live.sh ios-private-suite
+      - name: Check interrupted simulator identity and recovery guards
+        run: node --test Scripts/fixtures/ios-session/private.test.mjs
+      - name: Verify quarantine after daemon loss during a private iOS command
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
+          TETHER_TEST_PRIVATE_COMMAND_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-private-suite
       - name: Verify Mac lease expiry, interrupted starts and cleanup barriers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
