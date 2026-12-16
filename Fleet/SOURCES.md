@@ -307,6 +307,16 @@ E345 CI · .github/workflows/fleet-frame.yml steps 9 and 10, GitHub Actions for 
 
 E346 U1 / L1–4 · pinned CHANGELOG.md L276–277 and L283–285, R/Tests/TetherRemoteTests/DeviceSessionsAdmissionTests.swift, R/Sources/TetherRemoteHost/DeviceSessions+Starts.swift within DeviceSessions, Fleet/Tests/web-fleet-hub.test.ts.
 
+E347 SAFE-CONTROL · H/src/{control.rs,control/writer_tests.rs,fleet.rs,fleet/control_wait_tests.rs,http.rs}, H/tests/sessions.rs and Core/crates/tether-hub-link/src/connector.rs.
+
+E348 SES-PROMPT · Core/crates/tether-remote{,-ffi,-wasm}, R/Sources/TetherRemoteHost/HostClientSession+Sessions.swift, DeviceSessions, TetherRemoteClient/RemoteSession.swift, R/Tests/TetherRemoteTests/HostSessionsTests.swift.
+
+E349 L4-LIVE · R/Sources/TetherRemoteHost/DeviceSessions/DeviceSessions+Starts.swift, SessionWording, DeviceSessionsAdmissionTests and SessionCleanupTests. Pinned packages/relay/src/RelayServer.ts L3648–3683 and __tests__/hostBootGate.relay.test.ts L684–705.
+
+E350 P0-04 · TETHER_TEST_BROWSER_BOOT_LOSS=1 bash Scripts/test-flow-live.sh ios-suite and android-suite on the local Mac. Same demo checks as E337 and E344.
+
+E351 SAFE · swift test --package-path Packages/TetherRemote -j 4 with and without --no-parallel. BrowserAccessTests.swift, EmulatorNetworkRecoveryTests.swift and related loopback suites.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
