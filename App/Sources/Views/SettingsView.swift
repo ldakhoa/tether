@@ -1,5 +1,6 @@
 import SwiftUI
 import TetherCore
+import TetherRemoteHost
 import TetherTheme
 
 /// The Settings window: the panes in a searchable sidebar, the selected one on the right as a
@@ -368,6 +369,7 @@ struct AgentSettingsPane: View {
                         PathText(path: executableURL.path(percentEncoded: false))
                     }
                 }
+                JevSettingsSection(model: model)
                 SafetySettingsSection(policy: model.approvals.policy)
                 NeedsYouSettingsSection(monitor: model.promptMonitor, notifier: model.handoffNotifier)
                 Section {
@@ -406,6 +408,173 @@ struct AgentSettingsPane: View {
         guard server.isHealthy else { return .red }
         if case .running = server.status { return .green }
         return .secondary
+    }
+}
+
+/// Editing an ID or finding the current app never authorizes a request. Only the switch
+/// commits the complete ID, so a session cannot use a partially edited preference.
+struct JevSettingsSection: View {
+    let model: AppModel
+    @AppStorage(Preferences.jevBundleID) private var approvedID = ""
+    @State private var draft = ""
+    @State private var lookingUp = false
+    @State private var lookupError: String?
+
+    private var enabled: Bool { Preferences.validJevBundleID(approvedID) != nil }
+    private var candidate: String? { Preferences.validJevBundleID(draft) }
+    private var simulator: DeviceDescriptor? {
+        guard let device = model.devices.selectedDevice, device.isBooted,
+              device.kind == .simulator, device.platform == .iOS else { return nil }
+        return device
+    }
+
+    var body: some View {
+        Section {
+            if enabled {
+                LabeledContent(SettingsItem.jevApp.title) {
+                    Text(approvedID).textSelection(.enabled)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text(SettingsItem.jevApp.title).fixedSize()
+                    Spacer(minLength: 0)
+                    TextField(SettingsItem.jevApp.title, text: $draft, prompt: Text(verbatim: "com.example.MyApp"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 150, maxWidth: 290)
+                        .autocorrectionDisabled()
+                        .disabled(lookingUp)
+                        .onChange(of: draft) { lookupError = nil }
+                    Button(lookingUp ? "Finding App…" : "Use Current App") {
+                        guard let simulator else { return }
+                        Task { await useCurrentApp(on: simulator) }
+                    }
+                    .fixedSize()
+                    .disabled(simulator == nil || lookingUp)
+                    .help("Use the app in front on the selected iOS simulator.")
+                }
+            }
+            Toggle(isOn: Binding(get: { enabled }, set: setEnabled)) {
+                ItemLabel(.jev)
+            }
+            .tint(ThemeStyle(.accent))
+            .disabled(!enabled && (candidate == nil || lookingUp || lookupError != nil))
+            JevKeyRow()
+        } header: {
+            Text("Jev")
+        } footer: {
+            if enabled {
+                Text("Turn off Jev to change apps. Taps by ref, identifier or label stay local.")
+            } else if let lookupError {
+                Text(lookupError).foregroundStyle(.theme.error)
+            } else if !draft.isEmpty && candidate == nil {
+                Text("Enter one valid bundle ID for a non-system app.").foregroundStyle(.theme.error)
+            } else if draft.isEmpty {
+                Text("Enter a test app’s bundle ID or use the current app on the selected iOS simulator.")
+            }
+        }
+    }
+
+    private func setEnabled(_ on: Bool) {
+        if on {
+            guard let candidate, !lookingUp else { return }
+            approvedID = candidate
+        } else {
+            draft = approvedID
+            approvedID = ""
+        }
+    }
+
+    private func useCurrentApp(on device: DeviceDescriptor) async {
+        lookingUp = true
+        defer { lookingUp = false }
+        let app = try? await model.environment.registry.session(for: device.id).foregroundApp()
+        guard simulator?.id == device.id, let app, !app.isSystemApp,
+              let id = Preferences.validJevBundleID(app.bundleID) else {
+            lookupError = "Open a test app on the selected simulator or enter its bundle ID."
+            return
+        }
+        draft = id
+        lookupError = nil
+    }
+}
+
+/// The stored secret is never loaded into the field, including when replacing it.
+private struct JevKeyRow: View {
+    @State private var saved: Bool?
+    @State private var editing = false
+    @State private var removing = false
+    @State private var busy = false
+    @State private var draft = ""
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent {
+                if editing {
+                    Button("Cancel") { clear() }
+                    Button("Save in Keychain") { update(removing: false) }
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    if saved == true {
+                        Button("Remove…", role: .destructive) { removing = true }
+                    }
+                    Button(saved == true ? "Replace Key…" : "Add Key…") { editing = true }
+                        .disabled(!Preferences.jevKeys.persistent)
+                }
+            } label: {
+                Text(SettingsItem.jevKey.title)
+                Text(saved == true ? "Saved in Keychain" : SettingsItem.jevKey.detail)
+            }
+            if editing {
+                SecureField("OpenCode Console API key", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                Text("The Mac host uses this key for Jev, including requests from paired clients.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(.theme.error) }
+        }
+        .disabled(busy)
+        .task { await refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: JevAPIKeyStore.didChange)) { _ in
+            Task { await refresh() }
+        }
+        .onDisappear { clear() }
+        .confirmationDialog("Remove the OpenCode API key from Keychain?", isPresented: $removing) {
+            Button("Remove Key", role: .destructive) { update(removing: true) }
+        }
+    }
+
+    private func clear() {
+        draft = ""
+        editing = false
+        problem = nil
+    }
+
+    private func refresh() async {
+        do {
+            saved = try await Preferences.jevKeys.hasKey()
+            problem = nil
+        } catch {
+            problem = "Couldn’t check Keychain."
+        }
+    }
+
+    private func update(removing: Bool) {
+        busy = true
+        let key = draft
+        draft = ""
+        Task {
+            defer { busy = false }
+            do {
+                if removing { try await Preferences.jevKeys.remove() }
+                else { try await Preferences.jevKeys.save(key) }
+                clear()
+                await refresh()
+            } catch {
+                problem = "Couldn’t update the API key. Check the key and Keychain access."
+            }
+        }
     }
 }
 

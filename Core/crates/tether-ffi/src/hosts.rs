@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use tether_core::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use tether_core::app_files::{AppContainer, AppFileEntry};
 use tether_core::camera::{CameraFeedReport, CameraSource, MacCamera};
-use tether_core::device::{DeviceBackend, DeviceSession};
+use tether_core::device::{DeviceBackend, DeviceSession, TapDecision};
 use tether_core::host::{
     self, ActivityOutcome, AgentActivity, AgentClient, ApprovalDecision, ApprovalProvider,
     ApprovalRequest, HandoffOutcome, HandoffProvider, HandoffReason, HandoffRequest,
@@ -302,9 +302,10 @@ pub trait FfiSessionHost: Send + Sync {
     async fn fold(&self, request: FfiFoldRequest) -> Result<(), FfiDeviceError>;
     async fn perform(&self, action: FfiSystemAction) -> Result<(), FfiDeviceError>;
 
-    /// The accessibility tree, flattened depth-first with parents first.
     async fn hit_test(&self, at: FfiPoint) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
-    async fn ui_tree(&self) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
+    /// The accessibility tree, flattened depth-first with parents first.
+    async fn ui_tree(&self, for_target: bool) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
+    async fn choose_tap(&self, intent: String, controls: Vec<String>) -> FfiTapDecision;
 
     async fn accessibility_hit(&self, at: FfiPoint) -> Result<Option<FfiUiNode>, FfiDeviceError>;
 
@@ -753,7 +754,27 @@ impl DeviceSession for SessionAdapter {
     }
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
-        ui_tree_from_nodes(self.0.ui_tree().await?)
+        ui_tree_from_nodes(self.0.ui_tree(false).await?)
+    }
+
+    async fn ui_tree_for_target(&self) -> DeviceResult<UiElement> {
+        ui_tree_from_nodes(self.0.ui_tree(true).await?)
+    }
+
+    async fn choose_tap(&self, intent: &str, controls: &[String]) -> TapDecision {
+        match self
+            .0
+            .choose_tap(intent.to_owned(), controls.to_vec())
+            .await
+        {
+            FfiTapDecision::Choose { index } => TapDecision::Choose(index),
+            FfiTapDecision::Ask => TapDecision::Ask,
+            FfiTapDecision::Wait => TapDecision::Wait,
+            FfiTapDecision::Plan => TapDecision::Plan,
+            FfiTapDecision::Disabled => TapDecision::Disabled,
+            FfiTapDecision::Unavailable => TapDecision::Unavailable,
+            FfiTapDecision::RateLimited => TapDecision::RateLimited,
+        }
     }
 
     async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {

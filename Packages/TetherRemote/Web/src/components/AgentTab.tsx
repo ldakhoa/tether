@@ -9,6 +9,7 @@ import {
 import type { AgentActivity, AgentServerInfo, AgentStore, AgentsState } from '../lib/agents.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { JevSettings, type JevProps } from './JevSettings.tsx';
 
 const noStore = () => () => {};
 const noAgents = () => NO_AGENTS;
@@ -96,14 +97,15 @@ export function ActivityRow({ entry }: { entry: AgentActivity }) {
   );
 }
 
-export function AgentPanel({ store }: { store: AgentStore }) {
+export function AgentPanel({ store, jev }: { store: AgentStore; jev: JevProps | null }) {
   const agents = useAgents(store);
   const entries = visibleEntries(agents);
   const { server } = agents;
   return (
-    <div className="flex flex-1 flex-col gap-1 min-h-0">
+    <div className="flex flex-1 flex-col gap-1 min-h-0 overflow-y-auto thin-scroll">
       <div className="mac-card flex-none mt-0.5">
         <McpServerRow server={server} />
+        {jev && <div className="border-t border-separator px-2.5"><JevSettings {...jev} compact /></div>}
       </div>
       {/* The way to setup is for someone with no agent yet; once one is connected it only
           takes room from the list. */}

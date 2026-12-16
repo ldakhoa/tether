@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::call::{
-    FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget, ToolCall,
-    last_component,
+    FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapObservation, TapTarget,
+    ToolCall, last_component,
 };
 use super::navigation::{self, NavigationCall};
 use super::session::unless_cancelled;
@@ -303,10 +303,34 @@ impl Executor<'_> {
                     settle::run(self.host, &device.id, session, options.timeout_ms).await?;
                 Ok(ToolOutput::text(result.render(options.json, None)))
             }
-            ToolCall::Tap { target, settle } => {
-                let (point, at, note, check) = self.resolve(session, &device.id, target).await?;
+            ToolCall::Tap {
+                target,
+                settle,
+                observation,
+            } => {
+                let (point, at, note, check) = match target {
+                    super::call::TapRequest::Direct(t) => {
+                        self.resolve(session, &device.id, t).await?
+                    }
+                    super::call::TapRequest::Intent(intent) => {
+                        let (point, at, note, verified) =
+                            super::routing::resolve(session, intent, self.virtual_lease.is_none())
+                                .await?;
+                        let check = self.check_touch(&device.id, point, verified).await?;
+                        (point, at, note, check)
+                    }
+                };
                 session.tap(point).await?;
                 delivered(point, None);
+                if let Some(request) = observation {
+                    let text = format!("{check}Tapped {at}.{note}");
+                    return self.observe_tap(session, &device.id, request, &text).await
+                        .map(|out| out.with_summary(format!("Tap {at}")))
+                        .map_err(|e| match e {
+                            ToolFailure::Cancelled => e,
+                            _ => ToolFailure::Failed(format!("{text} Post-tap observation failed: {e} Inspect the current UI before retrying.")),
+                        });
+                }
                 self.gesture_result(
                     session,
                     &device.id,
@@ -592,7 +616,9 @@ impl Executor<'_> {
                 query,
                 timeout_ms,
                 gone,
-            } => wait_for(session, query, *timeout_ms, *gone).await,
+            } => wait_for(session, query, *timeout_ms, *gone)
+                .await
+                .map(|(message, _)| ToolOutput::text(message)),
             ToolCall::ListApps {
                 include_system,
                 running_only,
@@ -894,6 +920,64 @@ impl Executor<'_> {
         }
     }
 
+    async fn observe_tap(
+        &self,
+        session: &dyn DeviceSession,
+        device_id: &str,
+        request: &TapObservation,
+        action: &str,
+    ) -> Result<ToolOutput, ToolFailure> {
+        let (message, tree) = if let Some(condition) = &request.wait {
+            wait_for(
+                session,
+                &condition.query,
+                condition.timeout_ms,
+                condition.gone,
+            )
+            .await?
+        } else {
+            (String::new(), unless_cancelled(session.ui_tree()).await??)
+        };
+        let mut result = serde_json::json!({"action":action});
+        let mut lines = vec![action.to_owned()];
+        if request.wait.is_some() {
+            result["wait_for"] = serde_json::json!(message);
+            lines.push(message);
+        }
+        if request.snapshot {
+            let snapshot = ax_refs::lock(&self.host.ax_refs)
+                .entry(device_id.to_owned())
+                .or_default()
+                .snapshot(
+                    tree,
+                    SnapshotFilter {
+                        interactive_only: request.interactive_only,
+                        include_offscreen: false,
+                    },
+                );
+            if request.json {
+                result["ui"] = serde_json::json!(snapshot);
+            } else {
+                lines.push(snapshot.text());
+            }
+        } else if request.diff {
+            let diff = ax_refs::lock(&self.host.ax_refs)
+                .entry(device_id.to_owned())
+                .or_default()
+                .diff(tree);
+            if request.json {
+                result["diff"] = serde_json::json!(diff);
+            } else {
+                lines.push(diff.text());
+            }
+        }
+        Ok(ToolOutput::text(if request.json {
+            result.to_string()
+        } else {
+            lines.join("\n")
+        }))
+    }
+
     async fn gesture_result(
         &self,
         session: &dyn DeviceSession,
@@ -934,7 +1018,7 @@ impl Executor<'_> {
                     .ok_or_else(|| failure(RefError::NoSnapshot))?
                     .check(reference)
                     .map_err(failure)?;
-                let tree = unless_cancelled(session.ui_tree()).await??;
+                let tree = unless_cancelled(session.ui_tree_for_target()).await??;
                 let keyboard = navigation::keyboard_top(&tree);
                 let target = ax_refs::lock(&self.host.ax_refs)
                     .get_mut(device_id)
@@ -990,6 +1074,18 @@ impl Executor<'_> {
                 (point, at, note, verified)
             }
         };
+        let check = self.check_touch(device_id, point, verified).await?;
+        Ok((point, at, note, check))
+    }
+
+    // A target lookup can outlive the holder. Renew the exact virtual
+    // device after the last asynchronous verification and before input.
+    async fn check_touch(
+        &self,
+        device_id: &str,
+        point: Point,
+        verified: bool,
+    ) -> Result<String, ToolFailure> {
         if let Some(lease) = self.virtual_lease {
             unless_cancelled(lease.agent_call(device_id))
                 .await?
@@ -998,15 +1094,14 @@ impl Executor<'_> {
         if current_cancellation().is_some_and(|token| token.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
-        let check = if verified {
+        Ok(if verified {
             format!(
                 "{}\n",
                 serde_json::json!({"reach":"verified", "point":[point.x, point.y]})
             )
         } else {
             String::new()
-        };
-        Ok((point, at, note, check))
+        })
     }
 
     async fn list_devices(&self, booted_only: bool) -> ToolOutput {
@@ -1317,21 +1412,48 @@ fn element_name(element: &UiElement, query: &ElementQuery) -> String {
 /// exist yet.
 const APPEAR_WAIT: Duration = Duration::from_secs(3);
 const APPEAR_PAUSE: Duration = Duration::from_millis(250);
+/// On a simulator WebKit can take longer to answer than the native page takes to draw.
+const TRANSITION_GRACE: Duration = Duration::from_secs(2);
 
-/// The tree as soon as something matches the query, or the last tree read once the element has
-/// not appeared for [`APPEAR_WAIT`], so the caller reports its usual failure.
+/// Return the first tree with a match, or the last one read before giving up.
 async fn tree_with_match(
     session: &dyn DeviceSession,
     query: &ElementQuery,
 ) -> Result<UiElement, ToolFailure> {
-    let deadline = tokio::time::Instant::now() + APPEAR_WAIT;
+    let mut deadline = tokio::time::Instant::now() + APPEAR_WAIT;
+    let mut initial_frame = session.display_change_token();
+    let mut tree = session.ui_tree_for_target().await?;
     loop {
-        let tree = session.ui_tree().await?;
         let now = tokio::time::Instant::now();
-        if !ui::matches(query, &tree).is_empty() || now >= deadline {
+        if !ui::matches(query, &tree).is_empty() {
             return Ok(tree);
         }
+        if now >= deadline {
+            // Extend a miss only once, and only if the simulator redrew while we
+            // were searching. A still screen keeps the usual missing-target cost.
+            let changed = initial_frame
+                .take()
+                .zip(session.display_change_token())
+                .is_some_and(|(first, last)| first != last);
+            let device = session.device();
+            if !changed
+                || device.kind != DeviceKind::Simulator
+                || !matches!(
+                    device.platform,
+                    DevicePlatform::Ios | DevicePlatform::IpadOs
+                )
+            {
+                return Ok(tree);
+            }
+            deadline += TRANSITION_GRACE;
+            if now >= deadline {
+                return Ok(tree);
+            }
+        }
         pause(APPEAR_PAUSE.min(deadline - now)).await?;
+        // WebKit can start answering hit tests after it has drawn the last frame.
+        // A miss must reopen the whole search, even when the picture is unchanged.
+        tree = session.ui_tree().await?;
     }
 }
 
@@ -1351,7 +1473,7 @@ async fn tree_with_element_at_rest(
         .frame;
     for _ in 1..REST_READS {
         pause(REST_PAUSE).await?;
-        tree = session.ui_tree().await?;
+        tree = session.ui_tree_for_target().await?;
         let now = resolve_clear_of_keyboard(query, &tree)
             .map_err(ToolFailure::Failed)?
             .frame;
@@ -1563,19 +1685,22 @@ async fn wait_for(
     query: &ElementQuery,
     timeout_ms: u64,
     gone: bool,
-) -> Result<ToolOutput, ToolFailure> {
+) -> Result<(String, UiElement), ToolFailure> {
     let start = tokio::time::Instant::now();
     let deadline = start + Duration::from_millis(timeout_ms);
     loop {
-        let tree = session.ui_tree().await?;
+        let tree = unless_cancelled(session.ui_tree()).await??;
         let present = !ui::matches(query, &tree).is_empty();
         if present != gone {
             let elapsed = start.elapsed().as_millis();
             let what = if gone { "is gone" } else { "appeared" };
-            return Ok(ToolOutput::text(format!(
-                "Element with {} {what} after {elapsed} ms.",
-                query.description()
-            )));
+            return Ok((
+                format!(
+                    "Element with {} {what} after {elapsed} ms.",
+                    query.description()
+                ),
+                tree,
+            ));
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {

@@ -121,6 +121,7 @@ Tether may offer more tools than this file lists.
 - `describe_ui`: `interactive_only`, `format` (`text` | `json`), `refs` (default false),
   `include_offscreen` (default false, applies with refs). Ref mode lists elements in tree order
   with their refs, roles, frames and centers, and sets the baseline for the device's next diff.
+  For taps, prefer a ref from the most recent snapshot or diff.
   `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
@@ -143,6 +144,18 @@ Tether may offer more tools than this file lists.
 - `get_foreground_app`.
 
 ## Touch and keys
+
+- For `tap`, use a nested `wait_for` condition. Match the destination or combine
+  `identifier` with the exact new `value`. The condition supports `gone` and `timeout_ms`
+  (default 5000). For example, `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`.
+  Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
+  for changes from the last snapshot or diff. Both use the matching tree, or a fresh read
+  when no condition was given. Format defaults to JSON. Use `settle` separately.
+  A post-tap timeout means input was sent. Check the screen before attempting another tap.
+  For a single unclear button, `intent` replaces the target. Unique exact labels and identifiers
+  resolve locally. When the host explicitly enables Jev for a test app on iOS Simulator,
+  the service receives this goal and visible button labels. Keep sensitive data out of both.
+  A handoff means no input was sent. Inspect fresh refs, clarify the goal or plan in the client.
 
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled or offscreen. `settle=true` adds the settle status and diff

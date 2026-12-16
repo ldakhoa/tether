@@ -33,9 +33,10 @@
   <a href="README.md#building-from-source">从源码构建</a>
 </p>
 
-https://github.com/user-attachments/assets/daf44fd0-2a63-4a23-a655-fb382dca1acf
+https://github.com/user-attachments/assets/583e48a0-7f84-4399-a98e-eb5404d8bdbd
 
 <p align="center">
+  <a href="https://tethercli.space/#film">观看带字幕的视频</a> ·
   <a href="https://tethercli.space/live/?tour=1&amp;theme=dark&amp;appearance=light"><b>在浏览器中体验交互演示</b></a><br>
   演示使用模拟设备。最新的控制功能见 <a href="https://github.com/ldakhoa/tether/tree/main">main</a> 分支。
 </p>

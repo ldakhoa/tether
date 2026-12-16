@@ -30,6 +30,8 @@ final class DaemonBrowser: AgentBrowserManager {
     private let recency: DeviceRecency
     private let approvals: DaemonApprovals
     private let sessions: DeviceSessions?
+    private let settings: DaemonAppControl
+    private let jevKeys: JevAPIKeyStore
     private weak var agent: TetherAgentServer?
     private var agents: AgentActivityFeed?
     private var remote: RemoteControlServer?
@@ -39,9 +41,12 @@ final class DaemonBrowser: AgentBrowserManager {
     private var pairingExpiry: (code: String, date: Date)?
 
     init(
-        options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency, approvals: DaemonApprovals,
-        sessions: DeviceSessions? = nil
+        options: DaemonOptions, registry: DeviceRegistry, state: URL, recency: DeviceRecency,
+        approvals: DaemonApprovals, sessions: DeviceSessions?,
+        settings: DaemonAppControl, jevKeys: JevAPIKeyStore
     ) {
+        self.settings = settings
+        self.jevKeys = jevKeys
         self.options = options
         self.registry = registry
         self.recency = recency
@@ -149,13 +154,20 @@ final class DaemonBrowser: AgentBrowserManager {
     private func host() throws -> RemoteControlServer {
         guard !closed, let agent else { throw CancellationError() }
         if let remote { return remote }
+        let runner = AgentToolRunner(server: agent, approvals: approvals)
+        // A Fleet pairing must never grant authority over standalone
+        // host credentials or the app allowed to use a choice service.
+        let browserTools: any RemoteToolRunner = options.androidOnly || options.hub != nil ? runner : BrowserJevSettings(
+            runner, keys: jevKeys, read: { [settings] in settings.jevBundleID },
+            write: { [settings] in try settings.setJevBundleID($0) }
+        )
         let host = try RemoteControlServer(
             registry: registry, store: store, advertises: false,
             browserPort: NWEndpoint.Port(rawValue: options.webPort),
             webRoot: options.webRoot ?? options.standaloneWebRoot,
             webAPIOnly: options.webAPIOnly,
             browserAllowedHosts: options.allowedHosts, allowsBrowserNetwork: options.network,
-            allowsTailscale: options.tailscale, toolRunner: AgentToolRunner(server: agent, approvals: approvals), agents: agents,
+            allowsTailscale: options.tailscale, toolRunner: browserTools, agents: agents,
             deviceSessions: sessions, allowsSimulatorNetwork: ProcessInfo.processInfo.environment["TETHER_SIMULATOR_NETWORK"] == "1",
             deviceSound: options.deviceSound, browserMicrophone: options.browserMicrophone
         )

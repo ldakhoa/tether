@@ -17,6 +17,7 @@ sections below it say how simulators, emulators and foldables are managed.
 | [Run a suite on a fleet](flows.md#run-on-a-fleet) | Yes, including simulator builds | No | Yes, including APKs | No |
 | [Record silent fleet flow videos](run-videos.md#record-a-fleet-flow) | With `--share-video` | No | With `--share-video` | No |
 | [Service tiers for a fleet run](flows.md#run-on-a-fleet) | iOS and iPadOS 18.5 or later; a change restarts the simulator | No | Ignored | No |
+| [MCP tap by intent](../Core/README.md#tap-routing) | Local matching and optional standalone Jev button selection for one test app (Mac or browser Settings → Agents → Jev) | Local matching with a UI tree | Local matching | Local matching |
 | CLI from another machine | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` | Via `tether tunnel` |
 | Apps and crash reports | Yes | Yes | Yes | Yes |
 | [Named launch arguments](flows.md#actions) in flows and agent calls | `-key value` pairs | `-key value` pairs | Typed intent extras | Typed intent extras |

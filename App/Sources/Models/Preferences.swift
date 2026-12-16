@@ -1,4 +1,6 @@
 import Foundation
+import TetherCore
+import TetherRemoteHost
 
 /// Settings the app keeps in `UserDefaults`. The recording service reads the recording keys
 /// too, so their names and values are part of its contract.
@@ -22,6 +24,11 @@ enum Preferences {
     /// Bool, default true: the agent server offers the `lookin_*` view inspection tools. Read
     /// once when the server is built, so a change applies at the next launch.
     static let lookinToolsEnabled = "LookinToolsEnabled"
+    /// The single authorized iOS Simulator app. An empty value revokes authorization.
+    static let jevBundleID = "JevBundleID"
+    static let jevKeys: JevAPIKeyStore = LaunchOptions.current.usesDemo
+        ? JevAPIKeyStore(temporary: MemorySecureStore())
+        : JevAPIKeyStore(service: Tether.bundleIdentifier + ".jev")
     /// String, `KeyboardCapturePolicy.rawValue`: which shortcuts a captured keyboard sends to
     /// the device. Default `keepAppShortcuts`.
     static let keyboardCapturePolicy = "KeyboardCapturePolicy"
@@ -104,13 +111,17 @@ enum Preferences {
     static var defaultRecordingFolder: URL { URL.moviesDirectory.appending(path: "Tether", directoryHint: .isDirectory) }
 
     /// Registers the defaults (in memory only; nothing is written to the preferences file).
-    static func register(in defaults: UserDefaults = .standard) {
+    static func register(
+        in defaults: UserDefaults = .standard,
+        jevDefault: String? = ProcessInfo.processInfo.environment["TETHER_JEV_BUNDLE_ID"]
+    ) {
         defaults.register(defaults: [
             showDeviceFrame: true,
             showTouches: true,
             startSimulatorsSlim: true,
             copyScreenshotsToClipboard: true,
             lookinToolsEnabled: true,
+            jevBundleID: validJevBundleID(jevDefault) ?? "",
             keyboardCapturePolicy: KeyboardCapturePolicy.default.rawValue,
             stopSimulatorsOnQuit: false,
             askBeforeRiskyActions: true,
@@ -149,6 +160,14 @@ enum Preferences {
     /// Whether agents get the `lookin_*` tools; true unless the person turned them off.
     static func offersLookinTools(in defaults: UserDefaults = .standard) -> Bool {
         defaults.object(forKey: lookinToolsEnabled) as? Bool ?? true
+    }
+
+    static func validJevBundleID(_ value: String?) -> String? {
+        BrowserJevSettings.validBundleID(value)
+    }
+
+    static func allowedJevBundleID(in defaults: UserDefaults = .standard) -> String? {
+        validJevBundleID(defaults.string(forKey: jevBundleID))
     }
 
     static func keyboardCapturePolicy(in defaults: UserDefaults = .standard) -> KeyboardCapturePolicy {

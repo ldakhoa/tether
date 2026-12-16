@@ -121,6 +121,18 @@ fn distance(a: Point, b: Point) -> f64 {
     (b.x - a.x).hypot(b.y - a.y)
 }
 
+/// Advice for one visible control. The device session never executes the advice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TapDecision {
+    Choose(u32),
+    Ask,
+    Wait,
+    Plan,
+    Disabled,
+    Unavailable,
+    RateLimited,
+}
+
 /// An open connection to one running device.
 #[async_trait]
 pub trait DeviceSession: Send + Sync {
@@ -439,6 +451,17 @@ pub trait DeviceSession: Send + Sync {
 
     async fn accessibility_hit(&self, _at: Point) -> DeviceResult<Option<UiElement>> {
         Err(DeviceError::Unsupported("accessibility hit testing".into()))
+    }
+
+    /// Fresh tree for locating a gesture target. A backend may narrow its hit tests on
+    /// an unchanged screen. Observations and waits always use the full `ui_tree`.
+    async fn ui_tree_for_target(&self) -> DeviceResult<UiElement> {
+        self.ui_tree().await
+    }
+
+    /// Optional host-configured choice service. Direct gestures never use it.
+    async fn choose_tap(&self, _intent: &str, _controls: &[String]) -> TapDecision {
+        TapDecision::Disabled
     }
 
     /// Frontmost accessibility node at a native display point when supported.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Synchronization
 import TetherAgent
@@ -229,8 +230,14 @@ public enum Daemon {
         } else {
             sessions = nil
         }
+
+        // Isolate credentials across standalone profiles without putting paths in Keychain labels.
+        let profile = SHA256.hash(data: Data(state.standardizedFileURL.path.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let jevKeys = options.demo || options.hub != nil ? JevAPIKeyStore(temporary: MemorySecureStore())
+            : JevAPIKeyStore(service: Tether.bundleIdentifier + ".standalone.jev." + profile)
         let browser = await DaemonBrowser(
-            options: options, registry: registry, state: state, recency: recency, approvals: approvals, sessions: sessions
+            options: options, registry: registry, state: state, recency: recency,
+            approvals: approvals, sessions: sessions, settings: settings, jevKeys: jevKeys
         )
         let reviewHost = DaemonReviewHost(interactive: interactive, output: output) {
             await browser.hasConnectedBrowser
@@ -257,7 +264,9 @@ public enum Daemon {
                 cachesFolder: state.appending(path: "Caches"),
                 lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
                 app: settings, browser: browser, deviceHolds: sessions.map(DaemonDeviceHolds.init),
-                headless: true, temporarySimulators: temporary,
+                headless: true,
+                jevBundleID: { options.demo || options.hub != nil ? nil : settings.jevBundleID },
+                jevAPIKey: { try await jevKeys.apiKey() }, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json"),
                 reviews: reviewHost
             )

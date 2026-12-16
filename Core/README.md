@@ -30,6 +30,53 @@ Core/
   crates/uniffi-bindgen-swift   build-time tool that writes the Swift bindings
 ```
 
+## Tap routing
+
+The MCP client plans multi-step work and handles exceptions. Use a known ref,
+identifier or label directly. One request can check the expected state and publish
+the same observation as a fresh snapshot or diff.
+
+```json
+{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}
+```
+
+Use a single `intent` instead of a selector for a goal such as "Keep a copy for later".
+Unique exact label and identifier matches stay local. For a semantic match the host
+can ask Jev for one button. This feature is off by default.
+
+Fleet agents can use exact labels and identifiers locally. For ambiguous taps,
+inspect fresh refs and choose a target in the client. Fleet credentials do not
+authorize an external choice service. Fleet-paired browsers cannot configure
+Jev or its key. A daemon connected to a hub disables Jev for all clients.
+
+On a standalone Mac or in its paired browser with debugging tools enabled, open
+**Settings → Agents → Jev**. Enter a test app’s bundle ID or
+select a running iOS simulator and click **Use Current App**. Review the ID and
+turn on **Use Jev for Ambiguous Taps**. The choice applies to that app on iOS
+simulators, including open MCP sessions. Turn it off to change apps or revoke
+permission. Looking up an app alone does not enable Jev. The browser’s Agent
+tab also has a switch for the same host setting.
+
+Both the Mac app and the standalone host accept `TETHER_JEV_BUNDLE_ID` at
+startup. A saved setting, including an explicit off switch, takes precedence.
+Use synthetic data.
+The host sends the intent and up to 32 visible button labels to OpenCode's
+`jev-1.13-free` endpoint. A button label can contain user data. Avoid sensitive
+screens and consequential actions. Tether never switches to a paid model.
+
+An OpenCode Console API key is optional. Use **Add Key** in the same settings
+pane to save it in the Mac host’s Keychain. In a browser, enter the key over
+HTTPS or on localhost. All clients of that host share the key. Paired browsers
+with debugging tools can replace or remove it and see whether a key is saved.
+The host never sends a saved key back to a browser or MCP client. Turning off
+Jev leaves the key in Keychain until you choose **Remove**.
+
+The core verifies the chosen button and checks the live tree again before input.
+A `handoff:ask`, `handoff:wait`, `handoff:refresh` or `handoff:plan` error means
+no tap was sent. The client can clarify, wait for a known condition, refresh refs
+or select a different plan. A timeout after a delivered tap requires checking the
+screen before retrying.
+
 ## Building
 
 ```sh

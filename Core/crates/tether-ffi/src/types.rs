@@ -12,6 +12,17 @@ use tether_core::orientation::DeviceOrientation;
 
 // MARK: Devices
 
+#[derive(uniffi::Enum)]
+pub enum FfiTapDecision {
+    Choose { index: u32 },
+    Ask,
+    Wait,
+    Plan,
+    Disabled,
+    Unavailable,
+    RateLimited,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiDeviceKind {
     Simulator,

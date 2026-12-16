@@ -38,6 +38,14 @@ public struct KeychainSecureStore: RemoteSecureStore {
         ]
     }
 
+    /// Check the item's presence without retrieving its password.
+    public func contains(_ account: String) throws -> Bool {
+        let status = SecItemCopyMatching(query(account) as CFDictionary, nil)
+        if status == errSecItemNotFound { return false }
+        guard status == errSecSuccess else { throw SecureStoreError(status: status, operation: "check") }
+        return true
+    }
+
     public func data(for account: String) throws -> Data? {
         var query = query(account)
         query[kSecReturnData] = true

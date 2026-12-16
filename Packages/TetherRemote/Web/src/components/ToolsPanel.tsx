@@ -62,6 +62,7 @@ import { AppFilesView } from './AppFilesView.tsx';
 import { NotificationsView } from './NotificationsView.tsx';
 import { ConfirmEraseDialog } from './DeviceRowDialogs.tsx';
 import { AgentPanel, useAgents } from './AgentTab.tsx';
+import { offersJev } from '../lib/jev.ts';
 import type { AgentStore } from '../lib/agents.ts';
 import { ReviewTab } from './ReviewTab.tsx';
 import type {
@@ -614,7 +615,8 @@ export function ToolsPanel({
           role="tabpanel"
           aria-labelledby="tab-agent"
         >
-          <AgentPanel store={agents} />
+          <AgentPanel store={agents} jev={connection && offersJev(toolNames)
+            ? { connection, device: selectedDevice, tools: toolNames } : null} />
         </section>
       )}
 

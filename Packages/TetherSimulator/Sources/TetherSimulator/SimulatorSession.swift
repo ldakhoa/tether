@@ -542,6 +542,8 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     // MARK: Input
 
+    private var tracksTouchResponse: Bool { device.platform == .iOS || device.platform == .iPadOS }
+
     public func sendTouch(_ phase: TouchPhase, at point: CGPoint) async throws {
         try await sendTouches([TouchPoint(finger: 0, phase: phase, location: point)])
     }
@@ -563,6 +565,11 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         }
         try checkOpen()
         guard !touches.isEmpty else { return }
+        defer {
+            if tracksTouchResponse, touches.contains(where: { $0.phase == .ended }) {
+                simulatorDisplay.touchEnded(at: touches.count == 1 ? touches.first?.location : nil)
+            }
+        }
         let pointSize = simulatorDisplay.info.pointSize
         guard hid.supportsMultiTouch else {
             // The legacy Indigo transport carries one finger.
@@ -877,7 +884,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         guard device != .portrait else { return .portrait }
         let bridgeDevice = self.bridgeDevice
         let frame: CGRect? = try? await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero) { root, _, _, error in
+            TSBAccessibility.readTree(of: bridgeDevice, displayID: 0, timeout: 2, maxElements: 1, maxDepth: 0, sampleSize: .zero, samplingPlan: nil, recheck: false) { root, _, _, error in
                 if let root { resume(.success(root.frame)) } else { resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("No application."), operation: "reading the frontmost application"))) }
             }
         }
@@ -887,10 +894,37 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
 
     // MARK: Inspection
 
+    public func screenshot() async throws -> Screenshot {
+        try await simulatorDisplay?.waitForTouchResponse(forScreenshot: true)
+        guard let display = simulatorDisplay, let frame = display.latestFrame else {
+            throw DeviceError.unsupported("screenshots")
+        }
+        return try Screenshot(surface: frame.surface, scale: display.info.scale, colorSpace: display.info.colorSpace)
+    }
+
     public func uiTree() async throws -> UIElement {
+        try await uiTree(forTarget: false)
+    }
+
+    public func uiTreeForTarget() async throws -> UIElement {
+        try await uiTree(forTarget: true)
+    }
+
+    private func uiTree(forTarget: Bool) async throws -> UIElement {
         try checkOpen()
         let enabledNow = await prepareAccessibility()
-        var tree = try await firstReadRetried()
+        let display = tracksTouchResponse ? simulatorDisplay : nil
+        let afterTouch = try await display?.waitForTouchResponse()
+        let version = afterTouch ?? display?.frameVersion
+        var tree = try await firstReadRetried(forTarget: forTarget)
+        if let version, afterTouch != nil || tree.hasRemoteContent,
+           tree.truncated || version == 0 || version != display?.frameVersion {
+            // An observation always gets a full scan. If the screen changed during
+            // it, read the controls again. Only a complete native scan can spare
+            // another grid, and only when its layout and coverage still match.
+            try Task.checkCancellation()
+            tree = try await readTree(recheck: !tree.truncated && !tree.hasRemoteContent)
+        }
         // Apps answer once they have reloaded their accessibility settings, about a second after
         // the notification. Nothing tells the host when that happened, so retry briefly.
         var waited = Duration.zero
@@ -945,9 +979,9 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     /// up on the first read. Whatever was loaded stays loaded, and the next read takes about a
     /// second, so one retry turns that first failure into a slow answer. Later timeouts are
     /// reported at once: by then the simulator really is not answering.
-    private func firstReadRetried() async throws -> AccessibilitySnapshot {
+    private func firstReadRetried(forTarget: Bool) async throws -> AccessibilitySnapshot {
         do {
-            let tree = try await readTree()
+            let tree = try await readTree(recheck: forTarget)
             hasReadTree.withLock { $0 = true }
             return tree
         } catch DeviceError.timedOut(let operation) {
@@ -973,7 +1007,10 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
     func pasteField() async -> PasteField? {
         let display = simulatorDisplay?.accessibilityDisplayID ?? 0
         return try? await awaitBridge(timeout: .milliseconds(300), operation: "checking paste") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60, sampleSize: .zero) { root, _, truncated, error in
+            TSBAccessibility.readTree(
+                of: bridgeDevice, displayID: display, timeout: 0.25, maxElements: 500, maxDepth: 60,
+                sampleSize: .zero, samplingPlan: nil, recheck: false
+            ) { root, _, truncated, error in
                 guard let root, !truncated, error == nil else { return resume(.success(nil)) }
                 var scan = PasteField.Scan()
                 var nodes = [root]
@@ -996,7 +1033,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         return try await accessibilityHit(at: point)
     }
 
-    private func readTree() async throws -> AccessibilitySnapshot {
+    private func readTree(recheck: Bool = false) async throws -> AccessibilitySnapshot {
         let bridgeDevice = self.bridgeDevice
         let timeout = Self.uiTreeTimeout
         let seconds = Double(timeout.components.seconds)
@@ -1005,13 +1042,17 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
         // TETHER_SIM_AX_SAMPLING=0 turns hit-test sampling off, to compare against the plain walk.
         let sampling = ProcessInfo.processInfo.environment["TETHER_SIM_AX_SAMPLING"] != "0"
         let sampleSize = sampling ? (display?.info.pointSize ?? .zero) : .zero
+        let plan = sampling && tracksTouchResponse ? display?.samplingPlan : nil
         let tree: AccessibilitySnapshot = try await awaitBridge(timeout: timeout + .seconds(4), operation: "the accessibility tree") { resume in
-            TSBAccessibility.readTree(of: bridgeDevice, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize) { root, extras, truncated, error in
+            TSBAccessibility.readTree(of: bridgeDevice, displayID: displayID, timeout: seconds, maxElements: 3000, maxDepth: 60, sampleSize: sampleSize, samplingPlan: plan, recheck: recheck) { root, extras, truncated, error in
                 if let root {
                     let app = AccessibilityConversion.element(from: root, complete: !truncated)
                     let merged = AccessibilityConversion.merge(extras.map(AccessibilityConversion.element(from:)), into: app)
                     let empty = root.children.isEmpty && root.label == nil
-                    resume(.success(AccessibilitySnapshot(root: merged, truncated: truncated, applicationWasEmpty: empty, applicationFrame: root.frame)))
+                    let remote = extras.contains { $0.pid != root.pid && !$0.inStatusBarRegion }
+                    resume(.success(AccessibilitySnapshot(
+                        root: merged, truncated: truncated, applicationWasEmpty: empty,
+                        applicationFrame: root.frame, hasRemoteContent: remote)))
                 } else {
                     resume(.failure(DeviceError.from(error ?? DeviceError.operationFailed("The accessibility tree was empty."), operation: "reading the UI tree")))
                 }
@@ -1555,6 +1596,8 @@ struct AccessibilitySnapshot: Sendable {
     var applicationWasEmpty: Bool
     /// The application element's own frame, in its interface's upright space.
     var applicationFrame: CGRect
+    /// Content outside the status bar that only hit testing reached, such as WebKit.
+    var hasRemoteContent: Bool
 }
 
 enum AccessibilityConversion {

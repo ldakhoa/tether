@@ -3,6 +3,7 @@ import Synchronization
 import TetherAgent
 import TetherCore
 import TetherRecording
+import TetherRemoteHost
 
 /// Tether's own settings in the standalone host, for `get_tether_settings`, `set_tether_setting`,
 /// `tether settings` and a paired browser's Settings window.
@@ -36,10 +37,13 @@ public final class DaemonAppControl: AgentAppControl {
     struct Values: Codable, Equatable {
         var slimSimulators = true
         var recordingFormat = RecordingOptions.Container.mp4
+        // Missing uses the launch default. Empty records an explicit opt-out.
+        var jevBundleID: String?
 
         enum CodingKeys: String, CodingKey {
             case slimSimulators = "slim_simulators"
             case recordingFormat = "recording_format"
+            case jevBundleID = "jev_bundle_id"
         }
 
         init() {}
@@ -47,6 +51,7 @@ public final class DaemonAppControl: AgentAppControl {
         /// Reads what it can: a value that is missing or not understood keeps its default.
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            jevBundleID = try? container.decodeIfPresent(String.self, forKey: .jevBundleID)
             if let slim = try? container.decodeIfPresent(Bool.self, forKey: .slimSimulators) {
                 slimSimulators = slim
             }
@@ -60,6 +65,7 @@ public final class DaemonAppControl: AgentAppControl {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(slimSimulators, forKey: .slimSimulators)
             try container.encode(recordingFormat.rawValue, forKey: .recordingFormat)
+            try container.encodeIfPresent(jevBundleID, forKey: .jevBundleID)
         }
     }
 
@@ -78,6 +84,20 @@ public final class DaemonAppControl: AgentAppControl {
 
     /// Whether simulators the host boots start slim.
     public var slimSimulators: Bool { values.withLock(\.slimSimulators) }
+
+    /// Browser-only authorization, deliberately outside the general MCP settings list.
+    var jevBundleID: String? {
+        BrowserJevSettings.validBundleID(values.withLock(\.jevBundleID) ?? ProcessInfo.processInfo.environment["TETHER_JEV_BUNDLE_ID"])
+    }
+
+    func setJevBundleID(_ id: String) throws {
+        try values.withLock { current in
+            var next = current
+            next.jevBundleID = id
+            try save(next)
+            current = next
+        }
+    }
 
     /// The movie format of the host's recordings.
     public var recordingFormat: RecordingOptions.Container { values.withLock(\.recordingFormat) }

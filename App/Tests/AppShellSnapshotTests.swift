@@ -7,8 +7,8 @@ import TetherCoreTesting
 import TetherTheme
 @testable import Tether
 
-/// Renders Settings ▸ Advanced, the General pane's login rows and Settings ▸ Simulators ▸ Removed
-/// Devices, for review. The images are written only when `TETHER_SNAPSHOT_DIR` names a folder
+/// Renders the Advanced pane, login rows, Jev settings and removed devices for review.
+/// The images are written only when `TETHER_SNAPSHOT_DIR` names a folder
 /// (from `xcodebuild`, set `TEST_RUNNER_TETHER_SNAPSHOT_DIR`); otherwise the test only checks that
 /// they render.
 @MainActor
@@ -37,6 +37,23 @@ struct AppShellSnapshotTests {
         let pane = AdvancedSettingsPane(defaults: defaults).environment(model)
         for scheme in [ColorScheme.light, .dark] {
             try renderInWindow(pane, scheme: scheme, size: CGSize(width: 520, height: 470), name: "advanced-\(scheme.name)")
+        }
+    }
+
+    @Test func jevSettingsRender() throws {
+        let suite = "JevSettingsSnapshot-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(environment: .demo())
+        model.devices.apply(FakeBackend.sampleDevices())
+        model.devices.selection = FakeBackend.sampleDevices()[0].id
+        for enabled in [false, true] {
+            defaults.set(enabled ? "com.example.Sample" : "", forKey: Preferences.jevBundleID)
+            let form = Form { JevSettingsSection(model: model) }.formStyle(.grouped).defaultAppStorage(defaults)
+            for scheme in [ColorScheme.light, .dark] {
+                try renderInWindow(form, scheme: scheme, size: CGSize(width: 520, height: 330),
+                                   name: "jev-\(enabled ? "on" : "off")-\(scheme.name)")
+            }
         }
     }
 

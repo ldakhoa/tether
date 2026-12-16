@@ -944,13 +944,13 @@ impl Tool {
             | Self::EvaluateWebviewJs
             | Self::OpenWebInspector => super::webview::description(self),
             Self::DescribeUi => {
-                "Read the accessibility tree of the current screen as indented text, one element per line with its role, label, value, identifier and frame in points; use it to find what to tap. With refs, returns short element refs for gestures and a baseline for settle."
+                "Read the current screen's accessibility tree with roles, labels, values, identifiers and frames in points. To find a tap target, use refs=true and interactive_only=true. Use the returned ref for the gesture. A ref snapshot also sets the baseline for settle."
             }
             Self::Settle => {
                 "Wait for the UI to become quiet and return a diff from the last ref snapshot or settle result on this device."
             }
             Self::Tap => {
-                "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Set settle to wait for a quiet UI and get a diff."
+                "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Use wait_for with return_ui to verify the result and get fresh refs in one call. Set settle for a quiet UI and diff."
             }
             Self::DoubleTap => {
                 "Double-tap a point or an element by ref, label or identifier. Checks the touch point where supported."
@@ -1554,7 +1554,25 @@ impl Tool {
                 ])),
                 &[],
             ),
-            Self::Tap | Self::DoubleTap => object(with_device(target), &[]),
+            Self::Tap => {
+                target.insert("intent".into(),string("One control to tap, instead of a selector. Exact labels and identifiers stay local. If configured, the host can send the intent and visible button labels to its decision service. Uncertain results stop before input."));
+                target.insert("wait_for".into(), tap_condition());
+                target.insert("return_ui".into(), boolean("Return a fresh ref snapshot in ui, using the tree that satisfied wait_for if given. Default false."));
+                target.insert("return_diff".into(), boolean("Return a diff from the last ref snapshot or diff. Choose one of return_ui, return_diff and settle."));
+                target.insert(
+                    "interactive_only".into(),
+                    boolean("Limit return_ui to controls. Default false."),
+                );
+                target.insert(
+                    "format".into(),
+                    choice(
+                        "Format for post-tap results. Default json.",
+                        &["text", "json"],
+                    ),
+                );
+                object(with_device(target), &[])
+            }
+            Self::DoubleTap => object(with_device(target), &[]),
             Self::LongPress => {
                 target.insert(
                     "duration_ms".into(),
@@ -2427,6 +2445,20 @@ impl Tool {
     }
 }
 
+pub(super) fn tap_condition() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false, "minProperties":1,
+        "description":"After one tap, wait for an exact match on the same element. A timeout after delivery must not trigger another tap.",
+        "properties":{
+            "label": string("Exact label."), "identifier": string("Accessibility identifier."),
+            "value": string("Exact value."), "role": string("Accessibility role."),
+            "state": choice("Required state.",super::targeting::STATES),
+            "gone": boolean("Wait for disappearance instead."),
+            "timeout_ms":{"type":"integer","minimum":0,"maximum":600000,"default":5000}
+        }
+    })
+}
+
 fn props(entries: &[(&str, Value)]) -> Map<String, Value> {
     entries
         .iter()
@@ -2472,8 +2504,12 @@ fn array(items: Value, description: &str) -> Value {
 pub fn instructions() -> &'static str {
     "Tether lets you see and control iOS simulators and devices. \
      Coordinates are display points with a top-left origin, in the screen as the user sees it (upright). \
-     Call describe_ui to find elements and prefer tapping by label or identifier; \
-     call screenshot to see the screen. \
+     To find controls, call describe_ui with refs=true and interactive_only=true. \
+     Prefer the ref from the latest snapshot or diff when tapping. Refresh stale refs with describe_ui. \
+     If you already know a label or identifier you can tap it directly. Plan multi-step goals yourself. Use tap with intent for one unclear control only. On handoff, inspect fresh refs, ask for clarification or replan. Never retry a delivered tap blindly. Use screenshot to see the screen. \
+     To verify a tap, give it wait_for with the expected element and return_ui=true for fresh refs. If verification times out, inspect before tapping again. \
+     For a value change, give wait_for both the identifier and the expected value. \
+     Use settle=true when you need a quiet UI and a diff. \
      Pass device when more than one device is booted; list_devices shows what is available. \
      Use batch to send many steps at once (a form, a drawing of several strokes) and fill to complete text fields. \
      When the app crashes or misbehaves, use list_crash_reports, read_crash_report and read_logs. \
@@ -2675,6 +2711,15 @@ pub fn parse_allow(text: &str) -> Result<AllowList, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agents_get_ref_and_post_action_guidance() {
+        let guide = instructions();
+        assert!(guide.contains("describe_ui with refs=true"));
+        assert!(guide.contains("Prefer the ref"));
+        assert!(guide.contains("wait_for"));
+        assert!(Tool::DescribeUi.description().contains("refs=true"));
+    }
 
     #[test]
     fn headless_instructions_add_the_screenshot_advice_only_while_headless() {
@@ -2903,7 +2948,7 @@ mod tests {
         }
         assert_eq!(
             Tool::Tap.description(),
-            "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Set settle to wait for a quiet UI and get a diff."
+            "Tap a point in display points, or an element by ref, label or identifier. Checks the touch point where supported. Use wait_for with return_ui to verify the result and get fresh refs in one call. Set settle for a quiet UI and diff."
         );
         let tap = Tool::Tap.input_schema();
         assert_eq!(

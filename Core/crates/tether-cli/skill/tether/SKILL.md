@@ -33,8 +33,8 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 
 ## 2. Look before you act
 
-- Start with `describe_ui` for roles, labels, values, identifiers and frames. Use `refs=true` to
-  get refs such as `@e2`, `interactive_only=true` for controls, `include_offscreen=true` with refs
+- To find controls, call `describe_ui` with `refs=true` and `interactive_only=true`. Omit
+  `interactive_only` to include text and other content. Use `include_offscreen=true` with refs
   for off-screen elements, and `reading_order=true` for what VoiceOver reads, in order.
 - `screenshot` returns an image, which costs far more to read and gives you pixels, not labels.
   Use it when the question is how something looks (layout, colour, an icon, a map, an image,
@@ -49,8 +49,11 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 ## 3. Act on an element
 
 - `tap`, `double_tap` and `long_press` take a `ref`, a selector or coordinates (`x` with `y`).
-  Refresh stale refs with a new snapshot. Labels match ignoring case, then by substring.
+  Prefer a ref such as `@e2` from the latest snapshot or diff. Refresh stale refs with a new snapshot.
+  You can tap a known label or identifier directly. Labels match ignoring case, then by substring.
   A field without a label goes by its placeholder. If a target is covered, inspect the overlay first.
+- Plan multi-step goals yourself. Use `tap` with `intent` for one unclear button only. With host opt-in,
+  Jev receives the goal and button labels. On handoff inspect fresh refs, replan or ask the user.
 - For ambiguous targets combine `label`, `identifier`, `role` and `state`. Use `assert_ui` for an immediate check and `wait_for` to allow a transition.
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
@@ -112,6 +115,8 @@ error. To show the person a page, `open_web_inspector` opens it in Tether's Web 
 
 ## 5. Wait for elements, never sleep
 
+When you know what should change, use `tap` with `wait_for={"identifier":"save","value":"Saved"}`
+and `return_ui=true` for fresh refs. After a post-tap timeout, inspect before tapping again.
 Use `wait_for` to wait for a `label`, `identifier`, `value` or `role` up to `timeout_ms`
 (default 5000). Set `gone=true` to wait for it to disappear. Use `settle` or add `settle=true`
 to `tap`, `double_tap` or `long_press` to wait for a quiet UI and get a diff since the last

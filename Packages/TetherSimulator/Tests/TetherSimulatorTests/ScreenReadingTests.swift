@@ -6,6 +6,80 @@ import TetherSimulatorBridge
 
 @testable import TetherSimulator
 
+struct TouchResponseTests {
+    @Test func waitsForTheFirstFrameThenForAQuietInterval() {
+        let start = ContinuousClock.now
+        var response = TouchResponse(ended: start)
+        #expect(response.delay(at: start) > .zero)
+        #expect(response.delay(at: start + .milliseconds(180)) == .zero)
+        #expect(response.delay(at: start + .milliseconds(180), forScreenshot: true) > .zero)
+        #expect(response.delay(at: start + TouchResponse.timeout, forScreenshot: true) == .zero)
+        response.lastFrame = start + .milliseconds(25)
+        #expect(response.delay(at: start + .milliseconds(50)) == .milliseconds(35))
+        response.lastFrame = start + .milliseconds(80)
+        #expect(response.delay(at: start + .milliseconds(85)) == .milliseconds(55))
+        #expect(response.delay(at: start + .milliseconds(140)) == .zero)
+        #expect(response.delay(at: start + .milliseconds(140), forScreenshot: true) > .zero)
+    }
+
+    @Test func aContinuousAnimationCannotHoldAReadIndefinitely() {
+        let start = ContinuousClock.now
+        var response = TouchResponse(ended: start, lastFrame: start + .milliseconds(245))
+        #expect(response.delay(at: start + .milliseconds(245)) == .milliseconds(5))
+        #expect(response.delay(at: start + .milliseconds(250)) == .zero)
+        response.lastFrame = start + .milliseconds(395)
+        #expect(response.delay(at: start + .milliseconds(395), forScreenshot: true) == .milliseconds(5))
+        #expect(response.delay(at: start + .milliseconds(400), forScreenshot: true) == .zero)
+    }
+
+    @Test func touchesInvalidateThePlanBeforeTheNextFrame() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let info = DisplayInfo(pixelSize: CGSize(width: 120, height: 200), scale: 1)
+        var state = SimulatorDisplay.State(surface: surface, seed: surface.seed, sequence: 0, info: info)
+        let initial = state.version
+        state.touchEnded(at: .now)
+        let touched = state.version
+        #expect(touched != initial)
+        #expect(state.frameIfReady(surfaceChanged: false) == nil)
+        #expect(state.version == touched)
+        #expect(state.touch?.lastFrame == nil)
+        #expect(state.frameIfReady(surfaceChanged: true) != nil)
+        #expect(state.version != touched)
+        #expect(state.touch?.lastFrame != nil)
+        state.touchEnded(at: .now)
+        #expect(state.touch?.lastFrame == nil)
+    }
+
+    @Test func onlyTheInteriorOfTheTappedButtonMayAnimate() throws {
+        let surface = try #require(IOSurface(properties: [
+            .width: 120, .height: 200, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241),
+        ]))
+        let button = CGRect(x: 30.5, y: 40.5, width: 40, height: 40)
+        let tap = ContinuousClock.now
+        func version() -> UInt64 { SimulatorDisplay.outsideVersion(surface: surface, excluding: button, touch: tap) }
+        func flip(_ x: Int, _ y: Int) {
+            surface.lock(options: [], seed: nil)
+            let pixel = surface.baseAddress + y * surface.bytesPerRow + x * 4
+            pixel.storeBytes(of: ~pixel.load(as: UInt32.self), as: UInt32.self)
+            surface.unlock(options: [], seed: nil)
+        }
+        let first = version()
+        #expect(first != 0)
+        flip(50, 60)
+        #expect(version() == first)
+        for (x, y) in [(30, 50), (70, 50), (52, 40), (52, 80), (0, 0), (119, 199)] {
+            flip(x, y)
+            #expect(version() != first)
+            flip(x, y)
+        }
+        #expect(version() == first)
+        #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: button, touch: tap + .milliseconds(1)) != first)
+        #expect(SimulatorDisplay.outsideVersion(surface: surface, excluding: .zero, touch: tap) == 0)
+    }
+}
+
 /// Placing elements found by hit-testing whose frames are in another window's space.
 struct HitTestPlacementTests {
     /// A screen where hit tests answer with one element over `onScreen`.

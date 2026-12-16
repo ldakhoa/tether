@@ -33,9 +33,10 @@
   <a href="#building-from-source">Build from source</a>
 </p>
 
-https://github.com/user-attachments/assets/daf44fd0-2a63-4a23-a655-fb382dca1acf
+https://github.com/user-attachments/assets/583e48a0-7f84-4399-a98e-eb5404d8bdbd
 
 <p align="center">
+  <a href="https://tethercli.space/#film">Watch with captions</a> ·
   <a href="https://tethercli.space/live/?tour=1&amp;theme=dark&amp;appearance=light"><b>Try the interactive tour</b></a><br>
   The tour uses simulated devices. The latest controls are on <a href="https://github.com/ldakhoa/tether/tree/main">main</a>.
 </p>

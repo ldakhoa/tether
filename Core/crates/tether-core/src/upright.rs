@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use crate::app_actions::{PermissionChange, PrivacyService, StatusBarOverride};
 use crate::app_files::{AppContainer, AppFileEntry};
 use crate::camera::{CameraFeedReport, CameraSource};
-use crate::device::DeviceSession;
+use crate::device::{DeviceSession, TapDecision};
 use crate::locale::{DeviceLocale, LocaleChange};
 use crate::model::*;
 use crate::orientation::DeviceOrientation;
@@ -223,6 +223,10 @@ impl DeviceSession for UprightSession {
         Ok(self.upright_tree(self.inner.ui_tree().await?))
     }
 
+    async fn ui_tree_for_target(&self) -> DeviceResult<UiElement> {
+        Ok(self.upright_tree(self.inner.ui_tree_for_target().await?))
+    }
+
     async fn accessibility_hit(&self, at: Point) -> DeviceResult<Option<UiElement>> {
         let hit = self.inner.accessibility_hit(self.native_point(at)).await?;
         if self.inner.orientation() != self.orientation {
@@ -231,6 +235,10 @@ impl DeviceSession for UprightSession {
             ));
         }
         Ok(hit.map(|element| self.upright_tree(element)))
+    }
+
+    async fn choose_tap(&self, intent: &str, controls: &[String]) -> TapDecision {
+        self.inner.choose_tap(intent, controls).await
     }
 
     async fn installed_apps(&self) -> DeviceResult<Vec<AppInfo>> {

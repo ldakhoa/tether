@@ -26,6 +26,7 @@ pub mod network;
 pub mod reach;
 pub mod remote;
 pub mod review;
+mod routing;
 pub mod session;
 pub mod settings;
 mod settle;

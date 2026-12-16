@@ -21,9 +21,8 @@ enum SecretStorage: Equatable, Sendable {
     /// in memory only and forgotten when the app quits, rather than written to disk.
     case adHocBuild
 
-    /// The storage for a launch. The demo and the test host never touch real secrets; every
-    /// other launch (with a window, hidden for an agent, or headless) follows the signature, so a
-    /// build signed ad hoc never reads the Keychain and never asks for the password.
+    /// Pairings and passcodes follow the signature outside demos and tests. The optional
+    /// OpenCode key has its own Keychain store, even in a build signed ad hoc.
     static func choose(for options: LaunchOptions, signature: CodeSigningKind) -> SecretStorage {
         if options.usesDemo || options.isTestHost { return .memory }
         return signature.isStable ? .keychain : .adHocBuild

@@ -2,6 +2,30 @@ import Foundation
 import Testing
 @testable import Tether
 
+struct JevSettingTests {
+    @Test func permissionIsOffUntilOneAppIsSelectedAndCanOverrideTheLaunchDefault() throws {
+        let name = "JevSettings-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        Preferences.register(in: defaults, jevDefault: nil)
+        #expect(Preferences.allowedJevBundleID(in: defaults) == nil)
+        Preferences.register(in: defaults, jevDefault: "com.example.Start")
+        #expect(Preferences.allowedJevBundleID(in: defaults) == "com.example.Start")
+        defaults.set("com.example.Sample", forKey: Preferences.jevBundleID)
+        #expect(Preferences.allowedJevBundleID(in: defaults) == "com.example.Sample")
+        defaults.set("", forKey: Preferences.jevBundleID)
+        Preferences.register(in: defaults, jevDefault: "com.example.Start")
+        #expect(Preferences.allowedJevBundleID(in: defaults) == nil)
+    }
+
+    @Test func scopeRequiresOneNonSystemBundleID() {
+        for input in ["", " ", "*", "com.apple.Preferences", "COM.Apple.Test", "com.example.*", "a b", "a..b", ".test"] {
+            #expect(Preferences.validJevBundleID(input) == nil)
+        }
+        #expect(Preferences.validJevBundleID(" com.example.My-App2 ") == "com.example.My-App2")
+    }
+}
+
 struct LookinSettingTests {
     private func scratchDefaults() -> UserDefaults {
         let name = "LookinSettingTests-\(UUID().uuidString)"

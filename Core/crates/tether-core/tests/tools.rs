@@ -207,6 +207,30 @@ async fn waits_for_an_element_that_is_not_drawn_yet() {
     h.phone().set_ui_tree(list_with_general_at(299.0));
     let text = h.text("tap", json!({"label": "General"})).await;
     assert_eq!(text, "Tapped \"General\" at (201, 326).");
+    // The initial lookup and final position check can narrow their probes.
+    // Both intervening searches for the missing element need full coverage.
+    assert_eq!(h.phone().target_reads(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transition_allows_one_extra_wait_for_late_web_content() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let blank = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0));
+    // Fourteen misses at 250 ms intervals span the normal three-second deadline.
+    phone.show_ui_trees_first(vec![blank.clone(); 14]);
+    phone.set_ui_tree(list_with_general_at(299.0));
+    phone.set_display_change_tokens(&[1, 2]);
+    h.text("tap", json!({"label": "General"})).await;
+    assert_eq!(phone.touches().len(), 2);
+
+    // Even continuous redraws cannot keep a missing label alive indefinitely.
+    phone.set_ui_tree(blank);
+    phone.set_display_change_tokens(&[3, 4, 5, 6]);
+    let start = tokio::time::Instant::now();
+    h.call("tap", json!({"label":"Absent"})).await.unwrap_err();
+    assert_eq!(start.elapsed(), Duration::from_secs(5));
+    assert_eq!(phone.touches().len(), 2);
 }
 
 #[tokio::test]

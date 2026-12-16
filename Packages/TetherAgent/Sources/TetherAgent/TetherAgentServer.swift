@@ -79,6 +79,11 @@ public final class TetherAgentServer: AgentServer {
         /// locked device is unlocked first or the person is asked to (`DeviceAutomation`). Reading
         /// the screen passes it by. Nil: tools act on whatever the screen shows.
         public var screenGate: (any ScreenGate)?
+        /// The one iOS Simulator app allowed to send tap intents and button labels to Jev.
+        /// Read at request time so the host can revoke permission on open sessions.
+        public var jevBundleID: @Sendable () -> String?
+        /// Optional OpenCode Console key, fetched only for an authorized request.
+        public var jevAPIKey: @Sendable () async throws -> String?
         /// Where the ids of the temporary simulators agents made are kept (`create_simulator` with
         /// `temporary`), so that the next launch deletes what a crash left. Tests pass a scratch
         /// file.
@@ -101,6 +106,8 @@ public final class TetherAgentServer: AgentServer {
             deviceHolds: (any AgentDeviceHolds)? = nil,
             headless: Bool = false,
             screenGate: (any ScreenGate)? = nil,
+            jevBundleID: @escaping @Sendable () -> String? = { ProcessInfo.processInfo.environment["TETHER_JEV_BUNDLE_ID"] },
+            jevAPIKey: @escaping @Sendable () async throws -> String? = { nil },
             temporarySimulators: TemporarySimulatorRecord = .standard,
             buildHistoryStore: URL? = nil,
             reviewsFolder: URL? = nil,
@@ -122,6 +129,8 @@ public final class TetherAgentServer: AgentServer {
             self.deviceHolds = deviceHolds
             self.headless = headless
             self.screenGate = screenGate
+            self.jevBundleID = jevBundleID
+            self.jevAPIKey = jevAPIKey
             self.temporarySimulators = temporarySimulators
             self.buildHistoryStore = buildHistoryStore
             self.reviewsFolder = reviewsFolder
@@ -179,7 +188,8 @@ public final class TetherAgentServer: AgentServer {
         self.core = FfiAgentServer(
             config: config,
             devices: RegistryDeviceHost(
-                registry: registry, gate: options.screenGate, temporary: options.temporarySimulators, inputObserver: inputObserver
+                registry: registry, gate: options.screenGate, temporary: options.temporarySimulators,
+                jevBundleID: options.jevBundleID, jevAPIKey: options.jevAPIKey, inputObserver: inputObserver
             ),
             approvals: ApprovalAdapter(approvals),
             handoff: handoff.map(HandoffAdapter.init),

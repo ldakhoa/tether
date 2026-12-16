@@ -21,6 +21,34 @@ async fn output(h: &Harness, tool: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
+async fn only_target_checks_may_narrow_hit_testing() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(screen("Welcome", "Continue", 150.0));
+    let snapshot = output(&h, "describe_ui", json!({"refs": true, "format": "json"})).await;
+    assert_eq!(phone.target_reads(), 0);
+
+    phone.set_tree_after_tap(screen("Details", "Finish", 150.0));
+    let result = h
+        .text(
+            "batch",
+            json!({"steps": [
+                {"tool":"tap", "arguments":{"ref":snapshot["elements"][1]["ref"]}},
+                {"tool":"wait_for", "arguments":{"label":"Finish"}},
+                {"tool":"describe_ui", "arguments":{"refs":true}}
+            ]}),
+        )
+        .await;
+    assert!(result.contains("Finish"));
+    assert_eq!(phone.target_reads(), 1);
+
+    h.text("tap", json!({"identifier": "primary", "settle": true}))
+        .await;
+    // Both position checks may narrow sampling. The settle reads must be complete.
+    assert_eq!(phone.target_reads(), 3);
+}
+
+#[tokio::test]
 async fn tap_at_the_live_center_then_settle_and_use_the_diff_ref() {
     let h = Harness::new(vec![]);
     let phone = h.phone();
@@ -174,5 +202,171 @@ async fn each_device_has_its_own_refs_and_diff_baseline() {
         tablet.touches().last(),
         Some(&(TouchPhase::Ended, Point::new(124.0, 330.0)))
     );
+    assert!(phone.touches().is_empty());
+}
+
+#[tokio::test]
+async fn tap_returns_the_exact_matching_tree_and_usable_refs() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(screen("Late", "Other", 166.0));
+    let mut pending = screen("Early", "Confirm", 150.0);
+    pending.children[1].value = Some("Not saved".into());
+    let mut saved = screen("Ready", "Confirm", 150.0);
+    saved.children[1].value = Some("Saved".into());
+    phone.show_ui_trees_first(vec![pending, saved]);
+    let answer = output(
+        &h,
+        "tap",
+        json!({"x":30,"y":170,"wait_for":{"value":"Saved"},"return_ui":true}),
+    )
+    .await;
+    assert_eq!(answer["ui"]["elements"][0]["label"], "Ready");
+    assert_eq!(phone.touches().len(), 2);
+    let next = answer["ui"]["elements"][1]["ref"].clone();
+    phone.set_ui_tree(screen("Ready", "Confirm", 150.0));
+    phone.set_tree_after_tap(screen("Done", "Close", 160.0));
+    let change = output(
+        &h,
+        "tap",
+        json!({"ref":next,"wait_for":{"identifier":"primary","label":"Close"},"return_diff":true}),
+    )
+    .await;
+    assert!(change["diff"].to_string().contains("Close"));
+    assert_eq!(phone.touches().len(), 4);
+}
+
+#[tokio::test]
+async fn invalid_observation_never_taps_and_timeout_never_retaps() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(screen("Before", "Start", 160.0));
+    for mut args in [
+        json!({"wait_for":{"typo":"Done"}}),
+        json!({"wait_for":true}),
+        json!({"wait_for":{"timeout_ms":0}}),
+        json!({"return_ui":true,"settle":true}),
+        json!({"return_ui":true,"return_diff":true}),
+        json!({"interactive_only":true}),
+    ] {
+        args["x"] = json!(40);
+        args["y"] = json!(170);
+        h.call("tap", args).await.unwrap_err();
+    }
+    assert!(phone.touches().is_empty());
+    let e = h
+        .call(
+            "tap",
+            json!({"x":40,"y":170,"wait_for":{"label":"Done","timeout_ms":0},"return_ui":true}),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("Tapped"));
+    assert!(e.to_string().contains("Timed out"));
+    assert_eq!(phone.touches().len(), 2);
+}
+
+#[tokio::test]
+async fn explicit_targets_and_unambiguous_intents_always_stay_local() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_ui_tree(screen("Welcome", "Continue", 150.0));
+    let tree = output(&h, "describe_ui", json!({"refs":true,"format":"json"})).await;
+    for args in [
+        json!({"ref":tree["elements"][1]["ref"]}),
+        json!({"identifier":"primary"}),
+        json!({"label":"Continue"}),
+        json!({"intent":"primary"}),
+        json!({"intent":"continue"}),
+    ] {
+        h.text("tap", args).await;
+    }
+    assert!(phone.decision_inputs().is_empty());
+    assert_eq!(phone.touches().len(), 10);
+}
+
+#[tokio::test]
+async fn single_step_decision_must_still_match_the_same_screen() {
+    use tether_core::device::TapDecision;
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let mut first = screen("Private heading", "Continue", 150.0);
+    first.children.push(
+        UiElement::new("TextField", Rect::new(20.0, 240.0, 200.0, 40.0))
+            .label("Private field")
+            .value("Private value"),
+    );
+    phone.set_ui_tree(first.clone());
+    phone.set_tap_decision(TapDecision::Choose(0));
+    let args = json!({"intent":"Proceed to the next screen"});
+    assert!(h.text("tap", args.clone()).await.contains("Route: Jev"));
+    assert_eq!(phone.decision_inputs(), vec![vec!["Continue"]]);
+    phone.show_ui_trees_first(vec![first.clone()]);
+    phone.set_ui_tree(screen("Second", "Replace", 150.0));
+    let e = h.call("tap", args.clone()).await.unwrap_err();
+    assert!(e.to_string().contains("handoff:refresh"));
+    for d in [
+        TapDecision::Ask,
+        TapDecision::Wait,
+        TapDecision::Plan,
+        TapDecision::Choose(1),
+        TapDecision::Disabled,
+        TapDecision::RateLimited,
+        TapDecision::Unavailable,
+    ] {
+        phone.set_tap_decision(d);
+        assert!(
+            h.call("tap", args.clone())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("No tap sent")
+        );
+    }
+    first
+        .children
+        .push(UiElement::new("Button", Rect::new(20.0, 320.0, 200.0, 40.0)).label("Continue"));
+    phone.set_ui_tree(first);
+    phone.set_tap_decision(TapDecision::Choose(0));
+    for args in [
+        args,
+        json!({"intent":"Continue"}),
+        json!({"intent":" "}),
+        json!({"ref":"@e1","intent":"Go"}),
+        json!({"intent":"go","x":0,"y":0}),
+    ] {
+        h.call("tap", args).await.unwrap_err();
+    }
+    assert_eq!(phone.touches().len(), 2);
+}
+
+#[tokio::test]
+async fn a_decision_does_not_override_the_keyboard_an_overlay_or_a_disabled_button() {
+    use tether_core::device::TapDecision;
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_tap_decision(TapDecision::Choose(0));
+    for role in ["Alert", "Sheet", "Keyboard"] {
+        let mut tree = screen("Draft", "Preview", 560.0);
+        tree.children
+            .push(UiElement::new(role, Rect::new(0.0, 520.0, 402.0, 354.0)));
+        phone.set_ui_tree(tree);
+        for intent in ["Preview", "Show how it looks"] {
+            h.call("tap", json!({"intent":intent})).await.unwrap_err();
+        }
+    }
+    let mut disabled = screen("Draft", "Preview", 560.0);
+    disabled.children[1].is_enabled = false;
+    phone.set_ui_tree(disabled);
+    for intent in ["Preview", "Show how it looks"] {
+        h.call("tap", json!({"intent":intent})).await.unwrap_err();
+    }
+    phone.set_ui_tree(screen("Draft", "Preview", 560.0));
+    phone.set_hit_test_result(Some(
+        UiElement::new("Button", Rect::new(0.0, 520.0, 402.0, 200.0)).label("Other"),
+    ));
+    h.call("tap", json!({"intent":"Show how it looks"}))
+        .await
+        .unwrap_err();
     assert!(phone.touches().is_empty());
 }

@@ -63,6 +63,12 @@ impl ScrollDirection {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum TapRequest {
+    Direct(TapTarget),
+    Intent(String),
+}
+
 /// What a tap, double tap or long press aims at.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TapTarget {
@@ -78,6 +84,77 @@ impl TapTarget {
             Self::Element(query) => query.short(),
             Self::Ref(reference) => reference.clone(),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitCondition {
+    pub query: ElementQuery,
+    pub timeout_ms: u64,
+    pub gone: bool,
+}
+
+impl WaitCondition {
+    fn parse(args: &Args, exact: bool) -> Result<Self, ToolFailure> {
+        let query = super::targeting::query(args, true, exact)?.ok_or_else(|| {
+            ToolFailure::Invalid("wait_for: give a label, identifier, value, role or state.".into())
+        })?;
+        Ok(Self {
+            query,
+            timeout_ms: args.int("timeout_ms", 0, 600_000)?.unwrap_or(5000) as u64,
+            gone: args.bool("gone")?.unwrap_or(false),
+        })
+    }
+}
+
+/// Read on demand after a single delivered tap. A matched tree can also be the result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TapObservation {
+    pub wait: Option<WaitCondition>,
+    pub snapshot: bool,
+    pub diff: bool,
+    pub interactive_only: bool,
+    pub json: bool,
+}
+
+impl TapObservation {
+    fn parse(args: &Args) -> Result<Option<Box<Self>>, ToolFailure> {
+        let snapshot = args.bool("return_ui")?.unwrap_or(false);
+        let diff = args.bool("return_diff")?.unwrap_or(false);
+        let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
+        if interactive_only && !snapshot {
+            return Err(ToolFailure::Invalid(
+                "tap: interactive_only requires return_ui.".into(),
+            ));
+        }
+        if !snapshot && !diff && !args.has("wait_for") {
+            return Ok(None);
+        }
+        if (snapshot && diff) || args.bool("settle")?.unwrap_or(false) {
+            return Err(ToolFailure::Invalid("tap: use only one of return_ui, return_diff and settle. Use wait_for separately from settle.".into()));
+        }
+        if args.has("timeout_ms") {
+            return Err(ToolFailure::Invalid(
+                "tap: put timeout_ms inside wait_for for an expected result.".into(),
+            ));
+        }
+        let wait = if let Some(value) = args.value("wait_for") {
+            let fields = value
+                .as_object()
+                .ok_or_else(|| args.invalid("wait_for", "an object"))?;
+            let inner = Args::new("tap.wait_for", fields);
+            inner.require_known_fields(&super::catalog::tap_condition()["properties"])?;
+            Some(WaitCondition::parse(&inner, true)?)
+        } else {
+            None
+        };
+        Ok(Some(Box::new(Self {
+            wait,
+            snapshot,
+            diff,
+            interactive_only,
+            json: args.choice("format", &["text", "json"])? != Some("text"),
+        })))
     }
 }
 
@@ -161,7 +238,8 @@ pub enum ToolCall {
     },
     Settle(SettleOptions),
     Tap {
-        target: TapTarget,
+        target: TapRequest,
+        observation: Option<Box<TapObservation>>,
         settle: Option<SettleOptions>,
     },
     DoubleTap {
@@ -821,7 +899,34 @@ impl ToolCall {
             }
             Tool::Settle => Self::Settle(settle_options(false)?),
             Tool::Tap => Self::Tap {
-                target: target()?,
+                observation: TapObservation::parse(args)?,
+                target: if let Some(intent) = args.string("intent")? {
+                    let intent = intent.trim();
+                    if intent.is_empty()
+                        || intent.chars().count() > 256
+                        || intent.chars().any(char::is_control)
+                        || [
+                            "x",
+                            "y",
+                            "ref",
+                            "label",
+                            "identifier",
+                            "role",
+                            "state",
+                            "value",
+                        ]
+                        .iter()
+                        .any(|key| args.has(key))
+                    {
+                        return Err(args.invalid(
+                            "intent",
+                            "one short tap goal (1–256 characters), without another target",
+                        ));
+                    }
+                    TapRequest::Intent(intent.to_owned())
+                } else {
+                    TapRequest::Direct(target()?)
+                },
                 settle: after_gesture()?,
             },
             Tool::DoubleTap => Self::DoubleTap {
@@ -1056,16 +1161,15 @@ impl ToolCall {
                     .into(),
             },
             Tool::WaitFor => {
-                let query = super::targeting::query(args, true, false)?.ok_or_else(|| {
-                    invalid("wait_for: give a label, identifier, value, role or state.".into())
-                })?;
+                let WaitCondition {
+                    query,
+                    timeout_ms,
+                    gone,
+                } = WaitCondition::parse(args, false)?;
                 Self::WaitFor {
                     query,
-                    timeout_ms: args
-                        .int("timeout_ms", 0, 600_000)?
-                        .map(|v| v as u64)
-                        .unwrap_or(5000),
-                    gone: args.bool("gone")?.unwrap_or(false),
+                    timeout_ms,
+                    gone,
                 }
             }
             Tool::ListApps => Self::ListApps {
@@ -1431,7 +1535,10 @@ impl ToolCall {
             Self::WatchFrame(_) => super::watch::RUNNING_SUMMARY.into(),
             Self::DescribeUi { .. } => "Read UI tree".into(),
             Self::Settle(_) => "Wait for the screen to settle".into(),
-            Self::Tap { target, .. } => format!("Tap {}", target.describe()),
+            Self::Tap { target, .. } => match target {
+                TapRequest::Direct(t) => format!("Tap {}", t.describe()),
+                TapRequest::Intent(_) => "Choose a control to tap".into(),
+            },
             Self::DoubleTap { target, .. } => format!("Double tap {}", target.describe()),
             Self::LongPress { target, .. } => format!("Long press {}", target.describe()),
             Self::Swipe { motion, .. } => format!("Swipe {}", motion.describe()),
@@ -1724,7 +1831,8 @@ mod tests {
         assert_eq!(
             parse("tap", json!({"x": 1, "y": 2})).unwrap().call,
             ToolCall::Tap {
-                target: TapTarget::Point(Point::new(1.0, 2.0)),
+                observation: None,
+                target: TapRequest::Direct(TapTarget::Point(Point::new(1.0, 2.0))),
                 settle: None,
             }
         );

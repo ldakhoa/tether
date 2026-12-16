@@ -93,6 +93,46 @@ fn pinned(
 }
 
 #[tokio::test(start_paused = true)]
+async fn pinned_tap_intents_stay_local_and_recheck_ownership_after_hit_testing() {
+    use tether_core::device::TapDecision;
+    use tether_core::model::{Rect, UiElement};
+
+    let host = Harness::new(vec![]);
+    let phone = host.phone();
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let id = "FAKE-IPHONE";
+    let session = pinned(&host, &holds, id);
+    let button = UiElement::new("Button", Rect::new(20.0, 100.0, 150.0, 40.0)).label("Continue");
+    let tree = UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0))
+        .children(vec![button.clone()]);
+    phone.set_ui_tree(tree);
+    phone.set_tap_decision(TapDecision::Choose(0));
+    let ambiguous = json!({"device":id,"intent":"Proceed to the next screen"});
+    let error = session
+        .call("tap", ambiguous.as_object().unwrap())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("handoff:plan"));
+    assert!(phone.decision_inputs().is_empty());
+    assert!(phone.touches().is_empty());
+
+    let exact = json!({"device":id,"intent":"Continue"});
+    session
+        .call("tap", exact.as_object().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(phone.touches().len(), 2);
+    phone.set_hit_test(move |_| {
+        holds.hold_for_person(id);
+        Ok(Some(button.clone()))
+    });
+    let result = session.call("tap", exact.as_object().unwrap()).await;
+    assert!(matches!(result, Err(ToolFailure::Denied(_))));
+    assert_eq!(phone.touches().len(), 2);
+    assert!(phone.decision_inputs().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn pinned_keyboard_controls_obey_the_hold_and_native_platform_limits() {
     let host = Harness::new(vec![]);
     let holds = Arc::new(FakeDeviceHolds::default());

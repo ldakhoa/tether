@@ -355,6 +355,37 @@ struct SimulatorFeatureLiveTests {
         }
     }
 
+    @Test func immediateReadsSeeTheNewTapCountAndWebContent() async throws {
+        try await withSession { session in
+            try await launchFixture(session)
+            for count in 1...3 {
+                let targets = try await session.uiTreeForTarget().flattened()
+                let button = try #require(targets.first { $0.identifier == "tap-target" })
+                try await session.tap(at: CGPoint(x: button.frame.midX, y: button.frame.midY))
+                let observed = try await session.uiTree().flattened()
+                let label = try #require(observed.first { $0.identifier == "tap-count" })
+                #expect(text(of: label) == "taps \(count)")
+            }
+
+            let open = try await element(id: "open-web", in: session)
+            try await session.tap(at: CGPoint(x: open.frame.midX, y: open.frame.midY))
+            // WebKit starts a separate process. Wait only for the initial page load.
+            let deadline = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline {
+                if try await session.uiTree().flattened().contains(where: { $0.label == "Web Button" }) { break }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            let targets = try await session.uiTreeForTarget().flattened()
+            #expect(targets.contains { $0.label == "Web Heading" })
+            #expect(targets.contains { $0.label == "Paragraph from the web view." })
+            let button = try #require(targets.first { $0.label == "Web Button" })
+            try await session.tap(at: CGPoint(x: button.frame.midX, y: button.frame.midY))
+            let updated = try await session.uiTree().flattened()
+            #expect(updated.contains { $0.label == "Clicked" })
+            #expect(!updated.contains { $0.label == "Web Button" })
+        }
+    }
+
     @Test func rotationTurnsTheAppAndTapsStillLand() async throws {
         try await withSession { session in
             try await launchFixture(session)

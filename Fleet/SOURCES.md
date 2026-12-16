@@ -401,6 +401,8 @@ E392 L5 L6 · FleetSimulatorSlot.retire, FleetSimulatorSlotTests.lateProviderCle
 
 E393 AUTH-MEMBER · H/web/library.js, Packages/TetherWebShared/FleetReview.tsx and the two web-fleet-hub and web-fleet-review test suites. The review responses keep the existing string types when the name is absent.
 
+E394 L1 L4 AUTH · Core/crates/tether-core/tests/device_holds.rs pinned_tap_intents_stay_local_and_recheck_ownership_after_hit_testing, tools/exec.rs, tools/routing.rs, TetherDaemonCore/DaemonBrowser.swift, BrowserCaptureTests, BrowserJevSettings and JevAPIKeyStoreTests. Check both explicit targeting and post-tap observations with cargo test -p tether-core -p tether-ffi, run the named Swift suites and Scripts/test-flow-fleet.mjs with TETHER_TEST_FLEET_BROWSER=1.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

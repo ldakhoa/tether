@@ -33,9 +33,10 @@
   <a href="README.md#building-from-source">ソースからビルド</a>
 </p>
 
-https://github.com/user-attachments/assets/daf44fd0-2a63-4a23-a655-fb382dca1acf
+https://github.com/user-attachments/assets/583e48a0-7f84-4399-a98e-eb5404d8bdbd
 
 <p align="center">
+  <a href="https://tethercli.space/#film">字幕付きで見る</a> ·
   <a href="https://tethercli.space/live/?tour=1&amp;theme=dark&amp;appearance=light"><b>ブラウザでツアーを体験</b></a><br>
   ツアーは架空のデバイスで動作します。最新の操作は <a href="https://github.com/ldakhoa/tether/tree/main">main</a> ブランチで試せます。
 </p>

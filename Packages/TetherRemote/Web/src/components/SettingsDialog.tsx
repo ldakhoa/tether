@@ -25,6 +25,7 @@ import { MacSection, MacSegmentedControl } from '../ui/MacControls.tsx';
 import { MacSelect } from '../ui/MacSelect.tsx';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 import { ThemeGrid } from './ThemeGrid.tsx';
+import { JevSettings, type JevProps } from './JevSettings.tsx';
 
 /** The panes, named and ordered as in the Mac app's Settings. `local` ones hold the page's own
  * settings and always show; the others show when the host has a setting in them. */
@@ -54,6 +55,7 @@ const CODEC_OPTIONS: readonly { value: StreamCodecPreference; label: string }[] 
 ];
 
 interface SettingsDialogProps {
+  jev: JevProps | null;
   open: boolean;
   onClose: () => void;
   showsFrame: boolean;
@@ -97,6 +99,7 @@ function SettingCard({ title, children }: { title: string; children: ReactNode }
 }
 
 export function SettingsDialog({
+  jev,
   open,
   onClose,
   showsFrame,
@@ -168,7 +171,7 @@ export function SettingsDialog({
   }
 
   const selectedTheme = themeById(themeId);
-  const panes = PANES.filter((item) => item.local || settingsInPane(hostSettings, item.id).length > 0);
+  const panes = PANES.filter((item) => item.local || (item.id === 'Agents' && jev) || settingsInPane(hostSettings, item.id).length > 0);
   const shownPane = panes.some((item) => item.id === pane) ? pane : 'General';
   const hostRows = settingsInPane(hostSettings, shownPane);
 
@@ -305,6 +308,11 @@ export function SettingsDialog({
               </SettingCard>
             )}
 
+            {open && shownPane === 'Agents' && jev && (
+              <SettingCard title="Jev">
+                <JevSettings {...jev} />
+              </SettingCard>
+            )}
             {hostRows.length > 0 && (
               <SettingCard title={hostName}>
                 {hostRows.map((setting) => (

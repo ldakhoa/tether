@@ -277,6 +277,8 @@ NS_SWIFT_SENDABLE
 /// field. Nil for other elements.
 @property (nonatomic, readonly, copy, nullable) NSString *placeholder;
 @property (nonatomic, readonly) CGRect frame;
+/// Whether this frame fits in the strip reserved for probing status items.
+@property (nonatomic, readonly) BOOL inStatusBarRegion;
 @property (nonatomic, readonly) BOOL enabled;
 @property (nonatomic, readonly) BOOL selected;
 @property (nonatomic, readonly) BOOL focused;
@@ -285,6 +287,15 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) int pid;
 @property (nonatomic, readonly, copy) NSArray<TSBAXNode *> *children;
 - (instancetype)init NS_UNAVAILABLE;
+@end
+
+/// Hit-test locations for one display, confined to the accessibility read queue.
+/// The version changes with input or a new picture outside a freshly checked
+/// native button. Zero means the frame is unknown.
+NS_SWIFT_SENDABLE
+@interface TSBAXSamplingPlan : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+- (instancetype)initWithFrameVersion:(uint64_t (NS_SWIFT_SENDABLE ^)(NSArray<NSValue *> *buttons))frameVersion;
 @end
 
 /// Reads the iOS accessibility tree through AccessibilityPlatformTranslation and CoreSimulator.
@@ -301,12 +312,16 @@ NS_SWIFT_SENDABLE
 /// screen that no element of the tree covers are hit-tested on a grid, and elements found that
 /// way and missing from the tree come back in `extras` without children: web content, remote
 /// views and other processes' elements the tree walk cannot reach.
+/// A recheck before input or after a full observation can use the plan if the
+/// layout and the previously sampled parts of the picture are unchanged.
 + (void)readTreeOfDevice:(TSBDevice *)device
                displayID:(unsigned int)displayID
                  timeout:(NSTimeInterval)timeout
              maxElements:(NSUInteger)maxElements
                 maxDepth:(NSUInteger)maxDepth
               sampleSize:(CGSize)sampleSize
+            samplingPlan:(nullable TSBAXSamplingPlan *)samplingPlan
+                 recheck:(BOOL)recheck
               completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<TSBAXNode *> *extras, BOOL truncated, NSError *_Nullable error))completion;
 
 + (void)hitTestDevice:(TSBDevice *)device

@@ -78,6 +78,7 @@ import type { DeviceAction } from './components/Sidebar.tsx';
 import { PairDialog } from './components/PairDialog.tsx';
 import { ScreenshotDialog } from './components/ScreenshotDialog.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
+import { offersJev } from './lib/jev.ts';
 import { canChangeHostSettings } from './lib/tetherSettings.ts';
 import { readThemeSettings, setPageTheme } from './lib/pageTheme.ts';
 import type { ThemeMode } from './lib/pageTheme.ts';
@@ -3109,6 +3110,8 @@ function RemoteApp() {
       />
 
       <SettingsDialog
+        jev={connectionRef.current && offersJev(toolNameSet)
+          ? { connection: connectionRef.current, device: selectedDevice, tools: toolNameSet } : null}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         showsFrame={showsFrame}

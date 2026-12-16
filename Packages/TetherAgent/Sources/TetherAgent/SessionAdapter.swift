@@ -13,13 +13,21 @@ internal import TetherCoreFFI
 final class SessionAdapter: FfiSessionHost {
     let session: any DeviceSession
     let gate: (any ScreenGate)?
+    let jevBundleID: @Sendable () -> String?
+    let jevAPIKey: @Sendable () async throws -> String?
 
     private let inputObserver: AgentInputObserver?
     private let touches = Mutex<[UInt32: (Date, CGPoint)]>([:])
 
-    init(_ session: any DeviceSession, gate: (any ScreenGate)? = nil, inputObserver: AgentInputObserver? = nil) {
+    init(
+        _ session: any DeviceSession, gate: (any ScreenGate)? = nil,
+        jevBundleID: @escaping @Sendable () -> String? = { nil },
+        jevAPIKey: @escaping @Sendable () async throws -> String? = { nil }, inputObserver: AgentInputObserver? = nil
+    ) {
         self.session = session
         self.gate = gate
+        self.jevBundleID = jevBundleID
+        self.jevAPIKey = jevAPIKey
         self.inputObserver = inputObserver
     }
 
@@ -315,8 +323,11 @@ final class SessionAdapter: FfiSessionHost {
         }
     }
 
-    func uiTree() async throws -> [FfiUiNode] {
-        try await bridging { FfiUiNode.flatten(try await session.uiTree()) }
+    func uiTree(forTarget: Bool) async throws -> [FfiUiNode] {
+        try await bridging {
+            let tree = try await forTarget ? session.uiTreeForTarget() : session.uiTree()
+            return FfiUiNode.flatten(tree)
+        }
     }
 
     func accessibilityHit(at: FfiPoint) async throws -> FfiUiNode? {
