@@ -114,7 +114,15 @@ impl Alternates {
             if let Some((connection, index, cold)) = grant {
                 others.extend(additions);
                 if index > 0 {
-                    *selection = others.swap_remove(index - 1);
+                    std::mem::swap(selection, &mut others[index - 1]);
+                }
+                // Selected proves the hub dispatched only this target and
+                // dropped its sibling tickets. Let other waiting workers
+                // discover the unused devices under their own deadlines.
+                // Never return an ambiguous attempt or the winner to the pool.
+                let mut assigned = self.assigned.lock().unwrap();
+                for unused in others {
+                    assigned.remove(&unused.row.id);
                 }
                 selection.row.state = if cold { "shutdown" } else { "booted" }.into();
                 return Ok(connection);

@@ -194,6 +194,11 @@ and Mac queue limits. Idle devices without earlier tickets remain available
 when another device has filled the queue. One reservation wins per worker. The hub cancels sibling tickets and
 checks the winner's boot state again before requesting the Mac circuit.
 The runner checks the returned session and revision against that worker's list.
+Only after a confirmed selection can another waiting worker discover one of
+the unused alternatives. It keeps its own deadline and existing tickets and
+joins the back of the queue for any additional busy device. The selected
+device stays assigned. A lost reply releases no candidates for reuse by
+other workers in the run.
 
 While waiting, a worker with fewer than four submitted candidates can
 add a newly available device without losing its place on the others.

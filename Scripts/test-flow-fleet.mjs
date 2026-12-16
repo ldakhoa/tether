@@ -2016,6 +2016,57 @@ test('parallel flow queue respects model, competing claims and pinned targets', 
     await first.call(left.sessionId, 'disconnect_device')
 })
 
+test('parallel workers can adopt an unused queue alternative after a sibling wins', async context => {
+    const { devices, captureAgent, addDemoMac, recordedFlow, read } = await fleet(context)
+    const idle = (await devices()).find(row => row.state === 'booted')
+    assert.ok(idle.model)
+    const owners = []
+    for (const number of [1, 2]) {
+        const row = await addDemoMac(number)
+        assert.equal(row.model, idle.model)
+        const owner = await captureAgent({ uploadBuild: false })
+        await owner.call(row.sessionId, 'connect_device', { revision: row.revision })
+        owners.push({ row, owner })
+    }
+    const [released, held] = owners
+    const earlier = await captureAgent({ uploadBuild: false })
+    const waiting = earlier.call(released.row.sessionId, 'connect_device', {
+        revision: released.row.revision, waitSeconds: 15,
+    }).then(result => result, error => ({ error }))
+    await delay(200)
+    // The first worker gets the idle device. Its other choice is initially
+    // excluded from the sibling's discovery, but neither busy device was claimed.
+    const job = await recordedFlow('hold.yml', 'hold.yml', '--parallel', '2', '--platform', 'ios',
+        '--model', idle.model, '--queue-seconds', '15', '--share-live')
+    const running = async count => {
+        assert.equal(job.exitCode, null, job.errors)
+        const [run] = (await (await read('runs')).json()).items
+        if (!run) return false
+        const detail = await (await read('runs/' + run.id)).json()
+        return detail.watchSessionIds?.length === count
+            && detail.flows.filter(flow => flow.status === 'running').length === count
+    }
+    await until('first worker running', () => running(1))
+    await until('unused alternative returned to sibling discovery', () => job.errors.includes('added a queue candidate'), 65)
+    await released.owner.call(released.row.sessionId, 'disconnect_device')
+    const granted = await waiting
+    if (granted.error) throw granted.error
+    assert.equal(granted.sessionId, released.row.sessionId)
+    assert.ok(await running(1), 'a later worker must not bypass the earlier ticket')
+    await earlier.call(released.row.sessionId, 'disconnect_device')
+    await until('both workers running', () => running(2))
+    assert.ok(job.kill('SIGINT'))
+    await until('parallel cancellation', () => job.exitCode !== null || job.signalCode !== null)
+    await job.done
+    assert.equal(job.exitCode, 130)
+    await until('only the independent owner remains', async () => {
+        const rows = await devices()
+        return [idle, released.row].every(row => rows.find(device => device.sessionId === row.sessionId)?.busy === false)
+            && rows.find(device => device.sessionId === held.row.sessionId)?.busy
+    })
+    await held.owner.call(held.row.sessionId, 'disconnect_device')
+})
+
 test('automatic queue adds a new Mac while the original owner stays connected', async context => {
     const { devices, captureAgent, addDemoMac, run, finish } = await fleet(context)
     const left = (await devices()).find(row => row.state === 'booted')
