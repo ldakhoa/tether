@@ -305,6 +305,8 @@ E344 L5-MCP · Packages/TetherAgent HubLink.beginAgentStart and HubLinkTests, Sc
 
 E345 CI · .github/workflows/fleet-frame.yml steps 9 and 10, GitHub Actions for 89364d1e.
 
+E346 U1 / L1–4 · pinned CHANGELOG.md L276–277 and L283–285, R/Tests/TetherRemoteTests/DeviceSessionsAdmissionTests.swift, R/Sources/TetherRemoteHost/DeviceSessions+Starts.swift within DeviceSessions, Fleet/Tests/web-fleet-hub.test.ts.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,

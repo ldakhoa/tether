@@ -30,7 +30,7 @@ Review H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs, 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
 | [Roadmap L24](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L24) | Confirm browser, agent and CI clients agree on target, owner, build and capacity. | Open |
-| [0.29.0 L276](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L276) | Race automatic platform and build requests and grant each available target only once. | Open |
+| [0.29.0 L276](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L276) | Race automatic platform and build requests and grant each available target only once. | Partial · E220, E290, E296. The hub arbitrates candidate tickets before Mac approval. Exercise platform and build races across independent hosts, feature discovery and the combined lease and boot contract. |
 | [0.27.0 L481](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L481) | Fail interrupted boot and inspection requests on host replacement while preserving successor operations. | Open |
 | [0.19.0 L934](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L934) | Confirm sibling tabs can release their shared hold while another member cannot power it down. | Open |
 | [0.18.0 L1026](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L1026) | Run two simulators and verify installation and launch reach only the pinned device. | Open |
@@ -55,8 +55,8 @@ Review H/src/fleet/queue.rs and MCP waitSeconds.
 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
-| [0.29.0 L277](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L277) | Distribute parallel flows across eligible workers, preferring warm capacity and respecting human holds. | Open |
-| [0.29.0 L284](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L284) | Serialize host boots, prioritize waiting people, bound automation waits and respect memory pressure. | Open |
+| [0.29.0 L277](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L277) | Distribute parallel flows across eligible workers, preferring warm capacity and respecting human holds. | Partial · E290, E332 and E342. Verify reset/install on different real workers, one worker lost mid-run, remaining jobs and per-device JUnit. Shared cold guests shut down after release. |
+| [0.29.0 L284](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L284) | Serialize host boots, prioritize waiting people, bound automation waits and respect memory pressure. | Partial · E341–342, E344 and E346. Check compatibility with older hosts, true pressure and missed heartbeat. Dedicated MCP refuses busy starts immediately, shared MCP waits up to 30 s. |
 
 ## P0 · L4
 
@@ -64,7 +64,7 @@ Review H/src/fleet.rs load, C/src/flow/runner/fleet.rs.
 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
-| [0.29.0 L285](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L285) | Display distinct boot queue and memory pressure explanations consistent with current admission decisions. | Open |
+| [0.29.0 L285](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L285) | Display distinct boot queue and memory pressure explanations consistent with current admission decisions. | Partial · E337 and E346. Fleet/Tests/web-fleet-hub checks both reasons and the picker. Check changing pressure on live desktop and mobile and differences in card wording. |
 | [0.19.0 L923](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L923) | Run slow cold starts on both platforms and verify MCP and flows outwait host diagnostics. | Open |
 
 ## P0 · L5
@@ -75,7 +75,7 @@ Review DaemonOptions, DeviceSessions and HubLink.
 |---|---|---|
 | [Roadmap L143](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L143) | Disable automation and verify manual QA remains fully usable with existing permission boundaries. | Open |
 | [0.29.0 L271](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L271) | Boot reduced-service iOS workers, verify retained services and measure impact on neighbors. | Open |
-| [0.29.0 L283](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L283) | Enforce weighted automation limits and reclaim only idle automation-owned devices under pressure. | Open |
+| [0.29.0 L283](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L283) | Enforce weighted automation limits and reclaim only idle automation-owned devices under pressure. | Partial · E341, E346. R/Sources/TetherRemoteHost/DeviceSessions enforces weighted caps. Idle eviction uses last activity. Confirm pressure reclamation and deliberate differences in post-release retention. |
 | [0.29.0 L290](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L290) | Launch Wallet reliably with reduced services and verify required dependencies remain available. | Open |
 | [0.29.0 L291](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L291) | Recover normal simulator services after a corrupted override record without overwriting original preferences. | Open |
 

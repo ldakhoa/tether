@@ -1991,6 +1991,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E345 · CI / U4 · 89364d1e. [Core](https://github.com/ldakhoa/tether/actions/runs/49771236558) passed. [Hosted simulator](https://github.com/ldakhoa/tether/actions/runs/49771236525/job/153330688063) received a Watch frame but failed the cold iOS suite. Keep this run separate from E340–344. Investigate the failed step and verify on the next revision.
 
+- E346 · L1–4 / U1 · Detailed comparison of pinned changelog lines 276–277 and 283–285 with E220, E290, E296, E332, E337 and E341–344. Local tests in DeviceSessionsAdmissionTests covered automatic cap bounds, critical memory, a waiting person ahead of a flow and a queued agent giving up at 30 s. Web tests passed for both start wait reasons, build picker load exceptions and personal resume on overloaded hosts. The reference reclaims one idle guest on a critical-memory refusal. The Mac start blocker here refuses the new flow without that reclamation. Existing cold shared guests are shut down on release. Idle eviction at the cap depends on last activity. Keep the pressure difference and real two-host comparison open.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
