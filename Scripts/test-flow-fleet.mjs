@@ -20,7 +20,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, privateIOS = false, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -295,6 +295,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         progress('Second account signed in over HTTPS and Watch access checks passed')
     }
     progress('Test credentials issued')
+    if (preboot) {
+        preboot()
+        progress('Verified frame simulator boot')
+    }
     const deviceEnv = liveName ? Object.fromEntries(['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'ANDROID_AVD_HOME', 'TMPDIR']
         .filter(key => process.env[key]).map(key => [key, process.env[key]])) : {}
     // The SDK, local adb server and daemon need the same Android user and
@@ -1491,7 +1495,13 @@ if (process.env.TETHER_LIVE_FRAME) {
         : 'live device sends its first watch frame through the hub'
     const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
         : process.env.TETHER_TEST_IOS_LOGIN === '1' ? 780_000 : 330_000
-    test(title, { timeout: suite ? suiteTimeout : 180_000 }, async context => {
+    // The bounded Python boot (30s inventory + 360s bootstatus) used to run
+    // outside Node. Keep the original frame budget for everything else.
+    const iosFrame = !suite && process.env.TETHER_LIVE_FRAME === 'ios'
+    const frameBudget = 180_000
+    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) }, async context => {
+        const started = performance.now()
+        let preboot
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
         assert.equal(process.env.TETHER_SIM_HELD, '1')
@@ -1513,12 +1523,22 @@ if (process.env.TETHER_LIVE_FRAME) {
             assert.ok(process.env.ANDROID_AVD_HOME)
             assert.equal(Boolean(process.env.TETHER_EMULATOR_PID), !suite)
         } else {
-            const { simulatorSet } = await import('./fixtures/fleet-simulator.mjs')
+            const { simulatorSet, bootFrameSimulator } = await import('./fixtures/fleet-simulator.mjs')
             const firstBoot = suite && process.env.TETHER_TEST_IOS_LOGIN === '1'
             const id = process.env.TETHER_SIM_UDIDS
             const listing = JSON.parse(execFileSync('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
                 { timeout: 30_000, killSignal: 'SIGKILL' }))
-            deviceSet = simulatorSet(listing, { id, name: liveName, firstBoot })
+            deviceSet = simulatorSet(listing, { id, name: liveName, firstBoot: firstBoot || iosFrame })
+            if (iosFrame) {
+                assert.equal(process.env.TETHER_HEAVY_HELD, '1')
+                preboot = () => {
+                    assert.ok(performance.now() - started < frameBudget, 'frame setup exceeded budget')
+                    const boot = bootFrameSimulator({ id, name: liveName }, deviceSet)
+                    context.after(() => {
+                        assert.ok(performance.now() - started - boot < frameBudget, 'frame exceeded non-boot budget')
+                    })
+                }
+            }
             if (firstBoot) context.diagnostic('Verified stopped simulator before Fleet first boot')
             else if (suite) execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', id],
                 { timeout: 60_000, killSignal: 'SIGKILL' })
@@ -1533,7 +1553,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         }
         const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite,
             hub, daemon, raceClaims, recoverHub, checkExpiry } = await fleet(context, {
-            android, liveName, deviceSet, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
+            android, liveName, deviceSet, preboot, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
         })
         if (expiry) return checkExpiry(target)
         let input

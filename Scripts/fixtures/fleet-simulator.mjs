@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { dirname, isAbsolute, basename } from 'node:path'
 
@@ -18,4 +20,21 @@ export function simulatorSet(inventory, { name, id, firstBoot }) {
     const container = dirname(row.dataPath)
     assert.ok(basename(container) === id && basename(row.dataPath) === 'data', 'unexpected simulator data directory')
     return dirname(container)
+}
+
+// Only called under with-simulator.sh and heavy.sh. The Python fixture
+// independently verifies the target and bounds simctl bootstatus to 360s.
+export function bootFrameSimulator(target, deviceSet, run = execFileSync) {
+    function verify(firstBoot) {
+        const inventory = JSON.parse(run('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
+            { timeout: 30_000, killSignal: 'SIGKILL' }))
+        assert.ok(simulatorSet(inventory, { ...target, firstBoot }) === deviceSet, 'simulator set changed')
+    }
+    verify(true)
+    const start = performance.now()
+    run('/usr/bin/python3', ['-I', fileURLToPath(new URL('./flow_simulator.py', import.meta.url)),
+        'boot', target.name, target.id], { stdio: ['ignore', 'ignore', 'inherit'] })
+    const elapsed = performance.now() - start
+    verify(false)
+    return elapsed
 }

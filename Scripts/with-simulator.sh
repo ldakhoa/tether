@@ -112,10 +112,11 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 
 export TETHER_SIM_UDIDS="$devices"
-# The shared login probe must observe Fleet's first boot, with the same
-# machine-wide slot, memory gate and exit cleanup as prebooted frame tests.
-if [[ $fleet_ios == 1 && ${TETHER_FRAME_MODE:-} == suite && ${TETHER_TEST_IOS_LOGIN:-} == 1 ]]; then
-    echo "Leaving the newly created simulator stopped for Fleet's first boot." >&2
+# Frame tests issue credentials before preboot. The login suite lets Fleet
+# perform the first boot. Both still run under the slot and memory gate.
+if [[ $fleet_ios == 1 && ( ${TETHER_FRAME_MODE:-} == frame ||
+    ( ${TETHER_FRAME_MODE:-} == suite && ${TETHER_TEST_IOS_LOGIN:-} == 1 ) ) ]]; then
+    echo "Leaving the newly created simulator stopped for Fleet setup." >&2
     TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
         "$@"
     exit 0
