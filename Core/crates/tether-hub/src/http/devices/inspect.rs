@@ -197,6 +197,7 @@ async fn inspect(
 ) -> Result<Payload, Failure> {
     let circuit = lease.open().await.map_err(|reason| match reason {
         CircuitError::Busy => BUSY,
+        CircuitError::Unavailable => UNAVAILABLE,
         CircuitError::Overloaded => OVERLOADED,
         CircuitError::TimedOut => TIMEOUT,
         _ => LOST,
@@ -298,7 +299,8 @@ pub(super) async fn read(
     let Ok(_slot) = shared.inspections.try_acquire() else {
         return refuse(BUSY);
     };
-    let mut lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
+    let mut lease = match shared.reserve_inspection(&target.host, &target.device, &target.revision)
+    {
         Ok(lease) => lease,
         Err(CircuitError::Overloaded) => return refuse(OVERLOADED),
         Err(CircuitError::Busy) => return refuse(UNAVAILABLE),

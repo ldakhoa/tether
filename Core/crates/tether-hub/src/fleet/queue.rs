@@ -1,4 +1,4 @@
-use super::{AgentLease, CircuitError, LiveHost, Shared, lock};
+use super::{AgentLease, AgentPurpose, CircuitError, LiveHost, Shared, lock};
 use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::{Instant, timeout_at};
@@ -310,7 +310,7 @@ impl Shared {
             }
             // Only waiting consumes queue slots. An idle device with no
             // earlier tickets remains usable even when a sibling is saturated.
-            match self.reserve_locked(host, id, device, revision) {
+            match self.reserve_locked(host, id, device, revision, AgentPurpose::Automation) {
                 Err(CircuitError::Busy | CircuitError::Overloaded) => {}
                 result => return result,
             }
@@ -379,7 +379,13 @@ impl Shared {
                             host.queue.0.sort_by_key(|entry| {
                                 entry.device == device && entry.principal == principal
                             });
-                            return Ok(self.grant_locked(host, id, device, revision));
+                            return Ok(self.grant_locked(
+                                host,
+                                id,
+                                device,
+                                revision,
+                                AgentPurpose::Automation,
+                            ));
                         }
                     }
                 };

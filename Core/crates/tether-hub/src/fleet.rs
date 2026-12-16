@@ -174,9 +174,16 @@ enum AgentPhase {
     Observed(Option<String>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentPurpose {
+    Automation,
+    Inspection,
+}
+
 enum AgentSlot {
     Active {
         revision: String,
+        purpose: AgentPurpose,
         phase: AgentPhase,
         cancelled: CancellationToken,
     },
@@ -521,6 +528,7 @@ pub enum CircuitError {
     Overloaded,
     NotConnected,
     Busy,
+    Unavailable,
     QueueExpired,
     TimedOut,
     Unknown,
@@ -1000,11 +1008,25 @@ impl Shared {
             // A pre-dispatch conflict still goes through candidate selection.
             for row in &devices {
                 let Some(AgentSlot::Active {
-                    phase, cancelled, ..
+                    phase,
+                    cancelled,
+                    purpose,
+                    ..
                 }) = host.agent_leases.get_mut(&row.id)
                 else {
                     continue;
                 };
+                // Inspection cannot boot a guest. Cancel an outstanding open
+                // even when the device revision survives a state transition.
+                if *purpose == AgentPurpose::Inspection
+                    && !matches!(phase, AgentPhase::Reserved)
+                    && (row.state != "booted"
+                        || row.start.is_some()
+                        || row.unavailable_reason.is_some())
+                {
+                    cancelled.cancel();
+                    continue;
+                }
                 match (&*phase, &row.session) {
                     (AgentPhase::Reserved, _) | (AgentPhase::Dispatched, None) => {}
                     (AgentPhase::Dispatched, Some(session)) if session.holder == HOLDER_AGENT => {
@@ -1518,7 +1540,18 @@ impl Shared {
     ) -> Result<AgentLease<'a>, CircuitError> {
         let mut hosts = lock(&self.hosts);
         let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
-        self.reserve_locked(host, id, device, revision)
+        self.reserve_locked(host, id, device, revision, AgentPurpose::Automation)
+    }
+
+    pub(crate) fn reserve_inspection<'a>(
+        &'a self,
+        id: &'a str,
+        device: &'a str,
+        revision: &str,
+    ) -> Result<AgentLease<'a>, CircuitError> {
+        let mut hosts = lock(&self.hosts);
+        let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
+        self.reserve_locked(host, id, device, revision, AgentPurpose::Inspection)
     }
 
     fn reserve_locked<'a>(
@@ -1527,6 +1560,7 @@ impl Shared {
         id: &'a str,
         device: &'a str,
         revision: &str,
+        purpose: AgentPurpose,
     ) -> Result<AgentLease<'a>, CircuitError> {
         if !host.matches_agent(device, revision) {
             return Err(CircuitError::NotConnected);
@@ -1534,14 +1568,15 @@ impl Shared {
         if host.overloaded_until(self.load_limit).is_some() {
             return Err(CircuitError::Overloaded);
         }
+        let cold = host.agent_cold(device).ok_or(CircuitError::Busy)?;
         if host.pending_circuits >= MAX_PENDING_CIRCUITS
-            || host.agent_cold(device).is_none()
+            || (cold && purpose == AgentPurpose::Inspection)
             || host.queue.pending(device)
             || host.agent_leases.contains_key(device)
         {
             return Err(CircuitError::Busy);
         }
-        Ok(self.grant_locked(host, id, device, revision))
+        Ok(self.grant_locked(host, id, device, revision, purpose))
     }
 
     fn grant_locked<'a>(
@@ -1550,12 +1585,14 @@ impl Shared {
         id: &'a str,
         device: &'a str,
         revision: &str,
+        purpose: AgentPurpose,
     ) -> AgentLease<'a> {
         let disconnected = host.cancel.child_token();
         host.agent_leases.insert(
             device.to_owned(),
             AgentSlot::Active {
                 revision: revision.to_owned(),
+                purpose,
                 phase: AgentPhase::Reserved,
                 cancelled: disconnected.clone(),
             },
@@ -1619,13 +1656,19 @@ impl Shared {
             // so even an immediate response sees the registered request.
             let dispatch = if let Some(lease) = agent {
                 let Some(AgentSlot::Active {
-                    phase, cancelled, ..
+                    phase,
+                    cancelled,
+                    purpose,
+                    ..
                 }) = host.agent_leases.get_mut(lease.device)
                 else {
                     return Err(CircuitError::NotConnected);
                 };
                 if !matches!(phase, AgentPhase::Reserved) || cancelled.is_cancelled() {
                     return Err(CircuitError::NotConnected);
+                }
+                if cold && *purpose == AgentPurpose::Inspection {
+                    return Err(CircuitError::Unavailable);
                 }
                 Some(phase)
             } else {

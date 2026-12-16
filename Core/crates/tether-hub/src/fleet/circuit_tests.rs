@@ -1824,3 +1824,55 @@ async fn pending_circuit_skips_abandoned_opens_and_stops_at_each_deadline() {
         Err(CircuitError::Unknown)
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn inspection_requires_a_booted_guest_before_dispatch_and_pending_claim() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let (mut client, revisions) = agent_host(&shared, "one");
+    let connection = lock(&shared.hosts)["one"].connection;
+    let state = |value: &str| {
+        let mut inventory = lock(&shared.hosts)["one"].devices.clone();
+        inventory[0].state = value.into();
+        shared.set_devices("one", connection, inventory);
+    };
+    let inspect = || shared.reserve_inspection("one", "a", &revisions["a"]);
+
+    // A request can be parsing its body when the device shuts down.
+    state("shutdown");
+    assert!(matches!(inspect(), Err(CircuitError::Busy)));
+    state("booted");
+    let lease = inspect().unwrap();
+    state("shutdown");
+    assert!(matches!(lease.open().await, Err(CircuitError::Unavailable)));
+    assert!(client.try_recv().is_err());
+    drop(lease);
+
+    // A queued open can also outlive the inventory that authorized it.
+    state("booted");
+    let inspection = inspect().unwrap();
+    let mut open = Box::pin(inspection.open());
+    assert!(open.as_mut().now_or_never().is_none());
+    let message = client.try_recv().unwrap();
+    let HubMessage::OpenAgentCircuit { circuit, .. } = &message else {
+        panic!("missing inspection");
+    };
+    assert!(shared.control_current("one", connection, &message));
+    state("shutdown");
+    assert!(inspection.disconnected.is_cancelled());
+    assert!(!shared.control_current("one", connection, &message));
+    assert!(matches!(
+        shared.claim_circuit(circuit, "one"),
+        Err(CircuitError::Unknown)
+    ));
+    drop(open);
+    drop(inspection);
+    assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
+
+    // The same revision is still a valid cold automation candidate.
+    let automation = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let wait = automation.dispatch(None).unwrap();
+    assert!(wait.cold);
+    assert!(shared.control_current("one", connection, &client.try_recv().unwrap()));
+    assert!(shared.claim_circuit(&wait.circuit, "one").is_ok());
+}
