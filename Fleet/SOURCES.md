@@ -284,6 +284,7 @@ E329 P0-02 / P0-03 · 2a48cd28 Scripts/fixtures/ios-session/Info.plist and Sessi
 E330 L1 / L2 · bfe715d2 H/src/fleet.rs and fleet/circuit_tests.rs, DeviceSummary in tether-hub-link/src/protocol.rs.
 E331 L2 · e5f1fd7e H/src/http/devices.rs and docs/fleet-cli.md, e7760861 runs 49757011738, 49757011886 and 49757011746.
 E332 L1–4 / MEDIA · dc5f6f85 Makefile test-flow-fleet and Scripts/test-flow-fleet.mjs, E322 volume procedure.
+E333 P0-02 / P0-03 / P1-02 · e7760861 hosted 49757011749 and 93c7d17c Scripts/fixtures/fleet-simulator.mjs and tests, TETHER_TEST_FLEET_RACE=1 ios-frame.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
