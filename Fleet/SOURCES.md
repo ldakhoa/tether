@@ -317,6 +317,18 @@ E350 P0-04 · TETHER_TEST_BROWSER_BOOT_LOSS=1 bash Scripts/test-flow-live.sh ios
 
 E351 SAFE · swift test --package-path Packages/TetherRemote -j 4 with and without --no-parallel. BrowserAccessTests.swift, EmulatorNetworkRecoveryTests.swift and related loopback suites.
 
+E352 CI · job 153330688063 on macos-26. Scripts/test-flow-fleet.mjs externalSuite, fleet-diagnostics.mjs, tether-hub-link/src/agent.rs run_claimed. Compare E295, E311 and E333.
+
+E353 L4 L6 · R/Sources/TetherRemoteHost/DeviceSessions/DeviceSessions.swift update. R/Tests/TetherRemoteTests/SessionCleanupTests.swift outsideBootCannotConsumeCapacityOrBeEvicted, browserRestartAndHandoffKeepOriginalBootOwnership and joinedMacLeavesOutsideAndPreexistingBootsRunning.
+
+E354 L4 U2 · R/Sources/TetherRemoteHost/DeviceSessions/DeviceSessions+Starts.swift, HostClientSession.startsDevice, tether-core/src/tools/session.rs. DeviceSessionsAdmissionTests.idleLocalGuestStaysWhileAnyBrowserIsWatching and RemoteToolTests.browserBootToolJournalsBeforeDispatch.
+
+E355 SES · R/Web/src/lib/pageSessions.ts and sessions.ts, App.tsx, components/Sessions.tsx and CanvasPanel.tsx. Scripts/fixtures/fleet-browser.mjs checkMemberTabs, Scripts/test-flow-fleet.mjs two browser accounts and browser cold boot with TETHER_TEST_FLEET_BROWSER=1.
+
+E356 CI SAFE · tether-hub-link/src/agent/local.rs LeaseTrace, agent.rs run_claimed and Scripts/fixtures/fleet-diagnostics.mjs leaseEndings. TETHER_TEST_PROOF_TIMING=1 in debug builds only.
+
+E357 CI L1 · .github/workflows/fleet-frame.yml, Scripts/fixtures/check_fleet_slots.py --leases and R/Tests/TetherRemoteTests/SessionCleanupTests.swift renewingAgentReschedulesExpiryWithoutWakingMembers and renewingAgentKeepsEarlierConfirmationDeadline.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
