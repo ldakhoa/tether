@@ -20,9 +20,9 @@ private final class FrameSamples: Sendable {
     }
 
     func drain() -> (Int, [Double]) {
-        batch.withLock {
-            defer { $0 = (0, []) }
-            return ($0.count, $0.gaps)
+        batch.withLock { current in
+            defer { current = (0, []) }
+            return (current.count, current.gaps)
         }
     }
 }

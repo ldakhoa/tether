@@ -277,13 +277,19 @@ struct LoopbackTests {
         let loop = try await Loopback()
         let session = try await loop.pair()
         defer { session.close() }
-        let devices = Mutex<[RemoteDevice]>([])
+        final class ObservedDevices: Sendable {
+            let latest = Mutex<[RemoteDevice]>([])
+
+            var state: RemoteDeviceState? {
+                latest.withLock { $0.first { $0.id == "FAKE-IPHONE" }?.state }
+            }
+        }
+        let devices = ObservedDevices()
         let watcher = Task {
-            for await list in session.deviceUpdates() { devices.withLock { $0 = list } }
+            for await list in session.deviceUpdates() { devices.latest.withLock { $0 = list } }
         }
         defer { watcher.cancel() }
-        func state() -> RemoteDeviceState? { devices.withLock { $0.first { $0.id == "FAKE-IPHONE" }?.state } }
-        try await eventually("the device list") { state() == .booted }
+        try await eventually("the device list") { devices.state == .booted }
 
         let first = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
         let before = try loop.session()
@@ -297,10 +303,10 @@ struct LoopbackTests {
         try await eventually("the stream to end") { ended.withLock { $0 } != nil }
         #expect(ended.withLock { $0 } == "Fake iPhone is not running.")
         try await eventually("the old session to close") { before.isInvalidated }
-        try await eventually("the device to stop") { state() == .shutdown }
+        try await eventually("the device to stop") { devices.state == .shutdown }
 
         try await loop.backend.boot(DeviceID("FAKE-IPHONE"))
-        try await eventually("the device to run again") { state() == .booted }
+        try await eventually("the device to run again") { devices.state == .booted }
         let second = try await session.startStream(deviceID: "FAKE-IPHONE", maxFPS: 60)
         let after = try loop.session()
         #expect(after !== before)
