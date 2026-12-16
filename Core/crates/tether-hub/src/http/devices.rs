@@ -65,10 +65,7 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 continue;
             };
             if !matches!(entry["kind"].as_str(), Some("simulator" | "emulator"))
-                || device.is_empty()
-                || device.len() > 256
-                || device.trim() != device
-                || device.chars().any(char::is_control)
+                || !tether_hub_link::protocol::agent_device_id(device)
             {
                 continue;
             }

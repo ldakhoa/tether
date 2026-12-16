@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, StreamExt};
 use tether_hub_link::protocol::{
-    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_ADMISSION,
-    FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
-    FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
-    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
+    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, FEATURE_ADMISSION, FEATURE_DEVICE_AGENT,
+    FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_RUNTIMES,
+    FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage,
+    HubMessage, PROTOCOL_VERSION, truncate,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -257,14 +257,7 @@ fn text(message: &HubMessage) -> Message {
 fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
     match message {
         HostMessage::Runtimes { inventory } => shared.set_runtimes(id, connection, inventory),
-        HostMessage::Devices { devices } => {
-            let devices: Vec<DeviceSummary> = devices
-                .into_iter()
-                .take(MAX_DEVICES)
-                .map(DeviceSummary::truncated)
-                .collect();
-            shared.set_devices(id, connection, devices);
-        }
+        HostMessage::Devices { devices } => shared.set_devices(id, connection, devices),
         HostMessage::PairingCode { request, code } => {
             let digits: String = code.chars().filter(char::is_ascii_digit).collect();
             let result = if (6..=9).contains(&digits.len()) && digits.len() == code.trim().len() {

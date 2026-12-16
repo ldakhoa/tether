@@ -1317,9 +1317,9 @@ async fn reconnects_after_the_hub_restarts() {
 
 // MARK: Load
 
-fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary {
+fn device(id: u32, name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary {
     tether_hub_link::DeviceSummary {
-        id: format!("00000000-0000-0000-0000-{:0>12}", name.len()),
+        id: format!("00000000-0000-0000-0000-{id:012}"),
         name: name.into(),
         kind: kind.into(),
         platform: "iOS".into(),
@@ -1339,10 +1339,10 @@ fn busy_mac() -> std::sync::Arc<StandIn> {
     std::sync::Arc::new(StandIn {
         runtimes: None,
         devices: vec![
-            device("Test iPhone", "simulator", "booted"),
-            device("Test iPad", "simulator", "shutdown"),
-            device("Real iPhone", "physical", "booted"),
-            device("Test Pixel", "emulator", "booting"),
+            device(1, "Test iPhone", "simulator", "booted"),
+            device(2, "Test iPad", "simulator", "shutdown"),
+            device(3, "Real iPhone", "physical", "booted"),
+            device(4, "Test Pixel", "emulator", "booting"),
         ],
         code: "123456".into(),
         requesters: std::sync::Mutex::new(Vec::new()),
@@ -1487,6 +1487,23 @@ async fn lists_a_mac_from_before_load_reports_and_tolerates_newer_messages() {
     assert_eq!(host["load"], serde_json::Value::Null);
     assert_eq!(host["level"], "unknown");
     assert_eq!((&host["free"], &host["total"]), (&0.into(), &1.into()));
+
+    // A legacy reporter need not implement the new inventory checks. A
+    // different spelling of the same ID hides both rows on the hub, even
+    // when the duplicate is a USB device. A clean report can recover.
+    let mut ambiguous = devices("booted");
+    let mut alias = ambiguous["devices"][0].clone();
+    alias["id"] = alias["id"].as_str().unwrap().to_lowercase().into();
+    alias["kind"] = "physical".into();
+    ambiguous["devices"].as_array_mut().unwrap().push(alias);
+    send(&mut control, ambiguous).await;
+    eventually("neither conflicting target is advertised", async || {
+        let host = fleet.get("/api/fleet", &cookie).await.json()["hosts"][0].clone();
+        host["connected"] == true
+            && host["total"] == 0
+            && host["devices"].as_array().is_some_and(Vec::is_empty)
+    })
+    .await;
 
     // A message from a later version, which this hub does not know, leaves the link up.
     send(

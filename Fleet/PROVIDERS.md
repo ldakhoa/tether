@@ -20,6 +20,20 @@ local ID. The Swift registry hides conflicting IDs from its merged
 inventory, retires any cached session for them and refuses an explicit
 lookup while the conflict persists. Give each backend a distinct ID too.
 
+The connector and hub independently check the full report for duplicate
+IDs before keeping up to 500 rows. Both spellings of an ambiguous ID are
+withdrawn even when the other row is a USB device or beyond row 500.
+A clean report can restore the device with a new claim revision. A worker
+advertised as single-use withdraws its entire offering if multiple rows
+arrive, even when only one would pass validation.
+
+Device IDs, session IDs and member IDs must be nonempty, with no control
+characters or surrounding whitespace, and at most 200 Unicode scalar
+values. The agent path additionally requires device IDs of at most 256
+UTF-8 bytes. Supply the exact IDs. A long identifier cannot be shortened
+to a prefix and a malformed hold cannot turn into a free device. A legacy
+hold without a session ID remains a hold. Display labels can be shortened.
+
 When multiple backends register directly with Rust, inventory listing can
 still show devices from backends that answered. Exact virtual-device
 checks and actions routed by ID require all registered backends to answer
@@ -175,6 +189,8 @@ Run from Core with the repository build lock.
 ../Scripts/heavy.sh swift test --package-path ../Packages/TetherCore --filter DeviceIdentityTests
 ../Scripts/heavy.sh cargo test -p tether-hub-link agent::tests
 ../Scripts/heavy.sh cargo test -p tether-hub-link wire_size
+../Scripts/heavy.sh cargo test -p tether-hub-link --lib -- inventory_limit report_limits
+../Scripts/heavy.sh cargo test -p tether-hub --lib -- inventory_collision member_confirmation
 ../Scripts/heavy.sh cargo test -p tether-hub --test hub holds_back_a_mac
 ../Scripts/heavy.sh cargo test -p tether-hub --test library devices::
 ```

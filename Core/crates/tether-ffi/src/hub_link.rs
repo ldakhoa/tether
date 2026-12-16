@@ -479,25 +479,23 @@ impl HostActions for Actions {
             .devices()
             .await
             .into_iter()
-            .map(|device| {
-                DeviceSummary {
-                    id: device.id,
-                    name: device.name,
-                    kind: device.kind,
-                    platform: device.platform,
-                    os_version: device.os_version,
-                    service_tier: device.service_tier,
-                    capabilities: device_capabilities(device.capabilities),
-                    state: device.state,
-                    session: device.session.map(SessionSummary::from),
-                    start: device.start.map(|start| StartSummary {
-                        reason: start.reason,
-                        until: start.until,
-                    }),
-                    model: device.model,
-                    unavailable_reason: device.unavailable_reason,
-                }
-                .truncated()
+            // Keep opaque IDs intact until the connector can check all rows.
+            .map(|device| DeviceSummary {
+                id: device.id,
+                name: device.name,
+                kind: device.kind,
+                platform: device.platform,
+                os_version: device.os_version,
+                service_tier: device.service_tier,
+                capabilities: device_capabilities(device.capabilities),
+                state: device.state,
+                session: device.session.map(SessionSummary::from),
+                start: device.start.map(|start| StartSummary {
+                    reason: start.reason,
+                    until: start.until,
+                }),
+                model: device.model,
+                unavailable_reason: device.unavailable_reason,
             })
             .collect()
     }
@@ -983,7 +981,10 @@ mod tests {
                 refusing.start_pairing("Test team", None).await,
                 Err("Not now, Test team.".to_owned())
             );
-            let devices = actions.devices().await;
+            let devices = tether_hub_link::protocol::bounded_inventory(
+                actions.devices().await,
+                actions.single_use(),
+            );
             assert_eq!(devices.len(), 1);
             assert_eq!(devices[0].os_version.as_deref(), Some("26.3"));
             assert!(devices[0].capabilities.contains("ui_tree"));

@@ -435,6 +435,8 @@ E407 SAFE-WS · Packages/TetherRemote/Sources/TetherRemoteKit/RemoteChannel.swif
 
 E408 CI-FRAME · Scripts/test-flow-fleet.mjs, Scripts/fixtures/fleet-input/{session,keyboard}.mjs and their tests. Run the fixture step in fleet-frame.yml and the two E388 commands. Preserve errors both before and during release. Compare exact flag shapes including late matches and unrelated screens. Keep input, credentials, guest data and raw MCP errors out of the logs. The full GitHub job and step links apply only to 202de47e.
 
+E409 L1 L2 L7 · Core/crates/tether-hub-link/src/{protocol,connector}.rs, tether-ffi/src/hub_link.rs, tether-hub/src/{control,fleet,http/devices}.rs, fleet/circuit_tests.rs and tests/hub.rs. See PROVIDERS.md for targeted checks. Run locked tests and Clippy for tether-hub-link, tether-hub, tether-ffi and tether-fleet-client. For the separate input failure use the E388 Android command with the E408 diagnostic and a fresh API 35 guest.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

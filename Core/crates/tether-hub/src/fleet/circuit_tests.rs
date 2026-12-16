@@ -1187,6 +1187,13 @@ async fn member_confirmation_requires_current_mac_unique_device_and_live_roster(
     let mut duplicate = rows.clone();
     duplicate.push(rows[0].clone());
     assert!(check(duplicate).is_empty());
+    let mut mixed = rows.clone();
+    let mut alias = mixed[0].clone();
+    alias.id = alias.id.to_uppercase();
+    alias.kind = "physical".into();
+    alias.session = None;
+    mixed.push(alias);
+    assert!(check(mixed).is_empty());
     let mut waiting = rows.clone();
     waiting[0].session.as_mut().unwrap().state = SESSION_WAITING.into();
     assert!(check(waiting).is_empty());
@@ -1752,6 +1759,64 @@ async fn saturated_alternative_obeys_budget_connection_and_group_cancellation() 
     assert!(
         first.try_recv().is_err() && second.try_recv().is_err() && replacement.try_recv().is_err()
     );
+}
+
+#[tokio::test]
+async fn inventory_collision_cannot_mint_two_leases_for_the_same_local_id() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let (_other, second) = agent_host(&shared, "two");
+    let held = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let connection = held.connection;
+    let devices = lock(&shared.hosts)["one"].devices.clone();
+    let mut conflict = devices.clone();
+    let mut alias = devices[0].clone();
+    alias.id = "A".into();
+    conflict.push(alias);
+    shared.set_devices("one", connection, conflict);
+    let offered = lock(&shared.hosts)["one"].agent_revisions.clone();
+    if let Some(revision) = offered.get("A") {
+        assert!(
+            shared.reserve_agent("one", "A", revision).is_err(),
+            "the hub offered a second lease while the first was still live"
+        );
+    }
+    assert!(held.disconnected.is_cancelled());
+    assert!(held.open().await.is_err());
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered["b"], revisions["b"]);
+    assert!(shared.reserve_agent("one", "b", &revisions["b"]).is_ok());
+    assert!(shared.reserve_agent("two", "a", &second["a"]).is_ok());
+    drop(held);
+    shared.set_devices("one", connection, devices);
+    assert!(shared.reserve_agent("one", "a", &revisions["a"]).is_err());
+    let fresh = lock(&shared.hosts)["one"].agent_revisions["a"].clone();
+    assert_ne!(fresh, revisions["a"]);
+    assert!(shared.reserve_agent("one", "a", &fresh).is_ok());
+}
+
+#[tokio::test]
+async fn inventory_collision_stops_an_open_without_retargeting_or_replaying() {
+    for kind in ["simulator", "physical"] {
+        let (_folder, shared) = agent_hub();
+        let (mut receiver, revisions) = agent_host(&shared, "one");
+        let held = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+        let mut open = Box::pin(held.open());
+        tokio::select! {
+            _ = &mut open => panic!("waiting for circuit"),
+            message = receiver.recv() => assert!(matches!(message, Some(HubMessage::OpenAgentCircuit { .. }))),
+        }
+        let mut inventory = lock(&shared.hosts)["one"].devices.clone();
+        let mut alias = inventory[0].clone();
+        alias.kind = kind.into();
+        alias.id = "A".into();
+        inventory.push(alias);
+        shared.set_devices("one", held.connection, inventory);
+        assert!(held.disconnected.is_cancelled());
+        assert!(!held.begin_release());
+        assert!(receiver.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

@@ -20,6 +20,7 @@
 //!   message ends that direction (as a TCP FIN does), and a close frame ends both. Text messages
 //!   are not used on a circuit.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -427,16 +428,62 @@ pub const START_AFTER_ANOTHER: &str = "another_starting";
 /// [`StartSummary::reason`]: the Mac is critically short of memory.
 pub const START_LOW_MEMORY: &str = "low_memory";
 
+/// Opaque keys must fit the report exactly. A truncated prefix can refer
+/// to another device, member or grant. Display labels are independently bounded.
+fn exact_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= MAX_FIELD_CHARS
+        && !value.chars().any(char::is_control)
+}
+
+/// An agent dispatch also has a byte limit independent of character count.
+pub fn agent_device_id(value: &str) -> bool {
+    value.len() <= 256 && exact_key(value)
+}
+
+/// Apply on the reporting Mac and again on the receiving hub. The local
+/// registry rejects case collisions across all providers, including USB.
+/// Compare every ID before the row limit, and never let filtering turn an
+/// invalid single-use inventory into an offer for just one of its devices.
+pub fn bounded_inventory(devices: Vec<DeviceSummary>, single_use: bool) -> Vec<DeviceSummary> {
+    if single_use && devices.len() != 1 {
+        return Vec::new();
+    }
+    let mut unique = HashMap::new();
+    for row in &devices {
+        unique
+            .entry(row.id.to_lowercase())
+            .and_modify(|one| *one = false)
+            .or_insert(true);
+    }
+    devices
+        .into_iter()
+        .take(MAX_DEVICES)
+        .filter(|row| {
+            exact_key(&row.id)
+                && unique[&row.id.to_lowercase()]
+                && row.session.as_ref().is_none_or(|hold| {
+                    hold.id.as_deref().is_none_or(exact_key)
+                        && hold
+                            .member
+                            .as_ref()
+                            .is_none_or(|member| exact_key(&member.id))
+                })
+        })
+        .map(DeviceSummary::truncated)
+        .collect()
+}
+
 impl DeviceSummary {
-    /// The summary with every field cut to [`MAX_FIELD_CHARS`] characters.
-    pub fn truncated(mut self) -> Self {
+    /// Limit descriptive fields only after verifying the original keys.
+    fn truncated(mut self) -> Self {
         self.service_tier = self.service_tier.filter(|tier| {
             self.kind == "simulator"
                 && self.state == "booted"
                 && matches!(tier.as_str(), "lean" | "slim" | "reduced")
         });
         for field in [
-            &mut self.id,
             &mut self.name,
             &mut self.kind,
             &mut self.platform,
@@ -458,12 +505,11 @@ impl DeviceSummary {
             session.installation = session.installation.take().filter(|value| {
                 session.holder == HOLDER_MEMBER && session.id.is_some() && value.len() <= 84
             });
-            if let Some(id) = &mut session.id {
-                truncate(id);
-            }
             truncate(&mut session.state);
             truncate(&mut session.holder);
-            session.member = session.member.take().map(MemberRef::truncated);
+            if let Some(member) = &mut session.member {
+                truncate(&mut member.name);
+            }
         }
         if let Some(start) = self.start.as_mut() {
             truncate(&mut start.reason);
@@ -870,6 +916,89 @@ mod tests {
         }
         .sanitized();
         assert_eq!((report.cpu_percent, report.memory_percent), (0.0, 100.0));
+    }
+
+    fn guest(id: &str) -> DeviceSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": "guest", "kind": "emulator", "platform": "android", "state": "booted"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_collision_past_the_inventory_limit_cannot_publish_an_alias() {
+        let mut rows: Vec<_> = (0..MAX_DEVICES)
+            .map(|n| guest(&format!("phone-{n}")))
+            .collect();
+        rows.push(guest("PHONE-0"));
+        let actual = bounded_inventory(rows, false);
+        assert_eq!(actual.len(), MAX_DEVICES - 1);
+        assert_eq!(actual[0].id, "phone-1");
+        let collision = [
+            guest("École"),
+            guest("école"),
+            guest("ÉCOLE"),
+            guest("external"),
+        ];
+        assert_eq!(
+            bounded_inventory(collision.to_vec(), false),
+            vec![guest("external")]
+        );
+        // A single-use host cannot turn a multiple-device report into
+        // apparently valid supply by hiding a conflicting or invalid row.
+        assert!(bounded_inventory(collision.to_vec(), true).is_empty());
+        assert!(bounded_inventory(vec![guest("a"), guest("")], true).is_empty());
+    }
+
+    #[test]
+    fn report_limits_never_shorten_an_exact_identity_or_free_a_bad_hold() {
+        let good = "x".repeat(MAX_FIELD_CHARS);
+        let too_long = format!("{good}1");
+        let mut normal = guest(&good);
+        normal.name = too_long.clone();
+        let mut expected = normal.clone();
+        expected.name = good.clone();
+        let input = vec![
+            guest(""),
+            guest(" "),
+            guest("a\nb"),
+            guest(" phone"),
+            guest(&too_long),
+            normal,
+        ];
+        assert_eq!(bounded_inventory(input, false), vec![expected]);
+        for (session, owner) in [
+            ("hold", &too_long[..]),
+            (&too_long[..], "member"),
+            ("", "member"),
+            ("hold", ""),
+        ] {
+            let mut held = guest("phone");
+            held.session = Some(SessionSummary {
+                id: Some(session.into()),
+                installation: None,
+                holder: HOLDER_MEMBER.into(),
+                state: SESSION_HELD.into(),
+                member: Some(MemberRef {
+                    id: owner.into(),
+                    name: "QA".into(),
+                }),
+                since: 1,
+                until: None,
+            });
+            assert!(bounded_inventory(vec![held], false).is_empty());
+        }
+        let mut legacy = guest("old");
+        legacy.session = Some(SessionSummary {
+            id: None,
+            installation: None,
+            holder: HOLDER_AGENT.into(),
+            state: SESSION_HELD.into(),
+            member: None,
+            since: 1,
+            until: None,
+        });
+        assert_eq!(bounded_inventory(vec![legacy.clone()], false), vec![legacy]);
     }
 
     #[test]

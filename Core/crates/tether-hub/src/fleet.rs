@@ -327,13 +327,15 @@ impl LiveHost {
             }
             // Keep unknown inventory visible to humans, but never mint a
             // claim revision for a platform the agent cannot identify.
-            if !matches!(
-                (row.kind.as_str(), row.platform.as_str()),
-                (
-                    "simulator",
-                    "iOS" | "iPadOS" | "tvOS" | "watchOS" | "visionOS"
-                ) | ("emulator", "android" | "Android")
-            ) {
+            if !tether_hub_link::protocol::agent_device_id(&row.id)
+                || !matches!(
+                    (row.kind.as_str(), row.platform.as_str()),
+                    (
+                        "simulator",
+                        "iOS" | "iPadOS" | "tvOS" | "watchOS" | "visionOS"
+                    ) | ("emulator", "android" | "Android")
+                )
+            {
                 continue;
             }
             let prior = old.get(&row.id).filter(|previous| {
@@ -972,10 +974,27 @@ impl Shared {
 
     /// Keeps a Mac's devices. Who holds them is kept only from a Mac that said it keeps
     /// sessions.
-    pub fn set_devices(&self, id: &str, connection: u64, mut devices: Vec<DeviceSummary>) {
+    pub fn set_devices(&self, id: &str, connection: u64, devices: Vec<DeviceSummary>) {
+        // Check the full report outside the reservation lock, then install
+        // it only if the reporting connection is still current.
+        let Some(single_use) = lock(&self.hosts)
+            .get(id)
+            .filter(|host| host.connection == connection)
+            .map(|host| host.single_use)
+        else {
+            return;
+        };
+        let exact = devices.iter().any(|device| {
+            device
+                .session
+                .as_ref()
+                .is_some_and(|hold| hold.id.is_some())
+        });
+        let mut devices = tether_hub_link::protocol::bounded_inventory(devices, single_use);
         if let Some(host) = lock(&self.hosts).get_mut(id)
             && host.connection == connection
         {
+            host.requires_session_id |= host.sessions && exact;
             for device in &mut devices {
                 // A browser-only host or a shared USB device cannot advertise
                 // virtual automation features.
@@ -984,12 +1003,6 @@ impl Shared {
                 }
                 if !host.sessions {
                     device.session = None;
-                } else if device
-                    .session
-                    .as_ref()
-                    .is_some_and(|hold| hold.id.is_some())
-                {
-                    host.requires_session_id = true;
                 }
                 if !host.admission {
                     device.start = None;

@@ -669,8 +669,7 @@ impl Link {
                             Ok(HubMessage::OpenCircuit { circuit }) => self.open_circuit(circuit, None, circuits),
                             Ok(HubMessage::OpenAgentCircuit { circuit, device, library_transfers, watch_edge }) => {
                                 if self.sessions && self.actions.allows_agents()
-                                    && !device.is_empty() && device.len() <= 256 && device.trim() == device
-                                    && !device.chars().any(char::is_control)
+                                    && crate::protocol::agent_device_id(&device)
                                     && let Some(agent) = self.actions.agent(device, crate::watch::FrameSize::negotiated(watch_edge)) {
                                     self.open_circuit(circuit, Some((agent, agents.clone(), library_transfers)), circuits);
                                 }
@@ -916,7 +915,7 @@ async fn report_devices(
     let mut last: Option<Vec<DeviceSummary>> = None;
     loop {
         if let Ok(mut devices) = timeout(ACTION_TIMEOUT, actions.devices()).await {
-            devices.truncate(MAX_DEVICES);
+            devices = crate::protocol::bounded_inventory(devices, actions.single_use());
             for device in &mut devices {
                 if !shares.sessions {
                     device.session = None;
