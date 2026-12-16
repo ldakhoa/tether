@@ -287,8 +287,18 @@ E332 L1–4 / MEDIA · dc5f6f85 Makefile test-flow-fleet and Scripts/test-flow-f
 E333 P0-02 / P0-03 / P1-02 · e7760861 hosted 49757011749 and 93c7d17c Scripts/fixtures/fleet-simulator.mjs and tests, TETHER_TEST_FLEET_RACE=1 ios-frame.
 E334 MEDIA / P1-02 · 800c57fa Core/crates/tether-ffi/src/hub_link/agent.rs, tether-hub-link/src/agent.rs and tests, Scripts/test-flow-fleet.mjs static-device case.
 E335 MEDIA / L6 · 800c57fa Scripts/test-flow-fleet.mjs external suite, Scripts/fixtures/check-suite-video.swift and E322 volume procedure.
-The frozen reference and
-individual upstream issue statuses remain unchanged.
+E336 SES-EXP · 65cc3f4e DeviceSessions.swift, SessionCleanupTests.swift, check_fleet_slots.py and docs/fleet.md.
+E337 SES-PIN · 9647b93e R/Web/src/{App.tsx,lib/deviceLink.ts}, web-device-link, web-fleet-build and Scripts/fixtures/fleet-browser.mjs.
+E338 CONTRACT · [Behavior checks](BEHAVIORS.md) and READINESS include the 16 Dec review of Fleet 89364d1e and both Sessions fixes.
+
+E339 SES / P0-04 · 9647b93e, Scripts/test-flow-live.sh, Scripts/test-flow-fleet.mjs interruptQueuedBoot and Scripts/fixtures/fleet-browser.mjs.
+
+The frozen reference and individual upstream issue statuses remain unchanged.
+The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
+The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
+#1399, #1402, #1410, #1420 and #1428 without separate issue bodies in the
+dated cache. Related changelog checks are indexed. Review the original linked
+work before closing CONTRACT. Live issue edits do not update this snapshot.
 
 ## Product documentation
 

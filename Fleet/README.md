@@ -1,6 +1,8 @@
 # Fleet dashboard
 
 See the [production readiness checklist](READINESS.md) for scope, evidence and remaining work.
+The [behavior checks](BEHAVIORS.md) track the pinned roadmap and release history.
+The [source register](SOURCES.md) covers documentation, CLI, API and linked work.
 
 From the repository root, run `make test-fleet-web` with Node.js 22.18 or newer.
 It installs the locked dependencies, type-checks the dashboard, builds it into
