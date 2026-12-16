@@ -6,12 +6,15 @@ from collections import Counter
 
 # A successful swift test exit can include disabled suites or an empty filter.
 # Keep this list independent of the sources and of the runner's total count.
-REQUIRED = {
+CLIPBOARD = {
     "TetherSimulatorTests.SimulatorClipboardTests": (
         "syncsUnlessThePreferenceSaysNot()",
         "ambiguousPreferenceCannotAuthorizeWorkerClipboardAccess(_:)",
         "writesOnlyWhileTheMacIsNotSyncing()",
     ),
+}
+
+SLOTS = {
     "TetherDaemonTests.DaemonShutdownTests": (
         "enablingSyncAfterAdmissionStopsTheGenerationAndBlocksReplenishment()",
         "normalRetirementCancelsOnlyItsOwnMonitor()",
@@ -57,6 +60,8 @@ REQUIRED = {
     ),
 }
 
+
+REQUIRED = {**CLIPBOARD, **SLOTS}
 
 LEASES = {
     "TetherRemoteTests.SessionCleanupTests": (
@@ -111,10 +116,13 @@ def check(reports, required=REQUIRED):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--leases", action="store_true")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--leases", dest="required", action="store_const", const=LEASES)
+    group.add_argument("--slots", dest="required", action="store_const", const=SLOTS)
+    group.add_argument("--clipboard", dest="required", action="store_const", const=CLIPBOARD)
     parser.add_argument("reports", nargs="+")
     args = parser.parse_args()
-    required = LEASES if args.leases else REQUIRED
+    required = args.required or REQUIRED
     check(args.reports, required)
     for suite, names in required.items():
         print(f"{suite} verified {len(names)} of {len(names)} required")

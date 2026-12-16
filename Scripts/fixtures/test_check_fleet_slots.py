@@ -2,7 +2,7 @@ import io
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_fleet_slots import LEASES, REQUIRED, check
+from check_fleet_slots import CLIPBOARD, LEASES, REQUIRED, SLOTS, check
 
 
 class SlotEvidenceTests(unittest.TestCase):
@@ -19,6 +19,18 @@ class SlotEvidenceTests(unittest.TestCase):
     def test_complete_with_unrelated_skipped_suite(self):
         ET.SubElement(ET.SubElement(self.root, "testcase", classname="Android"), "skipped")
         check([io.BytesIO(b"<testsuite/>"), self.report()])
+
+    def test_separate_steps_require_their_own_evidence(self):
+        for required, other in ((SLOTS, CLIPBOARD), (CLIPBOARD, SLOTS)):
+            self.root.clear()
+            for suite, names in required.items():
+                for name in names:
+                    ET.SubElement(self.root, "testcase", classname=suite, name=name)
+            check([self.report()], required)
+            with self.assertRaises(ValueError):
+                check([self.report()], other)
+            with self.assertRaises(ValueError):
+                check([self.report()])
 
     def test_incomplete_live_test(self):
         for status in ("skipped", "failure", "error"):
