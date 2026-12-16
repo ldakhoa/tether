@@ -393,6 +393,8 @@ E388 SAFE-WS · tether-hub-link/src/byte_stream.rs, H/src/http/devices.rs relay,
 
 E389 L5 L6 · TetherDaemonCore FleetWorkerPool.PressureLock and FleetWorkerCapacity.Retirement, FleetWorkerPoolTests.pressureUnlockDoesNotWaitForInheritedDescriptors, Scripts/fixtures/check_fleet_slots.py --slots. Use fleet-frame.yml stopped provisioning step with FLOW_IOS=26-3 locally. Hosted run 49792695424 predates this fix.
 
+E390 CI-FRAME · Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/test-flow-fleet.mjs. A simulated late success, timeout, duplicate, stopped or replaced simulator must not cause a launch or retry. Local command from WATCH-MEASUREMENTS.md interactive circuit section. No production ownership or lease deadline changed.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

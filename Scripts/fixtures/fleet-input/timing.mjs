@@ -3,11 +3,16 @@ import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export function prepare(directory, platform, name, env = process.env, run = execFileSync) {
+// Cold hosted runtimes can take longer to acknowledge installation than
+// to boot. Keep preparation separate from the actual Watch input deadline.
+export const iosPreparationBudget = 330_000
+
+export function prepare(directory, platform, name, env = process.env, run = execFileSync, now = () => performance.now()) {
     assert.equal(env.TETHER_ISOLATED_TEST_DEVICES, '1')
     assert.equal(env.TETHER_SIM_HELD, '1')
     assert.equal(env.TETHER_FRAME_MODE, 'frame')
     assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
+    const deadline = now() + iosPreparationBudget
     const command = (tool, ...args) => run(tool, args, { encoding: 'utf8', timeout: 30000 })
     command('bash', 'Scripts/fixtures/fleet-input/build.sh', platform, directory)
     const decode = input => run(join(directory, 'color'), [], { input, encoding: 'utf8', timeout: 2000 }).trim()
@@ -35,11 +40,39 @@ export function prepare(directory, platform, name, env = process.env, run = exec
     } else {
         assert.equal(platform, 'ios')
         const id = env.TETHER_SIM_UDIDS
-        assert.match(id, /^[a-f0-9-]{36}$/i)
-        const { devices } = JSON.parse(command('xcrun', 'simctl', 'list', 'devices', 'booted', '-j'))
-        assert.deepEqual(Object.values(devices).flat().filter(d => d.name === name).map(d => d.udid), [id])
-        command('xcrun', 'simctl', 'install', id, join(directory, 'Pulse.app'))
-        command('xcrun', 'simctl', 'launch', id, 'dev.tether.pulse',
+        assert.match(id, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i)
+        function sim(stage, limit, ...args) {
+            const start = now()
+            const timeout = Math.min(limit, Math.floor(deadline - start))
+            if (timeout <= 0) throw new Error('Pulse iOS ' + stage + ' deadline')
+            let result
+            try {
+                result = run('xcrun', ['simctl', stage, ...args], {
+                    encoding: 'utf8', stdio: 'pipe', timeout, killSignal: 'SIGKILL',
+                })
+            } catch (error) {
+                const reason = error.code === 'ETIMEDOUT' ? 'timeout' : 'failed'
+                throw new Error('Pulse iOS ' + stage + ' ' + reason)
+            }
+            if (now() - start >= timeout) throw new Error('Pulse iOS ' + stage + ' deadline')
+            return result
+        }
+        function verify() {
+            const listing = sim('list', 30_000, 'devices', 'booted', '-j')
+            try {
+                const { devices } = JSON.parse(listing)
+                const targets = Object.values(devices).flat().filter(d => d.name === name || d.udid === id)
+                assert.equal(targets.length, 1)
+                const [target] = targets
+                assert.ok(target.name === name && target.udid === id && target.state === 'Booted')
+            } catch {
+                throw new Error('Pulse iOS identity unconfirmed')
+            }
+        }
+        verify()
+        sim('install', 120_000, id, join(directory, 'Pulse.app'))
+        verify()
+        sim('launch', 180_000, id, 'dev.tether.pulse',
             ...(env.TETHER_TEST_FLEET_KEYBOARD === '1' ? ['--check-keyboard'] : []))
     }
     return decode

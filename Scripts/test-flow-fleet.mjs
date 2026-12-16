@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
+import { iosPreparationBudget, prepare, probe } from './fixtures/fleet-input/timing.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
 import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
@@ -1818,8 +1819,10 @@ if (process.env.TETHER_LIVE_FRAME) {
     // outside Node. Keep the original frame budget for everything else.
     const iosFrame = !suite && process.env.TETHER_LIVE_FRAME === 'ios'
     const frameBudget = 180_000
-    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) }, async context => {
+    const preparation = iosFrame && process.env.TETHER_TEST_FLEET_INPUT === '1' ? iosPreparationBudget : 0
+    test(title, { timeout: suite ? suiteTimeout : frameBudget + (iosFrame ? 390_000 : 0) + preparation }, async context => {
         const started = performance.now()
+        let prepared = 0
         let preboot
         const { TETHER_LIVE_FRAME: platform, TETHER_FRAME_NAME: liveName } = process.env
         assert.equal(process.env.TETHER_ISOLATED_TEST_DEVICES, '1')
@@ -1854,7 +1857,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                     assert.ok(performance.now() - started < frameBudget, 'frame setup exceeded budget')
                     const boot = bootFrameSimulator({ id, name: liveName }, deviceSet)
                     context.after(() => {
-                        assert.ok(performance.now() - started - boot < frameBudget, 'frame exceeded non-boot budget')
+                        assert.ok(performance.now() - started - boot - prepared < frameBudget, 'frame exceeded runtime budget')
                     })
                 }
             }
@@ -1905,8 +1908,13 @@ if (process.env.TETHER_LIVE_FRAME) {
         // Only install on the verified test guest after both racing claims have ended.
         let input
         if (testInput) {
-            const { prepare, probe } = await import('./fixtures/fleet-input/timing.mjs')
+            const start = performance.now()
             input = probe(prepare(directory, platform, liveName))
+            if (iosFrame) {
+                prepared = performance.now() - start
+                assert.ok(prepared < preparation, 'Pulse iOS preparation deadline')
+                context.diagnostic('Pulse iOS prepared in ' + Math.round(prepared) + ' ms')
+            }
         }
         const { call, agent } = await captureAgent({ pulseScreenshots: keyboard })
         const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)

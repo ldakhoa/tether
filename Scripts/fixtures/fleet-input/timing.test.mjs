@@ -41,6 +41,56 @@ test('rechecks Android identity after install before launch', () => {
     assert.equal(launch, false)
 })
 
+const iosTarget = { name, udid: env.TETHER_SIM_UDIDS, state: 'Booted' }
+const inventory = (...targets) => JSON.stringify({ devices: { os: targets } })
+
+test('rechecks the one exact booted iOS target before launching', () => {
+    for (const bad of ['', inventory(), inventory(iosTarget, iosTarget),
+        inventory({ ...iosTarget, name: 'another' }), inventory({ ...iosTarget, state: 'Shutdown' }),
+        inventory(iosTarget, { ...iosTarget, udid: 'another' })]) {
+        const calls = []
+        assert.throws(() => prepare('/', 'ios', name, env, (tool, args) => {
+            if (tool === 'bash') return
+            calls.push(args[1])
+            return calls.length === 1 ? inventory(iosTarget) : bad
+        }), { message: 'Pulse iOS identity unconfirmed' })
+        assert.deepEqual(calls, ['list', 'install', 'list'])
+    }
+})
+
+test('shares a bounded iOS preparation deadline and pins each mutation', () => {
+    let elapsed = 0
+    const calls = []
+    prepare('/', 'ios', name, env, (tool, args, options) => {
+        if (tool === 'bash') { elapsed += 20_000; return }
+        assert.equal(options.stdio, 'pipe')
+        assert.equal(options.killSignal, 'SIGKILL')
+        const stage = args[1]
+        calls.push([stage, options.timeout])
+        if (stage !== 'list') assert.equal(args[2], iosTarget.udid)
+        elapsed += stage === 'list' ? 25_000 : 110_000
+        return inventory(iosTarget)
+    }, () => elapsed)
+    assert.deepEqual(calls, [['list', 30_000], ['install', 120_000], ['list', 30_000], ['launch', 150_000]])
+})
+
+test('stops on timeout or late success without leaking paths or replaying iOS input setup', () => {
+    for (const stage of ['install', 'launch']) for (const late of [true, false]) {
+        const calls = []
+        let elapsed = 0
+        assert.throws(() => prepare('/private', 'ios', name, env, (tool, args, options) => {
+            if (tool === 'bash') return
+            calls.push(args[1])
+            if (args[1] === stage) {
+                if (!late) throw Object.assign(new Error('/private'), { code: 'ETIMEDOUT' })
+                elapsed += options.timeout
+            }
+            return inventory(iosTarget)
+        }, () => elapsed), { message: 'Pulse iOS ' + stage + (late ? ' deadline' : ' timeout') })
+        assert.deepEqual(calls, stage === 'install' ? ['list', 'install'] : ['list', 'install', 'list', 'launch'])
+    }
+})
+
 function fake() {
     let ms = 0
     const advance = step => { ms += step }
