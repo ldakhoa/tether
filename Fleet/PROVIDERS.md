@@ -35,6 +35,15 @@ strings and cannot sanitize secrets on behalf of an adapter. Test a
 synthetic secret against inventory, replies, reports and logs before
 enabling another provider.
 
+Run `make test-flow-fleet` to check the local demo adapter. The harness
+checks literal tokens issued through its account helper against device
+inventory, captured hub, daemon and client output (including MCP replies)
+and the JUnit reports read by the flow tests. It checks complete streams
+after process exit so split writes cannot hide a token. These checks cover
+only the paths exercised. Add separate probes for adapter-specific secrets,
+encoded values, external logs and provider failures. Keep real credentials
+out of the test environment.
+
 ## One owner per circuit
 
 Implement [DeviceAgent](../Core/crates/tether-hub-link/src/agent.rs) with a

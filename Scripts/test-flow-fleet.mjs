@@ -20,6 +20,23 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
+// Check literal test tokens after collecting complete streams, including
+// credentials split over multiple writes. Never echo the matching content.
+function checkedText(tokens, source, text) {
+    for (const token of tokens) {
+        if (text.includes(token)) throw new Error('Fleet credential in ' + source)
+    }
+    return text
+}
+
+test('credential check rejects a token split across writes without printing it', () => {
+    const token = randomBytes(24).toString('hex')
+    const parts = ['prefix ' + token.slice(0, 12), token.slice(12) + ' suffix']
+    assert.throws(() => checkedText([token], 'test stream', parts.join('')),
+        { message: 'Fleet credential in test stream' })
+    assert.equal(checkedText([token], 'test stream', 'safe'), 'safe')
+})
+
 async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, preboot, privateIOS = false, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
@@ -112,6 +129,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const videoRoot = suiteVideo && process.env.TETHER_TEST_VIDEO_TMPDIR
     const hubState = videoRoot ? mkdtempSync(join(realpathSync(videoRoot), 'tf-video-')) : join(directory, 'hub')
     const children = []
+    const tokens = new Set()
     context.after(async () => {
         for (const child of children.reverse()) {
             if (child.exitCode === null && child.signalCode === null) {
@@ -129,6 +147,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         if (videoRoot) rmSync(hubState, { recursive: true, force: true })
         rmSync(directory, { recursive: true, force: true })
+        for (const child of children) {
+            if (child.output !== undefined) checkedText(tokens, 'process stdout', child.output)
+            if (child.errors !== undefined) checkedText(tokens, 'process stderr', child.errors)
+        }
     })
     function start(binary, args, variables = {}) {
         const binaries = binary === 'tether-fleet' ? 'build/fleet/bin' : 'build/standalone/bin'
@@ -192,7 +214,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.ok(!flags.some(flag => flag.startsWith('domain=')))
         }
         cookie = header?.split(';')[0] ?? cookie
-        return response.json()
+        const result = await response.json()
+        if (body.action === 'token') {
+            assert.ok(typeof result.token === 'string' && result.token.length > 0)
+            tokens.add(result.token)
+        }
+        return result
     }
     async function qaAccess() {
         const email = 'tester@example.com'
@@ -403,7 +430,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             redirect: 'error',
         })
         assert.ok(response.ok, `listing: ${response.status}`)
-        return (await response.json()).items
+        return JSON.parse(checkedText(tokens, 'inventory', await response.text())).items
     }
     function verifyWorkerEvents(terminal) {
         const events = daemon.output.trim().split('\n').map(line => JSON.parse(line))
@@ -1613,7 +1640,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, query, stopAgent, queueCI })
     }
-    return { directory, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { directory, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => checkedText(tokens, 'JUnit', readFileSync(join(directory, 'report.xml'), 'utf8')) }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
