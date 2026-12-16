@@ -64,6 +64,18 @@ jobs:
               | [.major, .minor] | map(tonumber) | select(.[0] >= 26)]
             | max | if . then join("-") else error("No iPhone 17 runtime for iOS 26 or newer") end')"
           echo "FLOW_IOS=$version" >> "$GITHUB_ENV"
+      # Let CoreSimulator finish the runtime caches on this fresh VM before
+      # testing a cold device. Leave installed runtimes and existing caches intact.
+      - name: Finish Simulator runtime caching on the disposable VM
+        timeout-minutes: 12
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          set -eo pipefail
+          test "$FLEET_RUNNER" = github-hosted
+          df -h .
+          time xcrun simctl runtime dyld_shared_cache update --all
+          df -h .
       - name: Install Rust with iOS targets
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target aarch64-apple-ios,aarch64-apple-ios-sim
