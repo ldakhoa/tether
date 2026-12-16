@@ -90,6 +90,39 @@ struct SessionCleanupTests {
         await sessions.finishShutdowns()
     }
 
+    @Test(arguments: ["expired", "cancelled", "revoked"])
+    func renewalRechecksAfterScopeLookup(change: String) async throws {
+        let clock = DelayedClock()
+        let checking = Shared(false)
+        let permitted = Shared(true)
+        let sessions = DeviceSessions(grace: 10, clock: clock, deviceScope: { _ in
+            if checking.withLock({ $0 }) {
+                switch change {
+                case "expired": clock.advance(1)
+                case "cancelled": withUnsafeCurrentTask { $0?.cancel() }
+                default: permitted.withLock { $0 = false }
+                }
+            }
+            return .full
+        }) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        clock.advance(9)
+        checking.withLock { $0 = true }
+        let refusal = await Task {
+            await sessions.renewAgent("one", owner: "first", current: { permitted.withLock { $0 } })
+        }.value
+        checking.withLock { $0 = false }
+        #expect(refusal != nil)
+        if change != "expired" {
+            #expect(await sessions.state(of: "one")?.holder == .agent(name: "first"))
+            clock.advance(1)
+        }
+        await sessions.tick()
+        #expect(await sessions.state(of: "one") == nil)
+        await sessions.endAll()
+    }
+
     @Test func staleRenewalPreservesTheOriginalDeadline() async throws {
         let clock = DelayedClock()
         let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }

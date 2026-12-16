@@ -148,6 +148,7 @@ LEASES = {
         "releasedStartMarkerSurvivesUntilTheRightOwnerFinishes(alreadyRunning:)",
         "repeatedBootRequiresOriginalShutdownMarker()",
         "repeatedFleetStartKeepsTheOriginalColdMarker()",
+        "renewalRechecksAfterScopeLookup(change:)",
         "staleRenewalPreservesTheOriginalDeadline()",
         "restartDuringShutdownCannotTakeTheReleasedDevice()",
         "shutdownMarkersRefuseLinksAndNeverRemoveSubstitutedDirectories()",

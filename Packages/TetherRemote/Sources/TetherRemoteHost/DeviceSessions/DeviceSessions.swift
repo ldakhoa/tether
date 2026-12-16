@@ -608,6 +608,10 @@ public actor DeviceSessions {
     /// An agent's tool call on a device: starts or extends the agent's session, or is refused when
     /// a person holds the device.
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
+        agentCall(deviceID, agent: agent, current: { true })
+    }
+
+    func agentCall(_ deviceID: String, agent: SessionHolder, current: @Sendable () -> Bool) -> SessionRefusal? {
         // A late timer must not let a claim through after the deadline.
         if unusedDeadline != nil { checkUnusedWorker(at: clock.now) }
         if expireDueAgent(deviceID) == agent { return .notHeld }
@@ -637,8 +641,12 @@ public actor DeviceSessions {
             unusedDeadline = nil
             holds[deviceID] = newHold(for: agent, on: deviceID)
         case var hold? where hold.holder.key == agent.key:
-            hold.agentDeadline = clock.now.addingTimeInterval(grace)
-            hold.lastCall = clock.now
+            // Scope lookup can block while the link closes or the lease expires.
+            guard current(), !Task.isCancelled else { return .notHeld }
+            let now = clock.now
+            guard expireDueAgent(deviceID, at: now) == nil else { return .notHeld }
+            hold.agentDeadline = now.addingTimeInterval(grace)
+            hold.lastCall = now
             holds[deviceID] = hold
         case let hold?:
             return .held(hold.state(for: deviceID))
@@ -753,9 +761,9 @@ public actor DeviceSessions {
     /// After sleep the actor can receive a request before its timer fires.
     /// Expire in the same turn so a late heartbeat cannot extend its own lease.
     @discardableResult
-    func expireDueAgent(_ deviceID: String) -> SessionHolder? {
+    func expireDueAgent(_ deviceID: String, at now: Date? = nil) -> SessionHolder? {
         guard let hold = holds[deviceID], let deadline = hold.agentDeadline,
-              deadline <= clock.now else { return nil }
+              deadline <= (now ?? clock.now) else { return nil }
         end(deviceID, reason: .expired)
         settle()
         return hold.holder

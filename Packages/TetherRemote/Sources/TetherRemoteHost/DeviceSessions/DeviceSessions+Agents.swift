@@ -21,7 +21,8 @@ extension DeviceSessions {
         guard current() else { return "Fleet agent access ended." }
         let agent = SessionHolder.agent(name: owner)
         guard holds[deviceID]?.holder == agent else { return "This agent no longer holds the device." }
-        return agentRefusal(deviceID, agent: agent)
+        guard let refusal = agentCall(deviceID, agent: agent, current: current) else { return nil }
+        return SessionWording.refusal(refusal, deviceName: deviceName(deviceID), canTakeOver: false, now: clock.now)
     }
 
     /// An agent's tool call on a device, as the agent reads it: nil when the call may go ahead
