@@ -1499,6 +1499,169 @@ async fn run_pages_use_stable_cursors_and_enforce_owner_and_viewer_roles() {
 }
 
 #[tokio::test]
+async fn removing_a_contributor_preserves_reviews_without_transferring_ownership() {
+    let mut fleet = Fleet::start("library-remove-contributor").await;
+    let admin = admin(&fleet).await;
+    let account = "/api/account";
+    let join = async |fleet: &Fleet| {
+        let link = ok(send(
+            fleet,
+            &admin,
+            "POST",
+            account,
+            json!({"action":"invite","role":"qa","email":"qa@example.com"}),
+        )
+        .await);
+        let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+        session(send(
+            fleet,
+            "",
+            "POST",
+            account,
+            json!({"action":"accept","name":"Alex","secret":secret,"password":"correct horse passing"}),
+        )
+        .await)
+    };
+    let member = join(&fleet).await;
+    let id = ok(fleet.get(account, &member).await)["profile"]["id"].clone();
+    let package = apk();
+    let build = ok(upload(
+        &fleet,
+        &member,
+        "/api/v1/builds",
+        multipart("notes.apk", &package, &[]),
+    )
+    .await);
+    assert_eq!(build["id"], 1);
+    assert_eq!(build["uploader"], "Alex");
+    let image = png();
+    let comment = ok(upload(
+        &fleet,
+        &member,
+        "/api/v1/comments",
+        multipart(
+            "note.png",
+            &image,
+            &[("build_id", "1"), ("body", "Needs review")],
+        ),
+    )
+    .await);
+    let video = b"\x1a\x45\xdf\xa3recording";
+    let clip = ok(upload(
+        &fleet,
+        &member,
+        "/api/v1/recordings/upload?buildId=1",
+        multipart("recording.webm", video, &[]),
+    )
+    .await);
+    let comments = "/api/v1/comments?build_id=1";
+    let note = &ok(fleet.get(comments, &member).await)[0];
+    assert_eq!(note["id"], comment["id"]);
+    assert_eq!(note["author"], "Alex");
+    assert_eq!(note["body"], "Needs review");
+    assert_eq!(note["can_delete"], true);
+    let attachment = note["attachments"][0]["file_path"].as_str().unwrap();
+    let movie = clip["url"].as_str().unwrap();
+
+    let mut tokens = Vec::new();
+    for (name, route, denied) in [
+        ("Read", attachment, StatusCode::UNAUTHORIZED),
+        ("Write", movie, StatusCode::UNAUTHORIZED),
+        ("Devices", "/api/v1/devices", StatusCode::FORBIDDEN),
+    ] {
+        let token = ok(send(
+            &fleet,
+            &member,
+            "POST",
+            account,
+            json!({"action":"token","name":name,"host":false,"write":name=="Write","devices":name=="Devices"}),
+        )
+        .await);
+        let auth = format!("Bearer {}", token["token"].as_str().unwrap());
+        assert_eq!(
+            fleet
+                .send("GET", route, &[("authorization", &auth)], "")
+                .await
+                .status,
+            StatusCode::OK
+        );
+        tokens.push((auth, route, denied));
+    }
+
+    ok(send(
+        &fleet,
+        &admin,
+        "POST",
+        account,
+        json!({"action":"remove","id":id}),
+    )
+    .await);
+    let members = ok(fleet.get(account, &admin).await);
+    assert_eq!(members["members"].as_array().unwrap().len(), 1);
+    assert_eq!(members["members"][0], members["profile"]);
+    for stale in [
+        json!({"action":"remove","id":id}),
+        json!({"action":"role","id":id,"role":"viewer"}),
+    ] {
+        let rejected = send(&fleet, &admin, "POST", account, stale).await;
+        assert_eq!(rejected.status, StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.json()["error"], "No such team member.");
+    }
+
+    let check_removed = async |fleet: &Fleet| {
+        for (auth, route, denied) in &tokens {
+            assert_eq!(
+                fleet
+                    .send("GET", route, &[("authorization", auth)], "")
+                    .await
+                    .status,
+                *denied
+            );
+        }
+        assert_eq!(ok(fleet.get("/api/v1/builds/1", &admin).await), build);
+        assert_eq!(ok(fleet.get(comments, &admin).await), json!([note]));
+        let clips = ok(fleet.get("/api/v1/recordings?buildId=1", &admin).await);
+        assert_eq!(clips[0]["author"], "Alex");
+        assert_eq!(clips[0]["buildId"], 1);
+        assert_eq!(clips[0]["url"], movie);
+        for (path, bytes) in [
+            ("/api/v1/builds/1/file", package.as_slice()),
+            (attachment, image.as_slice()),
+            (movie, video.as_slice()),
+        ] {
+            assert_eq!(
+                fleet.get(path, &member).await.status,
+                StatusCode::UNAUTHORIZED
+            );
+            let file = fleet.get(path, &admin).await;
+            assert_eq!(file.status, StatusCode::OK);
+            assert_eq!(file.body.as_ref(), bytes);
+        }
+    };
+    check_removed(&fleet).await;
+    fleet.restart().await;
+
+    // Reusing the email address and display name must never restore the old identity.
+    let replacement = join(&fleet).await;
+    assert_ne!(
+        ok(fleet.get(account, &replacement).await)["profile"]["id"],
+        id
+    );
+    assert_eq!(
+        ok(fleet.get(comments, &replacement).await)[0]["can_delete"],
+        false
+    );
+    let route = format!("/api/v1/comments/{}", comment["id"]);
+    assert_eq!(
+        send(&fleet, &replacement, "DELETE", &route, json!({}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
+    check_removed(&fleet).await;
+}
+
+#[tokio::test]
 async fn only_accounts_and_scoped_api_tokens_reach_builds() {
     let mut fleet = Fleet::start("library-access").await;
     let legacy = fleet.join().await;
