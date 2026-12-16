@@ -271,6 +271,7 @@ E316 P1-02 / P0-04 · 6c43edae HubLinkTests.replacingTheLinkDuringAdmissionPrese
 E317 P0-03 · 13cebdca, Scripts/fixtures/ios-session/SessionProbe.m, probe.mjs and the shared iOS 26.3 login suite.
 E318 P0-03 · 54b78ef2, Scripts/fixtures/ios-session/SessionProbe.m, private.test.mjs and docs/fleet-cli.md, local iOS 26.3.
 E319 L1 / L3 / P0-04 · dfe2d475, 15d2c7ae, DeviceSessions+Starts.swift, hub_link/agent.rs and the Fleet MCP cold boot regression.
+E320 L1 / P0-04 / P1-02 · 9ae70497, interruptQueuedBoot in Scripts/test-flow-fleet.mjs, fleet-devices.yml and docs/fleet-cli.md.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
