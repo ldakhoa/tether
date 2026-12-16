@@ -113,3 +113,34 @@ export function ownershipSample(stderr) {
         return { checks, maxReplyUs, lastSentUs, lastReplyUs, lastElapsedUs }
     } catch {}
 }
+
+// A partial final proof is useful on timeout. Reject interleaved sequences,
+// malformed samples and incomplete log lines. Each clock starts at receipt.
+export function proofStages(stderr, role) {
+    const stages = role === 'hub' ? ['received', 'dequeued', 'authorized', 'sent', 'header', 'forwarded']
+        : role === 'host' ? ['received', 'provider', 'completed', 'replied'] : null
+    if (!stages) return
+    let checks = 0
+    let lastUs = {}
+    const maxUs = {}
+    let next = 0
+    let previous = 0
+    for (const line of stderr.split(/\r?\n/).slice(0, -1)) {
+        if (!line.startsWith('Fleet proof ')) continue
+        const match = /^Fleet proof ([a-z]+) (\d+)$/.exec(line)
+        if (!match || match[1] !== stages[next]) return
+        if (!next) {
+            checks++
+            lastUs = {}
+            previous = 0
+        }
+        const us = Number(match[2])
+        if (!Number.isSafeInteger(us) || us < previous) return
+        const stage = stages[next]
+        lastUs[stage] = us
+        maxUs[stage] = Math.max(maxUs[stage] ?? 0, us)
+        previous = us
+        next = (next + 1) % stages.length
+    }
+    if (checks) return { checks, lastUs, maxUs }
+}

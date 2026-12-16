@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { admissionSample, ownershipSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, proofStages, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -82,4 +82,20 @@ test('ownership timings distinguish incomplete writes, missing replies and late 
     for (const bad of ['driver ' + line(), line() + '\n' + line(), 'tether-fleet: Ownership {']) {
         assert.equal(ownershipSample(bad), undefined)
     }
+})
+
+test('proof stages keep stalled checks and exclude arbitrary child output', () => {
+    const start = 'Fleet proof received 0\nFleet proof provider 9\n'
+    const first = start + 'Fleet proof completed 12\nFleet proof replied 14\n'
+    assert.deepEqual(proofStages(first + 'token=secret\n' + start + 'Fleet proof completed 1', 'host'), {
+        checks: 2, lastUs: { received: 0, provider: 9 },
+        maxUs: { received: 0, provider: 9, completed: 12, replied: 14 },
+    })
+    for (const bad of [start, 'Fleet proof completed 1\n', 'Fleet proof completed 9007199254740992\n',
+        'Fleet proof completed 10 secret\n', 'Fleet proof token 12\n']) {
+        assert.equal(proofStages(start + bad, 'host'), undefined)
+    }
+    assert.equal(proofStages(first, 'hub'), undefined)
+    const hub = 'Fleet proof received 0\nFleet proof dequeued 8\nFleet proof authorized 10\nFleet proof sent 12\n'
+    assert.deepEqual(proofStages(hub, 'hub').lastUs, { received: 0, dequeued: 8, authorized: 10, sent: 12 })
 })

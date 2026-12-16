@@ -5,6 +5,29 @@ use ring::hmac;
 pub const CHECK: &str = "check_local_device";
 pub const CHECK_SHUTDOWN: &str = "check_local_shutdown_device";
 
+/// Debug fixture only. Each side times its own work, with no request data or
+/// clock synchronization across processes. Never let a log write error abort a lease.
+pub struct ProofTimer(Option<std::time::Instant>);
+
+impl ProofTimer {
+    pub fn start(tool: &str) -> Self {
+        let enabled = cfg!(debug_assertions)
+            && matches!(tool, CHECK | CHECK_SHUTDOWN)
+            && std::env::var_os("TETHER_TEST_PROOF_TIMING").as_deref() == Some("1".as_ref());
+        let timer = Self(enabled.then(std::time::Instant::now));
+        timer.mark("received");
+        timer
+    }
+
+    pub fn mark(&self, stage: &'static str) {
+        if let Some(start) = self.0 {
+            use std::io::Write;
+            let elapsed = start.elapsed().as_micros();
+            let _ = writeln!(std::io::stderr(), "Fleet proof {stage} {elapsed}");
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn session() -> Option<([u8; 36], u32)> {
     let mut bytes = [0u8; 64];

@@ -425,6 +425,7 @@ pub(crate) async fn serve(
         let mut idle = Instant::now() + IDLE;
         loop {
             let request: Request = timeout_at(idle, receive(&mut stream, MAX_REQUEST)).await??;
+            let timer = local::ProofTimer::start(&request.tool);
             // timeout_at polls a ready request before its timer. A buffered
             // command must not restart the idle budget at the boundary.
             if Instant::now() >= idle {
@@ -501,6 +502,7 @@ pub(crate) async fn serve(
             );
             let limit = request.operation_limit();
             let operation = async {
+                timer.mark("provider");
                 match staged {
                     Some(file) => agent.install(&file, cancel).await,
                     None => agent.call(request, cancel).await,
@@ -511,10 +513,12 @@ pub(crate) async fn serve(
                 _ = stream.read_u8() => return Ok(false),
                 result = provider_timeout(limit, operation) => result?,
             };
+            timer.mark("completed");
             if reading && !provider_timeout(Duration::from_secs(4), agent.renew()).await? {
                 return Ok(false);
             }
             timeout(REPLY_WRITE, send(&mut stream, &reply, MAX_REPLY)).await??;
+            timer.mark("replied");
             idle = Instant::now() + IDLE;
         }
     };

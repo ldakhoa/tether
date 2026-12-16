@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
-import { admissionSample, ownershipSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, proofStages, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -150,7 +150,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         'hub', 'serve', '--listen', listen, '--state-dir', hubState,
         '--load-limit', 'off', '--agent-devices', String(cap),
         ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
-    ], env)
+    ], { ...env, TETHER_TEST_PROOF_TIMING: '1' })
     // A newly booted hosted simulator can delay the first process launch.
     // Bound readiness separately from the subsequent Watch frame deadline.
     const listening = hub => waitForHub(hub, liveName ? 90_000 : 12_000)
@@ -329,7 +329,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         ...(pooled ? ['--fleet-worker-pool', workerPool] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
-    ], { TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
+    ], { TETHER_TEST_PROOF_TIMING: '1', TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
     async function watchFrame(link, sample, duringWatch, receive) {
         const url = new URL(link)
@@ -1160,6 +1160,20 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         progress('Lease expiry interrupted one native command and retired its private device')
     }
     async function externalSuite(target, previousRun) {
+        // A shutdown-loss drill may replace the daemon before the suite returns.
+        const relayProcess = hub
+        const hostProcess = daemon
+        const hubOffset = relayProcess.errors.length
+        const hostOffset = hostProcess.errors.length
+        try {
+            return await runExternalSuite(target, previousRun)
+        } finally {
+            const relay = proofStages(relayProcess.errors.slice(hubOffset), 'hub')
+            const host = proofStages(hostProcess.errors.slice(hostOffset), 'host')
+            if (relay || host) context.diagnostic('Ownership stages ' + JSON.stringify({ relay, host }))
+        }
+    }
+    async function runExternalSuite(target, previousRun) {
         const writer = await account({ action: 'token', name: 'Suite', host: false, write: true })
         const args = ['run', '--hub', origin, '--session', target.sessionId, '--admission-timeout', '30']
         if (worker || privateIOS) args.push('--capabilities', 'single_use')

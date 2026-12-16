@@ -2,6 +2,7 @@ use std::io::{self, ErrorKind};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tether_hub_link::agent::local::ProofTimer;
 use tether_hub_link::agent::{ACTIVITY, FRAME, MAX_REQUEST, Reply, Request, SHARE, receive, send};
 use tether_hub_link::watch::capture::{ENABLED, Session, Update};
 use tether_hub_link::watch::{FRAME_LIMIT, valid_frame};
@@ -83,8 +84,13 @@ impl Watch {
         hash: &str,
         client: &mut Circuit,
         host: &mut Circuit,
-    ) -> io::Result<Request> {
-        let incoming = receive(client, MAX_REQUEST);
+    ) -> io::Result<(Request, ProofTimer)> {
+        // Include any wait for an already-dispatched Watch frame in relay timing.
+        let incoming = async {
+            let request: Request = receive(client, MAX_REQUEST).await?;
+            let timer = ProofTimer::start(&request.tool);
+            Ok((request, timer))
+        };
         tokio::pin!(incoming);
         loop {
             tokio::select! {
@@ -109,7 +115,7 @@ impl Watch {
                     biased;
                     result = &mut incoming => {
                         let request = result?;
-                        if request.disconnect() { self.end(); }
+                        if request.0.disconnect() { self.end(); }
                         (Some(request), capture.await??)
                     }
                     result = &mut capture => (None, result??),

@@ -561,11 +561,12 @@ async fn relay(
     }
     let mut watch = live::Watch::default();
     loop {
-        let request = timeout(
+        let (request, timer) = timeout(
             agent::IDLE,
             watch.next(shared, hash, &mut client, &mut host),
         )
         .await??;
+        timer.mark("dequeued");
         if !shared.allows_device_agent(hash) {
             return Ok(());
         }
@@ -580,6 +581,7 @@ async fn relay(
             .await??;
             continue;
         }
+        timer.mark("authorized");
         let disconnect = request.disconnect();
         if disconnect {
             watch.end();
@@ -590,7 +592,7 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, hash, platform, request, &mut host) => result?,
+            result = ask_device(shared, hash, platform, request, &mut host, &timer) => result?,
         };
         timeout(Duration::from_secs(15), async {
             match reply {
@@ -601,6 +603,7 @@ async fn relay(
             }
         })
         .await??;
+        timer.mark("forwarded");
         if disconnect {
             return Ok(());
         }
@@ -618,6 +621,7 @@ async fn ask_device(
     platform: Platform,
     mut request: agent::Request,
     host: &mut Circuit,
+    timer: &agent::local::ProofTimer,
 ) -> io::Result<Answer> {
     let resolve = request.tool == "resolve_flow_build";
     if resolve || (request.tool == "check_flow" && !request.arguments.is_empty()) {
@@ -679,7 +683,9 @@ async fn ask_device(
         }
         timeout(Duration::from_secs(5), send(host, &request, MAX_REQUEST)).await??;
     }
+    timer.mark("sent");
     let size = timeout(request.host_reply_limit(), host.read_u32()).await??;
+    timer.mark("header");
     Ok(Answer::Host(size))
 }
 
