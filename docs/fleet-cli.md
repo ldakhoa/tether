@@ -614,6 +614,11 @@ To check iOS reinstall behavior, repeat the cold suite on fresh simulators.
 TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
 ```
 
+The login probe gives Fleet a newly created simulator in the Shutdown
+state. Fleet performs the first boot. The ordinary shared suite without
+`TETHER_TEST_IOS_LOGIN` still tests a simulator that was booted once
+and then shut down. Keep these two boot timings separate.
+
 The native driver verifies the assigned UDID and generated device name.
 It installs a temporary simulator app with a test-only Keychain group.
 The first launch must find no session file or Keychain entry and camera

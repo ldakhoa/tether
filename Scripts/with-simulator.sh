@@ -61,9 +61,15 @@ for runtime in json.load(sys.stdin)["devices"].values():
         print(device["udid"], device["state"], device["name"], sep="\t")'
 }
 
+fleet_ios=0
+if [[ ${TETHER_LIVE_FRAME:-} == ios && ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    fleet_ios=1
+fi
+
 shutdown_test_devices() {
     all_devices | while IFS=$'\t' read -r udid state name; do
         if [[ ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 && ",$devices," != *",$udid,"* ]]; then continue; fi
+        if [[ $fleet_ios == 1 && $name != "${TETHER_FRAME_NAME:?}" ]]; then continue; fi
         case "$name" in
             "$prefix"*)
                 if [ "$state" != "Shutdown" ]; then
@@ -105,12 +111,21 @@ trap shutdown_test_devices EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+export TETHER_SIM_UDIDS="$devices"
+# The shared login probe must observe Fleet's first boot, with the same
+# machine-wide slot, memory gate and exit cleanup as prebooted frame tests.
+if [[ $fleet_ios == 1 && ${TETHER_FRAME_MODE:-} == suite && ${TETHER_TEST_IOS_LOGIN:-} == 1 ]]; then
+    echo "Leaving the newly created simulator stopped for Fleet's first boot." >&2
+    TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
+        "$@"
+    exit 0
+fi
 shutdown_test_devices
 # A booting simulator needs a few gigabytes, so wait for memory pressure to ease first: up to
 # five minutes while macOS reports a warning (heavy.sh does the waiting).
 for udid in "${wanted[@]}"; do
     boot_command=(xcrun simctl bootstatus "$udid" -b)
-    if [[ ${TETHER_LIVE_FRAME:-} == ios && ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+    if [[ $fleet_ios == 1 ]]; then
         echo "Fleet simulator waiting for the boot slot and memory check." >&2
         boot_command=(/usr/bin/python3 -I "$here/fixtures/flow_simulator.py" boot "${TETHER_FRAME_NAME:?}" "$udid")
     fi
@@ -118,5 +133,4 @@ for udid in "${wanted[@]}"; do
         "$here/heavy.sh" "${boot_command[@]}" >/dev/null
 done
 
-export TETHER_SIM_UDIDS="$devices"
 "$@"

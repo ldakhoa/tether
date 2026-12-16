@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -1513,14 +1513,15 @@ if (process.env.TETHER_LIVE_FRAME) {
             assert.ok(process.env.ANDROID_AVD_HOME)
             assert.equal(Boolean(process.env.TETHER_EMULATOR_PID), !suite)
         } else {
-            const listing = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j']))
-            const matches = Object.values(listing.devices).flat().filter(device => device.name === liveName)
-            assert.deepEqual(matches.map(device => device.udid), [process.env.TETHER_SIM_UDIDS])
-            const container = dirname(matches[0].dataPath)
-            assert.ok(isAbsolute(container))
-            assert.equal(basename(container), matches[0].udid)
-            deviceSet = dirname(container)
-            if (suite) execFileSync('xcrun', ['simctl', 'shutdown', matches[0].udid])
+            const { simulatorSet } = await import('./fixtures/fleet-simulator.mjs')
+            const firstBoot = suite && process.env.TETHER_TEST_IOS_LOGIN === '1'
+            const id = process.env.TETHER_SIM_UDIDS
+            const listing = JSON.parse(execFileSync('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
+                { timeout: 30_000, killSignal: 'SIGKILL' }))
+            deviceSet = simulatorSet(listing, { id, name: liveName, firstBoot })
+            if (firstBoot) context.diagnostic('Verified stopped simulator before Fleet first boot')
+            else if (suite) execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', id],
+                { timeout: 60_000, killSignal: 'SIGKILL' })
         }
         const expiry = process.env.TETHER_TEST_LEASE_EXPIRY === '1'
         if (expiry) {
