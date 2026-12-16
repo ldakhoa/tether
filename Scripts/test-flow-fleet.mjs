@@ -1979,6 +1979,22 @@ test('offline snapshot restores build bytes and requires replaying post-backup r
     { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    for (const action of ['role', 'remove']) {
+        for (const [width, height] of [[1440, 900], [390, 844]]) {
+            test(`stale Team ${action} refusal at ${width}px`, async context => {
+                const { checkTeamRefusal } = await import('./fixtures/fleet-team.mjs')
+                const { origin, account, qaAccess } = await fleet(context)
+                await checkTeamRefusal({ context, origin, account, qaAccess, until, action, width, height })
+            })
+        }
+    }
+
+    test('stale Team proxy errors preserve the mutation result after a failed refresh', async context => {
+        const { checkTeamProxyErrors } = await import('./fixtures/fleet-team.mjs')
+        const { origin, account } = await fleet(context)
+        await checkTeamProxyErrors({ origin, account, until })
+    })
+
     test('browser cold boot retains a marker until the QA session ends', async context => {
         const { checkBrowserBoot } = await import('./fixtures/fleet-browser.mjs')
         const { account, cold, devices, directory, origin } = await fleet(context)

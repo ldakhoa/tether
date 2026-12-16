@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 
-function browser() {
+export function browser() {
     const session = 'fleet-' + randomUUID()
     const env = { AGENT_BROWSER_DEFAULT_TIMEOUT: '5000' }
     for (const key of ['PATH', 'HOME', 'TMPDIR', 'AGENT_BROWSER_EXECUTABLE_PATH']) {

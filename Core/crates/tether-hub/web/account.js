@@ -83,9 +83,12 @@ async function request(action, fields = {}) {
     ...(action ? { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, ...fields }) } : {}),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'The hub did not save that change.');
-  return result;
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    const message = typeof problem?.error === 'string' ? problem.error.trim() : '';
+    throw new Error(message || `Account request failed (HTTP ${response.status}).`);
+  }
+  return response.json();
 }
 
 function date(seconds) {
@@ -143,7 +146,18 @@ async function submit(control, action, fields, redirect = false) {
   control.disabled = true;
   announce('');
   try {
-    const result = await request(action, fields);
+    const memberChange = action === 'role' || action === 'remove';
+    let result;
+    try {
+      result = await request(action, fields);
+    } catch (error) {
+      if (!memberChange) throw error;
+      // Another admin may have changed the roster while confirmation was
+      // open. Refresh once before restoring focus. Never repeat the POST.
+      try { await load(); }
+      catch { throw new Error(error.message + ' Reload the page to check the team.'); }
+      throw error;
+    }
     if (redirect) {
       location.replace(action === 'leave' ? '/' : '/#builds');
       return true;
@@ -152,7 +166,11 @@ async function submit(control, action, fields, redirect = false) {
     else if (action === 'revoke') announce('Token revoked.');
     else if (action === 'revoke_reset') announce('Password reset link revoked.');
     else announce(action === 'revoke_invitation' ? 'Invitation revoked.' : 'Saved.');
-    await load();
+    try { await load(); }
+    catch (error) {
+      if (!memberChange) throw error;
+      announce('Saved. Reload the page to see the latest team.', true);
+    }
     return true;
   } catch (error) {
     announce(error.message, true);
