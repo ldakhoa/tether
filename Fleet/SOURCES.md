@@ -244,6 +244,7 @@ E289 P0-02 / P0-03 / P1-02 · Hosted e2f7c870 simulator run 49723502275 failed s
 E290 L3 / L4 / P1-01 · 26b1c891 returns unused alternatives to parallel workers after a confirmed grant. Three demo Macs and earlier MCP ticket exercised.
 E291 P0-02 / P1-02 · d0f2ed19 separates hosted frame account setup from first boot. Local ordinary and contested iOS frames passed.
 E292 P0-04 / P1-02 / L6 · c762779f retains both turns during a dispatched boot. e4f5f99b tests hub restart on shared devices. Local iOS recovery passed.
+E293 L6 / P1-02 · Local Android 15 shared emulator recovery passed the same e4f5f99b hub interruption test as iOS.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
