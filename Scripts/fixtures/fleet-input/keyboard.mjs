@@ -26,17 +26,20 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
     assert.ok(['android', 'ios'].includes(platform))
     const text = '827146'
     let maxTreeBytes = 0
+    const timing = {}
     async function send(name, fields) {
         check()
         const result = await call(name, fields)
         check()
         return result
     }
-    async function observe(stage, visible, typed) {
+    async function observe(stage, visible, typed, focus) {
         const budget = 10000
-        const deadline = now() + budget
-        let snapshot, previous, since, reads = 0
-        do {
+        const began = focus?.observed ?? now()
+        const deadline = began + budget
+        let snapshot, previous = focus?.shown, since = began, reads = 0
+        if (focus) await sleep(200)
+        while (now() < deadline) {
             const start = now()
             reads++
             const tree = await send('query_ui_tree')
@@ -64,15 +67,23 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
             if ((shown || hidden) && field && matched) {
                 if (visible === shown) return shown
                 if (visible === undefined && focused) {
-                    // First focus can precede the software keyboard animation by
-                    // several reads. A hidden keyboard needs time to initialize.
-                    if (previous !== shown) since = now()
-                    else if (now() - since >= (shown ? 400 : 2500)) return shown
+                    // A focused field can precede the keyboard animation. Only
+                    // the first timely focus starts the confirmation window.
+                    if (!focus) {
+                        timing.focusMs = Math.round(observed - began)
+                        return { shown, observed }
+                    }
+                    // A change restarts the stability interval, never the deadline.
+                    if (previous !== shown) since = observed
+                    else if (observed - since >= (shown ? 400 : 2500)) {
+                        timing.keyboardStableMs = Math.round(observed - began)
+                        return shown
+                    }
                     previous = shown
                 } else previous = undefined
             } else previous = undefined
             await sleep(200)
-        } while (now() < deadline)
+        }
         throw new Error('Pulse did not confirm ' + stage + ' ' + JSON.stringify(snapshot))
     }
     await observe('an empty field', false, false)
@@ -80,7 +91,8 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
     if (platform === 'ios') {
         // Simulator may have a hardware keyboard attached. Make a round trip
         // from the observed state so both toggle directions are exercised.
-        const visible = await observe('focus state', undefined, false)
+        const focus = await observe('focus state', undefined, false)
+        const visible = await observe('stable keyboard after focus', undefined, false, focus)
         if (visible) {
             await send('toggle_keyboard')
             await observe('keyboard dismissal', false, false)
@@ -100,5 +112,5 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
         await send('hide_keyboard')
         await observe('text after dismissal', false, true)
     }
-    return { keyboard: 'verified', maxTreeBytes }
+    return { keyboard: 'verified', maxTreeBytes, ...timing }
 }

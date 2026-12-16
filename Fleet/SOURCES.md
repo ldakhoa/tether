@@ -459,6 +459,8 @@ E419 CI-FRAME L4-PROOF SAFE-RENEW · Scripts/fixtures/fleet-simulator{,.test}.mj
 
 E420 CI-FRAME SAFE-RENEW L4-PROOF · Scripts/fixtures/fleet-input/timing{,.test}.mjs, Scripts/test-flow-fleet.mjs and .github/workflows/fleet-frame.yml. Add TETHER_TEST_IOS_STABILITY=1 to the E418 interactive command. Use TETHER_TEST_IOS_LOGIN=1 separately for ios-suite. The host and guest readouts cover the test VM only. No application release or mobile client build is needed.
 
+E421 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs and Scripts/test-flow-fleet.mjs. Repeat the E420 iOS commands. Fleet Watch reports focusMs from the acknowledged tap and keyboardStableMs from first observed focus. The guest must still display, hide and echo the exact synthetic text. See the E421 job for the previous timing failure.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

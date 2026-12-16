@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkKeyboard, firstIOSRead } from './keyboard.mjs'
 
-function fixture(platform, initial, failure) {
+function fixture(platform, initial, failure, focusReads) {
     let visible = false, value = '', time = 0, pending = false
     const actions = []
     const check = () => {
@@ -10,10 +10,15 @@ function fixture(platform, initial, failure) {
     }
     async function call(name, args) {
         if (name === 'query_ui_tree') {
+            const sample = actions.length === 1 ? focusReads?.shift() : undefined
+            if (sample) {
+                time += sample.ms
+                visible = sample.visible
+            }
             const state = visible ? 'visible' : 'hidden'
             const tree = { label: 'Pulse input', value, status: 'Pulse keyboard ' + state }
             tree.readout = 'Pulse value [' + value + ']'
-            if (platform === 'ios' && actions.length && failure !== 'unfocused') tree.readout += ' focused'
+            if (platform === 'ios' && actions.length && failure !== 'unfocused' && sample?.focused !== false) tree.readout += ' focused'
             if (failure === 'suggestion') tree.suggestion = '827146'
             if (pending) {
                 visible = initial
@@ -128,6 +133,49 @@ test('first focus can precede the first iOS keyboard animation', async () => {
     const { run, actions } = fixture('ios', true, 'delayed')
     await run()
     assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text'])
+})
+
+test('iOS requires both timely focus and a separate stable keyboard observation before toggling', async () => {
+    for (const shown of [true, false]) {
+        const reads = [
+            { ms: 5000, visible: false, focused: false },
+            { ms: 3200, visible: shown },
+            { ms: shown ? 2196 : 2300, visible: shown },
+        ]
+        const { actions, run } = fixture('ios', false, null, reads)
+        const result = await run()
+        assert.equal(reads.length, 0)
+        assert.equal(result.focusMs, 8400)
+        assert.equal(result.keyboardStableMs, shown ? 2396 : 2500)
+        assert.deepEqual(actions, shown ? ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text']
+            : ['tap', 'toggle_keyboard', 'type_text', 'toggle_keyboard'])
+    }
+})
+
+test('iOS cannot toggle one millisecond before the visible or hidden interval is complete', async () => {
+    for (const visible of [true, false]) {
+        const minimum = visible ? 400 : 2500
+        const reads = [{ ms: 1, visible }, { ms: minimum - 201, visible }, { ms: 0, visible }]
+        const { run } = fixture('ios', visible, null, reads)
+        const result = await run()
+        assert.equal(reads.length, 0)
+        assert.equal(result.keyboardStableMs, minimum + 199)
+    }
+})
+
+test('iOS rejects late focus or confirmation even if the field matches and the keyboard changes', async () => {
+    for (const reads of [
+        [{ ms: 10_000, visible: true }],
+        [{ ms: 3000, visible: true }, { ms: 9800, visible: true }],
+        [{ ms: 3000, visible: false }, { ms: 5800, visible: true }, { ms: 3800, visible: true }],
+        [{ ms: 3000, visible: true }, { ms: 1800, visible: true, focused: false },
+            { ms: 2800, visible: true }, { ms: 4800, visible: true }],
+    ]) {
+        const stage = reads.length === 1 ? /confirm focus state/ : /confirm stable keyboard after focus/
+        const { actions, run } = fixture('ios', false, null, reads)
+        await assert.rejects(run(), stage)
+        assert.deepEqual(actions, ['tap'])
+    }
 })
 
 test('a cold iOS accessibility read must find the unused Pulse field on the same Watch', async () => {
