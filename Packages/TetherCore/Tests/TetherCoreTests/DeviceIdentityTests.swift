@@ -216,3 +216,26 @@ extension DeviceIdentityTests {
         #expect(try await registry.resolve(id.rawValue).state == .shutdown)
     }
 }
+
+extension DeviceIdentityTests {
+    @Test func delayedShutdownRequiresTheSameRegistrationEvenOnTheSameBackend() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let id: DeviceID = "FAKE-IPHONE"
+        await registry.refresh()
+        let original = try #require(await registry.registeredDevices().first { $0.device.id == id })
+        backend.setDevices([])
+        await registry.refresh()
+        backend.setDevices(FakeBackend.sampleDevices())
+        await registry.refresh()
+        let replacement = try #require(await registry.registeredDevices().first { $0.device.id == id })
+        #expect(original.token != replacement.token)
+        let session = try #require(try await registry.session(for: id) as? FakeSession)
+        await #expect(throws: DeviceError.self) { try await registry.shutdown(id, requiring: original.token) }
+        #expect(!session.isInvalidated)
+        #expect(try await registry.resolve(id.rawValue).isBooted)
+        try await registry.shutdown(id, requiring: replacement.token)
+        #expect(session.isInvalidated)
+        #expect(try await registry.resolve(id.rawValue).state == .shutdown)
+    }
+}

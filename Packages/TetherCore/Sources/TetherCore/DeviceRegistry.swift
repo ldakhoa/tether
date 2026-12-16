@@ -13,6 +13,7 @@ public actor DeviceRegistry {
     // A new object marks each uninterrupted period of unambiguous ownership.
     // Keep entries only for visible devices. Suspended callers retain their own token.
     private final class Presence {
+        let token = UUID()
         let backendID: String
         init(_ backendID: String) { self.backendID = backendID }
     }
@@ -57,6 +58,15 @@ public actor DeviceRegistry {
     /// A device with a conflicting ID stays hidden until its owner is unambiguous.
     public func devices() -> [DeviceDescriptor] {
         inventory
+    }
+
+    /// An ID may be reused after disappearing or conflicting. These process-local
+    /// tokens let a caller pin later cleanup to one continuous registration.
+    public func registeredDevices() -> [(device: DeviceDescriptor, token: UUID)] {
+        inventory.compactMap { device in
+            guard let token = presence[device.id]?.token else { return nil }
+            return (device, token)
+        }
     }
 
     /// Asks every backend for its devices now. A backend that fails contributes its last
@@ -161,14 +171,15 @@ public actor DeviceRegistry {
     // Closing can suspend while an open finishes. Never redirect maintenance
     // to a replacement provider or operate over a newly opened session.
     private func performMaintenance(
-        _ id: DeviceID, operation: @Sendable (any DeviceBackend) async throws -> Void
+        _ id: DeviceID, requiring token: UUID? = nil, operation: @Sendable (any DeviceBackend) async throws -> Void
     ) async throws {
         let owner = try await backend(owning: id)
         let key = id.rawValue.lowercased()
         try checkNotStarting(key)
         maintenance.insert(key)
         defer { maintenance.remove(key) }
-        guard let original = presence[id], original.backendID == owner.id else {
+        guard let original = presence[id], original.backendID == owner.id,
+              token == nil || token == original.token else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         await closeSession(for: id)
@@ -191,6 +202,10 @@ public actor DeviceRegistry {
 
     public func shutdown(_ id: DeviceID) async throws {
         try await performMaintenance(id) { try await $0.shutdown(id) }
+    }
+
+    public func shutdown(_ id: DeviceID, requiring token: UUID) async throws {
+        try await performMaintenance(id, requiring: token) { try await $0.shutdown(id) }
     }
 
     // MARK: Creating and removing devices
