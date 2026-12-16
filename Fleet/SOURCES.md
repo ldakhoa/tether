@@ -200,6 +200,7 @@ E245 Local two-member Watch regression for E244 at 47ad38bb.
 E246 Local provider deadline and replacement checks at 58a13242 and f26499c5, with shutdown races on both virtual platforms.
 E247 Local multi-process contention at 1d5cca1b using 58a13242 debug binaries.
 E248 Local suite boot measurements at dbdfcb71 and 77b5e1d7. Raw data and reproduction in fe75c146.
+E249 Hosted 6e145760 [iOS](https://github.com/ldakhoa/tether/actions/runs/49690301334), local CI evidence split 0d32e1e3 and Swift compatibility 276f5b3d.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
