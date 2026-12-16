@@ -20,6 +20,58 @@ def require(condition, message):
         raise ValueError(message)
 
 
+AGENT_FILES = {
+    "packages/agent-core/src/types.ts": ("KNOWN_AGENT_CAPABILITIES", 94,
+        "a26a12275a360cb20b1b287a466cf10cd62ccf9ffa097804113f3a9475322175"),
+    "packages/ios-agent/src/IOSAgent.ts": ("AGENT_CAPABILITIES", 107,
+        "d3aea412804008afdae46f82d6d30710cd297f4062f349fa954ca34c931b5131"),
+    "packages/android-agent/src/AndroidAgent.ts": ("AGENT_CAPABILITIES", 92,
+        "3921f079bde0e9c0ce44970bac846f51f283baa100e77276a0f60a8c1caf9fce"),
+    "packages/relay/src/RelayServer.ts": (None, 4073,
+        "c2bb8184a20ca161bb1133c0b76b4386e91f63f2355a612e7e039559f3c1f708"),
+}
+APPLE_ONLY = {"launch-env", "keyboard-reset"}
+AGENT_OPERATIONS = set((
+    "clipboard full-reset network-control build-download launch-options touch-cancel field-value "
+    "keyboard-state keyboard-set run-reset reach app-logs app-log-watch capture-observe"
+).split()) | APPLE_ONLY
+
+
+def verify_agents(text, evidence, root=None):
+    observed = {}
+    for row in text.splitlines():
+        if not row.startswith("| `"):
+            continue
+        cells = row[2:-2].split(" | ")
+        require(len(cells) == 6 and all(cell.strip() for cell in cells), f"Incomplete operation row {row[:60]}")
+        label, ios, android, _, result, checks = cells
+        require(re.fullmatch(r"`[a-z-]+`", label), f"Invalid operation name {label}")
+        name = label[1:-1]
+        require(name not in observed, f"Duplicate operation {name}")
+        observed[name] = (ios, android)
+        require(result.startswith(("Open · ", "Partial · ", "Local · ", "Hosted · ", "Blocked · ", "Verified · ")),
+                f"Missing implementation status for {name}")
+        refs = re.findall(r"\bE(\d+)\b", checks)
+        require(refs and all(ref in evidence for ref in refs), f"Missing operation evidence for {name}")
+    require(set(observed) == AGENT_OPERATIONS, "Operation vocabulary changed")
+    for name, flags in observed.items():
+        require(flags == ("Yes", "No" if name in APPLE_ONLY else "Yes"), f"Check platform assignment for {name}")
+    for path, (symbol, number, digest) in AGENT_FILES.items():
+        require(BLOB + path + "#L" + str(number) + ")" in text, f"Missing pin for {path}")
+        if root is None:
+            continue
+        data = (root / path).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == digest, f"Check pinned source {path}")
+        if symbol is None:
+            continue
+        lines = data.decode("utf-8").splitlines()
+        declaration = "\n".join(lines[number - 1:number + 4])
+        require("const " + symbol in lines[number - 1], f"Check declaration in {path}")
+        names = re.findall(r"'([a-z-]+)'", declaration.split("=", 1)[1].split("]", 1)[0])
+        expected = AGENT_OPERATIONS - APPLE_ONLY if "/android-agent/" in path else AGENT_OPERATIONS
+        require(set(names) == expected and len(names) == len(expected), f"Check agent operations in {path}")
+
+
 def verify_tree(root, cases, docs, operations, issues):
     files = ["CHANGELOG.md", "README.md", "ROADMAP.md", "VISION.md"]
     pages = [p.relative_to(root).as_posix() for p in (root / "docs").rglob("*.md")
@@ -108,6 +160,7 @@ def verify(fleet, root=None):
     # Sort so moving a row to a better implementation section is harmless.
     digest = hashlib.sha256("\n".join(sorted(index)).encode()).hexdigest()
     require(digest == INDEX, f"Frozen source keys changed ({digest})")
+    verify_agents((fleet / "AGENT-OPERATIONS.md").read_text(encoding="utf-8"), evidence, root)
     if root:
         verify_tree(root, cases, docs, operations, issues)
     print(f"Fleet E{evidence[-1]} · 630 comparison rows {dict(statuses)}")
@@ -115,6 +168,7 @@ def verify(fleet, root=None):
           f"{len(operations['api'])} API operations, {len(operations['cli'])} CLI commands, "
           f"{len(issues)} issue and PR references")
     print("Checked source bytes and index." if root else "Checked index only.")
+    print(f"{len(AGENT_OPERATIONS)} agent operations, {len(APPLE_ONLY)} declared only by the iOS agent")
     print("No runtime results inferred.")
 
 

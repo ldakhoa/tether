@@ -18,6 +18,10 @@ For a bug reproduce the stated trigger and confirm the undesired effect is absen
 For a platform-specific mechanism document the equivalent safety property and proof.
 No umbrella result closes an individual case automatically.
 
+The [agent operation register](AGENT-OPERATIONS.md) records each pinned
+provider declaration and its verification scope. Its checksums include
+the declaration files and relay in addition to the documentation index.
+
 ## Fleet integration evidence
 
 The [L1 and VID checks](READINESS.md) include local stream admission and
@@ -420,6 +424,8 @@ E401 CI-FRAME PERF · Scripts/fixtures/fleet-input/keyboard.mjs and keyboard.tes
 E402 L2 L4 L7 · Packages/TetherCore Device and DeviceSession, TetherSimulator SimulatorMapping, TetherAndroid AndroidBackend, TetherAgent HubLink, Core/crates/tether-ffi/src/hub_link.rs and Scripts/test-flow-fleet.mjs. Rebuild both CLIs with DEBUG=1. Run the provider device features test with node --test, the two E388 jobs and the suites in the E402 entry. The per-provider table in PROVIDERS.md distinguishes static support from live checks.
 
 E403 L1 L3 AUTH CI-FRAME · Core/crates/tether-hub-link/src/connector.rs HostActions and Link::publish, tether-ffi/src/hub_link.rs Actions, Packages/TetherAgent HubLink and HubLinkTests, Scripts/fixtures/check_fleet_slots.py and fleet-frame.yml. From Core run cargo test --locked -p tether-hub-link -p tether-ffi -p tether-hub. Repeat reports_each_status_until_it_is_stopped, stopping_before_welcome_still_reports_the_initial_and_terminal_status_once, session_changes_are_dropped_with_their_control_connection and wakes_subscribers_only_when_the_state_changes. Run swift test with the workflow filter and verify the generated XML with --link. Run Scripts/test-flow-fleet.mjs with TETHER_TEST_FLEET_BROWSER=1 and a separate isolated APFS run for the reserve and shutdown checks.
+
+E404 CONTRACT L2 L7 · AGENT-OPERATIONS.md links to the three pinned declaration files and the relay. Verify Fleet/Tests/check_reference.py both offline and with a local copy of the pinned tree. Run python3 -I -B -m unittest discover -s Fleet/Tests -p test_check_reference.py for missing, duplicated and renamed operations, wrong platforms, incomplete evidence and source drift.
 
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
