@@ -290,13 +290,17 @@ async fn cancelling_kills_the_build() {
         }
     };
     let pid_file = stub.pid.clone();
+    let expected_log = BuildEvent::Log("CompileSwift normal arm64 ContentView.swift".into());
     let cancel = async {
+        // The stub can publish the child PID before the stdout reader delivers the log.
+        // Wait for both while the build is still running.
         eventually(|| {
             pid_file.exists()
                 && !std::fs::read_to_string(&pid_file)
                     .unwrap()
                     .trim()
                     .is_empty()
+                && steps.lock().unwrap().contains(&expected_log)
         })
         .await;
         token.cancel();
@@ -319,9 +323,7 @@ async fn cancelling_kills_the_build() {
     assert!(gone(), "sleep {pid} is still running");
     let steps = steps.lock().unwrap();
     assert!(steps.contains(&BuildEvent::Step(BuildStep::Building)));
-    assert!(steps.contains(&BuildEvent::Log(
-        "CompileSwift normal arm64 ContentView.swift".into()
-    )));
+    assert!(steps.contains(&expected_log));
 }
 
 /// Builds a real fixture app for the simulator. Opt in with `TETHER_BUILD_TESTS=1`; it needs
