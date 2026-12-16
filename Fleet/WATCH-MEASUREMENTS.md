@@ -614,6 +614,30 @@ exclude WebSocket headers, outer JSON, encoding overhead and intermediate
 chunks. They are observations for one simple app. They cannot justify
 maximum payloads, a latency guarantee or a safe device density.
 
+### Targeted touch and field readback
+
+E378, local 16 December rerun using the commands and conditions above,
+debug binaries through cf1ada81 and 76fd6452 fixtures. The color changes
+only for touches within 12 display points on each axis of (120, 240).
+The native edit callback reports the whole field in a separate label.
+iOS waits for focus and stable keyboard visibility before toggling.
+An earlier fixed-delay trial reached all ten taps and failed during
+keyboard startup. The following successful trials each used a new guest.
+
+| Guest | Grant ms | Grant to PNG ms | Tap min / median / max ms | Largest Watch PNG bytes | Final screenshot bytes | Largest observed tree bytes |
+|---|---:|---:|---|---:|---:|---:|
+| iPhone 17, iOS 26.3 | 123.85 | 411.54 | 94.98 / 208.72 / 241.12 | 99,792 | 61,750 | 9,694 |
+| Pixel 5, Android 15 arm64 | 3.96 | 218.06 | 232.89 / 237.04500000000002 / 238.31 | 84,153 | 17,935 | 1,946 |
+
+```csv
+platform,tap1_ms,tap2_ms,tap3_ms,tap4_ms,tap5_ms,tap6_ms,tap7_ms,tap8_ms,tap9_ms,tap10_ms
+ios,203,241.12,198.29,217.89,231.54,214.44,154.84,101.36,94.98,240.77
+android,232.89,238.31,235.74,237.28,237.74,236.57,236.2,237.52,236.81,237.83
+```
+
+These are single-lease observations under shared host load. Neither the
+desktop nor a mobile browser decoded the frames in this measurement.
+
 ### Direct Android agent coverage
 
 The [hosted Android job](../.github/workflows/fleet-android-agent.yml)

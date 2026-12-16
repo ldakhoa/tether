@@ -365,6 +365,14 @@ E374 CI-FRAME · 522f920c Scripts/fixtures/fleet-input, live-report.mjs and Scri
 
 E375 CI-FRAME · 6ed93326 .github/workflows/fleet-android-agent.yml, Scripts/fixtures/android-agent-ci and [native measurements](WATCH-MEASUREMENTS.md#direct-android-agent-coverage).
 
+E376 L4-BOOT · f3f3b309 and cf1ada81 DeviceRegistry.virtualDeviceCheck, HubLink, FfiAgentRequest, FleetLocalProofTimer and live-report.mjs. See E373 for the earlier timeout.
+
+E377 L1-CACHE · b7d9b83b TetherCore/DeviceRegistry.swift, DeviceIdentityTests.swift, Scripts/fixtures/check_fleet_slots.py.
+
+E378 CI-FRAME · 76fd6452 Scripts/fixtures/fleet-input, [targeted trials](WATCH-MEASUREMENTS.md#targeted-touch-and-field-readback).
+
+E379 CI-FRAME · 9a7e2dd3 fleet-frame.yml and fleet-devices.yml. See E375 for fleet-android-agent.yml.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
