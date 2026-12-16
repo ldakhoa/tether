@@ -41,7 +41,7 @@ impl LeaseTrace {
     ) -> std::io::Result<bool> {
         let limit = Duration::from_secs(4);
         if !self.enabled {
-            return super::provider_timeout(limit, work).await;
+            return super::with_deadline(limit, work).await;
         }
         let start = Instant::now();
         let first = Arc::new(OnceLock::new());

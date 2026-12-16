@@ -6,6 +6,54 @@ use tokio::time::advance;
 
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn agent_deadline_never_polls_a_buffered_grant_or_reply_after_expiry() {
+    use futures_util::FutureExt;
+
+    for seconds in [15, 25, 375, 400] {
+        let budget = Duration::from_secs(seconds);
+        for offset in [-1_i64, 0, 1] {
+            let (mut sender, mut receiver) = duplex(64);
+            let mut work = std::pin::pin!(with_deadline(budget, receiver.read_u32()));
+            assert!(work.as_mut().now_or_never().is_none());
+            sender.write_u32(42).await.unwrap();
+            advance(Duration::from_millis(
+                (seconds * 1000).checked_add_signed(offset).unwrap(),
+            ))
+            .await;
+            let result = work.await;
+            if offset < 0 {
+                assert_eq!(result.unwrap().unwrap(), 42);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn agent_deadline_does_not_resume_an_unwritten_command_at_expiry() {
+    use futures_util::FutureExt;
+
+    let (mut sender, mut receiver) = duplex(1);
+    sender.write_u8(1).await.unwrap();
+    let budget = Duration::from_secs(5);
+    {
+        let mut write = std::pin::pin!(with_deadline(budget, sender.write_u8(2)));
+        assert!(write.as_mut().now_or_never().is_none());
+        assert_eq!(receiver.read_u8().await.unwrap(), 1);
+        advance(budget).await;
+        let result = write.await;
+        assert!(receiver.read_u8().now_or_never().is_none());
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+    assert!(
+        with_deadline(budget, std::future::pending::<()>())
+            .await
+            .is_err()
+    );
+}
+
 #[test]
 fn keyboard_controls_accept_no_arguments_on_the_mac() {
     for tool in ["hide_keyboard", "toggle_keyboard"] {
@@ -776,9 +824,9 @@ async fn provider_deadline_fences_buffered_input_on_late_renewal() {
 
 #[tokio::test]
 async fn provider_deadline_checks_both_sides_of_a_poll() {
-    let expired = provider_timeout(Duration::ZERO, async { panic!("expired work was polled") });
+    let expired = with_deadline(Duration::ZERO, async { panic!("expired work was polled") });
     assert_eq!(expired.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    let late = provider_timeout(Duration::from_millis(5), async {
+    let late = with_deadline(Duration::from_millis(5), async {
         std::thread::sleep(Duration::from_millis(20));
         "private result"
     });

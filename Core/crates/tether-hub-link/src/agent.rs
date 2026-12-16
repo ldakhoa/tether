@@ -369,10 +369,10 @@ impl Drop for Lease {
 const CONTROL_WRITE: Duration = Duration::from_secs(5);
 const REPLY_WRITE: Duration = Duration::from_secs(15);
 
-// Tokio timeout polls a ready future before checking its timer. A stalled
-// executor must neither resume expired provider work nor accept a result
-// from a poll that crossed the deadline.
-async fn provider_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> io::Result<T> {
+/// Stop polling a stalled exchange at its deadline, even if input or output
+/// is already buffered. Reject a result from a poll that crossed the deadline.
+/// Dropping a dispatched call leaves its outcome unknown.
+pub async fn with_deadline<T>(limit: Duration, work: impl Future<Output = T>) -> io::Result<T> {
     provider_until(Instant::now() + limit, work).await
 }
 
@@ -421,7 +421,7 @@ pub(crate) async fn serve(
     let claim = tokio::select! {
         biased;
         _ = stream.read_u8() => return,
-        result = provider_timeout(Duration::from_secs(10), agent.claim()) => result,
+        result = with_deadline(Duration::from_secs(10), agent.claim()) => result,
     };
     match claim {
         Ok(Ok(())) => {}
@@ -443,7 +443,7 @@ pub(crate) async fn serve(
     if end == SessionEnd::Disconnect
         && let Some(task) = lease.release()
         && matches!(
-            provider_timeout(Duration::from_secs(5), task).await,
+            with_deadline(Duration::from_secs(5), task).await,
             Ok(Ok(()))
         )
     {
@@ -494,11 +494,11 @@ async fn run_claimed(
             }
             if request.tool == FRAME && request.arguments.is_empty() && sharing {
                 let capture = async {
-                    let data = provider_timeout(Duration::from_secs(2), agent.frame())
+                    let data = with_deadline(Duration::from_secs(2), agent.frame())
                         .await
                         .ok()
                         .flatten();
-                    let valid = provider_timeout(Duration::from_secs(2), agent.renew())
+                    let valid = with_deadline(Duration::from_secs(2), agent.renew())
                         .await
                         .unwrap_or(false);
                     valid.then_some(data)
@@ -544,7 +544,7 @@ async fn run_claimed(
                 && request.tool == "install_app"
                 && let Some(id) = request.build_id()
             {
-                Some(provider_timeout(Duration::from_secs(120), build::stage(stream, id)).await??)
+                Some(with_deadline(Duration::from_secs(120), build::stage(stream, id)).await??)
             } else {
                 None
             };
@@ -563,10 +563,10 @@ async fn run_claimed(
             let reply = tokio::select! {
                 biased;
                 _ = stream.read_u8() => return Ok(SessionEnd::PeerDuringCall),
-                result = provider_timeout(limit, operation) => result?,
+                result = with_deadline(limit, operation) => result?,
             };
             timer.mark("completed");
-            if reading && !provider_timeout(Duration::from_secs(4), agent.renew()).await? {
+            if reading && !with_deadline(Duration::from_secs(4), agent.renew()).await? {
                 return Ok(SessionEnd::ReadDenied);
             }
             timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;

@@ -535,7 +535,7 @@ async fn relay(
     let hello: Reply = tokio::select! {
         biased;
         _ = client.read_u8() => return Ok(()),
-        result = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)) => result??,
+        result = agent::with_deadline(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)) => result??,
     };
     let permitted = || {
         shared.allows_device_agent(hash) && !lease.expired() && !lease.disconnected.is_cancelled()
@@ -564,7 +564,7 @@ async fn relay(
     } else {
         hello
     };
-    timeout(
+    agent::with_deadline(
         Duration::from_secs(5),
         send(
             &mut outbound::Writer::new(&mut client, permitted),
@@ -579,7 +579,8 @@ async fn relay(
     let mut watch = live::Watch::default();
     loop {
         let (request, timer) =
-            timeout(agent::IDLE, watch.next(&mut client, &mut host, permitted)).await??;
+            agent::with_deadline(agent::IDLE, watch.next(&mut client, &mut host, permitted))
+                .await??;
         timer.mark("dequeued");
         if !permitted() {
             return Ok(());
@@ -588,7 +589,7 @@ async fn relay(
             .handle(shared, hash, session, &request, &mut host, permitted)
             .await?
         {
-            timeout(
+            agent::with_deadline(
                 Duration::from_secs(5),
                 send(
                     &mut outbound::Writer::new(&mut client, permitted),
@@ -612,7 +613,7 @@ async fn relay(
             _ = client.read_u8() => return Ok(()),
             result = ask_device(shared, platform, request, &mut host, &timer, permitted) => result?,
         };
-        timeout(Duration::from_secs(15), async {
+        agent::with_deadline(Duration::from_secs(15), async {
             let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
                 Answer::Local(reason) => send(&mut writer, &reason, MAX_REQUEST).await,
@@ -698,7 +699,7 @@ async fn ask_device(
             return Ok(unsupported());
         };
         let result = transfer_build(shared, platform, &request, host, permitted);
-        if let Some(reply) = timeout(Duration::from_secs(120), result).await?? {
+        if let Some(reply) = agent::with_deadline(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
     } else {
@@ -723,14 +724,14 @@ async fn ask_device(
             }
         }
         let mut writer = outbound::Writer::new(host, permitted);
-        timeout(
+        agent::with_deadline(
             Duration::from_secs(5),
             send(&mut writer, &request, MAX_REQUEST),
         )
         .await??;
     }
     timer.mark("sent");
-    let size = timeout(request.host_reply_limit(), host.read_u32()).await??;
+    let size = agent::with_deadline(request.host_reply_limit(), host.read_u32()).await??;
     timer.mark("header");
     Ok(Answer::Host(size))
 }
