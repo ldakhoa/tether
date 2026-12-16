@@ -1188,7 +1188,13 @@ enabling fleet agents. If a connection drops, check whether the install already 
 
 ## Opening a device
 
-The dashboard uses the same theme and controls as Tether's browser page. Choose **Devices** in
+On desktop, **Settings** sits above your account at the bottom of the sidebar. On mobile,
+open the account menu. Under **Settings → Profile → Theme**, choose **System** (the default),
+**Light** or **Dark**. System follows your operating system. The choice applies to Fleet
+and Watch in this browser, including other tabs on the same origin. The device browser
+page keeps its own appearance. If storage is blocked, the change lasts for this page only.
+
+Choose **Devices** in
 the sidebar, or in the navigation bar on a narrow screen. Use the sidebar button or ⌘B (Ctrl+B)
 to switch between icons and full labels. The browser remembers your choice. On an older web root
 without `dashboard/ui.js` and `dashboard/ui.css`, the hub uses its built-in page with tabs instead.

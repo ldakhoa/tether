@@ -253,6 +253,7 @@ E298 User-reported purple dashboard to blue Web Remote transition. Reference Pac
 E299 PERF · Local alternating QA and admin MCP grants, Scripts/test-flow-fleet.mjs at cef73537. Fleet/WATCH-MEASUREMENTS.md and anonymized handoffs-2026-12-16.jsonl at 59414f2e.
 E300 L7 · Local credential checks in Scripts/test-flow-fleet.mjs and limits in Fleet/PROVIDERS.md at 92bfbe3b.
 E301 P0-02 / P1-02 · Hosted iOS 49735546327 at 1e550418, local priority inheritance and lock checks in 11b5944c.
+E302 UX1–3 · User requested Settings in the sidebar footer and a theme selector in Settings. Local Chrome checks with hub and built Fleet assets at 0b94fab5, f50f6fad and 1bcbf67b.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
