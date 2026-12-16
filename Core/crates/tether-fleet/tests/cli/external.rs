@@ -75,6 +75,7 @@ fn session(
 enum Fault<'a> {
     Revoke(&'a Path),
     LoseBootReply,
+    RevokeDuringVideo,
     StallProof(&'a Path),
 }
 
@@ -131,6 +132,10 @@ fn session_with_report(
                         assert_eq!(cmd.arguments["admission"], "immediate");
                         boot.take().expect("unexpected boot")
                     }
+                    local::CHECK if matches!(fault, Some(Fault::RevokeDuringVideo))
+                        && actions.iter().any(|tool| tool == agent::VIDEO_START) => Reply::Failed {
+                        message: "private-response".into(),
+                    },
                     local::CHECK if matches!(fault, Some(Fault::Revoke(path)) if path.exists()) => Reply::Failed {
                         message: "private-response".into(),
                     },
@@ -255,6 +260,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
                     agent::SHARE,
                     local::CHECK,
                     agent::VIDEO_START,
+                    local::CHECK,
                     local::CHECK,
                     agent::VIDEO_STOP,
                     agent::VIDEO_READ,
@@ -728,4 +734,64 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
             "once\n"
         );
     }
+}
+
+#[test]
+fn ownership_loss_during_video_setup_prevents_native_dispatch() {
+    let root = tempdir().unwrap();
+    fake_adb(root.path());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        listing(&listener);
+        let actions = session_with_report(
+            &listener,
+            false,
+            false,
+            None,
+            false,
+            true,
+            Some(Fault::RevokeDuringVideo),
+        );
+        let base = format!("/api/v1/runs/{ID}");
+        let read = |suffix: &str| -> Value {
+            serde_json::from_slice(&http(&listener, &format!("{base}/{suffix}"), "200 OK", OK))
+                .unwrap()
+        };
+        let result = read("flows/0");
+        let finish = read("finish");
+        assert_eq!(result["failureKind"], "environment");
+        assert!(result.get("videoPending").is_none());
+        assert_eq!(finish["status"], "aborted");
+        assert_eq!(finish["exitCode"], 2);
+        assert_eq!(
+            actions,
+            [
+                local::CHECK,
+                "check_flow",
+                local::CHECK,
+                agent::VIDEO_START,
+                local::CHECK,
+                "disconnect_device",
+            ]
+        );
+    });
+    let output = invoke(
+        cli(root.path()).env("ANDROID_HOME", root.path()).args([
+            "run",
+            "--hub",
+            &origin,
+            "--device",
+            "Phone",
+            "--share-video",
+            "--",
+            "/usr/bin/touch",
+            "dispatched",
+        ]),
+        2,
+    );
+    server.join().unwrap();
+    assert!(!output.contains("private-response"));
+    assert!(!root.path().join("dispatched").exists());
 }

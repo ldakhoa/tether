@@ -300,6 +300,9 @@ pub fn external(
             verify(&mut device, PROOF_WAIT)?;
             if parsed.has("share-video") {
                 device.record_command()?;
+                // Starting capture may block while the lease changes hands.
+                // Its acknowledgement cannot authorize a native process.
+                verify(&mut device, PROOF_WAIT)?;
             }
             supervise(
                 driver(&parsed.rest, &native, row),

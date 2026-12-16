@@ -437,6 +437,9 @@ Wait for all helpers and finish writing JUnit before the main command exits.
 When it exits, Fleet sends SIGKILL to remaining processes in its group before
 releasing the device. Helpers that detach or change privileges may escape
 cleanup. Use a dedicated worker for suites that need isolation.
+With `--share-video`, Fleet verifies ownership again after recording starts and
+before launching the command. If the check fails, the command never starts,
+the CLI skips video collection and the run is interrupted.
 After the command exits, the CLI checks that the same Mac still holds the booted
 device for this run, even for commands shorter than one second. If that check
 fails, Fleet skips video retrieval and JUnit publication, reports an interrupted
