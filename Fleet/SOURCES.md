@@ -409,6 +409,8 @@ E396 AUTH-MEMBER · H/src/accounts.rs, H/src/history.rs migration 11, H/src/http
 
 E397 AUTH-MEMBER UX · Scripts/fixtures/fleet-team.mjs and Scripts/test-flow-fleet.mjs. With standalone and Fleet clients built, run TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test --test-name-pattern='^review after contributor|^offline snapshot|^stale Team' Scripts/test-flow-fleet.mjs using agent-browser and Chrome. The synthetic stream uses no camera, microphone or personal profile.
 
+E398 CI-FRAME · .github/workflows/core.yml, fleet-frame.yml and fleet-android-agent.yml. Reproduce the guide check from Core with cargo test --locked -p tether-cli --test cli skill::. See WATCH-MEASUREMENTS for the direct hosted DEX test and E391 for its local counterpart.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

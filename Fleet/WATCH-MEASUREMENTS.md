@@ -741,3 +741,22 @@ controls and the E388 flags. It took 3.38 ms to grant and another
 222.83 ms to the first Watch PNG. The ten input samples in milliseconds
 were 137.46, 238.18, 225.19, 236.44, 230.87, 229.63, 238.87, 239.58,
 235.32 and 237.29. Neither trial type establishes hosted x86_64 results.
+
+### Hosted Android agent on 16 December 2026
+
+[Linux run 49807193598](https://github.com/ldakhoa/tether/actions/runs/49807193598)
+at e25d00fa used the GitHub-hosted Ubuntu 24.04 x86_64 runner, KVM,
+a new Android 35 Google APIs AVD and the production agent. The Pulse
+activity had focus with the screen on and keyguard off after one
+instance. The guest reported 1080 × 2340. The decoder saw blue at
+888 × 1920 before the single tap and red by frame 14. Its largest H.264
+packet was 26,608 bytes. Activity events were create, animation and
+one click. The agent exited, the forward was removed, the emulator
+exited and the disposable AVD directory was removed.
+
+Reproduce via the Fleet Android agent workflow on the same revision.
+It runs Scripts/fixtures/android-agent-ci/hosted.py with the pinned
+runner and SDK checks in .github/workflows/fleet-android-agent.yml.
+Log timestamps include decoding and reporting overhead. Do not treat
+their difference as tap latency. This job bypasses the Mac, the Fleet
+hub, and the Watch PNG path.

@@ -155,7 +155,9 @@ Tether may offer more tools than this file lists.
   For a single unclear button, `intent` replaces the target. Unique exact labels and identifiers
   resolve locally. When the host explicitly enables Jev for a test app on iOS Simulator,
   the service receives this goal and visible button labels. Keep sensitive data out of both.
-  A handoff means no input was sent. Inspect fresh refs, clarify the goal or plan in the client.
+  A Fleet device lease disables this external choice. A daemon joined to a hub also keeps Jev
+  credential settings out of its browser tools. A handoff means no input was sent.
+  Inspect fresh refs, clarify the goal or plan in the client.
 
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled or offscreen. `settle=true` adds the settle status and diff

@@ -36,14 +36,10 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - To find controls, call `describe_ui` with `refs=true` and `interactive_only=true`. Omit
   `interactive_only` to include text and other content. Use `include_offscreen=true` with refs
   for off-screen elements, and `reading_order=true` for what VoiceOver reads, in order.
-- `screenshot` returns an image, which costs far more to read and gives you pixels, not labels.
-  Use it when the question is how something looks (layout, colour, an icon, a map, an image,
-  a game) or when `describe_ui` shows nothing useful (a custom-drawn or remote view).
-- A `screenshot` has one pixel per point by default (`resolution="points"`), so a position
-  you read from the image can go straight into `tap`. `resolution="native"` is for detail;
-  divide by the scale the result reports. Use `format="jpeg"` when size matters.
-- `save_screenshot` writes a full-resolution file to disk for the person to keep, not for you to look at.
-- `get_foreground_app` says which app is in front, which settles "did that open Safari?".
+- Use `screenshot` for visual checks or when `describe_ui` misses a custom view. Images cost more to read.
+  The default `resolution="points"` gives one pixel per point. With `resolution="native"`, divide
+  coordinates by the reported scale before tapping. Use `format="jpeg"` for smaller images.
+- `save_screenshot` saves a full-resolution file for the user. `get_foreground_app` checks which app is in front.
 - Tether's window is the person's: use `select_device`, `start_mirroring`, `stop_mirroring`, `reconnect_mirroring`, `remove_device_from_list` and `unpair_device` (this Mac stops trusting a real iPhone or iPad; every time it asks, and nothing covers it) only when they ask. Likewise `get_tether_settings` and `set_tether_setting` (a few harmless settings; asks first; the standalone host has only slim simulators and the recording format), and `export_diagnostics` (a scrubbed zip for a bug report; never opens a window; Tether.app only). `start_browser_pairing` lets a person elsewhere see and drive this Mac's devices in a web browser (asks every time; remote control stays on until Tether quits): call it only when the person asks for that, and give whoever will pair the link and the code it returns. A real iPhone or iPad that refuses touches, typing or `describe_ui` because control is not set up needs the person's consent: in the standalone host `set_up_device_control` gives it for the one device named (asks every time; touches, keys and buttons then go to the device live, and with a `team` Tether's test runner builds and installs in the background, which takes minutes) and `remove_device_control` takes it away; in Tether.app the person does it with Set Up Control…. On supported devices `describe_ui` can use live accessibility without a team. For other devices, foreground app detection and arbitrary text, the runner is an optional step (standalone: `set_up_device_control` again with `team`; Tether.app: Control Settings…). Only when the person asks.
 
 ## 3. Act on an element
@@ -51,14 +47,14 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - `tap`, `double_tap` and `long_press` take a `ref`, a selector or coordinates (`x` with `y`).
   Prefer a ref such as `@e2` from the latest snapshot or diff. Refresh stale refs with a new snapshot.
   You can tap a known label or identifier directly. Labels match ignoring case, then by substring.
-  A field without a label goes by its placeholder. If a target is covered, inspect the overlay first.
-- Plan multi-step goals yourself. Use `tap` with `intent` for one unclear button only. With host opt-in,
-  Jev receives the goal and button labels. On handoff inspect fresh refs, replan or ask the user.
+  A field without a label goes by its placeholder.
+- Plan multi-step goals yourself. Use `tap` with `intent` for one unclear button. Fleet leases disable Jev.
+  Outside Fleet, opting into Jev can share the goal and visible button labels. Keep sensitive data out.
+  On handoff, inspect fresh refs, replan or ask the user.
 - For ambiguous targets combine `label`, `identifier`, `role` and `state`. Use `assert_ui` for an immediate check and `wait_for` to allow a transition.
 - If an element is covered or moving, refresh the tree and clear the obstruction first.
   `describe_ui` with `reach` checks targets without tapping. A reachable point is not proof of an effect.
-- Use coordinates only for things the tree does not show: a canvas, a map, a drawn control.
-  Take them from a fresh `screenshot`, never from memory of an earlier one.
+- Use coordinates only for content missing from the tree. Take them from a fresh `screenshot`.
 - Text: `fill` completes several fields at once (`fields` holds `label` or `identifier`
   and `text` for each; `submit=true` presses Return after the last). `type_text` types into
   the focused field (`clear=true` replaces it, Android 13+ on emulators). Only when safe to submit, use `press_key` with `key=ime_action` for the field's action. Otherwise `press_key` sends one key
