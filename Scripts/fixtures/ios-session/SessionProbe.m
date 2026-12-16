@@ -15,6 +15,26 @@ static BOOL checkPrivatePasteboard(BOOL seed, NSData *marker) {
     return board.numberOfItems == 1 && [board containsPasteboardTypes:@[type]];
 }
 
+// Only the fixture's cookie jar and a reserved hostname. No network request.
+static BOOL checkLoginCookie(BOOL seed) {
+    NSHTTPCookieStorage *jar = NSHTTPCookieStorage.sharedHTTPCookieStorage;
+    NSURL *url = [NSURL URLWithString:@"https://login.fleet.invalid/account"];
+    if (seed) {
+        if ([jar cookiesForURL:url].count != 0) return NO;
+        NSHTTPCookie *cookie = [NSHTTPCookie cookieWithProperties:@{
+            NSHTTPCookieDomain: url.host, NSHTTPCookiePath: @"/",
+            NSHTTPCookieName: @"fleet_session", NSHTTPCookieValue: @"synthetic",
+            NSHTTPCookieSecure: @"TRUE", NSHTTPCookieExpires: [NSDate dateWithTimeIntervalSinceNow:86400]
+        }];
+        if (!cookie) return NO;
+        [jar setCookie:cookie];
+    }
+    NSArray<NSHTTPCookie *> *cookies = [jar cookiesForURL:url];
+    if (cookies.count != 1 || cookies.firstObject.isSessionOnly || !cookies.firstObject.isSecure) return NO;
+    NSDictionary *headers = [NSHTTPCookie requestHeaderFieldsWithCookies:cookies];
+    return [headers[@"Cookie"] isEqualToString:@"fleet_session=synthetic"];
+}
+
 @interface SessionProbe : UIResponder <UIApplicationDelegate>
 @property(nonatomic, strong) UIWindow *window;
 @property(nonatomic, copy) void (^pendingCheck)(void);
@@ -55,14 +75,23 @@ static BOOL checkPrivatePasteboard(BOOL seed, NSData *marker) {
                   exists, (int)key, (long)camera, (long)microphone, (int)location];
     }
     NSURL *report = [root URLByAppendingPathComponent:result];
-    if ([args containsObject:@"private-pasteboard"] &&
-        [status isEqualToString:(seed ? @"seeded-v2" : @"resumed-v2")]) {
-        // UIPasteboard access requires a foreground app. Publish the receipt
-        // only after the check, once even if the app becomes active again.
+    if ([status isEqualToString:(seed ? @"seeded-v2" : @"resumed-v2")]) {
+        BOOL privateBoard = [args containsObject:@"private-pasteboard"];
+        // UIPasteboard requires a foreground app. Publish a single receipt even
+        // if the app becomes active again during the asynchronous cookie flush.
         self.pendingCheck = ^{
-            NSString *receipt = checkPrivatePasteboard(seed, marker)
-                ? [status stringByAppendingString:@"-private"] : @"pasteboard";
-            [receipt writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            NSString *receipt = [status stringByAppendingString:@"-cookie"];
+            if (!checkLoginCookie(seed)) receipt = @"cookie";
+            else if (privateBoard) {
+                receipt = checkPrivatePasteboard(seed, marker)
+                    ? [receipt stringByAppendingString:@"-private"] : @"pasteboard";
+            }
+            void (^publish)(void) = ^{
+                [receipt writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+            };
+            // The harness terminates the app as soon as it sees the receipt.
+            if (seed) [NSURLSession.sharedSession flushWithCompletionHandler:publish];
+            else publish();
         };
     } else {
         [status writeToURL:report atomically:YES encoding:NSUTF8StringEncoding error:NULL];

@@ -53,7 +53,7 @@ test('private inventory rejects duplicate, wrong state, unowned or redirected st
     assert.equal(emptySet(set), false)
 })
 
-function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-v2-private' : 'resumed-v2-private' } = {}) {
+function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'resumed-v2-cookie-private' } = {}) {
     const { root, set, row } = fixture(t)
     const cwd = process.cwd()
     process.chdir(root)
@@ -117,7 +117,13 @@ for (const [name, sync, expected] of [
 
 for (const [name, report, failure] of [
     ['stale pasteboard', () => 'pasteboard', 'pasteboard seed'],
-    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-v2-private' : 'pasteboard', 'pasteboard resume'],
+    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'pasteboard', 'pasteboard resume'],
+    ['inherited cookie', () => 'cookie', 'cookie seed'],
+    ['missing cookie after termination', mode => mode === 'seed' ? 'seeded-v2-cookie-private' : 'cookie', 'cookie resume'],
+    ['missing cookie after reinstall', mode => ({
+        seed: 'seeded-v2-cookie-private', resume: 'resumed-v2-cookie-private', reinstall: 'cookie',
+    })[mode], 'cookie reinstall'],
+    ['probe without cookie assertion', () => 'seeded-v2-private', 'unexpected status seed'],
     ['camera-only probe', () => 'seeded-private', 'unexpected status seed'],
     ['legacy probe', () => 'seeded-v2', 'unexpected status seed'],
     ['untrusted result', () => 'private path', 'unexpected status seed'],

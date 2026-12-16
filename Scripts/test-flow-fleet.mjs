@@ -1399,7 +1399,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         if (iosLogin) {
             assert.ok(existsSync(join(directory, 'login-ios')))
             if (privateIOS) progress('Private simulator clipboard empty before seed and marker retained through reinstall')
-            progress('iOS sandbox, Keychain, camera, microphone and location fresh at first launch and retained on reinstall')
+            progress('iOS sandbox, Keychain, login cookie, camera, microphone and location fresh at first launch and retained on reinstall')
         }
         if (loginProbe) {
             assert.ok(existsSync(join(directory, previousRun ? 'login-verify' : 'login-seed')))

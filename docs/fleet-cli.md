@@ -693,11 +693,14 @@ and then shut down. Keep these two boot timings separate.
 
 The native driver verifies the assigned UDID and generated device name.
 It installs a temporary simulator app with a test-only Keychain group.
-The first launch must find no session file or Keychain entry. Camera,
-microphone and location permissions must all be undecided. The app writes
-synthetic markers. Using simctl, the driver grants camera and while-in-use
-location access and denies microphone access. Both markers and all three
-decisions must survive process termination and an in-place reinstall.
+The first launch must find no session file, Keychain entry or cookie for
+the test host. Camera, microphone and location permissions must all be
+undecided. The app writes synthetic markers, including a persistent Secure
+cookie for `login.fleet.invalid`. It checks the cookie header locally and
+waits for URLSession to flush the cookie store before reporting success.
+No request leaves the app. Using simctl, the driver grants camera and
+while-in-use location access and denies microphone access. All three markers
+and all three decisions must survive termination and an in-place reinstall.
 The app reads permission states without starting sensors. Each invocation
 creates a different device.
 The fixture shares a 480-second budget across its simctl commands and status

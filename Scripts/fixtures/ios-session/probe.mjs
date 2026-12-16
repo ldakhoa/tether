@@ -70,8 +70,10 @@ export async function checkLogin(id, name, listing, execute = execFileSync, now 
         assert.ok(existsSync(file), 'missing status')
         const status = readFileSync(file, 'utf8')
         if (/^(?:write -?\d+|state(?: -?\d+){5})$/.test(status)) console.error('worker check: ' + status)
+        if (status === 'cookie') throw new Error('worker check: ios cookie ' + mode)
         if (privateSet && status === 'pasteboard') throw new Error('worker check: ios pasteboard ' + mode)
-        assert.ok(status === (privateSet ? expected + '-private' : expected), 'worker check: ios unexpected status ' + mode)
+        const receipt = expected + (privateSet ? '-cookie-private' : '-cookie')
+        assert.ok(status === receipt, 'worker check: ios unexpected status ' + mode)
         sim('terminate', app)
     }
     sim('bootstatus')

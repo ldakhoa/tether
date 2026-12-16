@@ -84,7 +84,7 @@ test('only the first launch can borrow time and the total deadline still applies
             assert.deepEqual(extra, [], 'shared probes must never request clipboard access')
             launches.push([mode, options.timeout])
             elapsed += mode === 'seed' ? 180_000 : 90_000
-            writeFileSync(join(data, 'Documents', mode), mode === 'seed' ? 'seeded-v2' : 'resumed-v2')
+            writeFileSync(join(data, 'Documents', mode), mode === 'seed' ? 'seeded-v2-cookie' : 'resumed-v2-cookie')
         }
         return ''
     }
@@ -117,7 +117,7 @@ test('a missing terminate reply after seed prevents grant, relaunch and reinstal
         calls.push([command, options.timeout])
         elapsed += 100_000
         if (command === 'get_app_container') return data
-        if (command === 'launch') writeFileSync(join(data, 'Documents', 'seed'), 'seeded-v2')
+        if (command === 'launch') writeFileSync(join(data, 'Documents', 'seed'), 'seeded-v2-cookie')
         if (command === 'terminate') throw Object.assign(new Error('private-data'), { code: 'ETIMEDOUT' })
         return ''
     }
@@ -141,7 +141,7 @@ for (const service of ['camera', 'microphone', 'location']) {
             if (command === 'get_app_container') return data
             if (command === 'launch') {
                 launches.push(args[1])
-                writeFileSync(join(data, 'Documents', args[1]), 'seeded-v2')
+                writeFileSync(join(data, 'Documents', args[1]), 'seeded-v2-cookie')
             }
             if (command === 'privacy') {
                 changes.push(args)
