@@ -28,6 +28,7 @@ use crate::{fleet::CircuitError, library, secrets};
 
 mod inspect;
 mod live;
+mod outbound;
 
 type Circuit = WsByteStream<TokioIo<hyper::upgrade::Upgraded>>;
 
@@ -597,7 +598,7 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, hash, platform, request, &mut host, &timer) => result?,
+            result = ask_device(shared, hash, platform, request, &mut host, &timer, lease) => result?,
         };
         timeout(Duration::from_secs(15), async {
             match reply {
@@ -627,7 +628,11 @@ async fn ask_device(
     mut request: agent::Request,
     host: &mut Circuit,
     timer: &agent::local::ProofTimer,
+    lease: &crate::fleet::AgentLease<'_>,
 ) -> io::Result<Answer> {
+    let permitted = || {
+        shared.allows_device_agent(hash) && !lease.expired() && !lease.disconnected.is_cancelled()
+    };
     let resolve = request.tool == "resolve_flow_build";
     if resolve || (request.tool == "check_flow" && !request.arguments.is_empty()) {
         let refusal = || {
@@ -664,7 +669,7 @@ async fn ask_device(
         }
     }
     if request.tool == "install_app" {
-        let result = transfer_build(shared, hash, platform, &request, host);
+        let result = transfer_build(shared, platform, &request, host, permitted);
         if let Some(reply) = timeout(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
@@ -686,7 +691,12 @@ async fn ask_device(
                 }));
             }
         }
-        timeout(Duration::from_secs(5), send(host, &request, MAX_REQUEST)).await??;
+        let mut writer = outbound::Writer::new(host, permitted);
+        timeout(
+            Duration::from_secs(5),
+            send(&mut writer, &request, MAX_REQUEST),
+        )
+        .await??;
     }
     timer.mark("sent");
     let size = timeout(request.host_reply_limit(), host.read_u32()).await??;
@@ -760,10 +770,10 @@ async fn library_file(
 
 async fn transfer_build(
     shared: &Arc<Shared>,
-    hash: &str,
     platform: Platform,
     request: &agent::Request,
     host: &mut Circuit,
+    permitted: impl Fn() -> bool + Unpin,
 ) -> io::Result<Option<Reply>> {
     let refuse = |reason: &str| {
         Ok(Some(Reply::Failed {
@@ -794,14 +804,20 @@ async fn transfer_build(
     if !metadata.is_file() || metadata.len() != bytes {
         return refuse("The build file has changed.");
     }
-    send(host, request, MAX_REQUEST).await?;
+    send(
+        &mut outbound::Writer::new(host, &permitted),
+        request,
+        MAX_REQUEST,
+    )
+    .await?;
     match receive::<Reply>(host, MAX_REQUEST).await? {
         Reply::ReceiveBuild => {}
         failure @ Reply::Failed { .. } => return Ok(Some(failure)),
         _ => return Err(ErrorKind::InvalidData.into()),
     }
+    let mut writer = outbound::Writer::new(host, permitted);
     send(
-        host,
+        &mut writer,
         &Build {
             id,
             platform,
@@ -810,12 +826,12 @@ async fn transfer_build(
         1024,
     )
     .await?;
-    let digest = build::transfer(&mut file, host, bytes).await?;
-    if library_file(shared, id, platform).await != Ok(item) || !shared.allows_device_agent(hash) {
+    let digest = build::transfer(&mut file, &mut writer, bytes).await?;
+    if library_file(shared, id, platform).await != Ok(item) {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    host.write_all(&digest).await?;
-    host.flush().await?;
+    writer.write_all(&digest).await?;
+    writer.flush().await?;
     Ok(None)
 }
 
