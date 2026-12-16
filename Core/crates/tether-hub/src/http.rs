@@ -826,12 +826,9 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
     } else {
         format!("{} ({})", member.name, browser.trim())
     };
-    let member = tether_hub_link::MemberRef {
-        id: member.id,
-        name: member.name,
-    };
-    match shared.request_pairing(id, requester, member).await {
+    match shared.request_pairing(id, requester, &member).await {
         Ok(code) => json_response(shared, StatusCode::OK, json!({ "code": code })),
+        Err(_) if member.cancel.is_cancelled() => not_member(shared),
         Err(reason) => error(shared, StatusCode::BAD_GATEWAY, &reason),
     }
 }
@@ -888,6 +885,7 @@ async fn change_session(
             json_response(shared, StatusCode::OK, json!({ "session": replacement }))
         }
         Ok(()) => json_response(shared, StatusCode::OK, json!({ "ended": true })),
+        Err(_) if member.cancel.is_cancelled() => not_member(shared),
         Err(reason) => error(shared, StatusCode::CONFLICT, &reason),
     }
 }

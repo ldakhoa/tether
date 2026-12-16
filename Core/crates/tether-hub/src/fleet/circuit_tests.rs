@@ -802,16 +802,13 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
         );
         receiver
     };
-    let pair = || {
-        shared.request_pairing(
-            "lab",
-            "Web".into(),
-            MemberRef {
-                id: "member".into(),
-                name: "Person".into(),
-            },
-        )
+    let member = Member {
+        key: "key".into(),
+        id: "member".into(),
+        name: "Person".into(),
+        cancel: CancellationToken::new(),
     };
+    let pair = || shared.request_pairing("lab", "Web".into(), &member);
     let _first = connect(HostFeatures::default());
     let gate = lock(&shared.hosts)["lab"].pairing.clone();
     let turn = gate.lock().await;

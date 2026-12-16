@@ -299,6 +299,65 @@ async fn next_text(control: &mut WebSocketStream<TcpStream>) -> serde_json::Valu
 }
 
 #[tokio::test]
+async fn leaving_during_pairing_rejects_the_old_code_and_releases_the_turn() {
+    let fleet = Fleet::start("leave-during-pairing").await;
+    let token = fleet.add_mac("Studio Mac");
+    let mut control = dial(&fleet, &token).await;
+    let hello = serde_json::json!({"type": "hello", "protocol": PROTOCOL_VERSION, "tether_version": "0.3.1"});
+    control
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    assert_eq!(next_text(&mut control).await["type"], "welcome");
+    let pair = |cookie: String| {
+        let view = Fleet::view(fleet.address);
+        let origin = fleet.origin();
+        tokio::spawn(async move {
+            view.send(
+                "POST",
+                "/api/hosts/studio-mac/pairing",
+                &[("cookie", &cookie), ("origin", &origin)],
+                "{}",
+            )
+            .await
+        })
+    };
+    let cookie = fleet.join().await;
+    let former = pair(cookie.clone());
+    let old = next_text(&mut control).await;
+    assert_eq!(old["type"], "start_pairing");
+    let left = fleet
+        .send(
+            "POST",
+            "/api/leave",
+            &[("cookie", &cookie), ("origin", &fleet.origin())],
+            "{}",
+        )
+        .await;
+    assert_eq!(left.status, StatusCode::OK);
+    let result = tokio::time::timeout(Duration::from_secs(5), former)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.status, StatusCode::UNAUTHORIZED);
+    let current = pair(fleet.join().await);
+    let new = next_text(&mut control).await;
+    assert_eq!(new["type"], "start_pairing");
+    assert_ne!(old["request"], new["request"]);
+    for (request, code) in [(old, "111111"), (new, "222222")] {
+        let answer =
+            serde_json::json!({"type":"pairing_code", "request":request["request"], "code":code});
+        control
+            .send(Message::Text(answer.to_string().into()))
+            .await
+            .unwrap();
+    }
+    let result = current.await.unwrap();
+    assert_eq!(result.status, StatusCode::OK);
+    assert_eq!(result.json()["code"], "222222");
+}
+
+#[tokio::test]
 async fn shows_no_sessions_for_a_mac_from_before_them() {
     let fleet = Fleet::start_with_grace("old-mac-sessions", Duration::from_secs(90)).await;
     let token = fleet.add_mac("Studio Mac");

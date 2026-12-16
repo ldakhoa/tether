@@ -160,8 +160,8 @@ pub struct LiveHost {
     /// The close code and sentence the control channel ends with when cancelled.
     pub close: Arc<Mutex<Option<(u16, String)>>>,
     pairing: Arc<tokio::sync::Mutex<()>>,
-    pairings: HashMap<u64, oneshot::Sender<Result<String, String>>>,
-    ends: HashMap<u64, oneshot::Sender<Result<(), String>>>,
+    pairings: ControlReplies<String>,
+    ends: ControlReplies<()>,
     pending_circuits: usize,
     agent_leases: HashMap<String, AgentSlot>,
     queue: queue::Queue,
@@ -344,6 +344,88 @@ impl LiveHost {
     }
 }
 
+// The browser can leave while a command waits for a pairing turn, a socket
+// write, or the Mac's reply. All three share the same deadline and identity.
+#[derive(Clone)]
+struct ControlBudget {
+    deadline: tokio::time::Instant,
+    member: CancellationToken,
+}
+
+impl ControlBudget {
+    fn new(member: &Member, duration: Duration) -> Self {
+        Self {
+            deadline: tokio::time::Instant::now() + duration,
+            member: member.cancel.clone(),
+        }
+    }
+
+    fn check(&self, host: &CancellationToken) -> Result<(), &'static str> {
+        if host.is_cancelled() {
+            Err("This Mac disconnected or reconnected during the request.")
+        } else if self.member.is_cancelled() {
+            Err("Your sign-in ended during the request.")
+        } else if tokio::time::Instant::now() >= self.deadline {
+            Err("The Mac did not answer in time.")
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn wait<F: Future>(
+        &self,
+        host: &CancellationToken,
+        operation: F,
+    ) -> Result<F::Output, String> {
+        let result = tokio::select! {
+            () = host.cancelled() => None,
+            () = self.member.cancelled() => None,
+            () = tokio::time::sleep_until(self.deadline) => None,
+            value = operation => Some(value),
+        };
+        // Cancellation or expiry can race a ready gate or buffered reply.
+        self.check(host)?;
+        result.ok_or_else(|| "The request was cancelled.".into())
+    }
+}
+
+struct ControlReply<T> {
+    budget: ControlBudget,
+    sender: oneshot::Sender<Result<T, String>>,
+}
+
+type ControlReplies<T> = HashMap<u64, ControlReply<T>>;
+
+struct ControlWait<'a, T> {
+    shared: &'a Shared,
+    host: &'a str,
+    connection: u64,
+    cancel: CancellationToken,
+    request: u64,
+    budget: ControlBudget,
+    replies: fn(&mut LiveHost) -> &mut ControlReplies<T>,
+    answer: oneshot::Receiver<Result<T, String>>,
+}
+
+impl<T> ControlWait<'_, T> {
+    async fn receive(mut self) -> Result<T, String> {
+        self.budget
+            .wait(&self.cancel, &mut self.answer)
+            .await?
+            .map_err(|_| "The Mac disconnected before it answered.")?
+    }
+}
+
+impl<T> Drop for ControlWait<'_, T> {
+    fn drop(&mut self) {
+        if let Some(host) = lock(&self.shared.hosts).get_mut(self.host)
+            && host.connection == self.connection
+        {
+            (self.replies)(host).remove(&self.request);
+        }
+    }
+}
+
 struct PendingCircuit {
     host: String,
     connection: u64,
@@ -378,6 +460,8 @@ impl CircuitWait<'_> {
 
 #[cfg(test)]
 mod circuit_tests;
+#[cfg(test)]
+mod control_wait_tests;
 mod pools;
 mod queue;
 
@@ -1192,6 +1276,66 @@ impl Shared {
         listing
     }
 
+    // Called with the hosts lock held, so an answer or socket writer can
+    // only see the command after it has a reply slot. Never wait for space
+    // behind a stalled writer or replay the command on another connection.
+    fn queue_control<'a, T>(
+        &'a self,
+        id: &'a str,
+        host: &mut LiveHost,
+        request: u64,
+        message: HubMessage,
+        budget: ControlBudget,
+        replies: fn(&mut LiveHost) -> &mut ControlReplies<T>,
+    ) -> Result<ControlWait<'a, T>, String> {
+        budget.check(&host.cancel)?;
+        host.sender.try_send(message).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => "The Mac is busy. Try again shortly.",
+            mpsc::error::TrySendError::Closed(_) => "This Mac is not connected to the hub.",
+        })?;
+        let (sender, answer) = oneshot::channel();
+        replies(host).insert(
+            request,
+            ControlReply {
+                budget: budget.clone(),
+                sender,
+            },
+        );
+        Ok(ControlWait {
+            shared: self,
+            host: id,
+            connection: host.connection,
+            cancel: host.cancel.clone(),
+            request,
+            budget,
+            replies,
+            answer,
+        })
+    }
+
+    /// A queued command can outlive its caller, permission or connection.
+    /// Check it immediately before committing it to the control socket.
+    pub(crate) fn control_current(&self, id: &str, connection: u64, message: &HubMessage) -> bool {
+        let hosts = lock(&self.hosts);
+        let Some(host) = hosts
+            .get(id)
+            .filter(|host| host.connection == connection && !host.cancel.is_cancelled())
+        else {
+            return false;
+        };
+        let budget = match message {
+            HubMessage::StartPairing { request, .. } => {
+                host.pairings.get(request).map(|reply| &reply.budget)
+            }
+            HubMessage::EndSession { request, .. }
+            | HubMessage::TransferSession { request, .. } => {
+                host.ends.get(request).map(|reply| &reply.budget)
+            }
+            _ => return true,
+        };
+        budget.is_some_and(|budget| budget.check(&host.cancel).is_ok())
+    }
+
     // MARK: Pairing
 
     /// Asks Mac `id` to open a pairing for `requester`, a browser of `member`, and waits for its
@@ -1200,16 +1344,16 @@ impl Shared {
         &self,
         id: &str,
         requester: String,
-        member: MemberRef,
+        member: &Member,
     ) -> Result<String, String> {
-        let gate = lock(&self.hosts)
+        let budget = ControlBudget::new(member, PAIRING_TIMEOUT);
+        let (gate, cancel) = lock(&self.hosts)
             .get(id)
-            .map(|host| host.pairing.clone())
+            .map(|host| (host.pairing.clone(), host.cancel.clone()))
             .ok_or_else(|| "This Mac is not connected to the hub.".to_owned())?;
-        let _turn = gate.lock().await;
+        let _turn = budget.wait(&cancel, gate.lock()).await?;
         let request = self.next_number();
-        let (reply, answer) = oneshot::channel();
-        let sender = {
+        let wait = {
             let mut hosts = lock(&self.hosts);
             let host = hosts
                 .get_mut(id)
@@ -1220,29 +1364,19 @@ impl Shared {
             if !Arc::ptr_eq(&gate, &host.pairing) {
                 return Err("This Mac reconnected. Request another pairing code.".into());
             }
-            host.pairings.insert(request, reply);
-            host.sender.clone()
-        };
-        let asked = sender
-            .send(HubMessage::StartPairing {
+            let message = HubMessage::StartPairing {
                 request,
                 requester,
-                member: Some(member),
-            })
-            .await;
-        let result = if asked.is_err() {
-            Err("This Mac is not connected to the hub.".to_owned())
-        } else {
-            match tokio::time::timeout(PAIRING_TIMEOUT, answer).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err("The Mac disconnected before it answered.".to_owned()),
-                Err(_) => Err("The Mac did not answer in time.".to_owned()),
-            }
+                member: Some(MemberRef {
+                    id: member.id.clone(),
+                    name: member.name.clone(),
+                }),
+            };
+            self.queue_control(id, host, request, message, budget, |host| {
+                &mut host.pairings
+            })?
         };
-        if let Some(host) = lock(&self.hosts).get_mut(id) {
-            host.pairings.remove(&request);
-        }
-        result
+        wait.receive().await
     }
 
     /// Delivers a Mac's answer to pairing request `request`.
@@ -1257,7 +1391,7 @@ impl Shared {
             && host.connection == connection
             && let Some(reply) = host.pairings.remove(&request)
         {
-            let _ = reply.send(result);
+            let _ = reply.sender.send(result);
         }
     }
 
@@ -1272,9 +1406,9 @@ impl Shared {
         admin: bool,
         replacement: Option<&str>,
     ) -> Result<(), String> {
+        let budget = ControlBudget::new(member, END_TIMEOUT);
         let request = self.next_number();
-        let (reply, answer) = oneshot::channel();
-        let (sender, message) = {
+        let wait = {
             let mut hosts = lock(&self.hosts);
             let host = hosts
                 .get_mut(id)
@@ -1338,22 +1472,9 @@ impl Shared {
                     device: device.to_owned(),
                 }
             };
-            host.ends.insert(request, reply);
-            (host.sender.clone(), message)
+            self.queue_control(id, host, request, message, budget, |host| &mut host.ends)?
         };
-        let result = if sender.send(message).await.is_err() {
-            Err("This Mac is not connected to the hub.".to_owned())
-        } else {
-            match tokio::time::timeout(END_TIMEOUT, answer).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err("The Mac disconnected before it answered.".to_owned()),
-                Err(_) => Err("The Mac did not answer in time.".to_owned()),
-            }
-        };
-        if let Some(host) = lock(&self.hosts).get_mut(id) {
-            host.ends.remove(&request);
-        }
-        result
+        wait.receive().await
     }
 
     /// Delivers a Mac's answer to end request `request`.
@@ -1362,7 +1483,7 @@ impl Shared {
             && host.connection == connection
             && let Some(reply) = host.ends.remove(&request)
         {
-            let _ = reply.send(result);
+            let _ = reply.sender.send(result);
         }
     }
 

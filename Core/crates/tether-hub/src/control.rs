@@ -3,24 +3,44 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use tether_hub_link::protocol::{
     CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, DeviceSummary, FEATURE_ADMISSION,
     FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
     FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
     HEARTBEAT_TIMEOUT, HostMessage, HubMessage, MAX_DEVICES, PROTOCOL_VERSION, truncate,
 };
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_util::sync::CancellationToken;
 
-use crate::fleet::{CircuitSocket, HostFeatures, Shared};
+use crate::fleet::{HostFeatures, Shared};
 use crate::log;
 use crate::store::HostRecord;
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A peer can stop reading while the control loop is inside a send, so the
+/// heartbeat and outer cancellation checks alone cannot retire it. On failure
+/// drop the entire link: even a cancelled write may have sent part of a frame.
+async fn send(
+    sink: &mut (impl Sink<Message> + Unpin),
+    cancel: &CancellationToken,
+    frame: Message,
+) -> bool {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => false,
+        () = tokio::time::sleep(WRITE_TIMEOUT) => false,
+        result = sink.send(frame) => result.is_ok(),
+    }
+}
 
 fn close_frame(code: u16, reason: &str) -> Message {
     Message::Close(Some(CloseFrame {
@@ -30,8 +50,12 @@ fn close_frame(code: u16, reason: &str) -> Message {
 }
 
 /// Runs the control channel of Mac `record` until it ends.
-pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSocket) {
-    let hello = timeout(HELLO_TIMEOUT, async {
+pub async fn run(
+    shared: Arc<Shared>,
+    record: HostRecord,
+    mut socket: WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
+) {
+    let read_hello = async {
         loop {
             match socket.next().await {
                 Some(Ok(Message::Text(text))) => {
@@ -41,8 +65,12 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                 _ => return None,
             }
         }
-    })
-    .await;
+    };
+    let hello = tokio::select! {
+        biased;
+        () = shared.shutdown.cancelled() => return,
+        hello = timeout(HELLO_TIMEOUT, read_hello) => hello,
+    };
     let (tether_version, features) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
@@ -53,9 +81,12 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                 let reason = format!(
                     "This hub speaks version {PROTOCOL_VERSION} of the link and the Mac version {protocol}; update the older one."
                 );
-                let _ = socket
-                    .send(close_frame(CLOSE_UNSUPPORTED_PROTOCOL, &reason))
-                    .await;
+                send(
+                    &mut socket,
+                    &shared.shutdown,
+                    close_frame(CLOSE_UNSUPPORTED_PROTOCOL, &reason),
+                )
+                .await;
                 return;
             }
             let mut version = tether_version;
@@ -81,9 +112,12 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
             )
         }
         _ => {
-            let _ = socket
-                .send(close_frame(CLOSE_PROTOCOL_ERROR, "Expected hello."))
-                .await;
+            send(
+                &mut socket,
+                &shared.shutdown,
+                close_frame(CLOSE_PROTOCOL_ERROR, "Expected hello."),
+            )
+            .await;
             return;
         }
     };
@@ -137,8 +171,8 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
     let (mut sink, mut stream) = socket.split();
     let mut ended = "closed the link";
     let members = shared.members_message();
-    let welcomed = sink.send(text(&welcome)).await.is_ok()
-        && (!features.sessions || sink.send(text(&members)).await.is_ok());
+    let welcomed = send(&mut sink, &cancel, text(&welcome)).await
+        && (!features.sessions || send(&mut sink, &cancel, text(&members)).await);
     if !welcomed {
         ended = "went away";
     } else {
@@ -159,14 +193,17 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                 }
                 Ok(()) = grace.changed(), if updates_grace => {
                     let seconds = (*grace.borrow_and_update()).unwrap_or(shared.session_grace.as_secs());
-                    if sink.send(text(&HubMessage::DisconnectGrace { seconds })).await.is_err() {
+                    if !send(&mut sink, &cancel, text(&HubMessage::DisconnectGrace { seconds })).await {
                         ended = "went away";
                         break;
                     }
                 }
                 Some(message) = outgoing.recv() => {
+                    if !shared.control_current(&record.id, connection, &message) {
+                        continue;
+                    }
                     let message = shared.outgoing_control(message);
-                    if sink.send(text(&message)).await.is_err() {
+                    if !send(&mut sink, &cancel, text(&message)).await {
                         ended = "went away";
                         break;
                     }
@@ -176,7 +213,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                         ended = "stopped answering";
                         break;
                     }
-                    if sink.send(Message::Ping(Default::default())).await.is_err() {
+                    if !send(&mut sink, &cancel, Message::Ping(Default::default())).await {
                         ended = "went away";
                         break;
                     }
@@ -190,11 +227,14 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                                 handle(&shared, &record.id, connection, message);
                                 if report {
                                     let Some(reply) = shared.confirmed_sessions(&record.id, connection) else { break };
-                                    if sink.send(text(&reply)).await.is_err() { break }
+                                    if !send(&mut sink, &cancel, text(&reply)).await {
+                                        ended = "went away";
+                                        break;
+                                    }
                                 }
                             },
                             Err(_) => {
-                                let _ = sink.send(close_frame(CLOSE_PROTOCOL_ERROR, "Unreadable message.")).await;
+                                send(&mut sink, &cancel, close_frame(CLOSE_PROTOCOL_ERROR, "Unreadable message.")).await;
                                 ended = "sent an unreadable message";
                                 break;
                             }
@@ -262,3 +302,6 @@ fn handle(shared: &Shared, id: &str, connection: u64, message: HostMessage) {
         HostMessage::Hello { .. } | HostMessage::Unknown => {}
     }
 }
+
+#[cfg(test)]
+mod writer_tests;
