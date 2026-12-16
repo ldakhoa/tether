@@ -2,7 +2,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::json;
 use tether_hub_link::agent::{Reply, VIDEO_START, VIDEO_STOP, local};
 use tokio_util::sync::CancellationToken;
@@ -132,14 +132,35 @@ fn supervise(
         if Instant::now() >= deadline {
             return Err(DEADLINE);
         }
-        if let Some(status) = guard
-            .0
-            .as_mut()
-            .unwrap()
-            .try_wait()
-            .map_err(|_| "Cannot check the test command.")?
-        {
-            guard.0 = None;
+        // try_wait reaps the leader, making a subsequent group signal unsafe.
+        // Observe exit without releasing its PID until all remaining helpers
+        // have been signalled, even when the suite itself succeeded.
+        let group = Pid::from_child(guard.0.as_ref().unwrap());
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let exited = match rustix::io::retry_on_intr(|| waitid(WaitId::Pid(group), options)) {
+            Ok(status) => status.is_some(),
+            Err(rustix::io::Errno::CHILD) => {
+                // No waitable child means we can no longer pin its PID.
+                guard.0 = None;
+                return Err("Lost the test command.");
+            }
+            Err(_) => return Err("Cannot check the test command."),
+        };
+        if exited {
+            match kill_process_group(group, Signal::KILL) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                // Darwin returns EPERM for a group containing only the zombie
+                // leader. There are no remaining signalable processes in it.
+                #[cfg(target_os = "macos")]
+                Err(rustix::io::Errno::PERM) => {}
+                Err(_) => return Err("Cannot stop background test processes."),
+            }
+            let status = guard
+                .0
+                .take()
+                .unwrap()
+                .wait()
+                .map_err(|_| "Cannot reap the test command.")?;
             return Ok(status
                 .code()
                 .unwrap_or_else(|| 128 + status.signal().unwrap_or(1)));
@@ -435,6 +456,40 @@ mod tests {
             Err(LOST)
         });
         assert_eq!(result, Err(DEADLINE));
+    }
+
+    #[test]
+    fn completed_leaders_do_not_leave_background_input_running() {
+        let root = tempfile::tempdir().unwrap();
+        for code in [0, 7] {
+            let mut command = Command::new("/bin/sh");
+            command.current_dir(root.path()).args([
+                "-c",
+                "(trap '' TERM; touch started-$1; sleep 1; touch leaked-$1) & \
+                 while [ ! -f started-$1 ]; do sleep 0.01; done; exit $1",
+                "suite",
+                &code.to_string(),
+            ]);
+            assert_eq!(
+                supervise(command, &CancellationToken::new(), PROOF_WAIT, |_| Ok(())),
+                Ok(code)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1200));
+        for code in [0, 7] {
+            assert!(root.path().join(format!("started-{code}")).exists());
+            assert!(!root.path().join(format!("leaked-{code}")).exists());
+        }
+    }
+
+    #[test]
+    fn signalled_leader_preserves_signal_exit_code() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "kill -TERM $$"]);
+        assert_eq!(
+            supervise(command, &CancellationToken::new(), PROOF_WAIT, |_| Ok(())),
+            Ok(143)
+        );
     }
 
     #[test]

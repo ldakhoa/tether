@@ -433,6 +433,10 @@ Fleet verifies the Mac, user and device before installation. `--build` installs 
 the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
 Fleet sends no test input or app resets. On lost ownership, SIGINT or SIGTERM, it stops the
 command's process group. Leave the assigned device booted until the CLI releases it.
+Wait for all helpers and finish writing JUnit before the main command exits.
+When it exits, Fleet sends SIGKILL to remaining processes in its group before
+releasing the device. Helpers that detach or change privileges may escape
+cleanup. Use a dedicated worker for suites that need isolation.
 After the command exits, the CLI checks that the same Mac still holds the booted
 device for this run, even for commands shorter than one second. If that check
 fails, Fleet skips video retrieval and JUnit publication, reports an interrupted
