@@ -33,6 +33,8 @@ REQUIRED = {
         "pasteboardChangesBlockBootAndSessionButNeverCleanup()",
         "privacyMustSurviveUntilRetirement(changeMarker:)",
         "privateSetRejectsConcurrentWorkersAndSymlinks()",
+        "redirectedSimulatorDataBlocksUseAndDeletion()",
+        "removingParentAloneCannotConfirmDataRemoval()",
         "renamedSimulatorDoesNotProveRetirement()",
         "replacedSimulatorDirectoryBlocksUseAndDeletion()",
         "retryAfterDeletionOnlyConfirmsTheOriginalEmptySet()",

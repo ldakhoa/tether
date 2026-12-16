@@ -94,6 +94,34 @@ struct FleetSimulatorSlotTests {
         try await provider.retire()
     }
 
+    @Test func redirectedSimulatorDataBlocksUseAndDeletion() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetData-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set, syncs: { false }
+        )
+        let id = provider.created.id.rawValue
+        let data = set.directory.appending(path: id).appending(path: "data")
+        let moved = root.appending(path: "moved")
+        try manager.createDirectory(at: data, withIntermediateDirectories: true)
+        try set.bindDevice(id)
+        try provider.verifyForClaim(warm: false)
+        try manager.moveItem(at: data, to: moved)
+        try manager.createSymbolicLink(at: data, withDestinationURL: moved)
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: true) }
+        #expect(try await provider.devices().isEmpty)
+        try manager.removeItem(at: data)
+        try manager.createDirectory(at: data, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try provider.verifyForClaim(warm: false) }
+        await #expect(throws: DaemonOptionError.self) { try await provider.retire() }
+        #expect(try await source.devices() == [provider.created])
+        #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
+    }
+
     @Test func replacedSimulatorDirectoryBlocksUseAndDeletion() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "FleetMove-" + UUID().uuidString)
@@ -106,7 +134,7 @@ struct FleetSimulatorSlotTests {
         )
         let id = provider.created.id.rawValue
         let own = set.directory.appending(path: id)
-        try manager.createDirectory(at: own, withIntermediateDirectories: false)
+        try manager.createDirectory(at: own.appending(path: "data"), withIntermediateDirectories: true)
         try set.bindDevice(id)
         try provider.verifyForClaim(warm: false)
         try manager.moveItem(at: own, to: root.appending(path: "original"))
@@ -133,7 +161,7 @@ struct FleetSimulatorSlotTests {
         let id = provider.created.id.rawValue
         let original = set.directory.appending(path: id)
         let marker = set.directory.appending(path: ".tether-pending")
-        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try manager.createDirectory(at: original.appending(path: "data"), withIntermediateDirectories: true)
         try set.bindDevice(id)
         let wait = Task { try await provider.retire() }
         defer { wait.cancel() }
@@ -161,6 +189,33 @@ struct FleetSimulatorSlotTests {
         #expect(!manager.fileExists(atPath: marker.path))
     }
 
+    @Test func removingParentAloneCannotConfirmDataRemoval() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetDetached-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        try set.beginProvisioning()
+        let id = UUID().uuidString
+        let original = set.directory.appending(path: id)
+        let data = original.appending(path: "data")
+        let moved = root.appending(path: "moved")
+        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        #expect(throws: DaemonOptionError.self) { try set.bindDevice(id) }
+        try manager.createDirectory(at: moved, withIntermediateDirectories: false)
+        try manager.createSymbolicLink(at: data, withDestinationURL: moved)
+        #expect(throws: DaemonOptionError.self) { try set.bindDevice(id) }
+        try manager.removeItem(at: data)
+        try manager.moveItem(at: moved, to: data)
+        try set.bindDevice(id)
+        try manager.moveItem(at: data, to: moved)
+        try manager.removeItem(at: original)
+        #expect(throws: DaemonOptionError.self) { try set.confirmRetirement() }
+        #expect(manager.fileExists(atPath: set.directory.appending(path: ".tether-pending").path))
+        try manager.removeItem(at: moved)
+        try set.confirmRetirement()
+    }
+
     @Test func renamedSimulatorDoesNotProveRetirement() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: "FleetMoved-" + UUID().uuidString)
@@ -172,7 +227,7 @@ struct FleetSimulatorSlotTests {
         let original = set.directory.appending(path: id)
         let moved = root.appending(path: "moved")
         let marker = set.directory.appending(path: ".tether-pending")
-        try manager.createDirectory(at: original, withIntermediateDirectories: false)
+        try manager.createDirectory(at: original.appending(path: "data"), withIntermediateDirectories: true)
         try Data("synthetic".utf8).write(to: original.appending(path: "session"))
         try set.bindDevice(id)
         try manager.moveItem(at: original, to: moved)
@@ -435,6 +490,8 @@ struct FleetSimulatorSlotLiveTests {
         let visible = try await provider.devices()
         #expect(visible == [provider.created])
         #expect(provider.created.state == .shutdown)
+        let data = set.directory.appending(path: provider.created.id.rawValue).appending(path: "data")
+        #expect(try data.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
         try set.bindDevice(provider.created.id.rawValue)
         try set.verifyForAccess(deviceID: provider.created.id.rawValue)
         checkDoctor(set, occupied: true)

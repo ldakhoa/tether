@@ -15,12 +15,14 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
 
     // CoreSimulator can acknowledge deletion before its storage is gone.
     // Follow the original directory even when it moves outside the set.
-    private struct BoundDevice {
+    private struct BoundDirectory {
         let directory: FileHandle
         var deletion: FileHandle?
 
-        init(directory: FileHandle) throws {
-            self.directory = directory
+        init(parent: Int32, name: String) throws {
+            let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open dedicated simulator storage.") }
+            directory = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             let queue = kqueue()
             guard queue >= 0 else { throw DaemonOptionError(message: "Cannot monitor Fleet simulator removal.") }
             deletion = FileHandle(fileDescriptor: queue, closeOnDealloc: true)
@@ -33,6 +35,16 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
             }
         }
 
+        func verify(parent: Int32, name: String) throws {
+            var held = stat()
+            var current = stat()
+            guard fstat(directory.fileDescriptor, &held) == 0,
+                  fstatat(parent, name, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_uid == geteuid(), current.st_dev == held.st_dev, current.st_ino == held.st_ino else {
+                throw DaemonOptionError(message: "The dedicated Fleet simulator directory changed.")
+            }
+        }
+
         mutating func removed() -> Bool {
             guard let deletion else { return true }
             var event = kevent()
@@ -41,6 +53,17 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
                   event.flags & UInt16(EV_ERROR) == 0, event.fflags & UInt32(NOTE_DELETE) != 0 else { return false }
             self.deletion = nil
             return true
+        }
+    }
+
+    // The UUID directory can survive replacement of its data subtree.
+    // Bind both before publishing the worker and follow each through deletion.
+    private struct BoundDevice {
+        var root: BoundDirectory
+        var data: BoundDirectory
+
+        mutating func removed() -> Bool {
+            root.removed() && data.removed()
         }
     }
 
@@ -121,9 +144,9 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         try verifyForAccess(deviceID: deviceID)
         try deviceHandle.withLock { held in
             guard held == nil else { throw DaemonOptionError(message: "Simulator already bound.") }
-            let fd = openat(descriptor, deviceID, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard fd >= 0 else { throw DaemonOptionError(message: "Cannot open the new simulator directory.") }
-            held = try BoundDevice(directory: FileHandle(fileDescriptor: fd, closeOnDealloc: true))
+            let root = try BoundDirectory(parent: descriptor, name: deviceID)
+            let data = try BoundDirectory(parent: root.directory.fileDescriptor, name: "data")
+            held = BoundDevice(root: root, data: data)
         }
         try verifyDevice(deviceID)
     }
@@ -132,13 +155,8 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
         try verifyIdentity()
         try deviceHandle.withLock { handle in
             guard let handle else { return }
-            var held = stat()
-            var current = stat()
-            guard fstat(handle.directory.fileDescriptor, &held) == 0,
-                  fstatat(descriptor, deviceID, &current, AT_SYMLINK_NOFOLLOW) == 0,
-                  current.st_uid == geteuid(), current.st_dev == held.st_dev, current.st_ino == held.st_ino else {
-                throw DaemonOptionError(message: "The dedicated Fleet simulator directory changed.")
-            }
+            try handle.root.verify(parent: descriptor, name: deviceID)
+            try handle.data.verify(parent: handle.root.directory.fileDescriptor, name: "data")
         }
     }
 

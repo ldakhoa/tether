@@ -805,14 +805,14 @@ directory. A lock does not remove data left by previous processes.
 
 The daemon locks the private `FleetDevices` directory under its state directory,
 requires an empty simulator set and exposes only the newly created simulator.
-Before advertising the worker, the daemon holds an open handle to the simulator
-directory. It checks the directory identity before admission, boot, session
-open and deletion. Extra UUID entries, including links and devices hidden from
+Before advertising the worker, the daemon opens both the simulator UUID
+directory and its `data` directory without following links. It checks both
+identities before admission, boot, session open and deletion. Extra UUID entries, including links and devices hidden from
 the runtime inventory, block new access. Fleet can still retire its original
 device if its identity is intact. Unexpected entries prevent cleanup confirmation.
 After CoreSimulator acknowledges deletion, Fleet waits up to ten seconds for
-macOS to report removal of the original directory, then checks the inventory
-and storage again. Renaming the directory or deleting a replacement cannot
+macOS to report removal of both original directories, then checks the inventory
+and storage again. Moving either directory or deleting a replacement cannot
 satisfy this check. If confirmation fails, the worker keeps its cleanup
 marker and any pool reservation for operator review.
 
