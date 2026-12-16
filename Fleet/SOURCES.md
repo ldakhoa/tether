@@ -228,6 +228,7 @@ E273 AUTH / L1 · d54e5e5d rechecks device credentials and live lease on writes 
 E274 AUTH / L1 · c3383c6c checks the reverse path under backpressure. Rebuilt local hub and demo CLI suites.
 E275 P0-03 / P1-02 · Hosted efb3b3a3 iOS 26.5 passed both private accounts, shared runner proof timed out after installation.
 E276 PERF / P1-02 · c6524c17 adds iOS suite scheduling gap and total host CPU observations, including failures.
+E277 L1 / L2 / L7 · 4a726956 and aa6dd08b reject duplicate device IDs in Swift and Rust. Local provider fakes.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
