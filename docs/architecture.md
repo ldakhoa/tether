@@ -178,6 +178,18 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **On-device agent ([`Main.java`](../Packages/TetherAndroid/Agent/src/dev/tether/agent/Main.java), [`AndroidAgentClient.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Agent/AndroidAgentClient.swift), [`H264Decoder.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/Display/H264Decoder.swift))**: Real Android devices and emulators without gRPC also use this agent. Tether pushes `TetherAndroidAgent.dex` to `/data/local/tmp/tether-agent.dex` (cached by SHA-256) and starts it with `app_process`. It accepts two `localabstract:` streams over ADB:
   1. **Video**: `VirtualDisplay` feeds Android `MediaCodec` H.264 (≤ 1920 px long edge, 8 Mbps, 60 fps, Annex-B). On macOS, `H264AnnexB` converts NAL units to AVCC. VideoToolbox `VTDecompressionSession` decodes directly into `IOSurface`s and reconfigures on rotation or fold.
   2. **Control**: Binary multi-touch, key, text, and wake commands go through `InputManager`. One-shot CLI modes also set volume (`IAudioService`) and paste Unicode text (`IClipboard` and `KEYCODE_PASTE`).
+- On a non-foldable Android 13 or newer emulator, [the UI reader](../Packages/TetherAndroid/Sources/TetherAndroid/Agent/AndroidHierarchyReader.swift)
+  keeps an adb stream open while the agent is reading the screen. Each request clears the
+  accessibility cache and walks the active window again. After touch-up the next fast read
+  gives the app at least 50 ms to respond. If the display is streaming, it also waits for a
+  new frame, up to 120 ms total. This adds no delay between consecutive input events. For
+  delayed updates use a condition on the expected state. Web views need two complete walks
+  with matching layouts. The reader releases UiAutomation after 1.8 seconds without a read
+  and has its own expiry timer if the host disappears. It also yields to Tether's lock
+  screen check, which runs a separate dump. Android allows a single UiAutomation connection.
+  If another tool owns it, finish that session and retry. For clients that need
+  the original per-call dump, set `TETHER_ANDROID_UI_READER=0` in the host process. Physical
+  devices, older emulators and installations without the dex file use the per-call dump.
 - **Fallback**: Without gRPC or the agent, [`AndroidSession.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidSession.swift) falls back to `AdbPollingDisplay` (`adb screencap` and `adb input`).
 
 ---

@@ -53,9 +53,7 @@ final class AndroidAgentClient: Sendable {
         displayID: Int = 0,
         onGeometryChange: @escaping @Sendable (AndroidVideoDisplay.Geometry) -> Void
     ) async throws -> AndroidAgentClient {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
 
         let socketName = "tether-agent-\(UInt32.random(in: 100_000...999_999))"
         let ready = AsyncResult<Void>()
@@ -125,9 +123,7 @@ final class AndroidAgentClient: Sendable {
     /// `"com.android.shell"`, avoiding the Android 14/15 AOSP bug where `cmd media_session volume`
     /// fails AppOps under UID 2000.
     static func setVolume(stream: Int = 3, index: Int, dexURL: URL, over adb: any AdbTransport) async throws {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
         try await adb.check(
             "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --set-volume \(stream) \(index)",
             timeout: .seconds(10),
@@ -139,9 +135,7 @@ final class AndroidAgentClient: Sendable {
     /// input field via `IClipboard` + `KEYCODE_PASTE`. Used on emulators for non-ASCII text that
     /// gRPC `sendText` and `adb input text` cannot inject.
     static func pasteText(_ text: String, dexURL: URL, over adb: any AdbTransport) async throws {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
         let b64 = Data(text.utf8).base64EncodedString()
         try await adb.check(
             "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --paste-text \(AndroidParsing.shellQuoted(b64))",
@@ -152,9 +146,7 @@ final class AndroidAgentClient: Sendable {
 
     /// Puts UTF-8 text on the clipboard through `IClipboard`, without pasting it.
     static func setClipboard(_ text: String, dexURL: URL, over adb: any AdbTransport) async throws {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
         let b64 = Data(text.utf8).base64EncodedString()
         try await adb.check(
             "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --set-clipboard \(AndroidParsing.shellQuoted(b64))",
@@ -165,9 +157,7 @@ final class AndroidAgentClient: Sendable {
 
     /// The clipboard's text, read through `IClipboard` as the shell user; nil when it holds none.
     static func clipboardText(dexURL: URL, over adb: any AdbTransport) async throws -> String? {
-        let dexData = try Data(contentsOf: dexURL)
-        let digest = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
-        try await deployIfNeeded(dexData: dexData, sha256: digest, over: adb)
+        try await deployIfNeeded(dexURL: dexURL, over: adb)
         let output = try await adb.check(
             "CLASSPATH=\(remoteDexPath) app_process / dev.tether.agent.Main --get-clipboard",
             timeout: .seconds(10),
@@ -189,7 +179,9 @@ final class AndroidAgentClient: Sendable {
         throw DeviceError.operationFailed("Could not read the clipboard: Tether's Android agent gave no answer it understands.")
     }
 
-    private static func deployIfNeeded(dexData: Data, sha256: String, over adb: any AdbTransport) async throws {
+    static func deployIfNeeded(dexURL: URL, over adb: any AdbTransport) async throws {
+        let dexData = try Data(contentsOf: dexURL)
+        let sha256 = SHA256.hash(data: dexData).map { String(format: "%02x", $0) }.joined()
         let existing = try? await adb.shell("cat \(remoteHashPath) 2>/dev/null", timeout: .seconds(5)).output
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if existing == sha256 {

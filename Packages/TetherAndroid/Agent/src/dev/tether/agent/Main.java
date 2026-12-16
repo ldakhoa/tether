@@ -185,7 +185,7 @@ public final class Main {
 
     // MARK: Display metadata
 
-    private static final class DisplayMetricsInfo {
+    static final class DisplayMetricsInfo {
         final int displayId;
         final int logicalWidth;
         final int logicalHeight;
@@ -211,7 +211,7 @@ public final class Main {
         }
     }
 
-    private static DisplayMetricsInfo queryDisplayInfo(int displayId) throws Exception {
+    static DisplayMetricsInfo queryDisplayInfo(int displayId) throws Exception {
         Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
         Object dmg = dmgClass.getMethod("getInstance").invoke(null);
         Object info = dmgClass.getMethod("getDisplayInfo", int.class).invoke(dmg, displayId);

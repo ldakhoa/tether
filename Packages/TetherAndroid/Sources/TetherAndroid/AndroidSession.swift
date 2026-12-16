@@ -71,6 +71,7 @@ public final class AndroidSession: DeviceSession {
         /// Touch identifier per finger that is down.
         var fingers: [Int: Int] = [:]
         var nextIdentifier = 1
+        var touchResponse: AndroidTouchResponse?
         /// Active Android `KeyEvent.META_*` modifier bits tracked across `sendKey` down/up events.
         var modifierMetaState: Int = 0
         var processNames: [Int32: String] = [:]
@@ -89,6 +90,7 @@ public final class AndroidSession: DeviceSession {
     let emulatorVersion: String
     /// The Android API level (`ro.build.version.sdk`); 0 when it could not be read.
     let apiLevel: Int
+    private let hierarchyReader: AndroidHierarchyReader
     private let state: Mutex<State>
     /// What a person must still do for HTTPS after the last `setNetworkRoute`.
     let certificateStep = Mutex<String?>(nil)
@@ -132,6 +134,9 @@ public final class AndroidSession: DeviceSession {
         self.supportsDeviceStateOverride = supportsDeviceStateOverride
         self.emulatorVersion = emulatorVersion
         self.apiLevel = apiLevel
+        let useReader = emulator != nil && apiLevel >= 33 && foldableSpec == nil
+            && ProcessInfo.processInfo.environment["TETHER_ANDROID_UI_READER"] != "0"
+        self.hierarchyReader = AndroidHierarchyReader(dexURL: useReader ? AndroidAgentLibrary.locate() : nil)
 
         let initialDisplay: (any DeviceDisplay)? = androidDisplay ?? agent?.display ?? pollingDisplay
         let initialName = foldableSpec == nil ? "Display" : (initialIsCover ? "Cover" : "Inner")
@@ -514,6 +519,7 @@ public final class AndroidSession: DeviceSession {
         for task in tasks { task?.cancel() }
         if let notificationID { controller?.client.cancel(notificationID) }
         androidDisplay?.invalidate()
+        await hierarchyReader.close()
         agent?.close()
         pollingDisplay?.invalidate()
         controller?.client.close()
@@ -521,6 +527,11 @@ public final class AndroidSession: DeviceSession {
         adb.close()
         orientationChanges.finish()
         activeDisplayChanges.finish()
+    }
+
+    /// Serialize a separate uiautomator invocation with the on-demand reader.
+    func runUiAutomator(_ command: String, timeout: Duration) async throws -> String {
+        try await hierarchyReader.runUiAutomator(command, over: adb, timeout: timeout).output
     }
 
     /// Runs a command in the device's shell (as adb's `shell` user) and returns stdout, stderr and exit status.
@@ -1075,6 +1086,7 @@ public final class AndroidSession: DeviceSession {
                 )
             }
             try await agent.sendTouches(messages, displayID: activeDisplayID)
+            if touches.contains(where: { $0.phase == .ended }) { touchEnded() }
             return
         }
         if let controller {
@@ -1102,9 +1114,16 @@ public final class AndroidSession: DeviceSession {
                 }
             }
             try await controller.sendTouches(events, display: activeDisplayID)
+            if touches.contains(where: { $0.phase == .ended }) { touchEnded() }
             return
         }
         throw DeviceError.unsupported("streaming multi-touch input without gRPC or the Android mirror agent")
+    }
+
+    private func touchEnded() {
+        guard hierarchyReader.isEnabled else { return }
+        let frame = display?.latestFrame?.sequence
+        state.withLock { $0.touchResponse = AndroidTouchResponse(ended: .now, frame: frame) }
     }
 
     public func tap(at point: CGPoint) async throws {
@@ -1116,6 +1135,7 @@ public final class AndroidSession: DeviceSession {
         }
         let (x, y) = shownPixels(point)
         try await adb.check("input tap \(x) \(y)", operation: "tapping")
+        touchEnded()
     }
 
     public func longPress(at point: CGPoint, duration: Duration) async throws {
@@ -1128,6 +1148,7 @@ public final class AndroidSession: DeviceSession {
         let (x, y) = shownPixels(point)
         let milliseconds = Int(duration.seconds * 1000)
         try await adb.check("input swipe \(x) \(y) \(x) \(y) \(milliseconds)", operation: "pressing")
+        touchEnded()
     }
 
     public func swipe(from start: CGPoint, to end: CGPoint, duration: Duration) async throws {
@@ -1147,6 +1168,7 @@ public final class AndroidSession: DeviceSession {
         let (x1, y1) = shownPixels(start)
         let (x2, y2) = shownPixels(end)
         try await adb.check("input swipe \(x1) \(y1) \(x2) \(y2) \(Int(duration.seconds * 1000))", operation: "swiping")
+        touchEnded()
     }
 
     public func pinch(center: CGPoint, from startDistance: Double, to endDistance: Double, duration: Duration) async throws {
@@ -1304,18 +1326,15 @@ public final class AndroidSession: DeviceSession {
     // MARK: Accessibility
 
     public func uiTree() async throws -> UIElement {
-        let path = "/data/local/tmp/tether-ui.xml"
-        let result = try await adb.shell(
-            "dumpsys window displays | grep -m1 mCurrentRotation; uiautomator dump \(path) >/dev/null && cat \(path); rm -f \(path)",
-            timeout: .seconds(30))
-        guard let xml = AndroidAccessibility.xml(fromDumpOutput: result.output) else {
-            throw DeviceError.operationFailed("uiautomator could not read the screen: \(result.failureMessage)")
+        while let touch = state.withLock({ $0.touchResponse }) {
+            let delay = touch.delay(at: .now, frame: display?.latestFrame?.sequence)
+            guard delay > .zero else { break }
+            try await Task.sleep(for: min(delay, .milliseconds(15)))
         }
-        let rotation = AndroidParsing.displayRotation(result.output) ?? 0
-        let (size, s) = state.withLock { ($0.pixelSize, $0.scale) }
-        let geometry = AndroidAccessibility.Geometry(
-            nativePixelSize: size, scale: s, orientation: AndroidParsing.orientation(rotation: rotation))
-        return try AndroidAccessibility.tree(fromDump: xml, geometry: geometry)
+        let geometry = state.withLock {
+            AndroidAccessibility.Geometry(nativePixelSize: $0.pixelSize, scale: $0.scale, orientation: $0.orientation)
+        }
+        return try await hierarchyReader.tree(over: adb, geometry: geometry)
     }
 
     // MARK: Apps

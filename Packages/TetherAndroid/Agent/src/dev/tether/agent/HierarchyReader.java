@@ -1,0 +1,203 @@
+package dev.tether.agent;
+
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.UiAutomation;
+import android.graphics.Rect;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Xml;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+import org.xmlpull.v1.XmlSerializer;
+
+/**
+ * Short-lived, read-only UiAutomation session on Android 13+ emulators. Runs separately from
+ * the video and input agent so a mirror can stay connected without occupying UiAutomation.
+ * The only transport is the launching adb stream. R requests a new hierarchy, Q releases it.
+ */
+public final class HierarchyReader {
+    private static final int MAX_BYTES = 4 * 1024 * 1024;
+    private static volatile long expiresAt;
+
+    // The same dex also contains the mirror agent, which builds with older SDKs.
+    // Resolve these Android 13 and 11 methods once, only in the reader process.
+    private final Method clearCache;
+    private final Method stateDescription;
+
+    private HierarchyReader() throws NoSuchMethodException {
+        clearCache = UiAutomation.class.getMethod("clearCache");
+        stateDescription = AccessibilityNodeInfo.class.getMethod("getStateDescription");
+    }
+
+    public static void main(String[] args) throws Exception {
+        Looper.prepareMainLooper();
+        HandlerThread events = new HandlerThread("accessibility");
+        events.start();
+        // Also release the binder if the host disappears or the device blocks in an AX call.
+        expiresAt = SystemClock.elapsedRealtime() + 4000;
+        new Thread(() -> {
+            while (SystemClock.elapsedRealtime() < expiresAt) SystemClock.sleep(100);
+            System.exit(1);
+        }, "expiry").start();
+        new Thread(() -> {
+            try {
+                new HierarchyReader().serve(events.getLooper());
+            } catch (Exception failure) {
+                // EOF tells the host to use its ordinary dump. Never write diagnostics into XML.
+                System.exit(1);
+            } finally {
+                events.quitSafely();
+            }
+            System.exit(0);
+        }, "hierarchy").start();
+        Looper.loop();
+    }
+
+    private void serve(Looper looper) throws Exception {
+        // The shell's UiAutomation connection and lifecycle are outside the public SDK.
+        Object connection = Class.forName("android.app.UiAutomationConnection").getDeclaredConstructor().newInstance();
+        Constructor<UiAutomation> constructor = UiAutomation.class.getDeclaredConstructor(
+                Looper.class, Class.forName("android.app.IUiAutomationConnection"));
+        constructor.setAccessible(true);
+        UiAutomation reader = constructor.newInstance(looper, connection);
+        UiAutomation.class.getDeclaredMethod("connect", int.class).invoke(
+                reader, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        try {
+            AccessibilityServiceInfo service = reader.getServiceInfo();
+            // The dump we replace reads the active window. Requesting every interactive
+            // window changes which children Android exposes in that window.
+            service.flags |= AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+                    | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+            service.eventTypes = AccessibilityEvent.TYPES_ALL_MASK;
+            service.notificationTimeout = 0;
+            reader.setServiceInfo(service);
+
+            DataOutputStream output = new DataOutputStream(System.out);
+            boolean first = true;
+            while (System.in.read() == 'R') {
+                expiresAt = SystemClock.elapsedRealtime() + 3400;
+                byte[] xml = read(reader, first);
+                first = false;
+                output.writeInt(xml.length);
+                output.write(xml);
+                output.flush();
+                expiresAt = SystemClock.elapsedRealtime() + 2800;
+            }
+        } finally {
+            UiAutomation.class.getDeclaredMethod("disconnect").invoke(reader);
+        }
+    }
+
+    private byte[] read(UiAutomation reader, boolean first) throws Exception {
+        // Web content is published asynchronously, sometimes after its container. On first
+        // attachment and on web screens require two fresh, complete walks with the same layout.
+        long start = SystemClock.elapsedRealtime();
+        Long previous = null;
+        do {
+            if (!Boolean.TRUE.equals(clearCache.invoke(reader))) {
+                throw new IOException("Could not clear the accessibility cache");
+            }
+            AccessibilityNodeInfo root = reader.getRootInActiveWindow();
+            if (root != null) {
+                Hierarchy tree = new Hierarchy();
+                byte[] xml = tree.serialize(root);
+                if (tree.complete) {
+                    if ((!first && !tree.web) || Objects.equals(previous, tree.layout)) return xml;
+                    previous = tree.layout;
+                } else {
+                    previous = null;
+                    first = true;
+                }
+            } else {
+                previous = null;
+                first = true;
+            }
+            SystemClock.sleep(32);
+        } while (SystemClock.elapsedRealtime() - start < 500);
+        throw new IOException("Incomplete hierarchy");
+    }
+
+    private final class Hierarchy {
+        final ByteArrayOutputStream buffer = new ByteArrayOutputStream(32 * 1024);
+        final XmlSerializer xml = Xml.newSerializer();
+        boolean complete = true;
+        boolean web;
+        int count;
+        long layout;
+        Rect display;
+
+        byte[] serialize(AccessibilityNodeInfo root) throws Exception {
+            Main.DisplayMetricsInfo screen = Main.queryDisplayInfo(0);
+            display = new Rect(0, 0, screen.logicalWidth, screen.logicalHeight);
+            layout = screen.rotation;
+            xml.setOutput(buffer, StandardCharsets.UTF_8.name());
+            xml.startDocument(StandardCharsets.UTF_8.name(), true);
+            xml.startTag(null, "hierarchy");
+            xml.attribute(null, "rotation", Integer.toString(screen.rotation));
+            write(root, 0);
+            xml.endTag(null, "hierarchy");
+            xml.endDocument();
+            if (buffer.size() > MAX_BYTES) throw new IOException("Hierarchy too large");
+            return buffer.toByteArray();
+        }
+
+        private void attribute(String key, CharSequence value) throws IOException {
+            if (value == null || value.length() == 0) return;
+            if (value.length() > MAX_BYTES || buffer.size() > MAX_BYTES) throw new IOException("Text too large");
+            xml.attribute(null, key, value.toString());
+        }
+
+        private void flag(String key, boolean enabled) throws IOException {
+            if (enabled) xml.attribute(null, key, "true");
+        }
+
+        private void write(AccessibilityNodeInfo node, int depth) throws IOException, ReflectiveOperationException {
+            if (++count > 4096 || depth > 128 || buffer.size() > MAX_BYTES) throw new IOException("Hierarchy too large");
+            Rect frame = new Rect();
+            node.getBoundsInScreen(frame);
+            frame.intersect(display);
+            int children = node.getChildCount();
+            CharSequence type = node.getClassName();
+            boolean container = type != null && type.toString().endsWith("WebView");
+            web |= container;
+            layout = 31 * layout + Objects.hash(type, node.getViewIdResourceName(), frame, children);
+            xml.startTag(null, "node");
+            attribute("class", type);
+            attribute("package", node.getPackageName());
+            attribute("resource-id", node.getViewIdResourceName());
+            if (!node.isPassword()) attribute("text", node.getText());
+            attribute("content-desc", node.getContentDescription());
+            attribute("hint", node.getHintText());
+            attribute("state-description", (CharSequence) stateDescription.invoke(node));
+            if (!node.isEnabled()) xml.attribute(null, "enabled", "false");
+            flag("clickable", node.isClickable());
+            flag("long-clickable", node.isLongClickable());
+            flag("scrollable", node.isScrollable());
+            flag("checkable", node.isCheckable());
+            flag("checked", node.isChecked());
+            flag("focused", node.isFocused());
+            flag("selected", node.isSelected());
+            flag("password", node.isPassword());
+            xml.attribute(null, "bounds", frame.toShortString());
+            int beforeChildren = count;
+            for (int i = 0; i < children; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) {
+                    complete = false;
+                } else if (child.isVisibleToUser()) {
+                    write(child, depth + 1);
+                }
+            }
+            if (container && count == beforeChildren) complete = false;
+            xml.endTag(null, "node");
+        }
+    }
+}

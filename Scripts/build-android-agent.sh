@@ -1,7 +1,5 @@
 #!/bin/bash
-# Builds the on-device Android mirroring and input agent (TetherAndroidAgent.dex) that Tether
-# runs over adb on physical Android devices (and emulators without gRPC) for 60 fps H.264
-# mirroring and multi-touch input.
+# Builds the on-device Android agent for mirroring, input, and reading the current UI over adb.
 #
 #   Scripts/build-android-agent.sh                 build when a source changed
 #   Scripts/build-android-agent.sh --force         build anyway
@@ -13,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AGENT="$ROOT/Packages/TetherAndroid/Agent"
-SOURCE="$AGENT/src/dev/tether/agent/Main.java"
+sources=("$AGENT"/src/dev/tether/agent/*.java)
 OUTPUT_DIR="$AGENT/build"
 OUTPUT="$OUTPUT_DIR/TetherAndroidAgent.dex"
 
@@ -26,7 +24,7 @@ for arg in "$@"; do
     esac
 done
 
-inputs=("$SOURCE" "$0")
+inputs=("${sources[@]}" "$0")
 if [[ "$force" == 0 && -f "$OUTPUT" ]]; then
     stale=0
     for input in "${inputs[@]}"; do
@@ -87,7 +85,7 @@ JAVA_HOME="$java_home" "$java_home/bin/javac" \
     -Xlint:all,-deprecation \
     -cp "$android_jar" \
     -d "$classes" \
-    "$SOURCE"
+    "${sources[@]}"
 
 JAVA_HOME="$java_home" "$d8_bin" \
     --min-api 26 \

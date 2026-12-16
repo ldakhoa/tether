@@ -10,14 +10,17 @@ public struct AndroidUnlocker: DeviceUnlocker {
     public typealias Shell = @Sendable (String) async throws -> String
 
     private let shell: Shell
+    private let readScreen: Shell
 
     public init(session: AndroidSession) {
-        self.init { command in try await session.runShell(command, timeout: .seconds(30)).output }
+        shell = { command in try await session.runShell(command, timeout: .seconds(30)).output }
+        readScreen = { command in try await session.runUiAutomator(command, timeout: .seconds(30)) }
     }
 
     /// With a scripted shell, for tests.
     public init(shell: @escaping Shell) {
         self.shell = shell
+        self.readScreen = shell
     }
 
     public func isLocked() async throws -> Bool? {
@@ -36,7 +39,7 @@ public struct AndroidUnlocker: DeviceUnlocker {
 
     public func isShowingPasscodeEntry() async throws -> Bool {
         let path = "/data/local/tmp/tether-lock.xml"
-        let output = try await shell(
+        let output = try await readScreen(
             "dumpsys window | grep -m1 mCurrentFocus; uiautomator dump \(path) >/dev/null 2>&1 && grep -oE 'resource-id=\"[^\"]*\"' \(path) | sort -u; rm -f \(path)"
         )
         return AndroidLockParsing.showsPasscodeEntry(output)

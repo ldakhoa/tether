@@ -1,7 +1,6 @@
 import Foundation
 
-/// Locates `TetherAndroidAgent.dex`, the lightweight on-device mirroring and input server that
-/// Tether runs over adb on physical Android devices and non-gRPC emulators.
+/// Locates the dex for mirroring and input, and for the optional emulator UI reader.
 public enum AndroidAgentLibrary {
     public static let fileName = "TetherAndroidAgent.dex"
 
