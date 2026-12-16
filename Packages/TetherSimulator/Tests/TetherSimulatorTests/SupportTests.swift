@@ -37,6 +37,65 @@ struct ProcessOutputTests {
 }
 
 struct SubprocessTests {
+    @Test func expiredBudgetNeverStartsACommand() async throws {
+        let marker = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        await #expect(throws: DeviceError.timedOut("touch")) {
+            try await Subprocess.run(URL(filePath: "/usr/bin/touch"), arguments: [marker.path], timeout: .zero)
+        }
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    @Test func aChildExitCannotAuthorizeLatePipeOutput() async {
+        let started = ContinuousClock.now
+        // The shell exits promptly. Its helper still holds the pipe open.
+        await #expect(throws: DeviceError.timedOut("sh")) {
+            try await Subprocess.run(
+                URL(filePath: "/bin/sh"), arguments: ["-c", "(sleep 3; echo late) & exit 0"], timeout: .milliseconds(200))
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    @Test func inheritedUnreadInputCannotKeepTheCallerWaiting() async {
+        let started = ContinuousClock.now
+        await #expect(throws: DeviceError.timedOut("sh")) {
+            try await Subprocess.run(
+                URL(filePath: "/bin/sh"), arguments: ["-c", "exec 3<&0; sleep 3 <&3 & exit 0"],
+                standardInput: Data(repeating: 42, count: 1_000_000), timeout: .milliseconds(200))
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
+    @Test func writesLargeInputWhileReadingBothStreams() async throws {
+        let data = Data(repeating: 42, count: 1_000_000)
+        let result = try await Subprocess.run(
+            URL(filePath: "/bin/sh"), arguments: ["-c", "head -c 300000 /dev/zero >&2; cat"],
+            standardInput: data, timeout: .seconds(10))
+        #expect(result.succeeded)
+        #expect(result.standardOutputData == data)
+        #expect(result.standardError.utf8.count == 300_000)
+    }
+
+    @Test func cancellationStopsPipesHeldByAHelper() async throws {
+        let marker = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let child = Task {
+            try await Subprocess.run(
+                URL(filePath: "/bin/sh"), arguments: ["-c", "sleep 3 & touch \"$1\"; exit 0", "test", marker.path],
+                timeout: .seconds(10))
+        }
+        defer { child.cancel() }
+        let limit = ContinuousClock.now + .seconds(5)
+        while !FileManager.default.fileExists(atPath: marker.path), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(FileManager.default.fileExists(atPath: marker.path))
+        let started = ContinuousClock.now
+        child.cancel()
+        await #expect(throws: CancellationError.self) { try await child.value }
+        #expect(ContinuousClock.now - started < .seconds(2))
+    }
+
     @Test func capturesOutputAndStatus() async throws {
         let output = try await Subprocess.run(URL(filePath: "/bin/sh"), arguments: ["-c", "echo hello; echo oops >&2; exit 2"])
         #expect(output.status == 2)
@@ -67,6 +126,26 @@ struct SubprocessTests {
 }
 
 struct AwaitBridgeTests {
+    @Test func expiredBudgetNeverInvokesTheBridge() async {
+        await #expect(throws: DeviceError.timedOut("expired")) {
+            let _: Int = try await awaitBridge(timeout: .zero, operation: "expired") { resume in
+                Issue.record("Expired call reached the bridge")
+                resume(.success(1))
+            }
+        }
+    }
+
+    @Test func cancelledCallerNeverInvokesTheBridge() async {
+        let work = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await awaitBridge(timeout: .seconds(1), operation: "cancelled") { resume in
+                Issue.record("Cancelled call reached the bridge")
+                resume(.success(1))
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await work.value }
+    }
+
     @Test func resumesWithTheCallbackResult() async throws {
         let value: Int = try await awaitBridge(timeout: .seconds(5), operation: "test") { resume in
             DispatchQueue.global().async { resume(.success(7)) }
