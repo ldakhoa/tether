@@ -225,6 +225,7 @@ E270 AUTH / L6 · b2b7f7b0 checks link generation during renewal. Local iOS 26.3
 E271 L6 / P0-03 / P1-02 · Android API 35 local warm worker login and native expiry on the b2b7f7b0 debug build.
 E272 L1 / L3 / L6 · 9c476ced lost circuit setup across loopback WebSockets and a fresh successor request.
 E273 AUTH / L1 · d54e5e5d rechecks device credentials and live lease on writes to the Mac. Local blocked stream fixture.
+E274 AUTH / L1 · c3383c6c checks the reverse path under backpressure. Rebuilt local hub and demo CLI suites.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
