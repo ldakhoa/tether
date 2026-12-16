@@ -32,13 +32,16 @@ function browser() {
     }
 }
 
-export async function checkBrowserBoot({ origin, invite, until, active, released }) {
+export async function checkBrowserBoot({ origin, invite, until, active, released, liveName, interrupt }) {
+    const name = liveName ?? 'Fake iPad'
+    if (interrupt) assert.match(liveName, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
     const qa = browser()
     try {
         qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
-        qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPad on Demo'])
-        await until('tablet controls', () => qa.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes("Fake iPad")'))
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Open ' + name + ' on Demo', '--exact'])
+        await until('device controls', () => qa.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes(' + JSON.stringify(name) + ')'))
         qa.run(['find', 'role', 'button', 'click', '--name', 'Start', '--exact'])
+        if (interrupt) return await interrupt()
         const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
         await until('QA boot and picture', picture)
         await until('active marker and hold', active)

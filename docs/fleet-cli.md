@@ -583,6 +583,15 @@ startup, then kills that daemon. The local command must fail. The
 replacement must retain the marker and deny a separate Fleet token.
 This local command does not create a second Fleet run.
 
+For a browser-initiated boot, use `TETHER_TEST_BROWSER_BOOT_LOSS=1`
+instead. Build the standalone web assets first and put `agent-browser`
+on PATH with Chrome available. The harness accepts a temporary QA invite
+in a separate browser session, opens the uniquely named test device and
+selects Start. After native startup begins, it interrupts the temporary
+daemon and checks that the replacement reports the device as unavailable,
+retains the shutdown marker and refuses a competing MCP claim. This drill
+does not authorize clearing markers on a production host.
+
 To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.
 

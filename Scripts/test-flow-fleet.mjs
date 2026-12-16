@@ -41,9 +41,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
     const localBootLoss = process.env.TETHER_TEST_LOCAL_BOOT_LOSS === '1'
-    if (localBootLoss) assert.ok(!sharedBootLoss && !privateIOS && !dedicated, 'local boot requires a shared Mac')
-    if (sharedBootLoss || localBootLoss) {
-        assert.ok(liveName && !worker && suite, 'boot interruption requires a shared cold suite')
+    const browserBootLoss = process.env.TETHER_TEST_BROWSER_BOOT_LOSS === '1'
+    const interruptions = [sharedBootLoss, localBootLoss, browserBootLoss].filter(Boolean)
+    if (interruptions.length) {
+        assert.equal(interruptions.length, 1, 'run each boot interruption separately')
+        assert.ok(liveName && !worker && suite && !privateIOS, 'boot interruption requires a shared cold suite')
+        if (!sharedBootLoss) assert.ok(!dedicated, 'browser and local boot require a shared Mac')
         assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run boot and timeout checks separately')
     }
     const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
@@ -638,7 +641,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 progress('Two accounts used distinct private iOS devices and both retired')
                 return
             }
-            if (localBootLoss) return interruptLocalBoot(target)
+            if (localBootLoss || browserBootLoss) return interruptLocalBoot(target)
             if (sharedBootLoss) {
                 interruptedRuns.add(first)
                 return interruptBoot(target, 'shared-loss')
@@ -992,19 +995,30 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const marker = join(directory, 'daemon', 'FleetShutdown', key)
         assert.ok(!existsSync(marker), 'first boot did not retire')
         const challenger = await captureAgent({ newToken: true })
+        async function interrupt(child) {
+            await until('boot admission', () => {
+                if (child) assert.equal(child.exitCode, null, 'local CLI exited before boot admission')
+                return existsSync(marker)
+            })
+            await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            if (child) assert.equal(child.exitCode, null)
+            await verifyQuarantine({
+                daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                restart: () => { daemon = startDaemon(); return daemon },
+            })
+            challenger.agent.stdin.end()
+            assert.ok(existsSync(marker))
+        }
+        if (browserBootLoss) {
+            const { checkBrowserBoot } = await import('./fixtures/fleet-browser.mjs')
+            const invitation = await account({ action: 'invite', role: 'qa', email: 'boot@example.com' })
+            await checkBrowserBoot({ origin, invite: invitation.link.split('#')[1], until, liveName, interrupt })
+            progress('QA browser boot interrupted, replacement denied the device and retained its marker')
+            return
+        }
         // Use only this temporary daemon socket and an exact native id.
         const child = start('tether', ['--no-launch', '--socket', socket, 'call', 'boot_device', 'device=' + native])
-        await until('local boot admission', () => {
-            assert.equal(child.exitCode, null, 'local CLI exited before boot admission')
-            return existsSync(marker)
-        })
-        await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
-        assert.equal(child.exitCode, null)
-        await verifyQuarantine({
-            daemon, marker, pending: target, challenger, inventoryRows, until, progress,
-            restart: () => { daemon = startDaemon(); return daemon },
-        })
-        challenger.agent.stdin.end()
+        await interrupt(child)
         await until('interrupted local CLI exit', () => child.exitCode !== null)
         assert.notEqual(child.exitCode, 0)
         assert.ok(existsSync(marker))
@@ -1483,7 +1497,8 @@ if (process.env.TETHER_LIVE_FRAME) {
         if (privateIOS) {
             assert.ok(!android && suite && !warm)
             for (const flag of ['TETHER_TEST_LEASE_EXPIRY', 'TETHER_TEST_FLEET_WORKER', 'TETHER_TEST_SUITE_TIMEOUT',
-                'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_SHUTDOWN_RACE', 'TETHER_TEST_SHUTDOWN_LOSS']) {
+                'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_LOCAL_BOOT_LOSS', 'TETHER_TEST_BROWSER_BOOT_LOSS',
+                'TETHER_TEST_SHUTDOWN_RACE', 'TETHER_TEST_SHUTDOWN_LOSS']) {
                 assert.notEqual(process.env[flag], '1', flag)
             }
             assert.equal(execFileSync('/usr/bin/defaults', ['read', 'com.apple.iphonesimulator', 'PasteboardAutomaticSync'],
