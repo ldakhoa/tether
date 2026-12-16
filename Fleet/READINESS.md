@@ -1899,6 +1899,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E334 · MEDIA / P1-02 · The dc5f6f85 demo with --share-video and --share-live closed a static-device Watch before its first frame. The local recording captured geometry and the old token suppressed an identical image. 800c57fa only marks the token sent after a valid nonempty Watch write and flush. Local FFI 40 and hub-link 89 passed including malformed frames, timeout, static capture, idle expiry and a partial write. Strict Clippy passed. Rebuilt debug demo passed the same failing case and both timed video tests on the E322 volume. This demonstrates the video interaction, not the cause of the E333 hosted timeout without recording.
 
+- E335 · MEDIA / L6 · Rebuilt debug daemon including 800c57fa. TETHER_TEST_SUITE_VIDEO=1 with TETHER_TEST_VIDEO_TMPDIR on the temporary APFS volume from E322, Scripts/test-flow-live.sh android-suite and ios-suite. Local Android 15 passed in 24.20 s and iOS 26.3 in 24.52 s. Each held session delivered a Watch PNG and the downloaded recording decoded as one H.264 video track at native size (1080×2340 and 1206×2622 respectively) without audio. Confirmed simulator removal and volume ejection. One sample each, no hosted video or multi-Mac conclusion.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
