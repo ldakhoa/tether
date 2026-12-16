@@ -690,7 +690,10 @@ its local MCP socket closed. When the Mac advertises automation-only mode,
 the hub also denies Web Remote and pairing requests, including administrator
 requests. The dashboard shows capacity for automation and excludes this Mac
 from manual build testing. A token can still request live watch and approved
-tools. The flag does not limit which Fleet device tokens have access, prevent local
+tools. A Fleet MCP client holding a cold device can request a boot. The Mac
+checks the same lease, load and capacity limits as for a flow and refuses
+a busy start immediately. The client must release the hold when done.
+The flag does not limit which Fleet device tokens have access, prevent local
 OS users or other daemons from operating devices, or reset device data between jobs.
 Keep it off when developers need to use Web Remote on this host.
 

@@ -115,6 +115,7 @@ IDENTITY = {
 
 LINK = {
     "TetherAgentTests.HubLinkTests": (
+        "dedicatedBootChecksTheNamedLeaseAndMacCapacity()",
         "endingAHoldRequiresTheCurrentLinkAndSession(change:)",
         "replacingTheLinkDuringAdmissionPreservesTheUnusedWorker()",
     ),

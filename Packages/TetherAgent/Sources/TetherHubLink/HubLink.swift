@@ -452,6 +452,18 @@ final class LinkHost: FfiHubLinkHost {
 
     func beginAgentStart(device: String, owner: String) async -> FfiStartAnswer {
         guard let sessions else { return .refused(sentence: "Device sessions are unavailable.") }
+        if sessions.fleetAgentsOnly {
+            // A remote MCP boot on a dedicated worker uses the same immediate
+            // permit as a flow. Local and browser starts remain disabled.
+            switch await agentAccess(device: device, owner: owner, request: .beginFlowStart) {
+            case .granted: return .go(note: nil)
+            case .refused(let reason): return .refused(sentence: reason)
+            case .capacity: return .refused(sentence: "The Mac has reached its agent device limit.")
+            case .anotherStarting: return .refused(sentence: "Another device is waiting or starting on the Mac.")
+            case .lowMemory: return .refused(sentence: "The Mac is critically low on memory.")
+            case .load: return .refused(sentence: "The Mac is above its load limit.")
+            }
+        }
         let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
             !Task.isCancelled && link?.permitsAgent(generation: generation) == true
         }

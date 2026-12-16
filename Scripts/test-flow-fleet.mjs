@@ -2754,7 +2754,16 @@ test('absolute and relative turn confirmations survive the Mac connector and hub
 })
 
 test('Fleet MCP boots a cold device and releases it for the next owner twice', async context => {
-    const { cold, devices, captureAgent } = await fleet(context)
+    await checkMcpBoot(context, false)
+})
+
+test('Fleet MCP boots on an automation-only Mac with browser and local access disabled', async context => {
+    await checkMcpBoot(context, true)
+})
+
+async function checkMcpBoot(context, dedicated) {
+    const { cold, devices, captureAgent } = await fleet(context, { dedicated })
+    assert.equal(cold.capabilities.includes('agents_only'), dedicated)
     const current = async () => (await devices()).find(row => row.sessionId === cold.sessionId)
     for (let index = 0; index < 2; index++) {
         const { call } = await captureAgent({ uploadBuild: false })
@@ -2771,7 +2780,7 @@ test('Fleet MCP boots a cold device and releases it for the next owner twice', a
             return row?.state === 'shutdown' && !row.busy
         })
     }
-})
+}
 
 test('a stopped simulator can boot, run and release twice with no wait budget', async context => {
     const { run, finish, cold } = await fleet(context)

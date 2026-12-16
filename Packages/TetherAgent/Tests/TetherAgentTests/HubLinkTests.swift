@@ -161,6 +161,42 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         await sessions.endAll()
     }
 
+    @Test func dedicatedBootChecksTheNamedLeaseAndMacCapacity() async throws {
+        let fixture = Fixture()
+        let sessions = DeviceSessions(fleetAgentsOnly: true) { _ in }
+        let server = try await makeServer(registry: fixture.registry, sessions: sessions)
+        defer { server.stop() }
+        let desk = PairingDesk(server: server)
+        let id = try #require(await desk.devices().first { $0.kind == .simulator }).id.rawValue
+        await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: false, isReal: false)])
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.server)
+        let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: fixture.registry)
+        let old = LinkHost(owner: link, generation: -1, desk: desk, sessions: sessions, registry: fixture.registry)
+        func allowed(_ source: LinkHost, _ owner: String) async -> Bool {
+            if case .go = await source.beginAgentStart(device: id, owner: owner) { return true }
+            return false
+        }
+        link.setAllowsAgents(true)
+        #expect(await !allowed(host, "worker"))
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .claim) == .granted)
+        #expect(await !allowed(host, ""))
+        #expect(await !allowed(host, "other"))
+        #expect(await !allowed(old, "worker"))
+        link.setAllowsAgents(false)
+        #expect(await !allowed(host, "worker"))
+        link.setAllowsAgents(true)
+        await sessions.setFleetAgentDevices(0)
+        #expect(await !allowed(host, "worker"))
+        await sessions.setFleetAgentDevices(1)
+        #expect(await allowed(host, "worker"))
+        #expect(await !allowed(host, "worker"))
+        await host.endAgentStart(device: id, owner: "worker")
+        await host.releaseAgent(device: id, owner: "worker")
+        #expect(await !allowed(host, "worker"))
+        await link.stop()
+        await sessions.endAll()
+    }
+
     @Test(arguments: ["missing", "disconnected", "replaced", "cancelled"])
     func endingAHoldRequiresTheCurrentLinkAndSession(change: String) async throws {
         let sessions = DeviceSessions { _ in Issue.record("Stopped a previously running device") }

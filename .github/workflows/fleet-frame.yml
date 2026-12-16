@@ -135,5 +135,5 @@ jobs:
           reports="$(mktemp -d)"
           trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherAgent -j "$JOBS" \
-            --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink' --xunit-output "$reports/link.xml"
+            --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink|HubLinkTests/dedicatedBoot' --xunit-output "$reports/link.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --link "$reports"/link*.xml
