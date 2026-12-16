@@ -7,5 +7,7 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>NSCameraUsageDescription</key><string>Check simulator permission state</string>
+    <key>NSMicrophoneUsageDescription</key><string>Check simulator permission state</string>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Check simulator permission state</string>
     <key>UILaunchScreen</key><dict/>
 </dict></plist>

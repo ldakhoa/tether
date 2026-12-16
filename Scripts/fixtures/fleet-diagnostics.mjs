@@ -55,7 +55,7 @@ const checks = new Set([
     'runtime permission', 'camera declaration', 'camera user', 'runtime section', 'camera override',
     'initial state', 'no inherited proxy', 'initial background', 'private storage', 'runtime grant',
     'background policy', 'local proxy', 'airplane mode', 'ios private inventory', 'ios private identity',
-    'ios fresh install', 'ios camera grant', 'ios reinstall',
+    'ios fresh install', 'ios camera grant', 'ios microphone denial', 'ios location grant', 'ios reinstall',
 ])
 
 export function lastWorkerCheck(stderr) {
@@ -70,7 +70,7 @@ export function lastWorkerCheck(stderr) {
             || /^ios pasteboard sync (?:unsafe|deadline)$/.test(stage)
             || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {
             last = 'worker check: ' + stage
-        } else if (/^(?:write|state)(?: -?\d+){1,3}$/.test(stage)) {
+        } else if (/^(?:(?:write|state)(?: -?\d+){1,3}|state(?: -?\d+){5})$/.test(stage)) {
             last = 'worker check: probe state failure'
         } else if (stage.startsWith('background modes ')) {
             last = 'worker check: background modes'

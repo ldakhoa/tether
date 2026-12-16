@@ -693,11 +693,13 @@ and then shut down. Keep these two boot timings separate.
 
 The native driver verifies the assigned UDID and generated device name.
 It installs a temporary simulator app with a test-only Keychain group.
-The first launch must find no session file or Keychain entry and camera
-permission must be undecided. The app writes synthetic markers, and
-the driver grants the app camera permission using simctl. Both markers
-and the grant must survive process termination and an in-place reinstall.
-The app never opens the camera. Each invocation creates a different device.
+The first launch must find no session file or Keychain entry. Camera,
+microphone and location permissions must all be undecided. The app writes
+synthetic markers. Using simctl, the driver grants camera and while-in-use
+location access and denies microphone access. Both markers and all three
+decisions must survive process termination and an in-place reinstall.
+The app reads permission states without starting sensors. Each invocation
+creates a different device.
 The fixture shares a 480-second budget across its simctl commands and status
 checks. The first launch can use up to 240 seconds on a cold simulator.
 Other commands get at most 120 seconds each. A timed-out command fails
@@ -719,7 +721,7 @@ The test uses one temporary hub and restarts the dedicated daemon in the
 same state directory after the first worker retires. Admin and QA device
 tokens each request a single-use lease. A separate admin token writes each
 report. Both native jobs must receive distinct UDIDs, use the private set,
-pass the sandbox, Keychain and camera checks above, receive a Watch frame
+pass the sandbox, Keychain and permission checks above, receive a Watch frame
 and reject a competing command. Each retirement must clear the provisioning
 marker and leave no simulator UUID entries. If cleanup is uncertain, inspect
 the retained test directory using the [worker recovery instructions](fleet.md).

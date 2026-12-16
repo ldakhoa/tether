@@ -53,7 +53,7 @@ test('private inventory rejects duplicate, wrong state, unowned or redirected st
     assert.equal(emptySet(set), false)
 })
 
-function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-private' : 'resumed-private' } = {}) {
+function privateProbe(t, { sync = () => '0', report = mode => mode === 'seed' ? 'seeded-v2-private' : 'resumed-v2-private' } = {}) {
     const { root, set, row } = fixture(t)
     const cwd = process.cwd()
     process.chdir(root)
@@ -99,7 +99,7 @@ test('private probe pins the set and checks sync before every launch through rei
     await run()
     assert.deepEqual(launches, ['seed', 'resume', 'reinstall'])
     assert.deepEqual(commands, ['bootstatus', 'install', 'get_app_container', 'sync', 'launch', 'terminate',
-        'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
+        'privacy', 'privacy', 'privacy', 'get_app_container', 'sync', 'launch', 'terminate', 'install', 'get_app_container', 'sync', 'launch', 'terminate'])
 })
 
 for (const [name, sync, expected] of [
@@ -117,8 +117,9 @@ for (const [name, sync, expected] of [
 
 for (const [name, report, failure] of [
     ['stale pasteboard', () => 'pasteboard', 'pasteboard seed'],
-    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-private' : 'pasteboard', 'pasteboard resume'],
-    ['legacy probe', () => 'seeded', 'unexpected status seed'],
+    ['missing marker on resume', mode => mode === 'seed' ? 'seeded-v2-private' : 'pasteboard', 'pasteboard resume'],
+    ['camera-only probe', () => 'seeded-private', 'unexpected status seed'],
+    ['legacy probe', () => 'seeded-v2', 'unexpected status seed'],
     ['untrusted result', () => 'private path', 'unexpected status seed'],
 ]) {
     test('private probe rejects ' + name + ' without logging contents', async t => {

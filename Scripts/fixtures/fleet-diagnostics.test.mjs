@@ -49,6 +49,10 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('Error: worker check: ios launch seed timeout'), 'worker check: ios launch seed timeout')
     assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
     assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
+    assert.equal(lastWorkerCheck('worker check: ios microphone denial'), 'worker check: ios microphone denial')
+    assert.equal(lastWorkerCheck('worker check: ios location grant'), 'worker check: ios location grant')
+    assert.equal(lastWorkerCheck('worker check: state 1 -25300 3 1 2'), 'worker check: probe state failure')
+    assert.equal(lastWorkerCheck('worker check: state 1 -25300 3 1 2 private'), undefined)
     assert.equal(lastWorkerCheck('worker check: private token'), undefined)
 })
 
