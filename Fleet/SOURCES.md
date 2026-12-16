@@ -363,6 +363,8 @@ E373 CI · c3aaf2b3 hosted [Core](https://github.com/ldakhoa/tether/actions/runs
 
 E374 CI-FRAME · 522f920c Scripts/fixtures/fleet-input, live-report.mjs and Scripts/test-flow-fleet.mjs. First iOS run predates final harness.
 
+E375 CI-FRAME · 6ed93326 .github/workflows/fleet-android-agent.yml, Scripts/fixtures/android-agent-ci and [native measurements](WATCH-MEASUREMENTS.md#direct-android-agent-coverage).
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

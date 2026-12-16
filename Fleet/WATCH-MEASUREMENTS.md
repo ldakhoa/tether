@@ -560,3 +560,83 @@ and returned to normal before Android. iOS bootstatus took 31.073 s outside
 the sample. Guest, proxy and helper memory are excluded. These measurements
 cover one device per run, with no WAN or hosted runners. They cannot establish
 device density, fairness across Macs or a service-level guarantee.
+
+## Native input after owner loss, 16 December 2026
+
+Run from the Fleet worktree on a Mac with the Xcode and Android SDK
+prerequisites above. The harness verifies a generated test name, device
+identity and machine-wide test locks. Each command creates its own guest.
+Keep the Android SDK in ANDROID_HOME and use JDK 17 or later.
+
+```sh
+make standalone-cli fleet-cli DEBUG=1 JOBS=4
+(
+  export JOBS=4 TETHER_TEST_FLEET_RACE=1 TETHER_TEST_FLEET_INPUT=1 TETHER_TEST_FLEET_KEYBOARD=1
+  FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-frame
+  FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-frame
+)
+```
+
+Two clients race a pinned revision. The winner must be the only owner.
+A waiting successor must see the first Watch end when that owner exits,
+receive its own Watch, then release the hold. The harness checks that the
+device is free again before installing a temporary test app. A third hold
+on the same target gets a blue frame, sends ten taps and waits for each
+red or blue change using the timing method above. Timing excludes the
+keyboard test. The initial grant times refer to this third hold.
+
+For the keyboard check the test reads the UI tree, taps the synthetic
+field by label and verifies the on-screen keyboard. On iOS, two deliberate
+toggles must produce opposite visible states. On Android, focus opens the
+IME and hide_keyboard dismisses it. Check the field readout against the
+entire non-secret test string. On failure only read-only observations
+may repeat. The last screenshot uses the test client's explicit screenshot
+permission. The report contains byte counts and timing, no tree or image.
+
+### Preliminary observations
+
+E374, debug binaries with the 7eaca1fd keyboard routing and 522f920c fixture
+series on the M5 Pro above. Local unshaped loopback WS. Node 26.8.1, Xcode
+27.2, one new guest per run. Other jobs shared this machine. These early
+trials allowed taps anywhere on the background. The first iOS trial used
+text containment and the original frame title. Neither trial establishes
+coordinate accuracy. Each row has ten samples from a single lease.
+
+| Guest | Grant ms | Grant to PNG ms | Tap min / median / max ms | Largest Watch PNG bytes | Final screenshot bytes | Largest observed tree bytes |
+|---|---:|---:|---|---:|---:|---:|
+| iPhone 17, iOS 26.3 | 82.48 | 373.97 | 86.42 / 168.425 / 217.45 | 93,056 | 57,777 | 9,443 |
+| Pixel 5, Android 15 arm64 | 2.70 | 276.81 | 225.49 / 235.435 / 245.16 | 84,096 | 17,920 | 1,946 |
+
+Watch size is the largest delivered binary message during that hold.
+Screenshot size is the decoded PNG. Tree size counts UTF-8 bytes of
+the returned text or the test client's reserialized object. These figures
+exclude WebSocket headers, outer JSON, encoding overhead and intermediate
+chunks. They are observations for one simple app. They cannot justify
+maximum payloads, a latency guarantee or a safe device density.
+
+### Direct Android agent coverage
+
+The [hosted Android job](../.github/workflows/fleet-android-agent.yml)
+uses an ephemeral Ubuntu runner, KVM and an API 35 Google APIs x86_64
+emulator. It starts the production Android mirroring agent, decodes the
+H.264 stream with ffmpeg, sends one center tap over the control channel
+and requires blue then red frames from the test app. It closes control,
+video and process streams and checks that the guest agent exits. The
+forward and temporary guest are removed by their owning wrappers.
+The guest uses the full-screen timing target without keyboard controls.
+
+For a local test use the [probe instructions](../Scripts/fixtures/android-agent-ci/probe.py)
+with a fresh temporary AVD. Run the offline checks separately.
+
+```sh
+Scripts/heavy.sh python3 -B Scripts/fixtures/android-agent-ci/test_probe.py
+```
+
+At 6ed93326 the local API 35 arm64 trial verified blue and red at 888 ×
+1920 and a largest H.264 packet of 10,187 bytes. A prior trial saw both
+colors but timed out waiting for the shell with its third stream still
+open. Matching the client’s three-stream close verified guest process
+exit and forwarding cleanup. This directly exercises the DEX video and
+input path. The full Fleet lease and authenticated Watch tests use a
+Mac host and a separate path. The self-hosted Mac job remains restricted
+to trusted default-branch dispatches. See E375 for runner status.
