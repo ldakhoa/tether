@@ -1,6 +1,7 @@
 // Only the shared daemon started by this isolated suite. The test never kills a guest.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { basename, dirname } from 'node:path'
 import { existsSync, rmdirSync } from 'node:fs'
 
 function simulatorState({ deviceSet, liveName }) {
@@ -34,7 +35,20 @@ export async function waitForNativeBoot({ android, daemon, target, deviceSet, li
     }
 }
 
-export async function verifyQuarantine({ daemon, marker, pending, challenger, inventoryRows, restart, until, progress }) {
+async function checkShutdown(start, marker, fenced) {
+    const state = dirname(dirname(marker))
+    const child = start('tether-fleet', ['doctor', 'worker', '--state-dir', state, '--json'])
+    await child.done
+    assert.equal(child.exitCode, fenced ? 1 : 0)
+    const output = child.output + child.errors
+    assert.ok(!output.includes(state) && !output.includes(basename(marker)))
+    const report = JSON.parse(child.output)
+    assert.equal(report.ok, !fenced)
+    assert.equal(report.common.find(check => check.id === 'shared_cleanup')?.status, fenced ? 'fail' : 'ok')
+    assert.equal(existsSync(marker), fenced)
+}
+
+export async function verifyQuarantine({ start, daemon, marker, pending, challenger, inventoryRows, restart, until, progress }) {
     assert.ok(existsSync(marker), 'missed the pending operation window')
     assert.ok(daemon.kill('SIGKILL'))
     await daemon.done
@@ -44,6 +58,8 @@ export async function verifyQuarantine({ daemon, marker, pending, challenger, in
     const row = async () => (await inventoryRows()).find(item => item.sessionId === pending.sessionId)
     const offline = () => until('interrupted Mac offline', async () => !(await row()))
     await offline()
+    await checkShutdown(start, marker, true)
+    progress('Worker doctor detected the pending shared shutdown without changing the marker')
     const replacement = restart()
     const blocked = await until('replacement Mac inventory', row)
     assert.notEqual(blocked.revision, pending.revision)
@@ -74,6 +90,7 @@ export async function interruptShutdown(options) {
     await offline()
     confirmNativeShutdown(native)
     rmdirSync(marker)
+    await checkShutdown(options.start, marker, false)
     restart()
     const restored = await until('recovered Mac inventory', row)
     assert.notEqual(restored.revision, blocked.revision)

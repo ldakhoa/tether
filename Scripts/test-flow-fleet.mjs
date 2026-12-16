@@ -1140,7 +1140,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
             if (child) assert.equal(child.exitCode, null)
             await verifyQuarantine({
-                daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                start, daemon, marker, pending: target, challenger, inventoryRows, until, progress,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
@@ -1258,7 +1258,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.equal((await detail()).flows[0].status, 'pending')
             assert.ok(!existsSync(marker))
             await verifyQuarantine({
-                daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress,
+                start, daemon, marker: pending, pending: target, challenger, inventoryRows, until, progress,
                 restart: () => { daemon = startDaemon(); return daemon },
             })
             challenger.agent.stdin.end()
@@ -1489,7 +1489,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
                 marker = join(directory, 'daemon', 'FleetShutdown', key)
                 row = (await verifyQuarantine({
-                    daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                    start, daemon, marker, pending: target, challenger, inventoryRows, until, progress,
                     restart: () => { daemon = startDaemon(); return daemon },
                 })).row
             }
@@ -1580,7 +1580,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                     (sawPending ? 'unavailable' : 'already stopped'))
             } else if (shutdownLoss) {
                 await interruptShutdown({
-                    daemon, marker, pending, challenger, inventoryRows, until, progress,
+                    start, daemon, marker, pending, challenger, inventoryRows, until, progress,
                     native: { guest, pid, deviceSet, liveName },
                     restart: () => { daemon = startDaemon(); return daemon },
                 })
