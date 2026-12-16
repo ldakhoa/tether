@@ -212,6 +212,15 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         return { credential, role, denied, replace: async () => (await issue(false)).credential }
     }
+    async function switchToQA() {
+        // Keep the QA cookie for subsequent report tokens. The hub only
+        // links a Watch when control and reporting belong to one member.
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        cookie = ''
+        await account({ action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
+        assert.ok(cookie)
+        control = await account({ action: 'token', name: 'QA control', host: false, write: false, devices: true })
+    }
     async function tokenID(name) {
         const response = await request('account settings', origin + '/api/account', { headers: { cookie } })
         assert.ok(response.ok)
@@ -617,7 +626,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             const first = await externalSuite(target)
             if (privateIOS) {
                 for (const file of ['ready', 'finish', 'suite.xml', 'login-ios']) rmSync(join(directory, file))
-                control = (await qaAccess()).credential
+                await switchToQA()
                 daemon = startDaemon()
                 const second = await liveTarget()
                 assert.notEqual(second.name, target.name)
@@ -672,11 +681,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             // longer discover, inspect or claim the replacement worker.
             const mac = await tokenID('Demo')
             const previous = control.token
-            const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
-            cookie = ''
-            await account({ action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
-            assert.ok(cookie)
-            control = await account({ action: 'token', name: 'QA control', host: false, write: false, devices: true })
+            await switchToQA()
             const qa = await tokenID('QA control')
             async function restartPool(max_lease_seconds) {
                 hub.kill('SIGINT')
@@ -1179,6 +1184,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(active.status, 'running')
         assert.equal(active.flows[0].status, 'running')
         assert.equal(active.deviceReset.devices[0].cold, !warm)
+        assert.ok(!child.errors.includes('live view not linked to the run'), 'Watch owner mismatch')
         assert.equal(active.watchSessionIds.length, 1)
         assert.ok(await watchFrame(`${origin}/watch#${active.watchSessionIds[0]}`) > 0)
         const held = () => devices().then(list => list.find(device => device.sessionId === target.sessionId))
@@ -1391,7 +1397,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, query, stopAgent, queueCI })
     }
-    return { directory, qaAccess, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
+    return { directory, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => readFileSync(join(directory, 'report.xml'), 'utf8') }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1663,6 +1669,29 @@ for (const [expected, videoSettings] of [
         }
     })
 }
+
+test('a replacement QA member can link its own device Watch to a live report', async context => {
+    const { switchToQA, devices, recordedFlow, read, watchFrame, origin } = await fleet(context)
+    await switchToQA()
+    const row = (await devices()).find(device => device.state === 'booted')
+    const child = await recordedFlow('hold.yml', '--session', row.sessionId, '--share-live')
+    const live = await until('QA Watch linked', async () => {
+        assert.equal(child.exitCode, null)
+        assert.ok(!child.errors.includes('live view not linked to the run'), 'Watch owner mismatch')
+        const [run] = (await (await read('runs')).json()).items
+        if (!run) return
+        const detail = await (await read('runs/' + run.id)).json()
+        if (detail.watchSessionIds?.length) return detail
+    })
+    assert.equal(live.watchSessionIds.length, 1)
+    assert.ok(await watchFrame(origin + '/watch#' + live.watchSessionIds[0]) > 0)
+    assert.ok(child.kill('SIGINT'))
+    await until('QA flow cancellation', () => child.exitCode !== null || child.signalCode !== null)
+    await child.done
+    const finished = await (await read('runs/' + live.id)).json()
+    assert.equal(finished.status, 'aborted')
+    assert.equal(finished.watchSessionIds, undefined)
+})
 
 test('pool lifetime ends a live Watch and fences the expired agent from its successor', async context => {
     const { devices, checkExpiry } = await fleet(context, { leaseLimit: 4 })
