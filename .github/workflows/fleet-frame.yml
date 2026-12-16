@@ -129,3 +129,11 @@ jobs:
           Scripts/heavy.sh swift test --package-path Packages/TetherCore -j "$JOBS" \
             --filter 'DeviceIdentityTests/' --xunit-output "$reports/identity.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --identity "$reports"/identity*.xml
+      - name: Verify Mac link replacement during worker admission
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherAgent -j "$JOBS" \
+            --filter 'HubLinkTests/replacingTheLinkDuringAdmission' --xunit-output "$reports/link.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --link "$reports"/link*.xml
