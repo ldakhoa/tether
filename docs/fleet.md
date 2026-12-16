@@ -999,7 +999,12 @@ alternatives for a pinned request.
 The hub validates the entire list against the token's current pool grants
 before queueing. It tries the primary first, then candidates in list order.
 Only waiting tickets count toward the Mac's queue limits. Unrelated idle
-devices remain available. The first reservation removes all sibling tickets.
+devices remain available. If one Mac's queue or account limit is full,
+the hub rechecks that candidate once a second while another candidate
+has a waiting ticket. It joins at the back when space opens, using the
+original revision and deadline. If every queue is full, the hub refuses
+the request immediately. Extra idle probes never join the queue.
+The first reservation removes all sibling tickets.
 If the chosen device disappears before the hub opens a connection, or a
 new load report or full connection queue blocks dispatch, the hub can
 still choose an immediately available alternative

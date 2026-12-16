@@ -2023,6 +2023,42 @@ test('one MCP queue request takes only the first released candidate across two M
     await first.call(left.sessionId, 'disconnect_device')
 })
 
+test('MCP queue recovers a saturated alternative after sibling token revocation', async context => {
+    const { devices, captureAgent, addDemoMac, account, tokenID } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    const right = await addDemoMac()
+    const credential = await account({ action: 'token', name: 'Burst', host: false, write: false, devices: true })
+    const id = await tokenID('Burst')
+    const [first, second, next, ...burst] = await Promise.all(Array.from({ length: 8 }, (_, i) =>
+        captureAgent({ uploadBuild: false, credential: i < 3 ? undefined : credential })))
+    await first.call(left.sessionId, 'connect_device', { revision: left.revision })
+    await second.call(right.sessionId, 'connect_device', { revision: right.revision })
+    // The fifth refusal proves four active tickets on the left Mac.
+    const claims = burst.map(client => client.call(left.sessionId, 'connect_device',
+        { revision: left.revision, waitSeconds: 10 }, true))
+    const drained = Promise.allSettled(claims)
+    assert.match(await Promise.race(claims), /queue is full/)
+    const waiting = next.call(right.sessionId, 'connect_device', { revision: right.revision, waitSeconds: 6,
+        alternatives: [{ sessionId: left.sessionId, revision: left.revision }] })
+        .then(result => ({ result }), error => ({ error }))
+    await delay(150)
+    await account({ action: 'revoke', id })
+    const replies = await drained
+    assert.ok(replies.every(reply => reply.status === 'fulfilled' && !reply.value.includes('queue wait expired')))
+    assert.equal(replies.filter(reply => reply.value.includes('queue is full')).length, 1)
+    await first.call(left.sessionId, 'disconnect_device')
+    const { result, error } = await waiting
+    if (error) throw error
+    assert.equal(result.sessionId, left.sessionId)
+    assert.ok((await devices()).find(row => row.sessionId === right.sessionId)?.busy)
+    await second.call(right.sessionId, 'disconnect_device')
+    await next.call(left.sessionId, 'disconnect_device')
+    await until('no leftover tickets', async () => {
+        const rows = await devices()
+        return [left, right].every(target => rows.some(row => row.sessionId === target.sessionId && !row.busy))
+    })
+})
+
 test('two accounts keep making progress through repeated grants on two demo Macs', async context => {
     const { devices, captureAgent, addDemoMac, qaAccess } = await fleet(context)
     const targets = [(await devices()).find(row => row.state === 'booted'), await addDemoMac()]
