@@ -197,6 +197,7 @@ E242 Local late reply and pre-launch lease loss regressions at 8e9f0c88 / 9c09cc
 E243 Local #202 headless portrait video checks at 42b1dbe6 using 9c09cca3 debug binaries.
 E244 Hosted 41e0e9a1 [iOS](https://github.com/ldakhoa/tether/actions/runs/49684561220) and local retirement diagnostics / Swift sampling checks.
 E245 Local two-member Watch regression for E244 at 47ad38bb.
+E246 Local provider deadline and replacement checks at 58a13242 and f26499c5, with shutdown races on both virtual platforms.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
