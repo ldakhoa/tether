@@ -218,6 +218,7 @@ E263 P0-04 / P1-01 · 8332a61e local admission regression fixed. Hosted 79dafc81
 E264 L6 / P1-02 · 2033071b and 5e7f52c3 local APFS ENOSPC boot refusal and recovery, Android 15 storage pressure. Hosted coverage pending.
 E265 P1-02 / L6 · d771de33 and e4dad21b separate renewal timeout, owner refusal and peer loss. Local iOS shared circuit verified. Hosted attribution pending.
 E266 AUTH / L1 / L3 · 0bb5447b blocks late grants following token revocation during Mac preparation. Local loopback and demo coverage.
+E267 L1 / P1-02 · 2531a507 charges circuit setup against the selected Mac lifetime. Paused clock and local demo coverage.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
