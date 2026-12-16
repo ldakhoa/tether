@@ -150,6 +150,7 @@ public actor DeviceSessions {
     struct RegistryTarget: Sendable {
         let device: SessionDevice
         let token: UUID
+        let current: @Sendable () -> Bool
         let stop: @Sendable () async throws -> Void
     }
     private var registryTargets: [String: RegistryTarget]?
@@ -250,7 +251,7 @@ public actor DeviceSessions {
         guard let hold = holds[deviceID] else { return (.notHeld, nil) }
         if hold.holder.isAgent {
             if let grant = hold.observers[connection] { return (nil, grant) }
-            let grant = accessGrant(for: connections[connection]?.person)
+            let grant = accessGrant(for: connections[connection]?.person, on: deviceID)
             holds[deviceID]?.observers[connection] = grant
             return (nil, grant)
         }
@@ -302,16 +303,21 @@ public actor DeviceSessions {
 
     private var deleting: Set<String> = []
 
+    func registrationCurrent(_ deviceID: String) -> Bool {
+        guard let registryTargets else { return true }
+        return registryTargets[deviceID]?.current() == true
+    }
+
     private func acceptsDevice(_ deviceID: String) -> Bool {
         !spent && deviceScope(deviceID) != .unavailable && !deleting.contains(deviceID)
-            && (registryTargets == nil || registryTargets?[deviceID] != nil)
+            && registrationCurrent(deviceID)
     }
 
     func withFreeDevice<Result: Sendable>(
         _ deviceID: String, administrator: UUID, perform: @Sendable () async throws -> Result
     ) async throws -> Result {
         guard !fleetAgentsOnly, connections[administrator]?.person.memberID != nil, mayManageDevices(administrator),
-              deviceScope(deviceID) == .full, let device = devices[deviceID], !device.isReal, !device.isStarting,
+              registrationCurrent(deviceID), deviceScope(deviceID) == .full, let device = devices[deviceID], !device.isReal, !device.isStarting,
               cleanupRefusal(deviceID) == nil, holds[deviceID] == nil, activeStarts[deviceID] == nil,
               !waitingStarts.values.contains(where: { $0.deviceID == deviceID }), deleting.insert(deviceID).inserted else {
             throw SessionRefusal.notHeld
@@ -522,7 +528,7 @@ public actor DeviceSessions {
                 tell(previous, SessionNotice(deviceID: deviceID, deviceName: name(of: deviceID), reason: .takenOver(by: me), at: now))
             }
             hold.accessGrant.revoke()
-            hold.accessGrant = accessGrant(for: entry.person)
+            hold.accessGrant = accessGrant(for: entry.person, on: deviceID)
             for grant in hold.observers.values { grant.revoke() }
             hold.observers.removeAll()
             hold.holder = me
@@ -564,7 +570,7 @@ public actor DeviceSessions {
             connections[id]?.touched.remove(deviceID)
         }
         hold.accessGrant.revoke()
-        hold.accessGrant = accessGrant(for: administrator)
+        hold.accessGrant = accessGrant(for: administrator, on: deviceID)
         hold.holder = .person(administrator)
         hold.sessionID = replacement
         hold.confirmed = false
@@ -801,15 +807,19 @@ public actor DeviceSessions {
 
     // MARK: Inside
 
-    func accessGrant(for person: SessionPerson?) -> SessionAccessGrant {
-        guard person?.memberID != nil, fleetMembers != nil else { return SessionAccessGrant() }
-        return SessionAccessGrant(current: membershipCurrent)
+    func accessGrant(for person: SessionPerson?, on deviceID: String) -> SessionAccessGrant {
+        let member = person?.memberID != nil && fleetMembers != nil ? membershipCurrent : nil
+        let current = registryTargets?[deviceID]?.current
+        let tracked = registryTargets != nil
+        return SessionAccessGrant {
+            (current?() ?? !tracked) && (member?() ?? true)
+        }
     }
 
     private func newHold(for holder: SessionHolder, on deviceID: String) -> Hold {
         let now = clock.now
         return Hold(
-            holder: holder, accessGrant: accessGrant(for: holder.person), since: now,
+            holder: holder, accessGrant: accessGrant(for: holder.person, on: deviceID), since: now,
             agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,
             offWhenTaken: devices[deviceID]?.isRunning == false, lastCall: holder.isAgent ? now : nil
         )
@@ -994,12 +1004,12 @@ public actor DeviceSessions {
             }
             if shown, hold.waitingUntil != nil {
                 // A waiting hold may have outlived its original hub link.
-                if !hold.accessGrant.isValid { hold.accessGrant = accessGrant(for: person) }
+                if !hold.accessGrant.isValid { hold.accessGrant = accessGrant(for: person, on: deviceID) }
                 hold.awaitingHandoff = false
                 hold.waitingUntil = nil
             } else if !shown, hold.waitingUntil == nil {
                 hold.accessGrant.revoke()
-                hold.accessGrant = accessGrant(for: person)
+                hold.accessGrant = accessGrant(for: person, on: deviceID)
                 let interval = person.memberID == nil ? grace : disconnectGrace ?? grace
                 hold.waitingUntil = now.addingTimeInterval(interval)
             } else if pending == hold.confirmationDeadline {

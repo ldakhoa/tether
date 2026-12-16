@@ -142,6 +142,7 @@ LEASES = {
         "queuedNamedStartUsesTheSamePersistentBarrier()",
         "releaseDuringFleetBootWaitsForOriginalOwnerBeforeStopping()",
         "releasedFleetStartWithoutCompletionIsQuarantined()",
+        "registrationLossClosesAccessBeforeInventoryDelivery()",
         "releasedHoldCannotShutDownReplacement(delayedCallback:)",
         "releasedRestartKeepsDeveloperDeviceRunning()",
         "releasedStartMarkerSurvivesUntilTheRightOwnerFinishes(alreadyRunning:)",

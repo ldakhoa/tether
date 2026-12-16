@@ -23,8 +23,8 @@ extension DeviceSessions {
     }
 
     private static func targets(in registry: DeviceRegistry) async -> [RegistryTarget] {
-        await registry.registeredDevices().map { device, token in
-            RegistryTarget(device: SessionDevice(device), token: token) {
+        await registry.registeredDevices().map { device, token, current in
+            RegistryTarget(device: SessionDevice(device), token: token, current: current) {
                 try await registry.shutdown(device.id, requiring: token)
             }
         }

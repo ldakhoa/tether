@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public protocol DeviceLifecycleObserver: AnyObject, Sendable {
     func devicesChanged(_ devices: [DeviceDescriptor], closing: DeviceID?)
@@ -12,7 +13,8 @@ public actor DeviceRegistry {
     private var inventory: [DeviceDescriptor] = []
     // A new object marks each uninterrupted period of unambiguous ownership.
     // Keep entries only for visible devices. Suspended callers retain their own token.
-    private final class Presence {
+    private final class Presence: Sendable {
+        let current = Mutex(true)
         let token = UUID()
         let backendID: String
         init(_ backendID: String) { self.backendID = backendID }
@@ -62,10 +64,10 @@ public actor DeviceRegistry {
 
     /// An ID may be reused after disappearing or conflicting. These process-local
     /// tokens let a caller pin later cleanup to one continuous registration.
-    public func registeredDevices() -> [(device: DeviceDescriptor, token: UUID)] {
+    public func registeredDevices() -> [(device: DeviceDescriptor, token: UUID, current: @Sendable () -> Bool)] {
         inventory.compactMap { device in
-            guard let token = presence[device.id]?.token else { return nil }
-            return (device, token)
+            guard let entry = presence[device.id] else { return nil }
+            return (device, entry.token, { @Sendable in entry.current.withLock { $0 } })
         }
     }
 
@@ -421,6 +423,11 @@ public actor DeviceRegistry {
             } else {
                 current[device.id] = Presence(device.backendID)
             }
+        }
+        // Revoke stale snapshots before publishing the replacement. Consumers
+        // may be blocked while their asynchronous inventory stream catches up.
+        for (id, old) in presence where current[id] !== old {
+            old.current.withLock { $0 = false }
         }
         presence = current
         notifyListeners()

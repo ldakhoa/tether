@@ -48,7 +48,7 @@ extension DeviceSessions {
             let accepted = snapshot.contains(key)
             if hold.confirmed && !accepted {
                 hold.accessGrant.revoke()
-                hold.accessGrant = accessGrant(for: person)
+                hold.accessGrant = accessGrant(for: person, on: device)
             }
             hold.confirmed = accepted
             holds[device] = hold

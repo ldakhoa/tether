@@ -900,5 +900,35 @@ extension SessionCleanupTests {
         #expect(await sessions.fleetInventory().unavailable[id] != nil)
         #expect(await sessions.claimAgent(id, owner: "next") != .granted)
     }
+
+    @Test func registrationLossClosesAccessBeforeInventoryDelivery() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+        let sessions = await DeviceSessions.serving(registry)
+        // Freeze the consumer at its original snapshot, as if notification were delayed.
+        let relay = await sessions.following
+        relay?.cancel()
+        await relay?.value
+        let id = "FAKE-IPHONE"
+        let browser = UUID()
+        await sessions.connect(browser, person: .pairing(clientID: "viewer", name: "Viewer"), listener: SessionListener())
+        try #require(await sessions.claimAgent(id, owner: "first") == .granted)
+        let grant = try #require(await sessions.admit(browser, id, for: .view).grant)
+        let owner = try #require(await sessions.admit(browser, "FAKE-IPAD", for: .control).grant)
+        #expect(grant.isValid && owner.isValid)
+        backend.setDevices([])
+        await registry.refresh()
+        backend.setDevices(FakeBackend.sampleDevices())
+        await registry.refresh()
+        #expect(!grant.isValid && !owner.isValid)
+        #expect(await sessions.admit(browser, "FAKE-IPAD", for: .control).grant == nil)
+        #expect(await sessions.beginFlowStart(id, owner: "first", restart: true) != .granted)
+        #expect(await sessions.renewAgent(id, owner: "first") != nil)
+        #expect(await sessions.admit(browser, id, for: .view).grant == nil)
+        await sessions.agentDone(id, agent: .agent(name: "first"))
+        #expect(await sessions.claimAgent(id, owner: "next") != .granted)
+        await sessions.endAll()
+    }
 }
 #endif

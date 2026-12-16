@@ -68,7 +68,7 @@ extension DeviceSessions {
 
     public func beginFlowStart(_ deviceID: String, owner: String, restart: Bool = false) -> FleetAgentAccess {
         expireDueAgent(deviceID)
-        guard !Task.isCancelled, holds[deviceID]?.holder == .agent(name: owner),
+        guard !Task.isCancelled, registrationCurrent(deviceID), holds[deviceID]?.holder == .agent(name: owner),
               let device = devices[deviceID], !device.isReal else {
             return .refused("The agent needs control of this virtual device.")
         }
@@ -89,7 +89,7 @@ extension DeviceSessions {
         // another idle device or persisting a boot marker.
         guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
         guard case .available(let freeing) = agentCapacity(starting: deviceID) else { return .capacity }
-        guard !Task.isCancelled else { return .refused("The start was cancelled.") }
+        guard !Task.isCancelled, registrationCurrent(deviceID) else { return .refused("The start was cancelled.") }
         guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
         freeIdleDevices(freeing)
         return .granted
@@ -161,7 +161,7 @@ extension DeviceSessions {
         if requester == .agent { expireDueAgent(deviceID) }
         // A person may bypass the wait for a different device, but must never
         // replace a boot whose callback still owns cleanup on this one.
-        guard !Task.isCancelled, cleanupRefusal(deviceID) == nil, activeStarts[deviceID]?.requiresCleanup != true,
+        guard !Task.isCancelled, registrationCurrent(deviceID), cleanupRefusal(deviceID) == nil, activeStarts[deviceID]?.requiresCleanup != true,
               holds[deviceID]?.sessionID == sessionID else {
             publishWaits()
             return .refused("The session changed while waiting to start this device.")
