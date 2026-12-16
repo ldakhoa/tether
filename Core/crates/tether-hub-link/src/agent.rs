@@ -462,12 +462,7 @@ async fn run_claimed(
     let refresh = async {
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            let started = trace.enabled.then(Instant::now);
-            let result = provider_timeout(Duration::from_secs(4), agent.renew()).await;
-            if let Some(started) = started {
-                trace.observe(started.elapsed());
-            }
-            match result {
+            match trace.renew(agent.renew()).await {
                 Ok(true) => {}
                 Ok(false) => return SessionEnd::RenewalDenied,
                 Err(_) => return SessionEnd::RenewalTimeout,

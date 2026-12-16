@@ -119,3 +119,22 @@ test('lease diagnostics keep separate attempts without copying host output', () 
     }
     assert.deepEqual(leaseEndings(closed.repeat(33)), [])
 })
+
+test('renewal breakdown binds one bounded sample to the peak of its lease', () => {
+    const end = 'Fleet lease RenewalTimeout 3 4000123\n'
+    const sample = 'Fleet renewal 4000123 1 13 682 0\r\n'
+    const closed = 'Fleet renewal 30 1 24 - 1\nFleet lease Disconnect 1 30\n'
+    assert.deepEqual(leaseEndings('private\n' + sample + end + closed), [
+        { reason: 'RenewalTimeout', attempts: 3, peakUs: 4000123,
+            slowest: { elapsedUs: 4000123, polls: 1, pollUs: 13, firstWakeUs: 682, ready: false } },
+        { reason: 'Disconnect', attempts: 1, peakUs: 30,
+            slowest: { elapsedUs: 30, polls: 1, pollUs: 24, firstWakeUs: null, ready: true } },
+    ])
+    for (const bad of ['30 1 23 - 1', '4000123 0 0 0 0', '4000123 1 5000000 - 1', '4000123 1 0 4000124 0',
+        '4000123 1 1 12 0 secret', '4000123 9007199254740992 1 - 1', '4000123 1 1 - 2']) {
+        assert.deepEqual(leaseEndings('Fleet renewal ' + bad + '\n' + end), [])
+    }
+    for (const bad of [sample + sample + end, sample + 'unexpected\n' + end, sample + closed, end + sample]) {
+        assert.deepEqual(leaseEndings(bad), [])
+    }
+})

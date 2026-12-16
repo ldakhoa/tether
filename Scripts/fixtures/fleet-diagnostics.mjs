@@ -149,15 +149,34 @@ export function proofStages(stderr, role) {
 // identifiers or inferring that a disconnect request confirmed cleanup.
 export function leaseEndings(stderr) {
     const records = []
+    let sample
     for (const line of stderr.split(/\r?\n/).slice(0, -1)) {
-        if (!line.startsWith('Fleet lease ')) continue
+        if (line.startsWith('Fleet renewal ')) {
+            // The optional peak sample and ending are written under one lock.
+            // A wake requests a poll. It does not attest to ownership or success.
+            const match = /^Fleet renewal (\d+) (\d+) (\d+) (-|\d+) ([01])$/.exec(line)
+            if (!match || sample) return []
+            const [, elapsedUs, polls, pollUs, wake, ready] = match.map(Number)
+            const firstWakeUs = match[4] === '-' ? null : wake
+            if (![elapsedUs, polls, pollUs].every(Number.isSafeInteger) || pollUs > elapsedUs
+                || (firstWakeUs !== null && (!Number.isSafeInteger(firstWakeUs) || firstWakeUs > elapsedUs))
+                || (!polls && (ready || pollUs || firstWakeUs !== null))) return []
+            sample = { elapsedUs, polls, pollUs, firstWakeUs, ready: Boolean(ready) }
+            continue
+        }
+        if (!line.startsWith('Fleet lease ')) {
+            if (sample) return []
+            continue
+        }
         const match = /^Fleet lease (Disconnect|RenewalDenied|RenewalTimeout|PeerDuringCall|PeerDuringFrame|Idle|ReadDenied|FrameUnverified|SessionTimeout|SessionIo|Interrupted) (\d+) (\d+)$/.exec(line)
         if (!match || records.length >= 32) return []
         const attempts = Number(match[2])
         const peakUs = Number(match[3])
         if (!Number.isSafeInteger(attempts) || !Number.isSafeInteger(peakUs)
             || (!attempts && (peakUs || match[1].startsWith('Renewal')))) return []
-        records.push({ reason: match[1], attempts, peakUs })
+        if (sample && (!attempts || sample.elapsedUs !== peakUs)) return []
+        records.push({ reason: match[1], attempts, peakUs, ...(sample && { slowest: sample }) })
+        sample = undefined
     }
-    return records
+    return sample ? [] : records
 }
