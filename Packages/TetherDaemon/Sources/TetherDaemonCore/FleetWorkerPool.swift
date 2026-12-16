@@ -107,6 +107,10 @@ final class FleetWorkerPool: Sendable {
                 if errno == EWOULDBLOCK { continue }
                 throw DaemonOptionError(message: "Cannot lock the Fleet worker slot.")
             }
+            var retained = false
+            defer {
+                if !retained { _ = flock(candidate.fileDescriptor, LOCK_UN) }
+            }
             let fd = candidate.fileDescriptor
             var existing = stat()
             if fstatat(fd, Self.marker, &existing, AT_SYMLINK_NOFOLLOW) == 0 { continue }
@@ -135,9 +139,17 @@ final class FleetWorkerPool: Sendable {
                 throw DaemonOptionError(message: "Cannot publish Fleet worker capacity. Inspect the slot before retrying.")
             }
             try verify()
+            retained = true
             return
         }
         throw DaemonOptionError(message: "No free Fleet worker slot. Check capacity and unconfirmed cleanup.")
+    }
+
+    deinit {
+        // An inherited descriptor can outlive this owner until the child
+        // execs. Drop only the live lock. The durable marker still prevents
+        // reuse after unconfirmed retirement.
+        if !released.withLock({ $0 }) { _ = flock(slot.fileDescriptor, LOCK_UN) }
     }
 
     func verify() throws {

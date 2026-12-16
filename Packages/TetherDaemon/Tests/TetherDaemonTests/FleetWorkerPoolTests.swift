@@ -256,6 +256,13 @@ struct FleetWorkerPoolTests {
         let slot = root.appending(path: "1")
         try create(slot)
         _ = try FleetWorkerPool(root, state: root)
+        // After the owner leaves, only its durable marker should exclude a
+        // replacement. A transient lock must not be hiding a marker failure.
+        let probe = open(slot.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        try #require(probe >= 0)
+        defer { close(probe) }
+        try #require(flock(probe, LOCK_EX | LOCK_NB) == 0)
+        try #require(flock(probe, LOCK_UN) == 0)
         #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(root, state: root) }
         let marker = slot.appending(path: FleetWorkerPool.marker)
         try manager.removeItem(at: marker)
