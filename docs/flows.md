@@ -249,8 +249,10 @@ adds no new targets. Explicit device and session pins always stay on target.
 After a grant, an explicit wait response before boot releases the hold and retries
 the same target after two seconds if time remains. People waiting to start go first.
 
-This only applies **before** the Mac starts the device. It doesn't cut short a boot, install or
-step. A Mac ownership denial, a lost connection or an unconfirmed release
+A positive budget includes the first claim and the local checks before boot.
+A local check may finish late. In that case the worker releases its hold without
+asking the Mac to start the device. The budget does not cut short a boot, install
+or step that has already started. A Mac ownership denial, a lost connection or an unconfirmed release
 stops that worker without retrying. Update the hub and Mac together: a Mac that doesn't support
 the start check can refuse to boot. If the wait expires, a single-device run exits 2. With
 `--parallel`, other workers can still finish the suite; waiters stop when the last file is taken.

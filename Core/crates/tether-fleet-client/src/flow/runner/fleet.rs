@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod admission_tests;
 mod external;
 pub use external::external;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -257,6 +259,9 @@ impl Device {
         let started = alternates
             .and_then(|pool| pool.queued_at)
             .unwrap_or_else(Instant::now);
+        // A positive budget covers the very first claim and local checks.
+        // Zero permits one attempt, but its deadline already excludes retries.
+        let timed = !fleet.admission_timeout.is_zero();
         let deadline = started + fleet.admission_timeout;
         let mut queued = None;
         if let Some(seconds) = fleet.queue_seconds {
@@ -278,7 +283,6 @@ impl Device {
             }
         }
         let mut last = None;
-        let mut switched = queued.is_some();
         let mut refreshed = false;
         let mut granted = false;
         loop {
@@ -290,9 +294,9 @@ impl Device {
                     let connect = async {
                         if last.is_some() {
                             tokio::time::sleep(Duration::from_secs(2)).await;
-                            if Instant::now() >= deadline {
-                                return Err(EXPIRED);
-                            }
+                        }
+                        if timed && Instant::now() >= deadline {
+                            return Err(EXPIRED);
                         }
                         let open = Connection::open_selected(
                             &fleet.dialer,
@@ -309,7 +313,7 @@ impl Device {
                         biased;
                         _ = fleet.stop.cancelled() => Err(CANCELLED),
                         _ = drained.cancelled() => Ok(None),
-                        _ = sleep_until(deadline), if last.is_some() || switched => Err(EXPIRED),
+                        _ = sleep_until(deadline), if timed => Err(EXPIRED),
                         result = connect => result,
                     }
                 })?
@@ -340,7 +344,6 @@ impl Device {
                 }
                 if let Some(next) = next {
                     *selection = next;
-                    switched = true;
                     diagnostic!("{label}: trying another matching device before dispatch.");
                     continue;
                 }
@@ -357,7 +360,7 @@ impl Device {
                     if drained.is_cancelled() {
                         return Ok(None);
                     }
-                    if (last.is_some() || switched) && Instant::now() >= deadline {
+                    if timed && Instant::now() >= deadline {
                         return Err(EXPIRED);
                     }
                     let tier = fleet.service_tier.as_ref().filter(|_| {
@@ -374,9 +377,6 @@ impl Device {
                     if drained.is_cancelled() {
                         return Ok(None);
                     }
-                    if (last.is_some() || switched) && Instant::now() >= deadline {
-                        return Err(EXPIRED);
-                    }
                     let mut boot = request("boot_device", json!({"admission":"immediate"}));
                     if let Some(tier) = tier {
                         boot.arguments.insert("serviceTier".into(), json!(tier));
@@ -384,6 +384,9 @@ impl Device {
                     // An absent reply cannot distinguish a lost request from a
                     // completed boot. Only an explicit Waiting permits retry.
                     let boot_start = Instant::now();
+                    if timed && boot_start >= deadline {
+                        return Err(EXPIRED);
+                    }
                     match device.exchange(&boot).inspect_err(|_| {
                         unknown_boot();
                         diagnostic!("{BOOT_UNKNOWN}");
