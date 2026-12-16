@@ -329,6 +329,8 @@ E356 CI SAFE · tether-hub-link/src/agent/local.rs LeaseTrace, agent.rs run_clai
 
 E357 CI L1 · .github/workflows/fleet-frame.yml, Scripts/fixtures/check_fleet_slots.py --leases and R/Tests/TetherRemoteTests/SessionCleanupTests.swift renewingAgentReschedulesExpiryWithoutWakingMembers and renewingAgentKeepsEarlierConfirmationDeadline.
 
+E358 SAFE · R/Sources/TetherRemoteKit/RemoteChannel.outgoing, TetherRemoteHost/WebClientServer.relay and TetherRemoteClient/RemoteSession. BrowserAccessTests.relayCanDialAFormerClientPort and LoopbackTests. swift test --package-path Packages/TetherRemote -j 4 with and without --no-parallel.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
