@@ -223,6 +223,7 @@ E268 P0-03 / L6 · GitHub iOS 26.5 run 49715445139 on 06dbc036 failed both cold 
 E269 L6 / P1-02 · 15d13a5e guards Mac lease mutation after Swift cancellation. Reproduced with local SessionCleanupTests.
 E270 AUTH / L6 · b2b7f7b0 checks link generation during renewal. Local iOS 26.3 cold shared suite and Swift evidence.
 E271 L6 / P0-03 / P1-02 · Android API 35 local warm worker login and native expiry on the b2b7f7b0 debug build.
+E272 L1 / L3 / L6 · 9c476ced lost circuit setup across loopback WebSockets and a fresh successor request.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
