@@ -1128,9 +1128,10 @@ public final class AndroidSession: DeviceSession {
 
     public func tap(at point: CGPoint) async throws {
         if controller != nil || agent != nil {
-            try await sendTouch(.began, at: point)
-            try await Task.sleep(for: .milliseconds(50))
-            try await sendTouch(.ended, at: point)
+            // The emulator acknowledges each gRPC request in order. On the fast
+            // reader path the next UI read already waits for the app to respond.
+            let immediate = hierarchyReader.isEnabled && controller != nil && agent == nil
+            try await holdTouch(at: point, for: immediate ? .zero : .milliseconds(50))
             return
         }
         let (x, y) = shownPixels(point)
