@@ -13,8 +13,8 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::DeviceAgent;
@@ -28,6 +28,7 @@ use crate::protocol::{
     FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
     HEARTBEAT_TIMEOUT, HostMessage, HubMessage, LOAD_INTERVAL, MAX_AGENT_DEVICES,
     MAX_CIRCUIT_CHUNK, MAX_DEVICES, MemberRef, PROTOCOL_VERSION, RuntimeInventory,
+    control_socket_config,
 };
 
 /// What the program embedding the connector does for the hub. Every method may be called from
@@ -427,7 +428,15 @@ impl Link {
     }
 
     async fn session(&self, circuits: &mut JoinSet<()>) -> Ended {
-        let mut socket = match self.dialer.open(CONTROL_PATH, &self.token).await {
+        let mut socket = match self
+            .dialer
+            .open_with_config(
+                CONTROL_PATH,
+                &self.token,
+                control_socket_config(Role::Client),
+            )
+            .await
+        {
             Ok(socket) => socket,
             Err(DialError::Rejected(reason)) => return Ended::Rejected(reason),
             Err(error) => {
@@ -1147,6 +1156,47 @@ impl Drop for AbortOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn wire_size_mac_control_writes_fit_the_entire_payload_and_mask() {
+        use crate::protocol::MAX_MESSAGE_BYTES;
+        use tokio_tungstenite::tungstenite::Error;
+
+        let (client, server) = tokio::io::duplex(MAX_MESSAGE_BYTES + 64);
+        let mut client = WebSocketStream::from_raw_socket(
+            client,
+            Role::Client,
+            Some(control_socket_config(Role::Client)),
+        )
+        .await;
+        let mut server = WebSocketStream::from_raw_socket(
+            server,
+            Role::Server,
+            Some(control_socket_config(Role::Server)),
+        )
+        .await;
+        let message = control_text(&HostMessage::Devices {
+            devices: Vec::new(),
+        });
+        let mut body = message.into_text().unwrap().to_string();
+        body.extend(std::iter::repeat_n(' ', MAX_MESSAGE_BYTES - body.len()));
+        assert!(
+            send_control(&mut client, Message::text(body.clone()))
+                .await
+                .is_ok()
+        );
+        let received = server.next().await.unwrap().unwrap();
+        assert_eq!(received.len(), MAX_MESSAGE_BYTES);
+        assert!(matches!(
+            serde_json::from_str(received.to_text().unwrap()),
+            Ok(HostMessage::Devices { .. })
+        ));
+        body.push(' ');
+        assert!(matches!(
+            send_control(&mut client, Message::text(body)).await,
+            Err(Error::WriteBufferFull(_))
+        ));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn stalled_control_writes_do_not_block_the_next_heartbeat() {

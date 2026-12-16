@@ -23,7 +23,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 
 /// The version of this protocol. A hub states the one it speaks in [`HubMessage::Welcome`] and
 /// closes with [`CLOSE_UNSUPPORTED_PROTOCOL`] when the Mac's is one it does not speak.
@@ -473,9 +473,8 @@ pub fn truncate(text: &mut String) {
     }
 }
 
-/// The WebSocket settings both sides use on both kinds of WebSocket: messages of at most
-/// [`MAX_MESSAGE_BYTES`], and a write buffer that stays small, so that a slow reader holds back
-/// the writer instead of growing memory, and frames leave at once.
+/// Circuit writers send bounded chunks. Flush each immediately and keep the
+/// write buffer small so a slow reader holds back the writer.
 pub fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(64 * 1024)
@@ -483,6 +482,17 @@ pub fn websocket_config() -> WebSocketConfig {
         .max_write_buffer_size(4 * MAX_CIRCUIT_CHUNK)
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES))
+}
+
+/// Control JSON is sent as one frame. Tungstenite checks the entire encoded
+/// frame against the write buffer, including its 10-byte header at this size
+/// and the four-byte mask on frames sent by the Mac.
+pub fn control_socket_config(role: Role) -> WebSocketConfig {
+    let header = match role {
+        Role::Client => 14,
+        Role::Server => 10,
+    };
+    websocket_config().max_write_buffer_size(MAX_MESSAGE_BYTES + header)
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::json;
 use tether_hub_link::WsByteStream;
 use tether_hub_link::protocol::{
-    CIRCUIT_PATH_PREFIX, CONTROL_PATH, MAX_CIRCUIT_CHUNK, websocket_config,
+    CIRCUIT_PATH_PREFIX, CONTROL_PATH, MAX_CIRCUIT_CHUNK, control_socket_config, websocket_config,
 };
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -415,7 +415,7 @@ fn host_endpoint(
                     let socket = WebSocketStream::from_raw_socket(
                         TokioIo::new(upgraded),
                         Role::Server,
-                        Some(websocket_config()),
+                        Some(control_socket_config(Role::Server)),
                     )
                     .await;
                     control::run(worker, record, socket).await;

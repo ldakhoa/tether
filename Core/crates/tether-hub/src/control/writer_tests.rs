@@ -8,6 +8,38 @@ use tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS;
 use tokio::io::AsyncReadExt;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+#[tokio::test]
+async fn wire_size_hub_control_writes_stop_at_the_unmasked_payload_limit() {
+    use tether_hub_link::protocol::{MAX_MESSAGE_BYTES, control_socket_config};
+
+    let (client, server) = tokio::io::duplex(MAX_MESSAGE_BYTES + 64);
+    let mut client = WebSocketStream::from_raw_socket(
+        client,
+        Role::Client,
+        Some(control_socket_config(Role::Client)),
+    )
+    .await;
+    let mut server = WebSocketStream::from_raw_socket(
+        server,
+        Role::Server,
+        Some(control_socket_config(Role::Server)),
+    )
+    .await;
+    let cancel = CancellationToken::new();
+    let message = text(&HubMessage::Rescan);
+    let mut body = message.into_text().unwrap().to_string();
+    body.extend(std::iter::repeat_n(' ', MAX_MESSAGE_BYTES - body.len()));
+    assert!(send(&mut server, &cancel, Message::text(body.clone())).await);
+    let received = client.next().await.unwrap().unwrap();
+    assert_eq!(received.len(), MAX_MESSAGE_BYTES);
+    assert!(matches!(
+        serde_json::from_str(received.to_text().unwrap()),
+        Ok(HubMessage::Rescan)
+    ));
+    body.push(' ');
+    assert!(!send(&mut server, &cancel, Message::text(body)).await);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Stall {
     BadHello,
