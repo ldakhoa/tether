@@ -407,6 +407,8 @@ E395 L1 USB · App/Tests/FleetUSBTests.swift, TetherCore/DeviceRegistry and Teth
 
 E396 AUTH-MEMBER · H/src/accounts.rs, H/src/history.rs migration 11, H/src/http/library.rs, H/src/library.rs and H/tests/library.rs. From Core run cargo test --locked -p tether-hub --lib --test library contributor. Follow docs/fleet.md for backup and restore. Compare pin #1327 and CHANGELOG L45, including images and deletion rights.
 
+E397 AUTH-MEMBER UX · Scripts/fixtures/fleet-team.mjs and Scripts/test-flow-fleet.mjs. With standalone and Fleet clients built, run TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test --test-name-pattern='^review after contributor|^offline snapshot|^stale Team' Scripts/test-flow-fleet.mjs using agent-browser and Chrome. The synthetic stream uses no camera, microphone or personal profile.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

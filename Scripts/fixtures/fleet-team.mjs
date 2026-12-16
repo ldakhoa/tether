@@ -129,3 +129,114 @@ export async function checkTeamProxyErrors({ origin, account, until }) {
         admin.run(['close'])
     }
 }
+
+// Run inside an isolated fixture origin. Produce a real, silent WebM from
+// generated pixels only. Neither the camera nor the desktop is captured.
+async function uploadReview(archive) {
+    const upload = async (path, file, name, fields = {}) => {
+        const body = new FormData()
+        for (const [key, value] of Object.entries(fields)) body.append(key, value)
+        body.append('file', file, name)
+        const response = await fetch('/api/v1/' + path, { method: 'POST', body, redirect: 'error' })
+        if (!response.ok) throw new Error(path + ' upload failed: ' + response.status)
+        return response.json()
+    }
+    const zip = new Blob([Uint8Array.from(atob(archive), ch => ch.charCodeAt(0))])
+    const build = await upload('builds', zip, 'Notes.app.zip')
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = 64
+    const context = canvas.getContext('2d')
+    context.fillStyle = '#123456'
+    context.fillRect(0, 0, 64, 64)
+    const image = await new Promise(resolve => canvas.toBlob(resolve))
+    const note = await upload('comments', image, 'note.png', { build_id: build.id, body: 'Please check the title' })
+    const stream = canvas.captureStream(12)
+    const movie = await new Promise((resolve, reject) => {
+        const recorder = new MediaRecorder(stream, { mimeType: 'video/webm' })
+        const chunks = []
+        recorder.ondataavailable = event => chunks.push(event.data)
+        recorder.onerror = () => reject(new Error('Recording failed'))
+        recorder.onstop = () => resolve(new Blob(chunks))
+        recorder.start()
+        context.fillStyle = '#00bdaa'
+        context.fillRect(8, 8, 48, 48)
+        setTimeout(() => recorder.stop(), 350)
+    }).finally(() => stream.getTracks().forEach(track => track.stop()))
+    const recording = await upload('recordings/upload?buildId=' + build.id, movie, 'clip.webm')
+    return { build: build.id, note: note.id, recording: recording.url, bytes: movie.size }
+}
+
+export async function checkContributorRemoval({ context, origin, account, archive, until, width, height }) {
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
+    const admin = browser()
+    const writer = browser()
+    async function join(client, role, name, email) {
+        const invite = await account({ action: 'invite', role, email })
+        client.login(origin, { action: 'accept', secret: invite.link.split('#')[1], name,
+            password: randomBytes(24).toString('hex') })
+        client.run(['set', 'viewport', String(width), String(height)])
+    }
+    try {
+        await join(writer, 'qa', 'Tester', 'tester@example.com')
+        const data = writer.evaluate('(' + uploadReview.toString() + ')(' + JSON.stringify(archive().toString('base64')) + ')')
+        assert.equal(data.build, 1)
+        assert.equal(data.note, 1)
+        assert.ok(data.bytes > 0)
+        await join(admin, 'admin', 'Reviewer', 'reviewer@example.com')
+        async function inspect(removed) {
+            admin.run(['open', origin + '/?build=1#comment-1'])
+            await until('retained comment and image', () => admin.evaluate(
+                'document.querySelector("#fleet-review #comment-1 img")?.naturalWidth === 64'))
+            const article = admin.evaluate(`(() => {
+                const root = document.querySelector('#fleet-review')
+                const note = root.querySelector('#comment-1')
+                return {
+                    author: note.querySelector('strong').innerText,
+                    text: note.querySelector('p').innerText,
+                    image: note.querySelector('img').alt,
+                    detail: root.querySelector('article h2 + div').innerText,
+                    overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+                }
+            })()`)
+            assert.equal(article.author, removed ? 'Removed member' : 'Tester')
+            assert.equal(article.image, 'Image from ' + article.author)
+            assert.equal(article.text, 'Please check the title')
+            assert.equal(article.detail.includes('Tester'), !removed)
+            assert.ok(article.detail && !article.detail.trim().startsWith('·'))
+            assert.ok(!article.overflow, 'build review overflows its viewport')
+            admin.run(['find', 'role', 'button', 'click', '--name', 'Recordings', '--exact'])
+            await until('retained recording', () => admin.evaluate(
+                '!!document.querySelector("#fleet-review a[download][aria-label]")'))
+            const result = admin.evaluate(`(async () => {
+                const link = document.querySelector('#fleet-review a[download][aria-label]')
+                const response = await fetch(link.href, {redirect: 'error'})
+                return { status: response.status, bytes: (await response.blob()).size, path: link.pathname,
+                    label: link.getAttribute('aria-label'), author: link.closest('article').querySelector('strong')?.innerText ?? '' }
+            })()`)
+            assert.equal(result.status, 200)
+            assert.equal(result.bytes, data.bytes)
+            assert.equal(result.path, data.recording)
+            assert.equal(result.author, removed ? '' : 'Tester')
+            assert.match(result.label, removed ? /^Download recording from .+/ : /^Download recording by Tester$/)
+        }
+        await inspect(false)
+        admin.run(['open', origin + '/account#team'])
+        await until('removable contributor', () => admin.evaluate('!!document.querySelector(' + JSON.stringify(actions) + ')'))
+        admin.run(['focus', actions])
+        admin.run(['press', 'Enter'])
+        admin.run(['find', 'role', 'menuitem', 'click', '--name', 'Remove member…', '--exact'])
+        await until('matching contributor', () => admin.evaluate(
+            'document.querySelector("dialog[open] #member-change")?.textContent.includes("Tester") === true'))
+        admin.run(['press', 'Tab'])
+        assert.equal(admin.evaluate('document.activeElement.textContent'), 'Remove member')
+        admin.run(['press', 'Enter'])
+        await until('revoked browser session', () => writer.evaluate(
+            '(async () => (await fetch("/api/v1/builds/1", {cache:"no-store"})).status === 401)()'))
+        await until('updated roster', () => admin.evaluate('!document.querySelector(' + JSON.stringify(actions)
+            + ') && document.querySelectorAll("#members [data-member]").length === 2 && !document.querySelector("dialog[open]")'))
+        await inspect(true)
+        context.diagnostic('Review after removal ' + width + 'px, image and ' + data.bytes + ' recording bytes retained')
+    } finally {
+        try { writer.run(['close']) } finally { admin.run(['close']) }
+    }
+}

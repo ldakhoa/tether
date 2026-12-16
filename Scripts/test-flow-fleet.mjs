@@ -1806,7 +1806,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
             busy, inspect, until, claim, replaceAgent, query, stopAgent, queueCI })
     }
-    return { directory, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => checkedText(tokens, 'JUnit', readFileSync(join(directory, 'report.xml'), 'utf8')) }
+    return { directory, archive, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => checkedText(tokens, 'JUnit', readFileSync(join(directory, 'report.xml'), 'utf8')) }
 }
 
 if (process.env.TETHER_LIVE_FRAME) {
@@ -1999,6 +1999,14 @@ test('offline snapshot restores build bytes and requires replaying post-backup r
     { timeout: 45000 }, context => fleet(context, { recovery: true }))
 
 if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+        test(`review after contributor removal at ${width}px`, async context => {
+            const { checkContributorRemoval } = await import('./fixtures/fleet-team.mjs')
+            const { origin, account, archive } = await fleet(context)
+            await checkContributorRemoval({ context, origin, account, archive, until, width, height })
+        })
+    }
+
     for (const action of ['role', 'remove']) {
         for (const [width, height] of [[1440, 900], [390, 844]]) {
             test(`stale Team ${action} refusal at ${width}px`, async context => {
