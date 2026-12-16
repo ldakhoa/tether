@@ -163,13 +163,14 @@ function Recordings({ items }: { items: BuildRecording[] }) {
     <p className="py-3 text-secondary">{!current.length && 'No recordings yet. '}Shared recordings are available for 72 hours.</p>
     {current.map(item => <article key={item.id} className="flex flex-wrap items-center gap-2 border-t border-separator py-3">
       <div className="min-w-0 flex-1 basis-32 wrap-anywhere">
-        <strong className="font-semibold">{item.author}</strong>
+        {item.author && <strong className="font-semibold">{item.author}</strong>}
         <p className="text-secondary">{dateTime.format(item.createdAt * 1000)}</p>
         <p className="text-secondary" title={dateTime.format(item.expiresAt * 1000)}>
           {formatBytes(item.fileSize)} · {recordingExpiry(item.expiresAt, now)}
         </p>
       </div>
-      <a href={item.url} download className="push-button small" aria-label={`Download recording by ${item.author}`}>
+      <a href={item.url} download className="push-button small"
+        aria-label={item.author ? `Download recording by ${item.author}` : `Download recording from ${dateTime.format(item.createdAt * 1000)}`}>
         <Download size={13} aria-hidden />Download
       </a>
     </article>)}

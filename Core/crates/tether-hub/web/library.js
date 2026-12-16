@@ -428,7 +428,7 @@ buildLibrary = (() => {
     const done = build.status_label === 'Done';
     return {
       id: build.id, title: title(build), version: build.version_name || 'No version', status: build.status_label || 'Not reviewed',
-      detail: `${build.uploader} · ${date(build.uploaded_at)} · ${bytes(build.bytes)}`,
+      detail: [build.uploader, date(build.uploaded_at), bytes(build.bytes)].filter(Boolean).join(' · '),
       original: edited ? `Edited · File: ${build.binary.version_name || 'No version'} (${build.binary.build_number || 'No number'})` : null,
       deletion: build.delete_after ? `Scheduled for deletion ${date(build.delete_after)}` : null,
       open: () => navigate(build), edit: editable ? () => editBuild(build) : null,
@@ -545,9 +545,11 @@ buildLibrary = (() => {
     const list = element('ul');
     for (const recording of items) {
       const row = element('li');
-      const text = element('div', '', `${recording.author} · ${date(recording.createdAt)}`);
+      const posted = date(recording.createdAt);
+      const text = element('div', '', [recording.author, posted].filter(Boolean).join(' · '));
       text.append(element('div', 'detail', `${bytes(recording.fileSize)} · Expires ${date(recording.expiresAt)}`));
       const link = element('a', '', 'Download');
+      if (!recording.author) link.setAttribute('aria-label', `Download recording from ${posted}`);
       link.href = recording.url;
       row.append(text, link);
       list.append(row);

@@ -12,6 +12,7 @@ const recording = { id: 22, buildId: 17, author: 'Viewer', createdAt: 100, expir
 const signal = new AbortController().signal;
 
 test('review reads are build scoped, cookie only, and retain chronological text and image-only comments', async context => {
+  const recordings = [recording, { ...recording, id: 23, author: '', url: '/api/v1/recordings/23' }];
   const request = context.mock.method(globalThis, 'fetch', async (path, options) => {
     assert.equal(options.method, 'GET');
     assert.equal(options.cache, 'no-store');
@@ -22,13 +23,13 @@ test('review reads are build scoped, cookie only, and retain chronological text 
     assert.equal(options.signal, signal);
     if (path === '/api/v1/comments?build_id=17') return Response.json([note, photo]);
     assert.equal(path, '/api/v1/recordings?buildId=17');
-    return Response.json([recording]);
+    return Response.json(recordings);
   });
   assert.deepEqual(await readComments(17, signal), [
     { id: 12, author: 'Viewer', body: note.body, createdAt: 100, image: null },
     { id: 13, author: 'Viewer', body: '', createdAt: 100, image: attachment.file_path },
   ]);
-  assert.deepEqual(await readRecordings(17, signal), [recording]);
+  assert.deepEqual(await readRecordings(17, signal), recordings);
   assert.equal(commentPath(17, 12), '/?build=17#comment-12');
   assert.equal(request.mock.callCount(), 2);
 });
@@ -40,7 +41,7 @@ test('unrelated builds, untrusted paths, extra images and broken dates never rea
     request.mock.mockImplementation(async () => Response.json([{ ...photo, attachments }]));
     await assert.rejects(readComments(17, signal), /invalid comments/);
   }
-  for (const change of [{ url: '//example.com/video' }, { url: '/api/v1/recordings/23' }, { buildId: 18 },
+  for (const change of [{ url: '//example.com/video' }, { url: '/api/v1/recordings/23' }, { buildId: 18 }, { author: null },
     { createdAt: Number.MAX_SAFE_INTEGER }, { expiresAt: 99 }, { fileSize: -1 }, { mime: 'text/html' }]) {
     request.mock.mockImplementation(async () => Response.json([{ ...recording, ...change }]));
     await assert.rejects(readRecordings(17, signal), /invalid recordings/);

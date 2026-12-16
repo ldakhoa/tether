@@ -2044,6 +2044,34 @@ test('deleting a build needs confirmation, handles a running flow and returns to
   assert.ok(catalog && 'apps' in catalog && catalog.selected === 4);
 });
 
+test('a missing uploader leaves the build and recording details and download label intact', async () => {
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const posted = date.format(NOW * 1000);
+  const expires = date.format((NOW + 7200) * 1000);
+  for (const author of ['', 'Tester']) {
+    const page = fleetPage(address => {
+      if (address === '/api/v1/builds/23') return { status: 200, body: { ...sampleBuild, uploader: author } };
+      if (address === '/api/v1/recordings?buildId=23') return { status: 200, body: [
+        { createdAt: NOW, expiresAt: NOW + 7200, author, fileSize: 1024, url: '/api/v1/recordings/42' },
+      ] };
+      if (address === '/api/v1/comments?build_id=23') return { status: 200, body: [] };
+      return { status: 401, body: {} };
+    }, '?build=23');
+    await settle();
+    loadLibrary(page);
+    page.render(mixedFleet({ accounts: true, member_id: 'one', role: 'developer' }));
+    await settle();
+    const heading = author ? `Tester · ${posted}` : posted;
+    const library = dashboard(page).workspace().library;
+    assert.ok(library && 'review' in library);
+    assert.equal(library.review.detail, `${heading} · 1 KB`);
+    const recordings = page.element('recording-list');
+    assert.deepEqual(texts(recordings), [heading, `1 KB · Expires ${expires}`, 'Download']);
+    const link = recordings.children[0].children[0].children.find(node => node.tag === 'a')!;
+    if (!author) assert.equal(link.getAttribute('aria-label'), `Download recording from ${posted}`);
+  }
+});
+
 test('a shared build opens its recordings and comments and sign-out clears the review', async () => {
   const page = fleetPage(address => {
     if (address === '/api/v1/builds/23') return { status: 200, body: sampleBuild };

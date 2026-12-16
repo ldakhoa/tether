@@ -399,6 +399,8 @@ E391 CI-FRAME · Scripts/fixtures/fleet-input/Pulse.java, android-agent-ci/{prob
 
 E392 L5 L6 · FleetSimulatorSlot.retire, FleetSimulatorSlotTests.lateProviderCleanupStillRequiresBothOriginalDirectories, FleetSimulatorSlotLiveTests, Scripts/test-flow-fleet.mjs and docs/fleet.md. Follow the E389 command. Only runs with TETHER_TEST_FLEET_RUNTIME exercise the 47 s delayed filesystem case. Live stopped simulator measurement reported independently.
 
+E393 AUTH-MEMBER · H/web/library.js, Packages/TetherWebShared/FleetReview.tsx and the two web-fleet-hub and web-fleet-review test suites. The review responses keep the existing string types when the name is absent.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
