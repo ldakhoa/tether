@@ -69,6 +69,89 @@ struct DeviceIdentityTests {
         #expect(await registry.virtualDeviceCheck(alias, state: .shutdown) != nil)
     }
 
+    enum SessionChange: CaseIterable, Sendable {
+        case bytes, kind, backend, absentAndBack, rename
+    }
+
+    @Test(arguments: SessionChange.allCases)
+    func cachedSessionRequiresContinuousRegistration(_ change: SessionChange) async throws {
+        let first: DeviceID = "CAF\u{C9}"
+        let next: DeviceID = change == .bytes ? "CAFE\u{301}" : first
+        func row(_ id: DeviceID, _ backend: String) -> DeviceDescriptor {
+            DeviceDescriptor(id: id, name: "Phone", kind: .simulator, platform: .iOS,
+                             osVersion: "26.3", modelName: "Phone", state: .booted, backendID: backend)
+        }
+        let left = FakeBackend(id: "left", devices: [row(first, "left")])
+        let right = FakeBackend(id: "right", devices: [])
+        let registry = DeviceRegistry(backends: [left, right])
+        await registry.refresh()
+        let registration = try #require(await registry.registeredDevices().first)
+        let old = try #require(try await registry.session(for: first) as? FakeSession)
+
+        var device = row(next, change == .backend ? "right" : "left")
+        if change == .kind { device.kind = .physical }
+        if change == .rename { device.name = "Renamed" }
+        if change == .absentAndBack {
+            left.setDevices([])
+            await registry.refresh()
+        }
+        left.setDevices(change == .backend ? [] : [device])
+        if change == .backend { right.setDevices([device]) }
+        await registry.refresh()
+
+        if change == .rename {
+            let same = try await registry.session(for: next)
+            #expect(same === old)
+            #expect(registration.current())
+            #expect(!old.isInvalidated)
+        } else {
+            #expect(!registration.current())
+            #expect(await registry.openedSession(for: next) == nil)
+            let fresh = try #require(try await registry.session(for: next) as? FakeSession)
+            #expect(old.isInvalidated)
+            #expect(fresh !== old)
+            #expect(fresh.device.id.rawValue.utf8.elementsEqual(next.rawValue.utf8))
+            #expect(fresh.device.kind == device.kind)
+            #expect(fresh.device.backendID == device.backendID)
+            await #expect(throws: DeviceError.self) { try await registry.shutdown(first, requiring: registration.token) }
+            if change == .bytes {
+                #expect(await registry.openedSession(for: first) == nil)
+                await #expect(throws: DeviceError.self) { try await registry.session(for: first) }
+                await registry.closeSession(for: first)
+                await #expect(throws: DeviceError.self) { try await registry.boot(first) }
+                #expect(left.bootOptions.isEmpty)
+            }
+            #expect(!fresh.isInvalidated)
+            #expect(try await registry.resolve(next.rawValue).isBooted)
+        }
+        await registry.closeSession(for: next)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func bootedReplacementRetiresAnOpenStillInFlight() async throws {
+        let backend = PendingBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let id: DeviceID = "FAKE-IPHONE"
+        await registry.refresh()
+        let opening = Task { try await registry.session(for: id) }
+        for await _ in backend.opening.stream {}
+        defer { backend.resume.continuation.finish() }
+        let old = try #require(backend.source.fakeSession(for: id))
+        var replacement = old.device
+        replacement.kind = .physical
+        backend.source.setDevices([replacement])
+        await registry.refresh()
+        backend.resume.continuation.finish()
+        await #expect(throws: DeviceError.self) { try await opening.value }
+        #expect(await registry.openedSession(for: id) == nil)
+        let fresh = try #require(try await registry.session(for: id) as? FakeSession)
+        #expect(old.isInvalidated)
+        #expect(fresh !== old)
+        #expect(fresh.device.kind == .physical)
+        #expect(!fresh.isInvalidated)
+        await registry.closeSession(for: id)
+    }
+
     @Test func duplicateIDsDoNotChooseTheFirstBackend() async throws {
         let left = FakeBackend(id: "left")
         let right = FakeBackend(id: "right")

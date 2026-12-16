@@ -107,6 +107,10 @@ EMULATOR = {
 
 IDENTITY = {
     "TetherCoreTests.DeviceIdentityTests": (
+        "bootedReplacementRetiresAnOpenStillInFlight()",
+        "cachedSessionRequiresContinuousRegistration(_:)",
+        "virtualProofRequiresContinuousByteExactIdentity()",
+        "virtualProofTracksStateWithinOneRegistration()",
         "bootExcludesMaintenanceUntilTheBackendReturns(fails:)",
         "caseCollisionCannotFallBackToAnUnrelatedName()",
         "collisionAfterOpenCannotReturnTheOldSession()",
@@ -119,6 +123,8 @@ IDENTITY = {
 
 LINK = {
     "TetherAgentTests.HubLinkTests": (
+        "localProofRejectsConflictsAndCanonicalAliases()",
+        "localProofRequiresTheCurrentLinkAndNamedHold()",
         "dedicatedBootChecksTheNamedLeaseAndMacCapacity()",
         "endingAHoldRequiresTheCurrentLinkAndSession(change:)",
         "replacingTheLinkDuringAdmissionPreservesTheUnusedWorker()",

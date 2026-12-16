@@ -90,7 +90,7 @@ public actor DeviceRegistry {
     /// as devices(). The check stays false after any change of state or owner.
     public func virtualDeviceCheck(_ id: String, state: DeviceState) -> (@Sendable () -> Bool)? {
         guard state == .booted || state == .shutdown,
-              let entry = presence[DeviceID(id)], entry.id.utf8.elementsEqual(id.utf8),
+              let entry = exactPresence(DeviceID(id)),
               entry.kind == .simulator || entry.kind == .emulator,
               let observed = entry.report.withLock({ $0 }), observed.state == state else { return nil }
         return { entry.report.withLock { $0 === observed } }
@@ -167,7 +167,7 @@ public actor DeviceRegistry {
     public func serviceTierMatches(_ tier: SimulatorServiceTier, on id: DeviceID, running: Bool) async throws -> Bool {
         let backend = try await backend(owning: id)
         let current = try await backend.devices().filter { $0.id.rawValue.caseInsensitiveCompare(id.rawValue) == .orderedSame }
-        guard current.count == 1, let device = current.first, device.id == id, device.kind == .simulator,
+        guard current.count == 1, let device = current.first, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8), device.kind == .simulator,
               device.state == (running ? .booted : .shutdown),
               SimulatorServiceTier.supports(platform: device.platform, version: device.osVersion) else {
             throw DeviceError.operationFailed("The simulator is unavailable or its state changed.")
@@ -205,7 +205,7 @@ public actor DeviceRegistry {
         try checkNotStarting(key)
         maintenance.insert(key)
         defer { maintenance.remove(key) }
-        guard let original = presence[id], original.backendID == owner.id,
+        guard let original = exactPresence(id), original.backendID == owner.id,
               token == nil || token == original.token else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
@@ -347,12 +347,19 @@ public actor DeviceRegistry {
         try await performMaintenance(id) { try await $0.unpairDevice(id) }
     }
 
+    // A Swift dictionary key can match a canonically equivalent ID. A pinned
+    // session and any later cleanup must still use the registered bytes.
+    private func exactPresence(_ id: DeviceID) -> Presence? {
+        guard let entry = presence[id], entry.id.utf8.elementsEqual(id.rawValue.utf8) else { return nil }
+        return entry
+    }
+
     /// The shared session for a booted device, opened on first use.
     public func session(for id: DeviceID) async throws -> any DeviceSession {
         try checkMaintenance(id)
         if let previous = closing[id] {
             try checkIdentity(id.rawValue)
-            guard let original = presence[id] else {
+            guard let original = exactPresence(id) else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
             await previous.value
@@ -363,11 +370,18 @@ public actor DeviceRegistry {
         }
         let task: Task<any DeviceSession, any Error>
         if let existing = sessions[id] {
+            guard exactPresence(id) != nil else { throw DeviceError.deviceNotFound(id.rawValue) }
             task = existing
         } else {
             let backend = try await backend(owning: id)
-            guard closing[id] == nil else { throw DeviceError.deviceNotFound(id.rawValue) }
-            task = sessions[id] ?? Task { try await backend.openSession(for: id) }
+            guard closing[id] == nil, let registration = exactPresence(id), registration.backendID == backend.id else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            task = sessions[id] ?? Task {
+                // The task may first run after the registration was retired.
+                guard self.presence[id] === registration else { throw DeviceError.deviceNotFound(id.rawValue) }
+                return try await backend.openSession(for: id)
+            }
             sessions[id] = task
         }
         do {
@@ -383,12 +397,13 @@ public actor DeviceRegistry {
     /// The device's shared session when one is open or opening, without opening one: for
     /// reading its state.
     public func openedSession(for id: DeviceID) async -> (any DeviceSession)? {
-        guard let task = sessions[id], let session = try? await task.value, sessions[id] == task else { return nil }
+        guard exactPresence(id) != nil, let task = sessions[id],
+              let session = try? await task.value, sessions[id] == task else { return nil }
         return session
     }
 
     public func closeSession(for id: DeviceID) async {
-        beginClose(id)
+        if exactPresence(id) != nil { beginClose(id) }
         await closing[id]?.value
     }
 
@@ -426,7 +441,8 @@ public actor DeviceRegistry {
             try checkIdentity(id.rawValue)
         }
         try checkMaintenance(id)
-        guard let device, let backend = backends.first(where: { $0.id == device.backendID }) else {
+        guard let device, device.id.rawValue.utf8.elementsEqual(id.rawValue.utf8),
+              let backend = backends.first(where: { $0.id == device.backendID }) else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         return backend
@@ -463,10 +479,15 @@ public actor DeviceRegistry {
         for (id, old) in presence where current[id] !== old {
             old.report.withLock { $0 = nil }
         }
+        let previous = presence
         presence = current
         notifyListeners()
+        // A replacement can already be booted. Detach both ready and opening
+        // sessions before another caller can observe the new registration.
         let booted = Set(inventory.filter(\.isBooted).map(\.id))
-        for id in sessions.keys where !booted.contains(id) { beginClose(id) }
+        for id in sessions.keys where !booted.contains(id) || previous[id] !== current[id] {
+            beginClose(id)
+        }
         updates.send(inventory)
     }
 }
