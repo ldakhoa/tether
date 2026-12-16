@@ -1,6 +1,6 @@
 """Require positive Swift Testing evidence for the Fleet simulator CI job."""
 
-import sys
+import argparse
 import xml.etree.ElementTree as ET
 from collections import Counter
 
@@ -58,23 +58,63 @@ REQUIRED = {
 }
 
 
-def check(reports):
+LEASES = {
+    "TetherRemoteTests.SessionCleanupTests": (
+        "anotherClaimCannotInvalidateALongFleetBoot()",
+        "bootMarkerFollowsColdHoldButClearsAfterWarmRestart(alreadyRunning:)",
+        "browserReleaseDuringBootPreservesTheBarrier(alreadyRunning:)",
+        "conflictingMarkerAfterClaimPreventsBootAndSurvivesRelease()",
+        "delayedShutdownExcludesNewClaims()",
+        "delayedTimerCannotAuthorizeAnExpiredStart(restart:)",
+        "delayedTimerCannotReviveAnExpiredWorker()",
+        "expiredBootCannotBeAdoptedAfterRestart(released:)",
+        "expiredDuringResourceProbeCannotStart()",
+        "failedShutdownQuarantinesOnlyThatDevice()",
+        "failedShutdownRemainsQuarantinedAcrossRestart()",
+        "firstGrantCancelsWorkerExpiryAndSharedHostsIgnoreIt()",
+        "immediateReuseBeforeInventoryRefreshStillTracksTheSecondBoot()",
+        "lapsedBootCannotBeReplacedByAnotherStartOrBrowser()",
+        "lateHeartbeatDuringBootLeavesCleanupToTheMatchingCallback()",
+        "processDeathDuringFleetBootFencesOnlyTheStartingDevice()",
+        "processDeathDuringShutdownLeavesTheDeviceUnavailable()",
+        "queuedNamedStartUsesTheSamePersistentBarrier()",
+        "releaseDuringFleetBootWaitsForOriginalOwnerBeforeStopping()",
+        "releasedFleetStartWithoutCompletionIsQuarantined()",
+        "releasedRestartKeepsDeveloperDeviceRunning()",
+        "releasedStartMarkerSurvivesUntilTheRightOwnerFinishes(alreadyRunning:)",
+        "repeatedFleetStartKeepsTheOriginalColdMarker()",
+        "restartDuringShutdownCannotTakeTheReleasedDevice()",
+        "shutdownMarkersRefuseLinksAndNeverRemoveSubstitutedDirectories()",
+        "singleUseHostSealsBeforeTeardownEvenWithoutBoot()",
+        "unusedWorkerExpiresOnceEvenWhenTheTimerAndFirstClaimRace()",
+        "workerCapacityIsCheckedAtGrantWithoutDisruptingAnOwner(warm:)",
+        "workerThatExpiresDuringTheCapacityCheckCannotBeGranted()",
+    ),
+}
+
+
+def check(reports, required=REQUIRED):
     passed = Counter()
     for report in reports:
         for case in ET.parse(report).iter("testcase"):
             key = (case.get("classname"), case.get("name"))
-            if key[1] not in REQUIRED.get(key[0], ()):
+            if key[1] not in required.get(key[0], ()):
                 continue
             if any(child.tag in ("skipped", "failure", "error") for child in case):
                 raise ValueError(f"Incomplete {key[0]}.{key[1]}")
             passed[key] += 1
-    for suite, names in REQUIRED.items():
+    for suite, names in required.items():
         for name in names:
             if passed[suite, name] != 1:
                 raise ValueError(f"Expected one successful {suite}.{name}")
 
 
 if __name__ == "__main__":
-    check(sys.argv[1:])
-    for suite, names in REQUIRED.items():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--leases", action="store_true")
+    parser.add_argument("reports", nargs="+")
+    args = parser.parse_args()
+    required = LEASES if args.leases else REQUIRED
+    check(args.reports, required)
+    for suite, names in required.items():
         print(f"{suite} verified {len(names)} of {len(names)} required")

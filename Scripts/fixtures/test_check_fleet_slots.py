@@ -2,7 +2,7 @@ import io
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_fleet_slots import REQUIRED, check
+from check_fleet_slots import LEASES, REQUIRED, check
 
 
 class SlotEvidenceTests(unittest.TestCase):
@@ -41,6 +41,21 @@ class SlotEvidenceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check([self.report()])
                 case.remove(marker)
+
+    def test_lease_reports_cannot_be_substituted_or_skipped(self):
+        with self.assertRaises(ValueError):
+            check([self.report()], LEASES)
+        self.root.clear()
+        for suite, names in LEASES.items():
+            for name in names:
+                ET.SubElement(self.root, "testcase", classname=suite, name=name)
+        check([self.report()], LEASES)
+        with self.assertRaises(ValueError):
+            check([self.report()])
+        late = self.root.find("testcase[@name='delayedTimerCannotReviveAnExpiredWorker()']")
+        ET.SubElement(late, "skipped")
+        with self.assertRaises(ValueError):
+            check([self.report()], LEASES)
 
     def test_missing_pool_case(self):
         self.root.remove(self.root.find("testcase[@name='concurrentReservationsAndStaleRelease()']"))
