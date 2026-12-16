@@ -431,6 +431,13 @@ device overrides removed. Run only trusted commands and keep the driver in the f
 
 Fleet verifies the Mac, user and device before installation. `--build` installs through
 the usual Mac approval path. Use `--no-install` with it to associate an existing installation.
+After reserving a report, the CLI records the failed preparation stage
+when it can still reach the hub. A missing boot acknowledgement means the
+device may have started. Check its state before retrying. If the hub does
+not acknowledge device attachment or run start, the CLI attempts release
+and closes the pending report without launching the command. An expired
+report heartbeat alone does not establish whether the command ran.
+
 Fleet sends no test input or app resets. On lost ownership, SIGINT or SIGTERM, it stops the
 command's process group. Leave the assigned device booted until the CLI releases it.
 Wait for all helpers and finish writing JUnit before the main command exits.
@@ -617,7 +624,8 @@ After one successful suite and shutdown, the test starts a second job on
 the same device. It checks the native boot and pending job, kills only the
 temporary daemon and reconnects using the same state. The replacement must
 deny a competing token, the command must never run and the report must mark
-the job aborted with cleanup unconfirmed. The harness retires its own test
+the job aborted with an unknown boot outcome, no command dispatch and
+cleanup unconfirmed. The harness retires its own test
 device on exit. Production recovery still requires operator verification.
 
 To test hub loss while the Mac stays online, run each platform separately.

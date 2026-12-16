@@ -1286,6 +1286,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             }
         }
         assert.match(final.errorMessage, /cleanup is unconfirmed/)
+        if (fault === 'shared-loss') {
+            assert.equal(final.finishedBy, 'client')
+            assert.match(final.errorMessage, /Boot result unknown\. Release was not confirmed\./)
+            assert.match(final.errorMessage, /The command did not start\./)
+            progress('Runner reported unknown boot outcome and no command dispatch')
+        }
         assert.equal(final.flows[0].status, 'not-run')
         assert.equal(final.flows[0].startedAt, null)
         progress('Interrupted report closed by ' + final.finishedBy)
