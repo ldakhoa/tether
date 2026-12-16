@@ -10,6 +10,7 @@ struct Pool {
     owner: AtomicUsize,
     renewals: AtomicUsize,
     disposed: AtomicUsize,
+    cleanup_attempted: Notify,
     started: Notify,
     stopped: Notify,
 }
@@ -116,6 +117,7 @@ impl DeviceAgent for Reservation {
         {
             self.pool.disposed.fetch_add(1, Ordering::SeqCst);
         }
+        self.pool.cleanup_attempted.notify_one();
     }
 }
 
@@ -160,6 +162,54 @@ async fn provider_reserves_prepares_renews_and_cancels_outliving_work() {
         .await
         .unwrap();
     tokio::task::yield_now().await;
+    assert_eq!(pool.owner.load(Ordering::SeqCst), 0);
+    assert_eq!(pool.disposed.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_replacement_survives_old_circuit_cancellation_and_cleanup() {
+    let pool = Arc::new(Pool::default());
+    let provider = Provider(pool.clone());
+    let open = || {
+        let (client, host) = duplex(4096);
+        let agent = provider
+            .agent("slot".into(), FrameSize::negotiated(None))
+            .unwrap();
+        (client, tokio::spawn(serve(host, agent, false)))
+    };
+    let (mut old, old_task) = open();
+    assert!(matches!(reply(&mut old).await, Reply::Ready));
+    request(&mut old, "query_ui_tree").await;
+    pool.started.notified().await;
+
+    // The provider expires the old owner and replaces its resource while
+    // the connector is still waiting for a private read on the old circuit.
+    assert_eq!(pool.owner.swap(0, Ordering::SeqCst), 1);
+    let (mut fresh, fresh_task) = open();
+    assert!(matches!(reply(&mut fresh).await, Reply::Ready));
+    assert!(!old_task.is_finished());
+    assert_eq!(pool.owner.load(Ordering::SeqCst), 2);
+
+    advance(Duration::from_secs(2)).await;
+    timeout(Duration::from_millis(100), old_task)
+        .await
+        .unwrap()
+        .unwrap();
+    timeout(Duration::from_millis(100), pool.stopped.notified())
+        .await
+        .unwrap();
+    timeout(
+        Duration::from_millis(100),
+        pool.cleanup_attempted.notified(),
+    )
+    .await
+    .unwrap();
+    assert!(old.read_u8().await.is_err());
+    assert_eq!(pool.owner.load(Ordering::SeqCst), 2);
+    assert_eq!(pool.disposed.load(Ordering::SeqCst), 0);
+    request(&mut fresh, "disconnect_device").await;
+    assert!(matches!(reply(&mut fresh).await, Reply::Released));
+    fresh_task.await.unwrap();
     assert_eq!(pool.owner.load(Ordering::SeqCst), 0);
     assert_eq!(pool.disposed.load(Ordering::SeqCst), 1);
 }
