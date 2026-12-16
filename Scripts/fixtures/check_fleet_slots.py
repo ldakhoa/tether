@@ -94,6 +94,13 @@ SLOTS = {
 
 REQUIRED = {**CLIPBOARD, **SLOTS}
 
+EMULATOR = {
+    "TetherDaemonTests.FleetEmulatorSlotTests": (
+        "freshDeviceNeverAdoptsDeveloperFilesOrReturnsAfterRetirement()",
+        "unconfirmedRetirementBlocksReplenishment()",
+    ),
+}
+
 LEASES = {
     "TetherRemoteTests.SessionCleanupTests": (
         "anotherClaimCannotInvalidateALongFleetBoot()",
@@ -148,6 +155,7 @@ def check(reports, required=REQUIRED):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--emulator", dest="required", action="store_const", const=EMULATOR)
     group.add_argument("--leases", dest="required", action="store_const", const=LEASES)
     group.add_argument("--slots", dest="required", action="store_const", const=SLOTS)
     group.add_argument("--simulator", dest="required", action="store_const", const=SIMULATOR)

@@ -57,6 +57,14 @@ jobs:
         run: make test-flow-services
       - name: Check simulator keyboard reset for capture replay
         run: make test-flow-keyboard
+      - name: Verify Android retirement and developer file protection
+        run: |
+          export TETHER_TEST_FLEET_IMAGE="system-images/android-${FLOW_ANDROID_API:?}/google_apis/arm64-v8a/"
+          reports="$(mktemp -d)"
+          trap 'rm -rf "$reports"' EXIT
+          Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
+            --filter 'FleetEmulatorSlotTests/' --xunit-output "$reports/avd.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --emulator "$reports"/avd*.xml
       - name: Check Android search, touch and silent recording
         run: bash Scripts/test-flow-live.sh android
       - name: Receive an Android frame through the hub
