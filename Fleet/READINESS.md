@@ -1885,6 +1885,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E327 · L6 / P1-02 · Rebuilt debug standalone daemon, hub and Fleet CLI at af3453ba, then ran the E320 MCP interruption drill. iOS 26.3 passed in 27.82 s and Android 15 in 25.23 s with ended Watch, old-owner denial, replacement quarantine and shared_cleanup failure. This does not simulate the precise clock boundary from E325. The E326 ignored history measurement passed separately and recorded 4,571,136 bytes for 30 days of synthetic per-minute samples on one Mac. No hosted inference.
 
+- E328 · P0-03 / L6 · af96b033 local Android 15 Google APIs arm64, Android SDK 35 and Build Tools 35.0.0. The signed probe flushes a Secure, HttpOnly cookie for login.fleet.invalid without a network request. Require it after force-stop and reinstall alongside the preferences token, Keystore signature and granted permissions. Require no cookie or login and denied permissions on the next disposable emulator. The docs/fleet-cli.md login command passed cold (61.70 s) and with TETHER_TEST_FLEET_WARM=1 (91.10 s). All 85 Node fixture tests passed, including missing, duplicated and contradictory instrumentation results. System accounts, external identity providers, other WebView versions and hosted Android remain unverified.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
