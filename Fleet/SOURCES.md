@@ -395,6 +395,8 @@ E389 L5 L6 · TetherDaemonCore FleetWorkerPool.PressureLock and FleetWorkerCapac
 
 E390 CI-FRAME · Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/test-flow-fleet.mjs. A simulated late success, timeout, duplicate, stopped or replaced simulator must not cause a launch or retry. Local command from WATCH-MEASUREMENTS.md interactive circuit section. No production ownership or lease deadline changed.
 
+E391 CI-FRAME · Scripts/fixtures/fleet-input/Pulse.java, android-agent-ci/{probe.py,hosted.py,test_probe.py}. Use the direct probe docstring with a new avdmanager Pixel 5 Google APIs 35, TETHER_ISOLATED_TEST_DEVICES and the Mac with-emulator wrapper. E388 interactive command for full Fleet. Previous hosted x86_64 failure in E385.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

@@ -711,3 +711,33 @@ earlier Android attempt failed before the first blue image. It has no
 latency samples. This is a two-guest sizing check with sequential runs.
 It does not bound future workloads, test packet loss or include a
 browser paint. Large screenshots may span several circuit messages.
+
+### Cold Android activity checks on 16 December
+
+E391, same local host and SDK. The direct API 35 arm64 job builds the
+production DEX and the test APK, starts a new Pixel 5 for each attempt
+and uses the probe instructions above. A window could be focused but
+never report an animation completion. On another run, Android recreated
+the activity between blue and input and the single tap produced no click.
+Both failed. The fixture now also recognizes a frame submitted during the
+same focus interval and preserves the target color across recreation.
+The probe waits for two seconds of stable focus and activity events and
+rechecks both before sending input. Startup is excluded from the tap
+measurements. No diagnostic includes a raw window dump or Android log.
+
+| Direct trial | Largest H.264 packet, B | Decoded size | Clicks |
+|---|---:|---|---:|
+| Stable focus 1 | 29562 | 888 × 1920 | 1 |
+| Stable focus 2 | 13048 | 888 × 1920 | 1 |
+| Stable focus 3 | 13048 | 888 × 1920 | 1 |
+| Stable focus 4 | 27210 | 888 × 1920 | 1 |
+| Plus event history checks 1 | 29115 | 888 × 1920 | 1 |
+| Plus event history checks 2 | 29228 | 888 × 1920 | 1 |
+
+Each successful run saw two activity instances, one blue-to-red
+transition, agent exit, forwarding removal and temporary AVD cleanup.
+The production Fleet path used a separate arm64 emulator with keyboard
+controls and the E388 flags. It took 3.38 ms to grant and another
+222.83 ms to the first Watch PNG. The ten input samples in milliseconds
+were 137.46, 238.18, 225.19, 236.44, 230.87, 229.63, 238.87, 239.58,
+235.32 and 237.29. Neither trial type establishes hosted x86_64 results.

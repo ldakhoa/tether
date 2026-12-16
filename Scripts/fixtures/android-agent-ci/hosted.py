@@ -5,6 +5,7 @@ import signal
 import subprocess
 import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from probe import probe, require
@@ -12,6 +13,18 @@ from probe import probe, require
 
 def interrupt(_signal, _frame):
     raise KeyboardInterrupt
+
+
+@contextmanager
+def temporary_guest(parent):
+    # The probe can raise before the success path. Make teardown independently observable.
+    scratch = tempfile.TemporaryDirectory(dir=parent)
+    try:
+        with scratch as directory:
+            yield Path(directory)
+    finally:
+        require(not os.path.lexists(scratch.name), "disposable AVD directory survived cleanup")
+        print("Removed disposable AVD directory", flush=True)
 
 
 def main():
@@ -25,8 +38,7 @@ def main():
     image = "system-images;android-35;google_apis;x86_64"
     name = "TetherTest-Flow-" + str(uuid.uuid4())[:12]
     signal.signal(signal.SIGTERM, interrupt)
-    with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as scratch:
-        work = Path(scratch)
+    with temporary_guest(env["RUNNER_TEMP"]) as work:
         avds = work / "avd"
         avds.mkdir()
         env["ANDROID_AVD_HOME"] = str(avds)
@@ -62,8 +74,8 @@ def main():
                     child.kill()
                     child.wait(timeout=5)
                     raise RuntimeError("emulator required forced termination")
-        print("Verified emulator process exit")
-    print("Removed disposable AVD directory")
+            require(child.poll() is not None, "emulator process still running")
+            print("Verified emulator process exit", flush=True)
 
 
 if __name__ == "__main__":

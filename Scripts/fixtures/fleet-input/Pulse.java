@@ -14,11 +14,14 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
     private View target;
     private TextView value;
     private boolean entered;
+    private int focusGeneration;
     private boolean ready;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        android.util.Log.i("TetherPulse", "create");
         target = new View(this);
+        target.setSelected(saved != null && saved.getBoolean("red"));
         target.setBackgroundColor(Color.BLACK);
         target.setContentDescription("Fleet timing target");
         target.setOnClickListener(view -> {
@@ -67,14 +70,21 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
         }
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("red", target.isSelected());
+    }
+
     @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
     @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
     @Override public void afterTextChanged(android.text.Editable text) {
         value.setText("Pulse value [" + text + "]");
     }
 
-    // The first drawn frame can precede input delivery during a cold launch.
-    // Signal readiness only after both Android callbacks, never on refocus.
+    // On a fresh AVD the focused window may keep drawing without an entry
+    // animation callback. Require focus and either the animation completing
+    // or a frame submitted during this same focus interval. The probe still
+    // has to decode the new blue picture before sending its one-shot input.
     @Override public void onEnterAnimationComplete() {
         super.onEnterAnimationComplete();
         entered = true;
@@ -83,13 +93,23 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) showReady();
+        int generation = ++focusGeneration;
+        if (!focused || ready) return;
+        if (entered) {
+            showReady();
+        } else if (android.os.Build.VERSION.SDK_INT >= 29 && target.isHardwareAccelerated()) {
+            target.getViewTreeObserver().registerFrameCommitCallback(() -> {
+                if (generation == focusGeneration) showReady();
+            });
+            target.invalidate();
+        }
     }
 
     private void showReady() {
-        if (!ready && entered && hasWindowFocus()) {
+        if (!ready && hasWindowFocus() && target.isShown()) {
             ready = true;
-            target.setBackgroundColor(Color.BLUE);
+            android.util.Log.i("TetherPulse", entered ? "animation" : "frame");
+            target.setBackgroundColor(target.isSelected() ? Color.RED : Color.BLUE);
         }
     }
 }

@@ -94,10 +94,96 @@ class Emulator:
         entries = output(*self.device, "forward", "--list").splitlines()
         require(any(line.split() == [self.serial, local, remote] for line in entries), "forward changed")
         self.run("forward", "--remove", local)
+        remaining = self.run("forward", "--list").splitlines()
+        require(not any(line.split() == [self.serial, local, remote] for line in remaining),
+                "agent forward survived removal")
+        print("Verified agent forward removal", flush=True)
 
     def run(self, *args, timeout=10):
         self.verify()
         return output(*self.device, *args, timeout=timeout)
+
+
+def window_state(dump):
+    # Never print the window dump, labels, other packages or activity IDs.
+    # The agent creates a mirror display. Its null focus is independent
+    # of the source display. Only display zero can receive the probe tap.
+    focus = []
+    primary = False
+    for line in dump.splitlines():
+        header = re.match(r"\s*Display: mDisplayId=(\d+)\b", line)
+        if header:
+            primary = header[1] == "0"
+        elif primary and line.strip().startswith("mCurrentFocus="):
+            focus.append(line.strip())
+    pulse = re.compile(r"(?<![\w.])dev\.tether\.pulse/(?:dev\.tether\.pulse)?\.Pulse(?=[\s}])")
+    return {
+        "focusKnown": len(focus) == 1 and focus[0] != "mCurrentFocus=null",
+        "pulseFocused": len(focus) == 1 and bool(pulse.search(focus[0])),
+        "screenOn": "mScreenOnFully=true" in dump,
+        "keyguard": "mShowingLockscreen=true" in dump or "mKeyguardShowing=true" in dump,
+    }
+
+
+def foreground(guest):
+    return window_state(guest.run("shell", "dumpsys", "window"))
+
+
+def pulse_events(guest):
+    # Only count the test app's fixed events. Never print arbitrary logs.
+    pid = guest.run("shell", "pidof", "dev.tether.pulse")
+    require(re.fullmatch(r"[1-9]\d*", pid), "expected one Pulse process")
+    events = guest.run("logcat", "-d", "-b", "main", "--pid=" + pid, "-v", "raw", "-s", "TetherPulse:I")
+    return [event for event in events.splitlines() if event in ("create", "animation", "frame", "click")]
+
+
+def check_pulse(events, *, before_tap=False):
+    # A configuration change during first boot can recreate the activity in
+    # the same process. Each instance may signal at most once. The only click
+    # must follow its instance's signal. A new instance can appear even
+    # after red was decoded, while the probe is collecting these logs.
+    active = False
+    ready = False
+    for event in events:
+        if event == "create":
+            active, ready = True, False
+        elif event in ("animation", "frame"):
+            require(active and not ready, "unexpected Pulse readiness signal")
+            ready = True
+        elif event == "click":
+            require(ready, "Pulse click without a ready activity")
+    if before_tap:
+        require(ready and "click" not in events, "Pulse was not ready for first input")
+    else:
+        require(events.count("click") == 1, "expected one Pulse click")
+
+
+def interactive(state):
+    return state["pulseFocused"] and state["screenOn"] and not state["keyguard"]
+
+
+def wait_for_pulse(guest, now=time.monotonic, sleep=time.sleep):
+    # A fresh boot can recreate the focused activity just as its first frame
+    # appears. Require the same ready instance across a settling interval.
+    # Never relaunch the activity or send a tap to clear an overlay.
+    deadline = now() + 15
+    previous = None
+    while True:
+        state = foreground(guest)
+        events = pulse_events(guest) if interactive(state) else []
+        current = now()
+        require(current < deadline, f"Pulse did not settle {state}")
+        require("click" not in events, "unexpected click during startup")
+        if not events or events[-1] not in ("frame", "animation"):
+            previous = None
+        elif events != previous:
+            previous = events
+            since = current
+        elif current - since >= 2:
+            check_pulse(events, before_tap=True)
+            print(f"Pulse window ready {state} after {events.count('create')} instance(s)", flush=True)
+            return events
+        sleep(0.25)
 
 
 def remaining(deadline):
@@ -168,6 +254,8 @@ def observe(video, control, verify):
     before = 0
     largest = 0
     next_decode = 0
+    last_color = None
+    print(f"Android display {width}x{height}, video {video_w}x{video_h}", flush=True)
     for _ in range(1024):
         flags, payload = packet(video, deadline)
         largest = max(largest, len(payload))
@@ -180,6 +268,9 @@ def observe(video, control, verify):
         if time.monotonic() < next_decode and select.select([video], [], [], 0.08)[0]:
             continue
         frames, seen = decode(h264, deadline)
+        if seen != last_color:
+            print(f"Decoded {frames} frames, latest {seen}, largest packet {largest} bytes", flush=True)
+            last_color = seen
         remaining(deadline)
         next_decode = time.monotonic() + 0.25
         if not before and seen == "blue":
@@ -251,8 +342,12 @@ def probe(name, apk):
     require("Success" in guest.run("install", str(apk), timeout=45).splitlines(), "Pulse install failed")
     guest.run("push", str(DEX), dex)
     guest.run("shell", "chmod", "444", dex)
+    # The disposable test AVD has no user credential. Dismiss its initial
+    # system keyguard through the verified transport before starting Pulse.
+    guest.run("shell", "wm", "dismiss-keyguard")
     launch = guest.run("shell", "am", "start", "-W", "-n", "dev.tether.pulse/.Pulse", timeout=30)
     require("Status: ok" in launch.splitlines(), "Pulse launch failed")
+    initial = wait_for_pulse(guest)
     with ExitStack() as cleanup:
         remote = "localabstract:" + token
         port = int(guest.run("forward", "--no-rebind", "tcp:0", remote))
@@ -271,7 +366,24 @@ def probe(name, apk):
         require("dev.tether.agent.Main" in fields and token in fields, "agent identity mismatch")
         video = cleanup.enter_context(socket.create_connection(("127.0.0.1", port), timeout=5))
         control = cleanup.enter_context(socket.create_connection(("127.0.0.1", port), timeout=5))
-        observe(video, control, guest.verify)
+
+        def verify_touch():
+            require(pulse_events(guest) == initial, "Pulse activity changed before the tap")
+            require(interactive(foreground(guest)), "Pulse lost focus before the tap")
+
+        try:
+            observe(video, control, verify_touch)
+            events = pulse_events(guest)
+            print(f"Pulse signals {events}", flush=True)
+            require(events[:len(initial)] == initial, "Pulse history changed during tap")
+            check_pulse(events)
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            try:
+                print(f"Pulse window after video failure {foreground(guest)}", flush=True)
+                print(f"Pulse signals after video failure {pulse_events(guest)}", flush=True)
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                print("Pulse window unavailable after video failure", flush=True)
+            raise
 
 
 if __name__ == "__main__":
