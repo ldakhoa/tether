@@ -359,6 +359,10 @@ E371 L4 · 1d357932 DeviceSessions+Starts.swift, DeviceSessionsAdmissionTests.sw
 
 E372 L4 / MCP · 39d48d4f tether-hub-link/src/agent.rs with_deadline and H/src/http/devices.rs. 0981617b C/src/fleet_mcp/devices.rs late_grant_and_boot_reply_do_not_restore_the_connection.
 
+E373 CI · c3aaf2b3 hosted [Core](https://github.com/ldakhoa/tether/actions/runs/49782590599), [dashboard](https://github.com/ldakhoa/tether/actions/runs/49782590080), [image](https://github.com/ldakhoa/tether/actions/runs/49782590471), [iOS](https://github.com/ldakhoa/tether/actions/runs/49782590210).
+
+E374 CI-FRAME · 522f920c Scripts/fixtures/fleet-input, live-report.mjs and Scripts/test-flow-fleet.mjs. First iOS run predates final harness.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
