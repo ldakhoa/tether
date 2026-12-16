@@ -190,6 +190,7 @@ E235 Hosted [iOS run 49674429399](https://github.com/ldakhoa/tether/actions/runs
 E236 P1-02 · a06004b1, local macOS external suite process group lifetime regression and CLI checks.
 E237 P0-03 / L6 · fa14c58d, independent simulator data identity and retirement observations.
 E238 L5, L6, P1-02 · 37e19450 Android 15 cold interruption and warm replenishment, PID evidence and E38 follow-up.
+E239 Hosted c2093f53 [iOS](https://github.com/ldakhoa/tether/actions/runs/49679702369) and local delayed deletion and inventory checks at 0ee2a18b / e6415bcd.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
