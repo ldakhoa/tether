@@ -15,6 +15,10 @@ pub const OPTIONS: &[Opt] = &[
         "seconds",
         "Stop the foreground command after 1 to 86400 seconds (default 3600).",
     ),
+    Opt::flag(
+        "timings",
+        "Print local device grant and boot timings to stderr as JSON.",
+    ),
     Opt::value("mac", "name", "Fleet name of the local Mac."),
     Opt::value("device", "name", "Exact Fleet device name."),
     Opt::value(

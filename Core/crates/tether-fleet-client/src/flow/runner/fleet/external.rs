@@ -280,6 +280,19 @@ pub fn external(
         if native.is_empty() {
             return Err(MISMATCH.into());
         }
+        if parsed.has("timings") {
+            // Local monotonic durations only. A retry includes all prior
+            // admission waits in time to the final successful grant.
+            let timing = &device.timing;
+            diagnostic!(
+                "Admission {}",
+                json!({
+                    "grants": timing.grants,
+                    "requestToGrantUs": timing.to_grant.as_micros(),
+                    "bootRequestUs": timing.boot.map(|time| time.as_micros()),
+                })
+            );
+        }
         if fleet.live {
             let url = device.share(&fleet)?;
             if parsed.value("ci-provider").is_none() {

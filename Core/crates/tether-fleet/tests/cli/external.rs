@@ -305,7 +305,7 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
             assert_eq!(item("flows/2/video/end")["reason"], "done");
             assert_eq!(item("finish"), json!({"status":"failed","exitCode":17}));
         });
-        let output=invoke(cli(root.path()).env("ANDROID_HOME",root.path()).args(["run","--hub",&origin,"--mac","Lab","--platform","android","--model","Pixel 9","--min-os","15","--max-os","15.1","--kind","emulator","--capabilities","end_session","--share-live","--share-video","--junit","output.xml","--","/bin/sh","-ec",r#"
+        let output=invoke(cli(root.path()).env("ANDROID_HOME",root.path()).args(["run","--timings","--hub",&origin,"--mac","Lab","--platform","android","--model","Pixel 9","--min-os","15","--max-os","15.1","--kind","emulator","--capabilities","end_session","--share-live","--share-video","--junit","output.xml","--","/bin/sh","-ec",r#"
             touch began
             test "$1" = 'private command'
             test "$TETHER_DEVICE_ID" = emulator-5556
@@ -318,6 +318,11 @@ fn held_command_checks_identity_keeps_secrets_local_and_releases_before_publish(
         assert_eq!(root.path().join("began").exists(), !mismatch);
         if !mismatch {
             assert!(output.contains("/watch#"));
+            let sample = admission_sample(&output);
+            assert_eq!(sample["grants"], 1);
+            assert!(sample["bootRequestUs"].is_null());
+        } else {
+            assert!(!output.contains("tether-fleet: Admission "));
         }
         server.join().unwrap();
     }
@@ -433,6 +438,17 @@ fn fake_avd(dir: &Path) {
     .unwrap();
 }
 
+fn admission_sample(stderr: &str) -> Value {
+    let mut lines = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("tether-fleet: Admission "));
+    let sample: Value = serde_json::from_str(lines.next().expect("missing timings")).unwrap();
+    assert!(lines.next().is_none());
+    assert_eq!(sample.as_object().unwrap().len(), 3);
+    assert!(sample["requestToGrantUs"].is_u64());
+    sample
+}
+
 #[test]
 fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
     for case in ["wrong", "denied", "missing", "retry", "lost"] {
@@ -506,12 +522,13 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 }
             }
         });
-        let output = invoke(
+        let (stdout, output) = invoke_streams(
             cli(dir)
                 .env("ANDROID_HOME", dir)
                 .env("ANDROID_AVD_HOME", dir)
                 .args([
                     "run",
+                    "--timings",
                     "--hub",
                     &origin,
                     "--platform",
@@ -523,6 +540,15 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 ]),
             if case == "retry" { 0 } else { 2 },
         );
+        assert!(!stdout.contains("tether-fleet: Admission "));
+        if case == "retry" {
+            let timing = admission_sample(&output);
+            assert_eq!(timing["grants"], 2);
+            assert!(timing["requestToGrantUs"].as_u64().unwrap() >= 2_000_000);
+            assert!(timing["bootRequestUs"].is_u64());
+        } else {
+            assert!(!output.contains("tether-fleet: Admission "));
+        }
         if case == "lost" {
             assert!(
                 output.contains("Boot result unknown. Release was not confirmed."),

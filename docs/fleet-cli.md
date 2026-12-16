@@ -446,6 +446,18 @@ fails, Fleet skips video retrieval and JUnit publication, reports an interrupted
 run and returns 2 for a successful command. A nonzero child exit code is preserved.
 The CLI attempts release before uploading results.
 
+For local measurements, add `--timings` before `--`. After verifying
+the native target, the CLI writes one `tether-fleet: Admission ` line
+followed by a JSON object on stderr. `requestToGrantUs` measures from
+the first admission attempt to receipt of the final Mac grant. It includes
+retry waits and excludes initial discovery and local inventory. `grants`
+counts successful claims including those released after a busy boot reply.
+`bootRequestUs` measures only the final successful boot request through its
+reply, including transport and host readiness checks. It is null if no boot
+was requested. These durations use a monotonic clock, in microseconds.
+They exclude the later test command. A sample alone cannot establish a
+successful run. Check exit status and cleanup separately.
+
 Use `--command-timeout SECONDS` before `--` to limit the command to 1–86400 whole
 seconds (default 3600). This clock starts at command launch, after admission, boot and
 installation. Verification of continued ownership uses the remaining time. At expiry

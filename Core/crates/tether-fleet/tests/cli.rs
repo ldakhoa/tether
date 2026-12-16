@@ -149,7 +149,7 @@ fn cli(root: &Path) -> Command {
     command
 }
 
-fn invoke(command: &mut Command, expected: i32) -> String {
+fn invoke_streams(command: &mut Command, expected: i32) -> (String, String) {
     let output = command.output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
@@ -157,6 +157,11 @@ fn invoke(command: &mut Command, expected: i32) -> String {
         assert!(!stdout.contains(secret) && !stderr.contains(secret));
     }
     assert_eq!(output.status.code(), Some(expected), "{stdout} {stderr}");
+    (stdout, stderr)
+}
+
+fn invoke(command: &mut Command, expected: i32) -> String {
+    let (stdout, stderr) = invoke_streams(command, expected);
     if expected == 0 {
         stdout
     } else {

@@ -199,7 +199,15 @@ impl Alternates {
     }
 }
 
+#[derive(Default)]
+struct AdmissionTiming {
+    grants: u32,
+    to_grant: Duration,
+    boot: Option<Duration>,
+}
+
 struct Device {
+    timing: AdmissionTiming,
     release_unconfirmed: Arc<AtomicBool>,
     runtime: Runtime,
     stop: CancellationToken,
@@ -223,6 +231,7 @@ impl Device {
             .build()
             .map_err(|_| "Cannot start the fleet worker.")?;
         let mut device = Self {
+            timing: AdmissionTiming::default(),
             release_unconfirmed: alternates
                 .map(|pool| pool.release_unconfirmed.clone())
                 .unwrap_or_default(),
@@ -329,6 +338,8 @@ impl Device {
                 Some(Err(ClaimError::Refused(_))) => return Err(REFUSED),
                 Some(Err(ClaimError::Waiting(reason))) => reason,
                 Some(Ok(connection)) => {
+                    device.timing.grants += 1;
+                    device.timing.to_grant = started.elapsed();
                     granted = true;
                     device.connection = Some(connection);
                     if drained.is_cancelled() {
@@ -360,10 +371,14 @@ impl Device {
                     }
                     // An absent reply cannot distinguish a lost request from a
                     // completed boot. Only an explicit Waiting permits retry.
+                    let boot_start = Instant::now();
                     match device.exchange(&boot).inspect_err(|_| {
                         diagnostic!("Boot result unknown. Release was not confirmed.");
                     })? {
-                        Reply::Done { .. } => return Ok(Some(device)),
+                        Reply::Done { .. } => {
+                            device.timing.boot = Some(boot_start.elapsed());
+                            return Ok(Some(device));
+                        }
                         Reply::Waiting { reason } => {
                             device.release()?;
                             reason
