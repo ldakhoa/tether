@@ -1468,6 +1468,9 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   Mac's memory in gigabytes, at least 1 and at most 8, an Android emulator counting as two (the
   hub's `--agent-devices`, or the Mac's own `tether serve --agent-devices`, sets another). Devices a
   person started, and devices that were already running when the agents took them, never count.
+  A cold start still counts while the Mac waits for running inventory. A failed
+  start can look the same during this interval. Release the device to return
+  capacity, or wait for expiry or eligible idle cleanup.
   Past the cap, the agents' device that has gone longest without a tool call is freed and shut
   down, when that was more than a minute ago and freeing it makes room; otherwise the start is
   refused with the count, and `release_device` frees one. A device the agents took while it was

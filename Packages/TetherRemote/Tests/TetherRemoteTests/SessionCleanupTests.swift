@@ -828,6 +828,110 @@ struct SessionCleanupTests {
         await sessions.endAll()
     }
 
+    @Test(arguments: ["flow", "queued", "local"], [false, true])
+    func coldStartCountsBeforeRunningInventory(path: String, emulator: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let stops = Shared<[String]>([])
+        let sessions = DeviceSessions(admission: SessionAdmission(agentDevices: emulator ? 2 : 1), shutdownStore: store) { id in
+            stops.withLock { $0.append(id) }
+        }
+        let cold = SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false, isEmulator: emulator)
+        await sessions.update(devices: [
+            cold, SessionDevice(id: "two", name: "Tablet", isRunning: false, isReal: false),
+            SessionDevice(id: "warm", name: "Developer", isRunning: true, isReal: false),
+        ])
+        let owner: String? = path == "local" ? nil : "first"
+        try #require(await sessions.claimAgent("warm", owner: "developer") == .granted)
+        try #require(await sessions.agentCall("one", agent: .agent(name: owner)) == nil)
+        try #require(await sessions.claimAgent("two", owner: "second") == .granted)
+        if path == "flow" {
+            try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        } else {
+            try #require(await sessions.beginStart("one", by: .agent, owner: owner) == .go(note: nil))
+        }
+        // The completion callback carries no result. A failed boot and a delayed
+        // running update look identical, even after another stopped snapshot.
+        await sessions.endStart("one", owner: owner)
+        await sessions.update(devices: [cold])
+        let second = await sessions.beginFlowStart("two", owner: "second")
+        if second == .granted { await sessions.endStart("two", owner: "second") }
+        try #require(second == .capacity)
+        #expect(!store.pending("two"))
+        try #require(await sessions.agentDone("one", agent: .agent(name: owner)))
+        await sessions.finishShutdowns()
+        #expect(!store.pending("one"))
+        #expect(stops.withLock { $0 } == ["one"])
+        try #require(await sessions.beginFlowStart("two", owner: "second") == .granted)
+        await sessions.endStart("two", owner: "second")
+        await sessions.endAll()
+        #expect(stops.withLock { $0 } == ["one", "two"])
+    }
+
+    @Test func repeatedColdStartCountsUntilRunningThenStopped() async throws {
+        let sessions = DeviceSessions(admission: SessionAdmission(agentDevices: 1)) { _ in Issue.record("Unexpected shutdown") }
+        let cold = SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)
+        let running = SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)
+        await sessions.update(devices: [cold, SessionDevice(id: "two", name: "Tablet", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        for _ in 0..<2 {
+            try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+            await sessions.endStart("one", owner: "first")
+            try #require(await sessions.agentCall("two") == nil)
+            if case .go = await sessions.beginStart("two", by: .agent) {
+                await sessions.endStart("two")
+                Issue.record("The queued start exceeded the agent cap")
+            }
+            try #require(await sessions.state(of: "two") == nil)
+            await sessions.update(devices: [running])
+            await sessions.update(devices: [cold])
+            try #require(await sessions.agentCall("two") == nil)
+            try #require(await sessions.beginStart("two", by: .agent) == .go(note: nil))
+            await sessions.endStart("two")
+            try #require(await sessions.agentDone("two"))
+        }
+        await sessions.endAll()
+    }
+
+    @Test func refusedRetryPreservesUnconfirmedBootUntilRelease() async throws {
+        let sessions = DeviceSessions { _ in Issue.record("Unexpected shutdown") }
+        await sessions.setFleetAgentDevices(2)
+        await sessions.update(devices: [
+            SessionDevice(id: "one", name: "Android", isRunning: false, isReal: false, isEmulator: true),
+        ])
+        try #require(await sessions.agentCall("one") == nil)
+        let original = try #require(await sessions.state(of: "one"))
+        try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
+        await sessions.endStart("one")
+        await sessions.setFleetAgentDevices(1)
+        if case .go = await sessions.beginStart("one", by: .agent) {
+            await sessions.endStart("one")
+            Issue.record("An emulator exceeded the reduced agent cap")
+        }
+        #expect(await sessions.state(of: "one")?.sessionID == original.sessionID)
+        #expect(await sessions.agentDone("one"))
+        await sessions.endAll()
+    }
+
+    @Test func delayedLocalCompletionCannotChargeReplacementHold() async throws {
+        let sessions = DeviceSessions(admission: SessionAdmission(agentDevices: 1)) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: ["one", "two"].map {
+            SessionDevice(id: $0, name: $0, isRunning: false, isReal: false)
+        })
+        try #require(await sessions.agentCall("one") == nil)
+        try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
+        // Without a Fleet journal, local agents may release and reclaim before the callback.
+        try #require(await sessions.agentDone("one"))
+        try #require(await sessions.agentCall("one") == nil)
+        await sessions.endStart("one")
+        try #require(await sessions.claimAgent("two", owner: "second") == .granted)
+        try #require(await sessions.beginFlowStart("two", owner: "second") == .granted)
+        await sessions.endStart("two", owner: "second")
+        await sessions.endAll()
+    }
+
     @Test func queuedNamedStartUsesTheSamePersistentBarrier() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

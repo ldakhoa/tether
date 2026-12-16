@@ -95,6 +95,8 @@ public actor DeviceSessions {
         var offWhenTaken = false
         /// The device was off when it was taken and went from off to running while it was held.
         var startedDevice = false
+        /// Count a completed cold start until the registry observes it running or the hold ends.
+        var awaitingRunning = false
         // Keep the same marker from Fleet boot admission through cold release.
         var bootMarker: SessionShutdownStore.Marker?
         /// An agent's latest tool call on the device.
@@ -344,6 +346,7 @@ public actor DeviceSessions {
             }
             if var hold = holds[device.id], hold.offWhenTaken, device.isRunning, devices[device.id]?.isRunning == false {
                 hold.startedDevice = true
+                hold.awaitingRunning = false
                 holds[device.id] = hold
             }
             devices[device.id] = device
@@ -864,7 +867,7 @@ public actor DeviceSessions {
         let limit = owner == nil ? SessionAdmission.startLapsesAfter : SessionAdmission.fleetBootLapsesAfter
         activeStarts[deviceID] = ActiveStart(
             requiresCleanup: shutdownStore != nil || owner != nil, deadline: clock.now.addingTimeInterval(limit),
-            owner: owner, browser: browser
+            owner: owner, browser: browser, sessionID: holds[deviceID]?.sessionID
         )
         return true
     }

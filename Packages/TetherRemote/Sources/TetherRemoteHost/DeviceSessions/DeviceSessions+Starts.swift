@@ -34,6 +34,7 @@ struct ActiveStart {
     let deadline: Date
     let owner: String?
     let browser: UUID?
+    let sessionID: UUID?
 }
 
 struct WaitingStart {
@@ -217,7 +218,7 @@ extension DeviceSessions {
     /// grace period. A device they held while it ran (one they restart or erase) stays theirs.
     private func freeAfterRefusedStart(_ deviceID: String) {
         guard let hold = holds[deviceID], hold.holder.isAgent, hold.offWhenTaken, !hold.startedDevice,
-              devices[deviceID]?.isRunning != true else { return }
+              !hold.awaitingRunning, devices[deviceID]?.isRunning != true else { return }
         end(deviceID, reason: nil)
         settle()
     }
@@ -237,6 +238,12 @@ extension DeviceSessions {
         if start.requiresCleanup && clock.now >= start.deadline {
             expireFleetStart(deviceID)
         } else {
+            // Completion does not distinguish failure from a running guest whose
+            // registry update is still pending. Keep its weight on the original hold.
+            if let hold = holds[deviceID], hold.sessionID == start.sessionID, hold.holder.isAgent,
+               hold.offWhenTaken, devices[deviceID]?.isRunning == false {
+                holds[deviceID]?.awaitingRunning = true
+            }
             activeStarts[deviceID] = nil
             finishReleasedStart(deviceID)
         }
@@ -349,10 +356,13 @@ extension DeviceSessions {
         settle()
     }
 
-    /// The devices the agents started and still hold, running or starting, other than `deviceID`.
+    /// Devices an agent took cold and still holds, including boots awaiting inventory.
     private func agentsDevices(except deviceID: String) -> [(key: String, value: Hold)] {
         holds
-            .filter { $0.key != deviceID && $0.value.holder.isAgent && $0.value.offWhenTaken && devices[$0.key]?.isRunning == true }
+            .filter { id, hold in
+                id != deviceID && hold.holder.isAgent && hold.offWhenTaken
+                    && (hold.awaitingRunning || devices[id]?.isRunning == true)
+            }
             .sorted { $0.key < $1.key }
     }
 
