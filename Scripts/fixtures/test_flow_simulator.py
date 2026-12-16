@@ -3,7 +3,7 @@ import subprocess
 import unittest
 from unittest.mock import Mock
 
-from retire_simulator import retire
+from flow_simulator import boot, retire
 
 
 class RetirementTests(unittest.TestCase):
@@ -29,6 +29,28 @@ class RetirementTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 retire(self.name, self.identifier, run)
             run.assert_called_once_with("list", "devices", "-j")
+
+    def test_boot_checks_the_disposable_target_first(self):
+        for result in [self.listing(), self.listing("other"), self.listing(self.name, self.name)]:
+            launch = Mock()
+            with self.assertRaises(ValueError):
+                boot(self.name, self.identifier, Mock(return_value=result), launch)
+            launch.assert_not_called()
+
+    def test_boot_has_one_deadline_and_never_replays(self):
+        for failure in (None, subprocess.TimeoutExpired("bootstatus", 360),
+                        subprocess.CalledProcessError(1, "bootstatus")):
+            run = Mock(return_value=self.listing(self.name))
+            launch = Mock(side_effect=failure)
+            if failure:
+                with self.assertRaises(type(failure)):
+                    boot(self.name, self.identifier, run, launch)
+            else:
+                boot(self.name, self.identifier, run, launch)
+            run.assert_called_once_with("list", "devices", "-j")
+            launch.assert_called_once_with(
+                ["/usr/bin/xcrun", "simctl", "bootstatus", self.identifier, "-b"],
+                timeout=360, check=True, stdout=subprocess.DEVNULL)
 
     def test_recheck_but_never_replay_deletion(self):
         found = self.listing(self.name)

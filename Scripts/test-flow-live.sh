@@ -87,7 +87,7 @@ scratch="$(mktemp -d -t tether-live-flow)"
 simulator=''
 cleanup() {
     if [[ -n $simulator ]]; then
-        /usr/bin/python3 -I Scripts/fixtures/retire_simulator.py "$name" "$simulator" || exit 1
+        /usr/bin/python3 -I Scripts/fixtures/flow_simulator.py retire "$name" "$simulator" || exit 1
     fi
     rm -rf "$scratch"
 }

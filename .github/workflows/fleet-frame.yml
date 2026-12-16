@@ -39,7 +39,7 @@ jobs:
           node-version: 26
       - name: Check simulator cleanup, worker measurements and probe failure handling
         run: |
-          /usr/bin/python3 -B Scripts/fixtures/test_retire_simulator.py
+          /usr/bin/python3 -B Scripts/fixtures/test_flow_simulator.py
           /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
           node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs
       - name: Disable Simulator clipboard sync on this disposable GitHub VM

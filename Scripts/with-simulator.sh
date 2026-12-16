@@ -109,8 +109,13 @@ shutdown_test_devices
 # A booting simulator needs a few gigabytes, so wait for memory pressure to ease first: up to
 # five minutes while macOS reports a warning (heavy.sh does the waiting).
 for udid in "${wanted[@]}"; do
+    boot_command=(xcrun simctl bootstatus "$udid" -b)
+    if [[ ${TETHER_LIVE_FRAME:-} == ios && ${TETHER_ISOLATED_TEST_DEVICES:-0} == 1 ]]; then
+        echo "Fleet simulator waiting for the boot slot and memory check." >&2
+        boot_command=(/usr/bin/python3 -I "$here/fixtures/flow_simulator.py" boot "${TETHER_FRAME_NAME:?}" "$udid")
+    fi
     TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
-        "$here/heavy.sh" xcrun simctl bootstatus "$udid" -b >/dev/null
+        "$here/heavy.sh" "${boot_command[@]}" >/dev/null
 done
 
 export TETHER_SIM_UDIDS="$devices"
