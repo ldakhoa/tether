@@ -586,12 +586,21 @@ red or blue change using the timing method above. Timing excludes the
 keyboard test. The initial grant times refer to this third hold.
 
 For the keyboard check the test reads the UI tree, taps the synthetic
-field by label and verifies the on-screen keyboard. On iOS, two deliberate
-toggles must produce opposite visible states. On Android, focus opens the
-IME and hide_keyboard dismisses it. Check the field readout against the
-entire non-secret test string. On failure only read-only observations
-may repeat. The last screenshot uses the test client's explicit screenshot
-permission. The report contains byte counts and timing, no tree or image.
+field by label and verifies the on-screen keyboard. On iOS, deliberate
+toggles must demonstrate both directions and restore the state observed
+after focus. On Android, focus opens the IME and hide_keyboard dismisses
+it. Check the field readout against the entire non-secret test string.
+On failure only read-only observations may repeat. The last screenshot
+uses the test client's explicit screenshot permission. The report contains
+counts, timings and state flags. It excludes the tree and image.
+
+Since E423, a hidden iOS keyboard after hardware input requires a focused
+exact edit and at least 2500 ms of matching hidden observations within
+the same 10 s window. In this case the test issues one additional show
+request and records `keyboardHiddenAfterTyping` as true. Both paths must
+verify the complete focused value with the software keyboard visible.
+If the keyboard was initially hidden after focus, the final dismissal must
+also preserve the value. No second text submission is allowed.
 
 ### Preliminary observations
 

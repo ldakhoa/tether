@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { checkKeyboard, firstIOSRead } from './keyboard.mjs'
 
-function fixture(platform, initial, failure, focusReads) {
+function fixture(platform, initial, failure, focusReads, typedReads) {
     let visible = false, value = '', time = 0, pending = false
     const actions = []
     const check = () => {
@@ -10,7 +10,8 @@ function fixture(platform, initial, failure, focusReads) {
     }
     async function call(name, args) {
         if (name === 'query_ui_tree') {
-            const sample = actions.length === 1 ? focusReads?.shift() : undefined
+            const sample = actions.length === 1 ? focusReads?.shift()
+                : actions.at(-1) === 'type_text' ? typedReads?.shift() : undefined
             if (sample) {
                 time += sample.ms
                 visible = sample.visible
@@ -20,6 +21,7 @@ function fixture(platform, initial, failure, focusReads) {
             tree.readout = 'Pulse value [' + value + ']'
             if (platform === 'ios' && actions.length && failure !== 'unfocused' && sample?.focused !== false) tree.readout += ' focused'
             if (failure === 'suggestion') tree.suggestion = '827146'
+            if (failure === 'blurred' && value) tree.readout = 'Pulse value [' + value + ']'
             if (pending) {
                 visible = initial
                 pending = false
@@ -34,7 +36,9 @@ function fixture(platform, initial, failure, focusReads) {
             if (platform === 'ios' && failure !== 'delayed') visible = initial
             else pending = true
         } else if (name === 'toggle_keyboard') {
-            if (failure === 'lost') throw new Error('lost')
+            if (failure === 'lost' || (value && failure === 'restore-lost')) throw new Error('lost')
+            if (value && failure === 'restore-stuck') return
+            if (value && failure === 'restore-cleared') value = ''
             if (failure !== 'unchanged') visible = !visible
         } else if (name === 'hide_keyboard') {
             visible = false
@@ -59,6 +63,41 @@ test('reads text and both keyboard states through the original lease', async () 
         assert.ok(result.maxTreeBytes > 0)
         assert.equal(result.keyboard, 'verified')
         assert.deepEqual(actions, expected)
+    }
+})
+
+test('iOS hardware typing can hide the software keyboard without changing the exact focused value', async () => {
+    for (const initial of [false, true]) {
+        const reads = [{ ms: 1800, visible: false }, { ms: 1830, visible: false }, { ms: 1830, visible: false }]
+        const { actions, run } = fixture('ios', initial, null, undefined, reads)
+        const result = await run()
+        assert.equal(reads.length, 0)
+        assert.equal(result.keyboardHiddenAfterTyping, true)
+        assert.deepEqual(actions, initial ? ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text', 'toggle_keyboard']
+            : ['tap', 'toggle_keyboard', 'type_text', 'toggle_keyboard', 'toggle_keyboard'])
+    }
+})
+
+test('a transient hide after iOS typing cannot trigger an extra toggle', async () => {
+    const reads = [{ ms: 250, visible: false }, { ms: 2299, visible: false }, { ms: 150, visible: true }]
+    const { actions, run } = fixture('ios', true, null, undefined, reads)
+    const result = await run()
+    assert.equal(reads.length, 0)
+    assert.equal(result.keyboardHiddenAfterTyping, false)
+    assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text'])
+})
+
+test('iOS must verify the typed field before and after showing a keyboard hidden by hardware input', async () => {
+    for (const failure of ['blurred', 'extra', 'late-hide', 'restore-lost', 'restore-cleared', 'restore-stuck']) {
+        const reads = [{ ms: 500, visible: false }, { ms: failure === 'late-hide' ? 9300 : 2300, visible: false }]
+        const { actions, run } = fixture('ios', false, failure, undefined, reads)
+        await assert.rejects(run(), error => {
+            assert.match(error.message, failure === 'restore-lost' ? /^lost$/ : /Pulse did not confirm/)
+            assert.doesNotMatch(error.message, /827146|Pulse input/)
+            return true
+        })
+        assert.deepEqual(actions, failure.startsWith('restore-') ? ['tap', 'toggle_keyboard', 'type_text', 'toggle_keyboard']
+            : ['tap', 'toggle_keyboard', 'type_text'])
     }
 })
 

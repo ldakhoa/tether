@@ -2067,6 +2067,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                 maxPngBytes: sample.maxPngBytes, screenshotBytes: sample.screenshotBytes,
                 keyboard: sample.keyboard, firstTreeMs: sample.firstTreeMs, maxTreeBytes: sample.maxTreeBytes,
                 focusMs: sample.focusMs, keyboardStableMs: sample.keyboardStableMs,
+                keyboardHiddenAfterTyping: sample.keyboardHiddenAfterTyping,
                 platform, attempt, inputMs: sample.inputMs, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),

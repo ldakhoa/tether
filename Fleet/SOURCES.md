@@ -463,6 +463,8 @@ E421 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs an
 
 E422 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-simulator.mjs, Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/test-flow-fleet.mjs. Repeat E420 and inspect Pulse iOS inventory and the terminal guest removal check. For Android set TETHER_TEST_FLEET_RACE, TETHER_TEST_FLEET_INPUT and TETHER_TEST_FLEET_KEYBOARD to 1 with bash Scripts/test-flow-live.sh android-frame. The Linux job covers the agent directly. For late renewals use TETHER_TEST_PROOF_TIMING=1 and cargo test --locked -p tether-hub-link --lib agent:: in Core.
 
+E423 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, Scripts/test-flow-fleet.mjs and WATCH-MEASUREMENTS. Use E420 and E422. Pulse.m publishes the first responder suffix on editing changes. SimulatorSession.typeText uses hardware keystrokes for these digits. The hosted observation establishes the keyboard state after entry, without proving what caused it. For a local interruption trial, use a temporary ios-frame wrapper. Immediately after the only type_text reply, verify the focused value and a visible keyboard, dismiss it once through the same MCP session, then continue the unmodified keyboard checks. Require one submission and keyboardHiddenAfterTyping set to true. This extra action is limited to the controlled trial.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

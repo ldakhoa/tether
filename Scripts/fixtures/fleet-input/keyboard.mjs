@@ -35,6 +35,8 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
     }
     async function observe(stage, visible, typed, focus) {
         const budget = 10000
+        const expected = 'Pulse value [' + (typed ? text : '') + ']'
+        const needEditedFocus = platform === 'ios' && typed
         const began = focus?.observed ?? now()
         const deadline = began + budget
         let snapshot, previous = focus?.shown, since = began, reads = 0
@@ -52,8 +54,8 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
             const field = value.includes('Pulse input')
             // The app echoes the full edited value, excluding suggestions,
             // partial matches and a successful delivery to the wrong control.
-            const matched = value.includes('Pulse value [' + (typed ? text : '') + ']')
-            const focused = value.includes('Pulse value [] focused')
+            const matched = value.includes(expected)
+            const focused = value.includes(expected + ' focused')
             const current = { field, shown, hidden, matched, focused, empty: value.includes('Pulse value []'), digits: value.includes(text) }
             if (observed >= deadline) {
                 // Record only fixture predicates. A late match is a failure,
@@ -64,19 +66,21 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
                     JSON.stringify(states))
             }
             snapshot = current
-            if ((shown || hidden) && field && matched) {
+            if ((shown || hidden) && field && matched && (!needEditedFocus || focused)) {
                 if (visible === shown) return shown
                 if (visible === undefined && focused) {
-                    // A focused field can precede the keyboard animation. Only
-                    // the first timely focus starts the confirmation window.
-                    if (!focus) {
+                    // After hardware input, a visible keyboard already meets
+                    // the goal. A hidden one must be stable before a new toggle.
+                    if (typed && shown) return true
+                    // Only the first timely empty focus starts a second window.
+                    if (!typed && !focus) {
                         timing.focusMs = Math.round(observed - began)
                         return { shown, observed }
                     }
                     // A change restarts the stability interval, never the deadline.
                     if (previous !== shown) since = observed
                     else if (observed - since >= (shown ? 400 : 2500)) {
-                        timing.keyboardStableMs = Math.round(observed - began)
+                        if (!typed) timing.keyboardStableMs = Math.round(observed - began)
                         return shown
                     }
                     previous = shown
@@ -100,7 +104,14 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
         await send('toggle_keyboard')
         await observe('keyboard display', true, false)
         await send('type_text', { text })
-        await observe('typed text', true, true)
+        // SimulatorSession sends hardware keystrokes. If Pulse confirms
+        // the exact focused edit with the keyboard now hidden, show it
+        // once and still require the full value with the keyboard visible.
+        timing.keyboardHiddenAfterTyping = !(await observe('typed text', undefined, true))
+        if (timing.keyboardHiddenAfterTyping) {
+            await send('toggle_keyboard')
+            await observe('typed text after keyboard display', true, true)
+        }
         if (!visible) {
             await send('toggle_keyboard')
             await observe('text after dismissal', false, true)
