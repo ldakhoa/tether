@@ -227,6 +227,7 @@ E272 L1 / L3 / L6 · 9c476ced lost circuit setup across loopback WebSockets and 
 E273 AUTH / L1 · d54e5e5d rechecks device credentials and live lease on writes to the Mac. Local blocked stream fixture.
 E274 AUTH / L1 · c3383c6c checks the reverse path under backpressure. Rebuilt local hub and demo CLI suites.
 E275 P0-03 / P1-02 · Hosted efb3b3a3 iOS 26.5 passed both private accounts, shared runner proof timed out after installation.
+E276 PERF / P1-02 · c6524c17 adds iOS suite scheduling gap and total host CPU observations, including failures.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
