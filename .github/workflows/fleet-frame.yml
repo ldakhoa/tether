@@ -119,7 +119,8 @@ jobs:
           reports="$(mktemp -d)"
           trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherRemote -j "$JOBS" \
-            --filter 'SessionCleanupTests/' --xunit-output "$reports/leases.xml"
+            --no-parallel --filter 'SessionCleanupTests/|DeviceSessionsAdmissionTests/|HostSessionsTests/staleTakeover|HostSessionsTests/returningAndLeavingAgain|RemoteToolTests/browserBootToolJournals' \
+            --xunit-output "$reports/leases.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --leases "$reports"/leases*.xml
       - name: Verify device identity and registry maintenance exclusion
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

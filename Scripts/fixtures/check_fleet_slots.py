@@ -122,7 +122,22 @@ LINK = {
 }
 
 LEASES = {
+    "TetherRemoteTests.DeviceSessionsAdmissionTests": (
+        "agentCapPreservesNamedLeaseDuringDelayedRenewal(local:inventoryPending:)",
+        "agentCapSkipsAnOlderNamedLeaseWhenALocalDeviceCanMakeRoom()",
+        "idleLocalGuestStaysWhileAnyBrowserIsWatching()",
+    ),
+    "TetherRemoteTests.HostSessionsTests": (
+        "returningAndLeavingAgainInvalidatesTheFirstOffer()",
+        "staleTakeoverCannotClaimTheGuest(change:)",
+    ),
+    "TetherRemoteTests.RemoteToolTests": (
+        "browserBootToolJournalsBeforeDispatch(state:)",
+    ),
     "TetherRemoteTests.SessionCleanupTests": (
+        "browserRestartAndHandoffKeepOriginalBootOwnership(admitted:)",
+        "joinedMacLeavesOutsideAndPreexistingBootsRunning()",
+        "outsideBootCannotConsumeCapacityOrBeEvicted(emulator:idle:)",
         "anotherClaimCannotInvalidateALongFleetBoot()",
         "bootMarkerFollowsColdHoldButClearsAfterWarmRestart(alreadyRunning:)",
         "browserReleaseDuringBootPreservesTheBarrier(alreadyRunning:)",
