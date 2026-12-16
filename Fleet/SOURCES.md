@@ -212,6 +212,7 @@ E257 Local joined-Mac agent boot persistence efda6cd0, deadline guard 835aeff4 a
 E258 8c184c82 shared start journal substitution checks, local iOS 26.3 and Android 15 CLI interruption reruns.
 E259 Hosted 3da32c6b [iOS](https://github.com/ldakhoa/tether/actions/runs/49706502328) private proof timed out after local send. Core macOS retried after runner allocation failure.
 E260 P1-03 · 340d9688 syncs main 0.6.0 and fixes PR workspace lock drift. Local locked metadata and notices passed.
+E261 P0-03 / L6 · 3aaec9ca local ownership proof measurements include the in-flight Watch frame wait. Hosted attribution pending.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
