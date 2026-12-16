@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
-import { suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -1123,11 +1123,17 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
             ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : [])], env)
         let reported = 0
+        let bootCount = 0
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
                 await Promise.race([child.done, delay(1000)])
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
                 assert.equal(child.signalCode, null, 'suite CLI terminated by signal')
+            }
+            if (privateIOS) {
+                const stages = simulatorBootStages(daemon.output)
+                for (const stage of stages.slice(bootCount)) progress('Private simulator boot ' + stage)
+                bootCount = stages.length
             }
             if (iosLogin) {
                 const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
@@ -1135,7 +1141,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 reported = times.length
             }
             const stage = child.exitCode !== null && (worker || iosLogin)
-                ? child.errors.match(/worker check: [a-z0-9 -]+/g)?.at(-1) : undefined
+                ? lastWorkerCheck(child.errors) : undefined
             assert.equal(child.exitCode, null, stage || 'suite ended before checking the assigned device')
             return existsSync(join(directory, 'ready'))
         }, iosLogin ? 6500 : 2200)

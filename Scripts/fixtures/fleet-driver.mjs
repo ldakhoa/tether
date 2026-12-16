@@ -110,6 +110,7 @@ if (platform === 'android') {
     assert.equal(serial, undefined)
     const privateIOS = isolation === 'ios-private'
     const set = process.env.TETHER_SIM_DEVICE_SET
+    if (privateIOS) console.error('worker check: ios private inventory')
     const execute = privateIOS
         ? (await import('./ios-session/private.mjs')).privateCommands(set)
         : execFileSync
@@ -117,6 +118,7 @@ if (platform === 'android') {
     assert.ok(Object.values(listing.devices).flat().some(device => device.udid === id))
     if (privateIOS || isolation === 'ios-login') {
         const { checkLogin } = await import('./ios-session/probe.mjs')
+        if (privateIOS) console.error('worker check: ios private identity')
         await checkLogin(id, loginProbe, listing, execFileSync, undefined, privateIOS ? set : undefined)
         writeFileSync('login-ios', '', { flag: 'wx' })
     }

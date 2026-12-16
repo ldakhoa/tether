@@ -1,6 +1,14 @@
 // The driver and CLI share stderr. Report fixed categories only. Raw
 // output can contain the Watch link, private paths and device identifiers.
 const diagnostics = new Map([
+    ['The Mac could not boot the held device. Check Mac approval and fleet support.', 'boot refused or failed'],
+    ['Fleet readiness check failed. Check the hold, build and platform.', 'readiness failed'],
+    ['Cannot list available simulators with simctl.', 'inventory failed'],
+    ['TETHER_SIM_DEVICE_SET must name an existing absolute directory.', 'invalid device set'],
+    ['Live sharing failed. Check the hub and Mac watch limits.', 'live sharing failed'],
+    ["Fleet admission timed out. Check the Mac's load and device limits.", 'admission timeout'],
+    ['Cannot hold this device. Check availability and the device control token.', 'hold failed'],
+    ['Cannot start the test command.', 'command start failed'],
     ['Boot result unknown. Release was not confirmed.', 'boot result unknown and release unconfirmed'],
     ['Device ownership check timed out.', 'ownership check timeout'],
     ['Fleet connection lost. Check the device state before repeating any input.', 'connection lost'],
@@ -17,8 +25,52 @@ export function suiteDiagnostics(stderr) {
     const labels = new Set()
     for (const line of stderr.split(/\r?\n/)) {
         if (!line.startsWith(prefix)) continue
-        const label = diagnostics.get(line.slice(prefix.length))
+        const message = line.slice(prefix.length)
+        const run = /^(Preparing|Started) Fleet run [a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.exec(message)
+        if (run) labels.add(run[1].toLowerCase() === 'preparing' ? 'preparing run' : 'started run')
+        const label = diagnostics.get(message)
         if (label) labels.add(label)
     }
     return [...labels]
+}
+
+const bootStages = new Set(['starting', 'state', 'bootstatus', 'display', 'interface', 'ready'])
+
+export function simulatorBootStages(output) {
+    const stages = []
+    for (const line of output.split('\n').slice(0, -1)) {
+        let record
+        try { record = JSON.parse(line) } catch { continue }
+        if (record?.event === 'simulator_boot' && bootStages.has(record.stage)) stages.push(record.stage)
+    }
+    return stages
+}
+
+const checks = new Set([
+    'login install', 'login fresh', 'login login', 'login resume', 'fresh install',
+    'runtime permission', 'camera declaration', 'camera user', 'runtime section', 'camera override',
+    'initial state', 'no inherited proxy', 'initial background', 'private storage', 'runtime grant',
+    'background policy', 'local proxy', 'airplane mode', 'ios private inventory', 'ios private identity',
+    'ios fresh install', 'ios camera grant', 'ios reinstall',
+])
+
+export function lastWorkerCheck(stderr) {
+    let last
+    for (const line of stderr.split(/\r?\n/)) {
+        const match = /^(?:Error: |AssertionError \[ERR_ASSERTION\]: )?worker check: (.+)$/.exec(line)
+        if (!match) continue
+        const stage = match[1]
+        if (checks.has(stage)
+            || /^ios (?:seed|resume|reinstall) (?:container|status)$/.test(stage)
+            || /^ios (?:pasteboard|unexpected status) (?:seed|resume|reinstall)$/.test(stage)
+            || /^ios pasteboard sync (?:unsafe|deadline)$/.test(stage)
+            || /^ios (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall)(?: timeout| deadline| exit \d{1,3}| failed)?$/.test(stage)) {
+            last = 'worker check: ' + stage
+        } else if (/^(?:write|state)(?: -?\d+){1,3}$/.test(stage)) {
+            last = 'worker check: probe state failure'
+        } else if (stage.startsWith('background modes ')) {
+            last = 'worker check: background modes'
+        }
+    }
+    return last
 }

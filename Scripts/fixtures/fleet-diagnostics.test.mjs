@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -23,4 +23,29 @@ test('private command, watch and driver output never enters diagnostics', () => 
         'driver: tether-fleet: Run cancelled.',
         'tether-fleet: External command exceeded its time limit.',
     ].join('\n')), ['command timeout'])
+})
+
+test('boot progress accepts complete daemon records with fixed stages only', () => {
+    const event = stage => JSON.stringify({ event: 'simulator_boot', stage, secret: 'private' })
+    const output = ['null', '{', '{"event":"other","stage":"ready"}', event('state'),
+        event('state private'), event(['ready']), event('display'), event('ready')].join('\r\n')
+    assert.deepEqual(simulatorBootStages(output), ['state', 'display'])
+    assert.deepEqual(simulatorBootStages(output + '\n'), ['state', 'display', 'ready'])
+})
+
+test('only exact CLI milestones and driver stages reach job logs', () => {
+    const id = 'a1b2c3d4-1111-2222-3333-444444444444'
+    assert.deepEqual(suiteDiagnostics([
+        'tether-fleet: Preparing Fleet run ' + id,
+        'tether-fleet: Started Fleet run ' + id + ' secret',
+        'tether-fleet: Started Fleet run abc',
+        'tether-fleet: Cannot list available simulators with simctl.',
+    ].join('\n')), ['preparing run', 'inventory failed'])
+    assert.deepEqual(suiteDiagnostics('tether-fleet: Started Fleet run ' + id), ['started run'])
+    assert.equal(lastWorkerCheck('worker check: ios private identity\nworker check: ios private identity secret'),
+        'worker check: ios private identity')
+    assert.equal(lastWorkerCheck('Error: worker check: ios launch seed timeout'), 'worker check: ios launch seed timeout')
+    assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
+    assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
+    assert.equal(lastWorkerCheck('worker check: private token'), undefined)
 })
