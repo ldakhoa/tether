@@ -14,10 +14,25 @@ public actor DeviceRegistry {
     // A new object marks each uninterrupted period of unambiguous ownership.
     // Keep entries only for visible devices. Suspended callers retain their own token.
     private final class Presence: Sendable {
-        let current = Mutex(true)
+        // A state change retires a pending proof, but not the registration
+        // used for ownership and cleanup across a normal boot.
+        final class Report: Sendable {
+            let state: DeviceState
+            init(_ state: DeviceState) { self.state = state }
+        }
+
+        let report: Mutex<Report?>
         let token = UUID()
+        let id: String
         let backendID: String
-        init(_ backendID: String) { self.backendID = backendID }
+        let kind: DeviceKind
+
+        init(_ device: DeviceDescriptor) {
+            id = device.id.rawValue
+            backendID = device.backendID
+            kind = device.kind
+            report = Mutex(Report(device.state))
+        }
     }
     private var presence: [DeviceID: Presence] = [:]
     private var conflicts: Set<String> = []
@@ -67,8 +82,18 @@ public actor DeviceRegistry {
     public func registeredDevices() -> [(device: DeviceDescriptor, token: UUID, current: @Sendable () -> Bool)] {
         inventory.compactMap { device in
             guard let entry = presence[device.id] else { return nil }
-            return (device, entry.token, { @Sendable in entry.current.withLock { $0 } })
+            return (device, entry.token, { @Sendable in entry.report.withLock { $0 != nil } })
         }
+    }
+
+    /// Check a pinned virtual device against the same conflict-free inventory
+    /// as devices(). The check stays false after any change of state or owner.
+    public func virtualDeviceCheck(_ id: String, state: DeviceState) -> (@Sendable () -> Bool)? {
+        guard state == .booted || state == .shutdown,
+              let entry = presence[DeviceID(id)], entry.id.utf8.elementsEqual(id.utf8),
+              entry.kind == .simulator || entry.kind == .emulator,
+              let observed = entry.report.withLock({ $0 }), observed.state == state else { return nil }
+        return { entry.report.withLock { $0 === observed } }
     }
 
     /// Asks every backend for its devices now. A backend that fails contributes its last
@@ -408,7 +433,12 @@ public actor DeviceRegistry {
     }
 
     private func apply(_ devices: [DeviceDescriptor], from backendID: String) {
-        guard snapshots[backendID] != devices else { return }
+        // Swift String equality treats canonically equivalent IDs as equal.
+        // A byte-level ID change still replaces a pinned registration.
+        if let previous = snapshots[backendID], previous == devices,
+           zip(previous, devices).allSatisfy({ a, b in a.id.rawValue.utf8.elementsEqual(b.id.rawValue.utf8) }) {
+            return
+        }
         snapshots[backendID] = devices
         // IDs are case-insensitive in lookup and are the key for both session
         // caches and Fleet holds. Suppress every conflicting row, in any order.
@@ -418,16 +448,20 @@ public actor DeviceRegistry {
         inventory = rows.filter { !conflicts.contains($0.id.rawValue.lowercased()) }
         var current: [DeviceID: Presence] = [:]
         for device in inventory {
-            if let previous = presence[device.id], previous.backendID == device.backendID {
+            if let previous = presence[device.id], previous.backendID == device.backendID,
+               previous.id.utf8.elementsEqual(device.id.rawValue.utf8), previous.kind == device.kind {
+                previous.report.withLock { report in
+                    if report?.state != device.state { report = Presence.Report(device.state) }
+                }
                 current[device.id] = previous
             } else {
-                current[device.id] = Presence(device.backendID)
+                current[device.id] = Presence(device)
             }
         }
         // Revoke stale snapshots before publishing the replacement. Consumers
         // may be blocked while their asynchronous inventory stream catches up.
         for (id, old) in presence where current[id] !== old {
-            old.current.withLock { $0 = false }
+            old.report.withLock { $0 = nil }
         }
         presence = current
         notifyListeners()

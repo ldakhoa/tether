@@ -3,6 +3,72 @@ import TetherCore
 import TetherCoreTesting
 
 struct DeviceIdentityTests {
+    @Test func virtualProofTracksStateWithinOneRegistration() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        var device = FakeBackend.sampleDevices()[0]
+        let id = device.id.rawValue
+        backend.setDevices([device])
+        await registry.refresh()
+        let initial = try #require(await registry.registeredDevices().first)
+        let booted = try #require(await registry.virtualDeviceCheck(id, state: .booted))
+        #expect(booted())
+        #expect(await registry.virtualDeviceCheck(id.lowercased(), state: .booted) == nil)
+        #expect(await registry.virtualDeviceCheck(device.name, state: .booted) == nil)
+        device.name = "Renamed"
+        backend.setDevices([device])
+        await registry.refresh()
+        #expect(booted())
+
+        // A state change during renewal invalidates the proof even if the
+        // device returns to the original state before the next check.
+        device.state = .shuttingDown
+        backend.setDevices([device])
+        await registry.refresh()
+        #expect(!booted())
+        #expect(await registry.virtualDeviceCheck(id, state: .shuttingDown) == nil)
+        device.state = .booted
+        backend.setDevices([device])
+        await registry.refresh()
+        #expect(!booted())
+        #expect(initial.current())
+        let next = try #require(await registry.virtualDeviceCheck(id, state: .booted))
+        device.kind = .physical
+        backend.setDevices([device])
+        await registry.refresh()
+        #expect(!next())
+        #expect(!initial.current())
+        #expect(await registry.virtualDeviceCheck(id, state: .booted) == nil)
+    }
+
+    @Test func virtualProofRequiresContinuousByteExactIdentity() async throws {
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        let original = "CAF\u{C9}"
+        let alias = "CAFE\u{301}"
+        func row(_ id: String) -> DeviceDescriptor {
+            DeviceDescriptor(id: DeviceID(id), name: "Tablet", kind: .emulator, platform: .android,
+                             osVersion: "15", modelName: "Tablet", state: .shutdown, backendID: backend.id)
+        }
+        backend.setDevices([row(original)])
+        await registry.refresh()
+        let registered = try #require(await registry.registeredDevices().first)
+        let check = try #require(await registry.virtualDeviceCheck(original, state: .shutdown))
+        #expect(await registry.virtualDeviceCheck(alias, state: .shutdown) == nil)
+        backend.setDevices([row(alias)])
+        await registry.refresh()
+        #expect(!registered.current())
+        #expect(!check())
+        #expect(await registry.virtualDeviceCheck(original, state: .shutdown) == nil)
+        let replacement = try #require(await registry.virtualDeviceCheck(alias, state: .shutdown))
+        backend.setDevices([])
+        await registry.refresh()
+        backend.setDevices([row(alias)])
+        await registry.refresh()
+        #expect(!replacement())
+        #expect(await registry.virtualDeviceCheck(alias, state: .shutdown) != nil)
+    }
+
     @Test func duplicateIDsDoNotChooseTheFirstBackend() async throws {
         let left = FakeBackend(id: "left")
         let right = FakeBackend(id: "right")
