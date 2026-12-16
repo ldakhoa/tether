@@ -292,6 +292,12 @@ The token can come from the `TETHER_HUB_TOKEN` environment variable instead, nev
 command line, where other users of the Mac would see it. `tether serve` refuses a token file that
 other users can read, and says how to fix it.
 
+Keep client credentials out of the host's environment. After reading
+its host token, the joining daemon removes `TETHER_HUB_TOKEN`,
+`TETHER_HUB_API_TOKEN`, `TETHER_HUB_RUN_TOKEN` and `TETHER_AUTH_TOKEN`
+before launching children such as emulators. This does not scrub
+other secrets or change the environment of already running processes.
+
 The Mac stays joined until `tether serve` stops; the hub then shows it as not connected at once.
 The terminal (and `--json`) says when the Mac joins, under the name the hub knows it by, when the
 link drops and comes back, and when the hub refuses the Mac. A token the hub does not know, for

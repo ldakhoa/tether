@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
 import { admissionSample, ownershipSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -365,6 +365,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const { delayedHub } = await import('./fixtures/fleet-delay.mjs')
         daemonOrigin = await delayedHub(context, address, Number(process.env.TETHER_TEST_LINK_DELAY_MS))
     }
+    const probeCredentials = commandLoss && android ? {
+        TETHER_AUTH_TOKEN: 'test-auth-sentinel',
+        TETHER_HUB_API_TOKEN: 'test-control-sentinel',
+        TETHER_HUB_RUN_TOKEN: 'test-writer-sentinel',
+    } : {}
     const startDaemon = (credential = host, state = demoState ?? 'daemon', endpoint = socket) => start('tether-daemon', [
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
@@ -379,7 +384,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         ...(pooled ? ['--fleet-worker-pool', workerPool] : []),
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
-    ], { TETHER_TEST_PROOF_TIMING: '1', TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
+    ], { ...probeCredentials, TETHER_TEST_PROOF_TIMING: '1', TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
     let daemon = startDaemon()
     async function watchFrame(link, sample, duringWatch, receive) {
         const url = new URL(link)
@@ -1417,6 +1422,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.ok(Number.isSafeInteger(driverPID) && driverPID > 1)
             process.kill(driverPID, 0)
             assert.equal(child.exitCode, null)
+            let inherited
+            if (guest) {
+                // Observe only this disposable child. Never include its environment in diagnostics.
+                const { stdout: listing, status } = spawnSync('/bin/ps', ['-Eww', '-p', String(pid), '-o', 'command='],
+                    { encoding: 'utf8', timeout: 3000 })
+                assert.equal(status, 0)
+                assert.ok(listing.includes('ANDROID_AVD_HOME=' + process.env.ANDROID_AVD_HOME))
+                assert.ok(!listing.includes(host.token), 'emulator inherited host token')
+                inherited = Object.values(probeCredentials).filter(value => listing.includes(value)).length
+            }
             const interruptedAt = performance.now()
             const { row } = await verifyQuarantine({
                 daemon, marker, pending: target, challenger, inventoryRows, until, progress,
@@ -1454,6 +1469,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.equal(final.failureKind, 'environment')
             assert.equal(final.errorMessage, final.flows[0].failureMessage)
             assert.match(final.errorMessage, /release was not confirmed/i)
+            if (guest) assert.equal(inherited, 0, 'emulator inherited Fleet credentials')
             progress('Interrupted driver exited, Watch ended and run recorded unconfirmed release')
             return run.id
         }

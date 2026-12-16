@@ -15,6 +15,14 @@ import TetherWebInspector
 
 public enum Daemon {
     public static func run(_ options: DaemonOptions) async throws {
+        // The host credential is already parsed. Children such as Android
+        // emulators may outlive this process and need no Fleet client tokens.
+        if options.hub != nil {
+            for key in [DaemonOptions.hubTokenVariable, "TETHER_HUB_API_TOKEN", "TETHER_HUB_RUN_TOKEN", "TETHER_AUTH_TOKEN"] {
+                unsetenv(key)
+            }
+        }
+
         let output = DaemonOutput(json: options.json)
         let (stops, stop) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         // Closing the terminal stops the daemon the same way, so no device is left on its capture
@@ -35,9 +43,6 @@ public enum Daemon {
             signals.forEach { $0.cancel() }
             stop.finish()
         }
-
-        // Nothing the daemon starts (simctl, adb, a build) needs the hub token.
-        if options.hub != nil { unsetenv(DaemonOptions.hubTokenVariable) }
 
         let scratch = options.demo && options.stateDirectory == nil
         let state = options.stateDirectory ?? (scratch
