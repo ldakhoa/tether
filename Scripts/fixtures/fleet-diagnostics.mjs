@@ -78,3 +78,20 @@ export function lastWorkerCheck(stderr) {
     }
     return last
 }
+
+// Only expose the three numeric fields. The rest of stderr may contain
+// private paths, Watch URLs or arbitrary output from the foreground suite.
+export function admissionSample(stderr) {
+    const prefix = 'tether-fleet: Admission '
+    const lines = stderr.split(/\r?\n/).filter(line => line.startsWith(prefix))
+    if (lines.length !== 1) return
+    try {
+        const value = JSON.parse(lines[0].slice(prefix.length))
+        const { grants, requestToGrantUs, bootRequestUs } = value
+        const duration = n => Number.isSafeInteger(n) && n >= 0
+        if (Object.keys(value).length === 3 && Number.isSafeInteger(grants) && grants > 0
+            && duration(requestToGrantUs) && (bootRequestUs === null || duration(bootRequestUs))) {
+            return { grants, requestToGrantUs, bootRequestUs }
+        }
+    } catch {}
+}

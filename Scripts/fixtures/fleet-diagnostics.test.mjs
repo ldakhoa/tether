@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -50,4 +50,20 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
     assert.equal(lastWorkerCheck('worker check: background modes secret'), 'worker check: background modes')
     assert.equal(lastWorkerCheck('worker check: runtime grant'), 'worker check: runtime grant')
     assert.equal(lastWorkerCheck('worker check: private token'), undefined)
+})
+
+test('suite timings exclude unrelated output and reject ambiguous or unsafe samples', () => {
+    const prefix = 'tether-fleet: Admission '
+    const sample = { grants: 2, requestToGrantUs: 2100000, bootRequestUs: 9453200 }
+    const line = prefix + JSON.stringify(sample)
+    assert.deepEqual(admissionSample('secret\r\n' + line + '\r\nprivate'), sample)
+    const warm = { ...sample, bootRequestUs: null }
+    assert.deepEqual(admissionSample(prefix + JSON.stringify(warm)), warm)
+    for (const bad of ['secret', prefix + '{', line + '\n' + line, 'driver ' + line]) {
+        assert.equal(admissionSample(bad), undefined)
+    }
+    for (const patch of [{ grants: 0 }, { requestToGrantUs: -1 }, { token: 'private' },
+        { bootRequestUs: 'secret' }, { bootRequestUs: undefined }, { bootRequestUs: 1e19 }]) {
+        assert.equal(admissionSample(prefix + JSON.stringify({ ...sample, ...patch })), undefined)
+    }
 })

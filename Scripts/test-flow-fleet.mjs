@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
-import { lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -1139,7 +1139,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         if (privateIOS) env.TETHER_SIM_DEVICE_SET = privateSet
         if (suiteVideo) args.push('--share-video')
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
-        const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
+        const launched = performance.now()
+        const child = start('tether-fleet', [...args, '--timings', '--junit', 'suite.xml', '--share-live', '--',
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : privateIOS ? target.udid : process.env.TETHER_SIM_UDIDS,
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
             ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : []),
@@ -1186,7 +1187,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(active.deviceReset.devices[0].cold, !warm)
         assert.ok(!child.errors.includes('live view not linked to the run'), 'Watch owner mismatch')
         assert.equal(active.watchSessionIds.length, 1)
-        assert.ok(await watchFrame(`${origin}/watch#${active.watchSessionIds[0]}`) > 0)
+        const frame = {}
+        const watching = performance.now()
+        assert.ok(await watchFrame(`${origin}/watch#${active.watchSessionIds[0]}`, frame) > 0)
         const held = () => devices().then(list => list.find(device => device.sessionId === target.sessionId))
         await until('exclusive suite hold', async () => (await held())?.busy)
         const contender = start('tether-fleet', [...args, '--', '/usr/bin/touch', 'conflict'], env)
@@ -1305,6 +1308,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.equal(detail.flows[0].failureMessage, 'External command exceeded its time limit.')
             await confirmShutdown('timed out device shutdown')
         }
+        const timing = admissionSample(child.errors)
+        assert.ok(timing, 'missing or ambiguous admission sample')
+        assert.equal(timing.bootRequestUs === null, warm)
+        context.diagnostic('Fleet suite timing ' + JSON.stringify({
+            platform: android ? 'android' : 'ios', warm, ...timing, width: frame.width, height: frame.height,
+            launchToWatchPngUs: Math.round((frame.received - launched) * 1000),
+            watchToPngUs: Math.round((frame.received - watching) * 1000),
+        }))
         return run.id
     }
     async function standalone() {
