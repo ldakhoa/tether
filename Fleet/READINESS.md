@@ -1795,6 +1795,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E281 · P0-04 / L1 · At 16ed49f1 a delayed fake shutdown let DeviceRegistry return a fresh session, boot and delete the same target before the backend replied. No remote authorization bypass demonstrated. In 515525ba shutdown, erase, delete, wipe and unpair exclude overlapping registry calls for that ID through backend completion and successful-path refresh. DeviceIdentityTests.shutdownExcludesOtherWorkUntilTheBackendReturns checks both success and thrown error, continued access to another device and release of the transient registry guard. Fleet shutdown failure quarantine remains a separate DeviceSessions responsibility. Local warnings-as-errors runs passed 249 Core, 415 Remote and 14 HubLink tests. Already-dispatched work, separate registries and live device failure recovery remain outside this regression.
 
+- E282 · P0-04 / L1 · 958d33fb adds a separate DeviceIdentityTests step to fleet-frame.yml after the live checks, conditional on a successful build and no cancellation. The identity verifier requires exactly one passing xUnit record for each of five methods including E280 and E281. Local workflow command verified 5/5, actionlint and 10 verifier tests passed including rejection of substituted lease reports. Swift xUnit aggregates parameter variants by method. Hosted execution of this new step is pending.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
