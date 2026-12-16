@@ -253,6 +253,12 @@ struct FleetUSBTests {
         let member = UUID()
         let sessions = fixture.sessions
         await sessions.connect(member, person: .member(id: "member", name: "Test Member"), listener: SessionListener())
+        // The registry delivers its snapshot to DeviceSessions asynchronously.
+        // Send one show only once the alias is actually registered there.
+        for _ in 0..<100 where await sessions.deviceName(alias) != phone.modelName {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(await sessions.deviceName(alias) == phone.modelName)
         await sessions.show(member, devices: [phone.id.rawValue, "unknown", alias])
         #expect(await sessions.states().map(\.deviceID) == [alias])
         fixture.usb.reset()
@@ -355,7 +361,13 @@ struct FleetUSBTests {
         #expect(next != alias)
         await #expect(throws: (any Error).self) { try await browser.screenshot(of: alias) }
         #expect(try await !browser.screenshot(of: next).png.isEmpty)
-        #expect(!local.isInvalidated)
+        // An unplug retires the underlying registration. Reconnecting the same
+        // hardware must never let the old browser session control its replacement.
+        let replacement = try #require(fixture.backend.fakeSession(for: phone.id))
+        #expect(local.isInvalidated)
+        #expect(replacement !== local)
+        #expect(!replacement.isInvalidated)
+        #expect(replacement.events.isEmpty)
         fixture.usb.reset()
     }
 }

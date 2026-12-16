@@ -403,6 +403,8 @@ E393 AUTH-MEMBER · H/web/library.js, Packages/TetherWebShared/FleetReview.tsx a
 
 E394 L1 L4 AUTH · Core/crates/tether-core/tests/device_holds.rs pinned_tap_intents_stay_local_and_recheck_ownership_after_hit_testing, tools/exec.rs, tools/routing.rs, TetherDaemonCore/DaemonBrowser.swift, BrowserCaptureTests, BrowserJevSettings and JevAPIKeyStoreTests. Check both explicit targeting and post-tap observations with cargo test -p tether-core -p tether-ffi, run the named Swift suites and Scripts/test-flow-fleet.mjs with TETHER_TEST_FLEET_BROWSER=1.
 
+E395 L1 USB · App/Tests/FleetUSBTests.swift, TetherCore/DeviceRegistry and TetherRemoteHost/DeviceSessions+Registry. Run xcodebuild test for the macOS Tether scheme with -only-testing:TetherTests/FleetUSBTests. Verify independent unshare and unplug paths, a fresh session and denial of stale grants.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
