@@ -574,17 +574,14 @@ async fn relay(
     }
     let mut watch = live::Watch::default();
     loop {
-        let (request, timer) = timeout(
-            agent::IDLE,
-            watch.next(shared, hash, &mut client, &mut host),
-        )
-        .await??;
+        let (request, timer) =
+            timeout(agent::IDLE, watch.next(&mut client, &mut host, permitted)).await??;
         timer.mark("dequeued");
         if !permitted() {
             return Ok(());
         }
         if let Some(reply) = watch
-            .handle(shared, hash, session, &request, &mut host)
+            .handle(shared, hash, session, &request, &mut host, permitted)
             .await?
         {
             timeout(

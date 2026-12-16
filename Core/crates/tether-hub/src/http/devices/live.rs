@@ -6,11 +6,11 @@ use tether_hub_link::agent::local::ProofTimer;
 use tether_hub_link::agent::{ACTIVITY, FRAME, MAX_REQUEST, Reply, Request, SHARE, receive, send};
 use tether_hub_link::watch::capture::{ENABLED, Session, Update};
 use tether_hub_link::watch::{FRAME_LIMIT, valid_frame};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::time::{Interval, MissedTickBehavior, interval, timeout};
 
 use super::super::watch::Publication;
-use super::{Circuit, Shared};
+use super::{Circuit, Shared, outbound::Writer};
 
 #[derive(Default)]
 pub(super) struct Watch {
@@ -30,6 +30,7 @@ impl Watch {
         session: &str,
         request: &Request,
         host: &mut Circuit,
+        permitted: impl Fn() -> bool + Copy + Unpin,
     ) -> io::Result<Option<Reply>> {
         let reply = match request.tool.as_str() {
             SHARE if self.feed.is_none() && request.arguments.is_empty() => {
@@ -39,11 +40,11 @@ impl Watch {
                     }));
                 };
                 let response: Reply = timeout(Duration::from_secs(5), async {
-                    send(host, request, MAX_REQUEST).await?;
+                    send(&mut Writer::new(host, permitted), request, MAX_REQUEST).await?;
                     receive(host, MAX_REQUEST).await
                 })
                 .await??;
-                if !matches!(response, Reply::WatchEnabled) || !shared.allows_device_agent(hash) {
+                if !matches!(response, Reply::WatchEnabled) || !permitted() {
                     return Ok(Some(Reply::Failed {
                         message: "This Mac cannot share live sessions.".into(),
                     }));
@@ -80,10 +81,9 @@ impl Watch {
 
     pub(super) async fn next(
         &mut self,
-        shared: &Shared,
-        hash: &str,
         client: &mut Circuit,
         host: &mut Circuit,
+        permitted: impl Fn() -> bool + Copy + Unpin,
     ) -> io::Result<(Request, ProofTimer)> {
         // Include any wait for an already-dispatched Watch frame in relay timing.
         let incoming = async {
@@ -106,10 +106,7 @@ impl Watch {
                 .as_ref()
                 .is_some_and(|(publication, _)| publication.viewed())
             {
-                if !shared.allows_device_agent(hash) {
-                    return Err(ErrorKind::PermissionDenied.into());
-                }
-                let capture = timeout(Duration::from_secs(5), capture(host));
+                let capture = timeout(Duration::from_secs(5), capture(host, permitted));
                 tokio::pin!(capture);
                 let (request, frame) = tokio::select! {
                     biased;
@@ -122,8 +119,10 @@ impl Watch {
                 };
                 if let Some(png) = frame
                     && let Some((publication, _)) = &self.feed
-                    && shared.allows_device_agent(hash)
                 {
+                    if !permitted() {
+                        return Err(ErrorKind::PermissionDenied.into());
+                    }
                     publication.frame(png.into());
                 }
                 if let Some(request) = request {
@@ -134,13 +133,19 @@ impl Watch {
     }
 }
 
-async fn capture(host: &mut Circuit) -> io::Result<Option<Vec<u8>>> {
+async fn capture(
+    host: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    permitted: impl Fn() -> bool + Copy + Unpin,
+) -> io::Result<Option<Vec<u8>>> {
     let request = Request {
         tool: FRAME.into(),
         arguments: Default::default(),
     };
-    send(host, &request, MAX_REQUEST).await?;
+    send(&mut Writer::new(host, permitted), &request, MAX_REQUEST).await?;
     let size = host.read_u32().await? as usize;
+    if !permitted() {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
     if size == 0 {
         return Ok(None);
     }
@@ -153,4 +158,27 @@ async fn capture(host: &mut Circuit) -> io::Result<Option<Vec<u8>>> {
         return Err(ErrorKind::InvalidData.into());
     }
     Ok(Some(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use tokio::io::{AsyncWriteExt, duplex};
+
+    #[tokio::test]
+    async fn lost_lease_blocks_watch_request_and_late_frame_header() {
+        let (mut relay, mut mac) = duplex(1024);
+        let allowed = Cell::new(false);
+        let result = capture(&mut relay, || allowed.get()).await;
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        allowed.set(true);
+        let (result, ()) = tokio::join!(capture(&mut relay, || allowed.get()), async {
+            let request: Request = receive(&mut mac, MAX_REQUEST).await.unwrap();
+            assert_eq!(request.tool, FRAME);
+            allowed.set(false);
+            mac.write_u32(0).await.unwrap();
+        });
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
 }
