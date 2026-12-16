@@ -220,6 +220,7 @@ E265 P1-02 / L6 · d771de33 and e4dad21b separate renewal timeout, owner refusal
 E266 AUTH / L1 / L3 · 0bb5447b blocks late grants following token revocation during Mac preparation. Local loopback and demo coverage.
 E267 L1 / P1-02 · 2531a507 charges circuit setup against the selected Mac lifetime. Paused clock and local demo coverage.
 E268 P0-03 / L6 · GitHub iOS 26.5 run 49715445139 on 06dbc036 failed both cold boots before native verification.
+E269 L6 / P1-02 · 15d13a5e guards Mac lease mutation after Swift cancellation. Reproduced with local SessionCleanupTests.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
