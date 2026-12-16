@@ -836,9 +836,9 @@ async fn pairing(shared: &Shared, request: Request<Incoming>, id: &str) -> Respo
     }
 }
 
-/// `POST /api/hosts/<id>/end-session` with `{"device": "<id>"}`: ends the signed-in member's
-/// own session on a device of Mac `id`, which frees the device (and shuts it down if the session
-/// started it). The Mac checks that the member holds the device; the hub only passes on who asks.
+/// End or transfer the member hold identified by the current device and session report.
+/// Only a legacy Mac may accept a device-only end from the reported owner. The Mac
+/// checks ownership and the supplied session ID again before acting.
 async fn change_session(
     shared: &Shared,
     request: Request<Incoming>,

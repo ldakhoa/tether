@@ -25,6 +25,9 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 /// A Mac that keeps sessions, with devices a test sets, recording what the hub asks of it.
 #[derive(Default)]
 struct SessionMac {
+    transfer: bool,
+    confirmation: bool,
+    live_grace: bool,
     devices: Mutex<Vec<DeviceSummary>>,
     pairings: Mutex<Vec<Option<MemberRef>>>,
     graces: Mutex<Vec<Duration>>,
@@ -35,6 +38,15 @@ struct SessionMac {
 
 #[async_trait::async_trait]
 impl HostActions for SessionMac {
+    fn supports_transfer(&self) -> bool {
+        self.transfer
+    }
+    fn supports_confirmation(&self) -> bool {
+        self.confirmation
+    }
+    fn supports_disconnect_grace(&self) -> bool {
+        self.live_grace
+    }
     async fn start_pairing(&self, _: &str, member: Option<MemberRef>) -> Result<String, String> {
         self.pairings.lock().unwrap().push(member);
         Ok("123456".into())
@@ -370,6 +382,77 @@ fn end_request(fleet: &Fleet, cookie: &str, device: &str) -> impl Future<Output 
 }
 
 #[tokio::test]
+async fn never_dispatches_an_ambiguous_device_only_end() {
+    let fleet = Fleet::start("stale-session-end").await;
+    let page = PageServer::start("host-a").await;
+    let token = fleet.add_mac("Studio Mac");
+    let cookie = fleet.join().await;
+    let member = MemberRef {
+        id: fleet.get("/api/fleet", &cookie).await.json()["member_id"]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+        name: "Test team".into(),
+    };
+    let own = session(HOLDER_MEMBER, Some(member), None);
+    let phone = device(1, "Phone", Some(own.clone()));
+    for mac in [
+        SessionMac {
+            transfer: true,
+            ..Default::default()
+        },
+        SessionMac {
+            confirmation: true,
+            ..Default::default()
+        },
+        SessionMac {
+            live_grace: true,
+            ..Default::default()
+        },
+        SessionMac::default(),
+    ] {
+        let mac = Arc::new(mac);
+        let mut exact = own.clone();
+        exact.id = Some("previous".into());
+        // Even before the first exact report, modern links cannot fall back to
+        // device-only ends. Older links are identified once they report an ID.
+        let mut devices = vec![phone.clone(), device(2, "Free", None)];
+        if !mac.transfer && !mac.confirmation && !mac.live_grace {
+            devices.push(device(3, "Tablet", Some(exact.clone())));
+        }
+        *mac.devices.lock().unwrap() = devices;
+        let connector = fleet
+            .connect_actions(&token, &page, mac.clone(), true)
+            .await;
+        let listed =
+            async || fleet.get("/api/fleet", &cookie).await.json()["hosts"][0]["devices"].clone();
+        eventually("initial holds arrive", async || {
+            listed().await[0]["name"] == "Phone"
+        })
+        .await;
+        let refused = async |id: &str| {
+            let response = end_request(&fleet, &cookie, id).await;
+            assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text());
+            assert!(
+                mac.ends.lock().unwrap().is_empty(),
+                "device-only end reached the Mac for {id}"
+            );
+        };
+        refused("missing").await;
+        refused(&device(2, "Free", None).id).await;
+        refused(&phone.id).await;
+        *mac.devices.lock().unwrap() = vec![device(1, "Replacement", Some(own.clone()))];
+        connector.devices_changed();
+        eventually("replacement hold arrives", async || {
+            listed().await[0]["name"] == "Replacement"
+        })
+        .await;
+        refused(&phone.id).await;
+        connector.stop().await;
+    }
+}
+
+#[tokio::test]
 async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
     let fleet = Fleet::start_with_grace("end-session", Duration::from_secs(90)).await;
     let (_, other_secret) = admin::add_invite(&fleet.state, "Other team").unwrap();
@@ -420,7 +503,7 @@ async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
     assert_eq!(host["admission"], true);
     assert_eq!(host["load_limit"], 80);
 
-    // Another member cannot end it: the hub asks on their behalf, and the Mac says no.
+    // The hub refuses a device-only end from anyone except the reported owner.
     let refused = end_request(
         &fleet,
         &other_cookie,
@@ -428,7 +511,7 @@ async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
     )
     .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text());
-    assert!(refused.text().contains("not yours"), "{}", refused.text());
+    assert!(mac.ends.lock().unwrap().is_empty());
     assert!(mac.devices.lock().unwrap()[0].session.is_some());
 
     // Without a cookie, or from another origin, nothing reaches the Mac.
@@ -448,7 +531,7 @@ async fn ends_a_members_own_session_on_the_mac_and_no_one_elses() {
         )
         .await;
     assert_eq!(foreign.status, StatusCode::FORBIDDEN);
-    assert_eq!(mac.ends.lock().unwrap().len(), 1);
+    assert!(mac.ends.lock().unwrap().is_empty());
 
     // The member who holds it ends it.
     let ended = end_request(&fleet, &cookie, "00000000-0000-0000-0000-00000000A001").await;
@@ -475,9 +558,12 @@ async fn shows_which_mac_is_over_the_limit_and_asks_an_old_one_for_nothing_new()
             "memory_total_bytes": 17_179_869_184u64, "starting_device": starting})
         .to_string()
     };
+    let owner = fleet.get("/api/fleet", &cookie).await.json()["member_id"].clone();
     let waiting_device = serde_json::json!({"type": "devices", "devices": [
         {"id": "00000000-0000-0000-0000-00000000A001", "name": "Test iPhone", "kind": "simulator",
          "platform": "iOS", "state": "booting",
+         "session": {"state":"held", "holder":"member", "since":1_800_000_000,
+                     "member":{"id":owner, "name":"Test team"}},
          "start": {"reason": "another_starting", "until": 1_800_000_060}}
     ]})
     .to_string();
@@ -579,6 +665,7 @@ async fn shows_which_mac_is_over_the_limit_and_asks_an_old_one_for_nothing_new()
         }
     };
     assert_eq!(asked["type"], "end_session");
+    assert!(asked.get("target").is_none());
     assert_eq!(asked["device"], "00000000-0000-0000-0000-00000000A001");
     let answer = serde_json::json!({"type": "session_end_answer", "request": asked["request"],
         "ended": false, "reason": "That session is not yours to end."});

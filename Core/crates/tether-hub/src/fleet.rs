@@ -87,6 +87,7 @@ pub struct HostFeatures {
     pub single_use: bool,
     /// It keeps one person per device and says who holds each one.
     pub sessions: bool,
+    pub confirm_sessions: bool,
     /// It takes the fleet's load limit and agents' cap, refuses a free device while over the
     /// limit, and says when a device waits to start.
     pub admission: bool,
@@ -127,6 +128,9 @@ pub enum Rescan {
 /// A connected Mac.
 pub struct LiveHost {
     browser_disabled: bool,
+    // Legacy Macs can end their own member's hold without an ID. Never downgrade
+    // once this connection advertises exact holds or reports an ID.
+    requires_session_id: bool,
     disconnect_grace: bool,
     pub device_agent: bool,
     pub agents_only: bool,
@@ -763,7 +767,10 @@ impl Shared {
             tether_version,
             sessions: features.sessions,
             admission: features.sessions && features.admission,
-            end_session: features.sessions && features.end_session,
+            end_session: !browser_disabled && features.sessions && features.end_session,
+            requires_session_id: features.transfer_session
+                || features.confirm_sessions
+                || features.disconnect_grace,
             transfer_session: !browser_disabled && features.sessions && features.transfer_session,
             manage_devices: !browser_disabled && features.sessions && features.manage_devices,
             device_agent,
@@ -867,6 +874,12 @@ impl Shared {
             for device in &mut devices {
                 if !host.sessions {
                     device.session = None;
+                } else if device
+                    .session
+                    .as_ref()
+                    .is_some_and(|hold| hold.id.is_some())
+                {
+                    host.requires_session_id = true;
                 }
                 if !host.admission {
                     device.start = None;
@@ -1271,39 +1284,41 @@ impl Shared {
                     "This Mac runs an older Tether that cannot end a session from here; open the device and end it there.".to_owned(),
                 );
             }
-            let reported = host
-                .devices
-                .iter()
-                .find(|entry| entry.id == device)
-                .and_then(|entry| entry.session.as_ref());
-            if reported.and_then(|hold| hold.id.as_deref()) != session {
-                return Err("The session changed. Refresh and choose it again.".into());
+            const CHANGED: &str = "The session changed. Refresh and choose it again.";
+            let mut matching = host.devices.iter().filter(|entry| entry.id == device);
+            let reported = matching
+                .next()
+                .and_then(|entry| entry.session.as_ref())
+                .ok_or(CHANGED)?;
+            if matching.next().is_some()
+                || host.cancel.is_cancelled()
+                || member.cancel.is_cancelled()
+                || reported.id.as_deref() != session
+                || (session.is_none() && host.requires_session_id)
+            {
+                return Err(CHANGED.into());
             }
-            let target = if let Some(session) = session {
-                let owner = reported
-                    .filter(|hold| {
-                        hold.holder == "member" && matches!(hold.state.as_str(), "held" | "waiting")
-                    })
-                    .and_then(|hold| hold.member.as_ref())
-                    .ok_or("Only fleet member sessions can be ended here.")?;
-                if owner.id != member.id && !admin {
-                    return Err("Only an administrator can end another member's session.".into());
-                }
-                Some(tether_hub_link::protocol::SessionTarget {
-                    id: session.to_owned(),
-                    administrator: owner.id != member.id,
+            let owner = reported
+                .member
+                .as_ref()
+                .filter(|_| {
+                    reported.holder == HOLDER_MEMBER
+                        && matches!(reported.state.as_str(), "held" | "waiting")
                 })
-            } else {
-                None
-            };
+                .ok_or("Only fleet member sessions can be ended here.")?;
+            if owner.id != member.id && (!admin || session.is_none()) {
+                return Err("Only an administrator can end another member's exact session.".into());
+            }
+            let target = session.map(|session| tether_hub_link::protocol::SessionTarget {
+                id: session.to_owned(),
+                administrator: owner.id != member.id,
+            });
             let message = if let Some(replacement) = replacement {
-                if !host.transfer_session || !admin || member.cancel.is_cancelled() {
+                if !host.transfer_session || !admin {
                     return Err("Session takeover is unavailable.".into());
                 }
                 let target = target
-                    .filter(|target| {
-                        target.administrator && reported.is_some_and(|hold| hold.state == "held")
-                    })
+                    .filter(|target| target.administrator && reported.state == "held")
                     .ok_or("Choose another member's connected session.")?;
                 HubMessage::TransferSession {
                     request,

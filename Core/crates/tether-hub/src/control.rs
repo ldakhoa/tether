@@ -43,7 +43,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         }
     })
     .await;
-    let (tether_version, features, confirm) = match hello {
+    let (tether_version, features) = match hello {
         Ok(Some(HostMessage::Hello {
             protocol,
             tether_version,
@@ -69,6 +69,7 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     runtimes: lists(FEATURE_RUNTIMES),
                     rescan: lists(tether_hub_link::protocol::FEATURE_RESCAN),
                     sessions: lists(FEATURE_SESSIONS),
+                    confirm_sessions: lists(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS),
                     admission: lists(FEATURE_ADMISSION),
                     end_session: lists(FEATURE_END_SESSION),
                     transfer_session: lists(FEATURE_TRANSFER_SESSION),
@@ -77,10 +78,6 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
                     agents_only: lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY),
                     single_use: lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
                 },
-                lists(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS)
-                    && lists(FEATURE_SESSIONS)
-                    && !lists(tether_hub_link::protocol::FEATURE_AGENTS_ONLY)
-                    && !lists(tether_hub_link::protocol::FEATURE_SINGLE_USE),
             )
         }
         _ => {
@@ -108,6 +105,10 @@ pub async fn run(shared: Arc<Shared>, record: HostRecord, mut socket: CircuitSoc
         FEATURE_SESSIONS.to_owned(),
         FEATURE_ADMISSION.to_owned(),
     ];
+    let confirm = features.confirm_sessions
+        && features.sessions
+        && !features.agents_only
+        && !features.single_use;
     if confirm {
         supported.push(tether_hub_link::protocol::FEATURE_CONFIRM_SESSIONS.to_owned());
     }

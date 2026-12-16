@@ -832,6 +832,7 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
         admission: true,
         device_agent: true,
         transfer_session: true,
+        end_session: true,
         ..Default::default()
     };
     for (features, agent) in [
@@ -877,7 +878,7 @@ async fn automation_hosts_fail_closed_and_queued_pairing_cannot_cross_reconnect(
         let hosts = lock(&shared.hosts);
         let host = &hosts["lab"];
         assert_eq!(host.device_agent, agent);
-        assert!(!host.manage_devices && !host.transfer_session);
+        assert!(!host.manage_devices && !host.transfer_session && !host.end_session);
         assert!(host.pairings.is_empty());
         assert_eq!(host.pending_circuits, 0);
     }
