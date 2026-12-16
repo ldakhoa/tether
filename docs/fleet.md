@@ -1294,6 +1294,28 @@ app uses `~/Library/Application Support/dev.tether.Tether`. Different state
 folders do not share these markers. Disposable workers have separate
 provider and pool checks.
 
+On a dedicated Android automation host that reuses existing AVDs, you
+can limit how long a guest runs after daemon loss. Use an SDK supporting
+`-idle-grpc-timeout` and start the daemon with authenticated gRPC enabled.
+
+```sh
+tether serve --hub https://hub.example.com --fleet-agent-access --fleet-agents-only \
+  --android-only --fleet-avd-idle-exit
+```
+
+Only newly launched headless emulators get the SDK's 120-second gRPC
+idle timeout. The daemon checks the child process, announcement and
+listeners before refreshing it every 30 seconds. A failed start stops
+refreshes. An extended daemon stall or repeated verification failure
+can end a running session. Other gRPC clients can delay exit, and SDK
+timers are approximate. In one local Android 15 test the process exited
+about 230 seconds after daemon loss with the 120-second setting.
+Already running guests keep their own settings.
+Omit `--boot-avd`, private worker flags and forced ADB transport.
+
+Exit preserves AVD data and the recovery marker. Check quarantine even
+after the emulator exits. For clean sessions use disposable workers.
+
 For manual recovery, stop Fleet access and any daemons using that state.
 Confirm the exact simulator or emulator and that its start and shutdown
 operations have finished. Resolve the failure and confirm the guest is

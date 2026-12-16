@@ -914,6 +914,16 @@ fn check_agents_only(p: &Parsed) -> Result<(), String> {
             ));
         }
     }
+    if p.has("fleet-avd-idle-exit")
+        && (!p.has("fleet-agents-only")
+            || !p.has("android-only")
+            || p.has("demo")
+            || !p.values("boot-avd").is_empty()
+            || p.value("fleet-emulator").is_some()
+            || p.value("fleet-simulator").is_some())
+    {
+        return Err("--fleet-avd-idle-exit requires --fleet-agents-only --android-only. Omit --boot-avd and private workers.".into());
+    }
     if !p.has("fleet-agents-only") {
         return Ok(());
     }
@@ -1070,6 +1080,7 @@ fn serve(p: &Parsed) -> Built {
         hub_token_file,
         fleet_agent_access: p.has("fleet-agent-access"),
         fleet_agents_only: p.has("fleet-agents-only"),
+        fleet_avd_idle_exit: p.has("fleet-avd-idle-exit"),
         fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
         fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
         fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
@@ -1160,6 +1171,7 @@ fn hub(p: &Parsed) -> Built {
             allow_display_sleep: p.has("allow-display-sleep"),
             fleet_agent_access: p.has("fleet-agent-access"),
             fleet_agents_only: p.has("fleet-agents-only"),
+            fleet_avd_idle_exit: p.has("fleet-avd-idle-exit"),
             fleet_simulator: p.value("fleet-simulator").map(str::to_owned),
             fleet_emulator: p.value("fleet-emulator").map(str::to_owned),
             fleet_worker_pool: p.value("fleet-worker-pool").map(str::to_owned),
@@ -1206,6 +1218,7 @@ const HUB_MAC_OPTIONS: &[&str] = &[
     "allow-display-sleep",
     "fleet-agent-access",
     "fleet-agents-only",
+    "fleet-avd-idle-exit",
     "fleet-worker-pool",
     "fleet-worker-limit",
     "fleet-worker-warm",
@@ -3858,6 +3871,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "With --fleet-agents-only, create a private simulator, retire it after the first lease and exit.",
             ),
             Opt::flag(
+                "fleet-avd-idle-exit",
+                "With --fleet-agents-only --android-only, set a 120s SDK gRPC idle timer on new AVD launches. Exit may take longer. Data is retained.",
+            ),
+            Opt::flag(
                 "fleet-agents-only",
                 "With --fleet-agent-access: reserve the Mac for Fleet device tokens. No browser pairing or local MCP server. Existing device data is retained.",
             ),
@@ -4038,6 +4055,10 @@ pub static COMMANDS: &[Cmd] = &[
                 "fleet-simulator",
                 "type-id@runtime-id",
                 "With --fleet-agents-only, create a private simulator, retire it after the first lease and exit.",
+            ),
+            Opt::flag(
+                "fleet-avd-idle-exit",
+                "With --fleet-agents-only --android-only, set a 120s SDK gRPC idle timer on new AVD launches. Exit may take longer. Data is retained.",
             ),
             Opt::flag(
                 "fleet-agents-only",
@@ -5940,6 +5961,7 @@ mod tests {
                 allow_display_sleep: true,
                 fleet_agent_access: true,
                 fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
                 fleet_worker_pool: None,
@@ -6498,6 +6520,7 @@ mod tests {
                 hub_token_file: None,
                 fleet_agent_access: false,
                 fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
                 fleet_worker_pool: None,
@@ -6554,6 +6577,7 @@ mod tests {
                 hub_token_file: None,
                 fleet_agent_access: false,
                 fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
                 fleet_worker_pool: None,
@@ -6598,6 +6622,19 @@ mod tests {
         assert!(built("serve", &dedicated).is_err());
         assert!(built("hub", &["serve", "--join", "--fleet-agents-only"]).is_err());
         let dedicated = [dedicated.as_slice(), &["--fleet-agent-access"]].concat();
+        let idle = [&dedicated[..], &["--fleet-avd-idle-exit"]].concat();
+        assert!(built("serve", &idle).is_err());
+        let managed = [&idle[..], &["--android-only"]].concat();
+        assert!(
+            matches!(built("serve", &managed).unwrap().action, Action::Serve(request) if request.fleet_avd_idle_exit)
+        );
+        for extra in [
+            vec!["--demo"],
+            vec!["--boot-avd", "Phone"],
+            vec!["--fleet-emulator", "phone@runtime"],
+        ] {
+            assert!(built("serve", &[&managed[..], &extra].concat()).is_err());
+        }
         assert!(
             matches!(built("serve", &dedicated).unwrap().action, Action::Serve(request) if request.fleet_agents_only)
         );

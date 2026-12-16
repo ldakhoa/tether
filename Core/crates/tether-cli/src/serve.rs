@@ -49,6 +49,7 @@ pub struct Request {
     pub hub_token_file: Option<String>,
     pub fleet_agent_access: bool,
     pub fleet_agents_only: bool,
+    pub fleet_avd_idle_exit: bool,
     pub fleet_simulator: Option<String>,
     pub fleet_emulator: Option<String>,
     pub fleet_worker_pool: Option<String>,
@@ -196,6 +197,9 @@ pub fn plan(
         }
         if request.fleet_agents_only {
             arguments.push("--fleet-agents-only".into());
+        }
+        if request.fleet_avd_idle_exit {
+            arguments.push("--fleet-avd-idle-exit".into());
         }
         if let Some(spec) = &request.fleet_simulator {
             arguments.extend(["--fleet-simulator".into(), spec.clone()]);
@@ -773,6 +777,7 @@ mod tests {
                 hub_token_file: None,
                 fleet_agent_access: false,
                 fleet_agents_only: false,
+                fleet_avd_idle_exit: false,
                 fleet_simulator: None,
                 fleet_emulator: None,
                 fleet_worker_pool: None,
@@ -829,6 +834,27 @@ mod tests {
         assert_eq!(
             extract_pairing(r#"{"event":"pairing","code":"991122","port":"51234"}"#),
             Some(("991122".into(), 51234))
+        );
+
+        let managed = plan(
+            &Request {
+                hub: Some("https://fleet.example.com".into()),
+                fleet_agent_access: true,
+                fleet_agents_only: true,
+                android_only: true,
+                fleet_avd_idle_exit: true,
+                ..Request::default()
+            },
+            false,
+            &fake_machine(socket.clone(), false),
+            Some(daemon.clone()),
+        )
+        .unwrap();
+        assert!(
+            managed
+                .arguments
+                .iter()
+                .any(|arg| arg == "--fleet-avd-idle-exit")
         );
 
         let dedicated = plan(

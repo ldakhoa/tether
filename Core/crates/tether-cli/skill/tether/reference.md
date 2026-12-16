@@ -761,6 +761,9 @@ with the Mac without anyone at the Mac approving, and the Mac and its display st
 joined, or only the Mac with `--allow-display-sleep`). Only with explicit consent, `--fleet-agent-access`
 lets device tokens control this Mac's virtual devices. On dedicated hosts add
 `--fleet-agents-only` to disable pairing and local MCP. It preserves device data.
+For reusable AVDs only, `--android-only --fleet-avd-idle-exit` asks the SDK to
+set a 120-second gRPC idle timer on new launches. Exit can take longer.
+The daemon refreshes the timer. After a crash, verify exit and quarantine manually.
 On a dedicated test hub, add `--fleet-simulator type-id@runtime-id` for one new iOS
 simulator and one lease. Disable Simulator pasteboard sync first. The daemon
 exits after teardown. Check the retirement message and exit status.
