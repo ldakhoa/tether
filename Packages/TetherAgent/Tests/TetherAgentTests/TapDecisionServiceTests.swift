@@ -6,7 +6,7 @@ import TetherCoreTesting
 @testable import TetherAgent
 
 struct TapDecisionServiceTests {
-    @Test func anOpenSessionHonorsLiveChangesToTheAllowedApp() async throws {
+    @Test func anOpenSessionHonorsScopeChangesAndRevocation() async throws {
         let bundle = "com.example.Sample"
         let device = FakeBackend.sampleDevices()[0]
         let session = FakeSession(device: device)
@@ -15,14 +15,14 @@ struct TapDecisionServiceTests {
         session.setUITree(UIElement(role: "Application", frame: .zero, children: [
             UIElement(role: "Button", label: "Continue", frame: CGRect(x: 40, y: 100, width: 100, height: 40)),
         ]))
-        let permission = Mutex<String?>(nil)
+        let permission = Mutex<JevScope>(.off)
         let backend = FakeBackend(devices: [device], makeSession: { _ in session })
         let registry = DeviceRegistry(backends: [backend])
-        let host = RegistryDeviceHost(registry: registry, jevBundleID: { permission.withLock { $0 } }, jevAPIKey: { "example" })
+        let host = RegistryDeviceHost(registry: registry, jevScope: { permission.withLock { $0 } }, jevAPIKey: { "example" })
         try await host.openSession(deviceId: device.id.rawValue)
         let adapter = try #require(host.session(deviceId: device.id.rawValue) as? SessionAdapter)
 
-        for allowed in [nil, "com.example.Other"] {
+        for allowed in [JevScope.off, .app("com.example.Other")] {
             permission.withLock { $0 = allowed }
             let result = await adapter.chooseTap(intent: "Proceed", controls: ["Continue"]) { _, _, _ in
                 Issue.record("A disabled or different app must never contact Jev")
@@ -30,17 +30,60 @@ struct TapDecisionServiceTests {
             }
             guard case .disabled = result else { Issue.record("Expected no permission"); return }
         }
-        permission.withLock { $0 = bundle }
+        permission.withLock { $0 = .app(bundle) }
         let enabled = await adapter.chooseTap(intent: "Proceed", controls: ["Continue"]) { _, _, key in
             #expect(key == "example")
             return .choose(index: 0)
         }
         guard case .choose(index: 0) = enabled else { Issue.record("Expected the allowed control"); return }
+        permission.withLock { $0 = .allApps }
         let revoked = await adapter.chooseTap(intent: "Proceed", controls: ["Continue"]) { _, _, _ in
-            permission.withLock { $0 = nil }
+            permission.withLock { $0 = .off }
             return .choose(index: 0)
         }
         guard case .disabled = revoked else { Issue.record("An in-flight choice survived revocation"); return }
+    }
+
+    @Test func allAppsFollowsTheForegroundButNeverCarriesATapAcrossApps() async throws {
+        let first = "com.example.Sample"
+        let second = "com.apple.Preferences"
+        let session = FakeSession(device: FakeBackend.sampleDevices()[0])
+        session.setApps([AppInfo(bundleID: first, name: "Sample"), AppInfo(bundleID: second, name: "Settings")])
+        session.setUITree(UIElement(role: "Button", label: "Continue", frame: .zero))
+        let adapter = SessionAdapter(session, jevScope: { .allApps })
+        for id in [first, second] {
+            try await session.launchApp(bundleID: id, options: AppLaunchOptions())
+            let result = await adapter.chooseTap(intent: "Proceed", controls: ["Continue"]) { _, _, _ in
+                .choose(index: 0)
+            }
+            guard case .choose(index: 0) = result else { Issue.record("Expected a choice for \(id)"); return }
+        }
+        let changed = await adapter.chooseTap(intent: "Proceed", controls: ["Continue"]) { _, _, _ in
+            try await session.launchApp(bundleID: first, options: AppLaunchOptions())
+            return .choose(index: 0)
+        }
+        guard case .unavailable = changed else { Issue.record("App changed during inference"); return }
+    }
+
+    @Test func allAppsStillRequiresAnIOSSimulatorWithAForegroundApp() async throws {
+        for device in FakeBackend.sampleDevices() {
+            let session = FakeSession(device: device)
+            if device.platform != .iOS || device.kind != .simulator {
+                let bundle = "com.example.Sample"
+                session.setApps([AppInfo(bundleID: bundle, name: "Sample")])
+                try await session.launchApp(bundleID: bundle, options: AppLaunchOptions())
+            }
+            session.setUITree(UIElement(role: "Button", label: "Continue", frame: .zero))
+            let adapter = SessionAdapter(session, jevScope: { .allApps }, jevAPIKey: {
+                Issue.record("An unsupported device or missing foreground app read the key")
+                return nil
+            })
+            let result = await adapter.chooseTap(intent: "Proceed", controls: ["Continue"]) { _, _, _ in
+                Issue.record("Unexpected Jev request")
+                return .ask
+            }
+            guard case .disabled = result else { Issue.record("Expected no permission"); return }
+        }
     }
 
     @Test func anAppChangeWhileUnlockingKeychainPreventsInference() async throws {
@@ -49,7 +92,7 @@ struct TapDecisionServiceTests {
         session.setApps([AppInfo(bundleID: bundle, name: "Sample")])
         try await session.launchApp(bundleID: bundle, options: AppLaunchOptions())
         session.setUITree(UIElement(role: "Button", label: "Continue", frame: .zero))
-        let adapter = SessionAdapter(session, jevBundleID: { bundle }, jevAPIKey: {
+        let adapter = SessionAdapter(session, jevScope: { .allApps }, jevAPIKey: {
             try await session.terminateApp(bundleID: bundle)
             return "example"
         })

@@ -37,12 +37,14 @@ public final class DaemonAppControl: AgentAppControl {
     struct Values: Codable, Equatable {
         var slimSimulators = true
         var recordingFormat = RecordingOptions.Container.mp4
-        // Missing uses the launch default. Empty records an explicit opt-out.
+        // An explicit switch takes precedence over older per-app permissions.
+        var jevEnabled: Bool?
         var jevBundleID: String?
 
         enum CodingKeys: String, CodingKey {
             case slimSimulators = "slim_simulators"
             case recordingFormat = "recording_format"
+            case jevEnabled = "jev_enabled"
             case jevBundleID = "jev_bundle_id"
         }
 
@@ -51,6 +53,7 @@ public final class DaemonAppControl: AgentAppControl {
         /// Reads what it can: a value that is missing or not understood keeps its default.
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            jevEnabled = try? container.decodeIfPresent(Bool.self, forKey: .jevEnabled)
             jevBundleID = try? container.decodeIfPresent(String.self, forKey: .jevBundleID)
             if let slim = try? container.decodeIfPresent(Bool.self, forKey: .slimSimulators) {
                 slimSimulators = slim
@@ -65,6 +68,7 @@ public final class DaemonAppControl: AgentAppControl {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(slimSimulators, forKey: .slimSimulators)
             try container.encode(recordingFormat.rawValue, forKey: .recordingFormat)
+            try container.encodeIfPresent(jevEnabled, forKey: .jevEnabled)
             try container.encodeIfPresent(jevBundleID, forKey: .jevBundleID)
         }
     }
@@ -86,14 +90,19 @@ public final class DaemonAppControl: AgentAppControl {
     public var slimSimulators: Bool { values.withLock(\.slimSimulators) }
 
     /// Browser-only authorization, deliberately outside the general MCP settings list.
-    var jevBundleID: String? {
-        BrowserJevSettings.validBundleID(values.withLock(\.jevBundleID) ?? ProcessInfo.processInfo.environment["TETHER_JEV_BUNDLE_ID"])
+    var jevScope: JevScope {
+        let current = values.withLock { $0 }
+        return JevScope(
+            enabled: current.jevEnabled,
+            legacyBundleID: current.jevBundleID ?? ProcessInfo.processInfo.environment["TETHER_JEV_BUNDLE_ID"]
+        )
     }
 
-    func setJevBundleID(_ id: String) throws {
+    func setJevEnabled(_ enabled: Bool) throws {
         try values.withLock { current in
             var next = current
-            next.jevBundleID = id
+            next.jevEnabled = enabled
+            next.jevBundleID = nil
             try save(next)
             current = next
         }

@@ -156,10 +156,10 @@ final class DaemonBrowser: AgentBrowserManager {
         if let remote { return remote }
         let runner = AgentToolRunner(server: agent, approvals: approvals)
         // A Fleet pairing must never grant authority over standalone
-        // host credentials or the app allowed to use a choice service.
+        // host credentials or the scope of an external choice service.
         let browserTools: any RemoteToolRunner = options.androidOnly || options.hub != nil ? runner : BrowserJevSettings(
-            runner, keys: jevKeys, read: { [settings] in settings.jevBundleID },
-            write: { [settings] in try settings.setJevBundleID($0) }
+            runner, keys: jevKeys, read: { [settings] in settings.jevScope },
+            write: { [settings] in try settings.setJevEnabled($0) }
         )
         let host = try RemoteControlServer(
             registry: registry, store: store, advertises: false,

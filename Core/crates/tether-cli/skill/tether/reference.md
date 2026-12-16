@@ -153,8 +153,8 @@ Tether may offer more tools than this file lists.
   when no condition was given. Format defaults to JSON. Use `settle` separately.
   A post-tap timeout means input was sent. Check the screen before attempting another tap.
   For a single unclear button, `intent` replaces the target. Unique exact labels and identifiers
-  resolve locally. When the host explicitly enables Jev for a test app on iOS Simulator,
-  the service receives this goal and visible button labels. Keep sensitive data out of both.
+  resolve locally. The host can enable Jev across all apps on iOS Simulator. When asked
+  to choose a button, Jev receives this goal and visible button labels. Keep sensitive data out of both.
   A Fleet device lease disables this external choice. A daemon joined to a hub also keeps Jev
   credential settings out of its browser tools. A handoff means no input was sent.
   Inspect fresh refs, clarify the goal or plan in the client.

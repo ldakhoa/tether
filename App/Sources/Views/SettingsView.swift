@@ -369,7 +369,7 @@ struct AgentSettingsPane: View {
                         PathText(path: executableURL.path(percentEncoded: false))
                     }
                 }
-                JevSettingsSection(model: model)
+                JevSettingsSection()
                 SafetySettingsSection(policy: model.approvals.policy)
                 NeedsYouSettingsSection(monitor: model.promptMonitor, notifier: model.handoffNotifier)
                 Section {
@@ -411,95 +411,35 @@ struct AgentSettingsPane: View {
     }
 }
 
-/// Editing an ID or finding the current app never authorizes a request. Only the switch
-/// commits the complete ID, so a session cannot use a partially edited preference.
 struct JevSettingsSection: View {
-    let model: AppModel
-    @AppStorage(Preferences.jevBundleID) private var approvedID = ""
-    @State private var draft = ""
-    @State private var lookingUp = false
-    @State private var lookupError: String?
+    @AppStorage(Preferences.jevEnabled) private var enabled: Bool?
+    @AppStorage(Preferences.jevBundleID) private var legacyID = ""
 
-    private var enabled: Bool { Preferences.validJevBundleID(approvedID) != nil }
-    private var candidate: String? { Preferences.validJevBundleID(draft) }
-    private var simulator: DeviceDescriptor? {
-        guard let device = model.devices.selectedDevice, device.isBooted,
-              device.kind == .simulator, device.platform == .iOS else { return nil }
-        return device
-    }
+    private var scope: JevScope { JevScope(enabled: enabled, legacyBundleID: legacyID) }
 
     var body: some View {
         Section {
-            if enabled {
-                LabeledContent(SettingsItem.jevApp.title) {
-                    Text(approvedID).textSelection(.enabled)
+            Toggle(isOn: Binding(get: { scope != .off }, set: { enabled = $0 })) {
+                if case .app(let id) = scope {
+                    Text(SettingsItem.jev.title)
+                    Text("Only in \(id) on iOS Simulator.")
+                } else {
+                    ItemLabel(.jev)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    Text(SettingsItem.jevApp.title).fixedSize()
-                    Spacer(minLength: 0)
-                    TextField(SettingsItem.jevApp.title, text: $draft, prompt: Text(verbatim: "com.example.MyApp"))
-                        .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
-                        .frame(minWidth: 150, maxWidth: 290)
-                        .autocorrectionDisabled()
-                        .disabled(lookingUp)
-                        .onChange(of: draft) { lookupError = nil }
-                    Button(lookingUp ? "Finding App…" : "Use Current App") {
-                        guard let simulator else { return }
-                        Task { await useCurrentApp(on: simulator) }
-                    }
-                    .fixedSize()
-                    .disabled(simulator == nil || lookingUp)
-                    .help("Use the app in front on the selected iOS simulator.")
-                }
-            }
-            Toggle(isOn: Binding(get: { enabled }, set: setEnabled)) {
-                ItemLabel(.jev)
             }
             .tint(ThemeStyle(.accent))
-            .disabled(!enabled && (candidate == nil || lookingUp || lookupError != nil))
+            if case .app = scope {
+                Button("Use in All Apps") { enabled = true }
+            }
             JevKeyRow()
         } header: {
             Text("Jev")
         } footer: {
-            if enabled {
-                Text("Turn off Jev to change apps. Taps by ref, identifier or label stay local.")
-            } else if let lookupError {
-                Text(lookupError).foregroundStyle(.theme.error)
-            } else if !draft.isEmpty && candidate == nil {
-                Text("Enter one valid bundle ID for a non-system app.").foregroundStyle(.theme.error)
-            } else if draft.isEmpty {
-                Text("Enter a test app’s bundle ID or use the current app on the selected iOS simulator.")
-            }
+            Text("For ambiguous taps, OpenCode receives the goal and up to 32 button labels. Labels may contain private information.")
         }
-    }
-
-    private func setEnabled(_ on: Bool) {
-        if on {
-            guard let candidate, !lookingUp else { return }
-            approvedID = candidate
-        } else {
-            draft = approvedID
-            approvedID = ""
-        }
-    }
-
-    private func useCurrentApp(on device: DeviceDescriptor) async {
-        lookingUp = true
-        defer { lookingUp = false }
-        let app = try? await model.environment.registry.session(for: device.id).foregroundApp()
-        guard simulator?.id == device.id, let app, !app.isSystemApp,
-              let id = Preferences.validJevBundleID(app.bundleID) else {
-            lookupError = "Open a test app on the selected simulator or enter its bundle ID."
-            return
-        }
-        draft = id
-        lookupError = nil
     }
 }
 
-/// The stored secret is never loaded into the field, including when replacing it.
 private struct JevKeyRow: View {
     @State private var saved: Bool?
     @State private var editing = false

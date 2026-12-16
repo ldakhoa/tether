@@ -13,9 +13,9 @@ extension SessionAdapter {
         intent: String, controls: [String],
         using decide: @Sendable (String, [String], String?) async throws -> FfiTapDecision
     ) async -> FfiTapDecision {
-        guard session.device.kind == .simulator, session.device.platform == .iOS,
-              let allowed = jevBundleID(), !allowed.isEmpty, !allowed.lowercased().hasPrefix("com.apple."),
-              let app = try? await session.foregroundApp(), app.bundleID == allowed else { return .disabled }
+        let scope = jevScope()
+        guard scope != .off, session.device.kind == .simulator, session.device.platform == .iOS,
+              let app = try? await session.foregroundApp(), scope.permits(app.bundleID) else { return .disabled }
         do {
             // Confirm every proposed label belongs to a button still present after
             // the foreground check. The core separately validates the tree after inference.
@@ -25,18 +25,19 @@ extension SessionAdapter {
             })
             guard controls.allSatisfy(labels.contains), !Task.isCancelled else { return .unavailable }
             let key = try await jevAPIKey()
-            // Keychain may have waited for the user. Check that the approved app is still in front.
+            // Even when all apps are allowed, a single decision belongs to the app
+            // that supplied the controls. It may have changed while unlocking Keychain.
             if key != nil {
-                guard let current = try await session.foregroundApp(),
-                      current.bundleID == allowed, current.processID == app.processID else { return .unavailable }
+                guard let before = try await session.foregroundApp(),
+                      before.bundleID == app.bundleID, before.processID == app.processID else { return .unavailable }
             }
-            guard jevBundleID() == allowed, !Task.isCancelled else { return .disabled }
+            guard jevScope() == scope, !Task.isCancelled else { return .disabled }
             let decision = try await decide(intent, controls, key)
             if case .choose = decision {
                 guard let current = try await session.foregroundApp(),
-                      current.bundleID == allowed, current.processID == app.processID else { return .unavailable }
+                      current.bundleID == app.bundleID, current.processID == app.processID else { return .unavailable }
             }
-            return jevBundleID() == allowed ? decision : .disabled
+            return jevScope() == scope ? decision : .disabled
         } catch {
             return .unavailable
         }

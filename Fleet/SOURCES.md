@@ -413,6 +413,8 @@ E398 CI-FRAME · .github/workflows/core.yml, fleet-frame.yml and fleet-android-a
 
 E399 L2 L1 L3 L4 · tether-hub-link/src/device_filter.rs and protocol.rs, H/src/fleet.rs and http/devices.rs, H/tests/library/devices.rs, H/src/fleet/circuit_tests.rs, tether-cli/tests/flow/fleet.rs, C/src/flow/fleet.rs and fleet_mcp/devices.rs. From Core run cargo test --locked -p tether-hub -p tether-hub-link -p tether-fleet-client -p tether-ffi -p tether-cli --no-fail-fast. Compare pinned CHANGELOG L429 and packages/agent-core/src/types.ts L94. See PROVIDERS.md and docs/fleet-cli.md for selection and authority.
 
+E400 AUTH L1 CI-FRAME · Packages/TetherDaemon/Sources/TetherDaemonCore/Daemon.swift and DaemonBrowser.swift, BrowserCaptureTests, TetherRemote/Tests/TetherRemoteTests/JevAPIKeyStoreTests.swift and TetherCore/JevScope.swift. Reproduce with the Core workspace tests, Swift package tests under Scripts/heavy.sh, Mac SettingsNavigationTests, JevSettingTests, FleetModelTests and FleetUSBTests, both web npm test scripts and make standalone-web. Tether base 78f9f87b is unrelated to the frozen comparison pin.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

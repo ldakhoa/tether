@@ -1,5 +1,6 @@
 #if os(macOS)
 import Foundation
+import TetherCore
 
 /// Adds host operations only to the paired browser's tool list. An MCP caller
 /// cannot authorize its own requests through the general settings tools.
@@ -7,8 +8,8 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
     public typealias Runner = RemoteAppLogRunner & RemoteFlowRunner & RemoteAppInstaller
     private let base: any Runner
     private let keys: JevAPIKeyStore
-    private let read: @MainActor @Sendable () -> String?
-    private let write: @MainActor @Sendable (String) throws -> Void
+    private let read: @MainActor @Sendable () -> JevScope
+    private let write: @MainActor @Sendable (Bool) throws -> Void
     private static let get = "get_jev_settings"
     private static let set = "set_jev_settings"
     private static let key = "set_jev_api_key"
@@ -16,8 +17,8 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
     public init(
         _ base: any Runner,
         keys: JevAPIKeyStore,
-        read: @escaping @MainActor @Sendable () -> String?,
-        write: @escaping @MainActor @Sendable (String) throws -> Void
+        read: @escaping @MainActor @Sendable () -> JevScope,
+        write: @escaping @MainActor @Sendable (Bool) throws -> Void
     ) {
         self.base = base
         self.keys = keys
@@ -25,11 +26,14 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
         self.write = write
     }
 
-    public static func validBundleID(_ value: String?) -> String? {
-        guard let id = value?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !id.lowercased().hasPrefix("com.apple."),
-              id.wholeMatch(of: /[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*/) != nil else { return nil }
-        return id
+    // The browser can enable all apps or turn Jev off. A legacy grant is
+    // read-only and remains scoped until the user makes an explicit choice.
+    @MainActor private var scope: String {
+        switch read() {
+        case .off: "off"
+        case .allApps: "all"
+        case .app(let id): "app:" + id
+        }
     }
 
     public func tools() async -> [RemoteTool] {
@@ -64,32 +68,27 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
     }
 
     private struct Status: Encodable {
-        let bundleId: String
+        let scope: String
         let hasKey: Bool?
         let keychain: Bool
     }
 
-    /// Serialize changes with the Mac switch. Require the old ID so a stale tab
-    /// cannot silently switch to a different app or undo another browser's choice.
+    /// Reject writes from a tab that still shows the previous setting.
     @MainActor
     private func settings(_ call: RemoteToolCall) async throws -> RemoteToolOutput {
         try Task.checkCancellation()
         guard call.deviceID.isEmpty,
               let arguments = try? JSONDecoder().decode([String: String].self, from: Data(call.argumentsJSON.utf8))
         else { throw RemoteToolRefusal("Invalid Jev settings request.") }
-        let current = read() ?? ""
         if call.tool == Self.set {
-            guard arguments.count == 2, let id = arguments["bundleId"], let expected = arguments["expected"],
-                  id.isEmpty || Self.validBundleID(id) == id else {
-                throw RemoteToolRefusal("Enter a single non-system app bundle ID.")
+            guard arguments.count == 2, let next = arguments["scope"], next == "all" || next == "off",
+                  let expected = arguments["expected"] else {
+                throw RemoteToolRefusal("Choose whether to use Jev in all apps.")
             }
-            guard expected == current else {
-                throw RemoteToolRefusal("Jev settings changed on the host. Review the current app and try again.")
+            guard expected == scope else {
+                throw RemoteToolRefusal("Jev settings changed on the host. Review the new setting and try again.")
             }
-            guard current.isEmpty || id.isEmpty || current == id else {
-                throw RemoteToolRefusal("Turn off Jev before changing apps.")
-            }
-            if current != id { try write(id) }
+            if next != expected { try write(next == "all") }
         } else if call.tool == Self.key {
             if arguments == ["action": "remove"] {
                 try await keys.remove()
@@ -103,7 +102,7 @@ public struct BrowserJevSettings: RemoteAppLogRunner, RemoteFlowRunner, RemoteAp
         }
         // A locked Keychain must not prevent the browser from revoking permission.
         let hasKey = try? await keys.hasKey()
-        let data = try JSONEncoder().encode(Status(bundleId: read() ?? "", hasKey: hasKey, keychain: keys.persistent))
+        let data = try JSONEncoder().encode(Status(scope: scope, hasKey: hasKey, keychain: keys.persistent))
         return RemoteToolOutput(text: String(decoding: data, as: UTF8.self))
     }
 }

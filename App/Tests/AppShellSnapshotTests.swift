@@ -44,12 +44,9 @@ struct AppShellSnapshotTests {
         let suite = "JevSettingsSnapshot-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let model = AppModel(environment: .demo())
-        model.devices.apply(FakeBackend.sampleDevices())
-        model.devices.selection = FakeBackend.sampleDevices()[0].id
         for enabled in [false, true] {
-            defaults.set(enabled ? "com.example.Sample" : "", forKey: Preferences.jevBundleID)
-            let form = Form { JevSettingsSection(model: model) }.formStyle(.grouped).defaultAppStorage(defaults)
+            defaults.set(enabled, forKey: Preferences.jevEnabled)
+            let form = Form { JevSettingsSection() }.formStyle(.grouped).defaultAppStorage(defaults)
             for scheme in [ColorScheme.light, .dark] {
                 try renderInWindow(form, scheme: scheme, size: CGSize(width: 520, height: 330),
                                    name: "jev-\(enabled ? "on" : "off")-\(scheme.name)")

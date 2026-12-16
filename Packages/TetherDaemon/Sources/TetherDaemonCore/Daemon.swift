@@ -265,7 +265,7 @@ public enum Daemon {
                 lookin: lookin, network: network, prompts: PromptRecognizer(), webInspector: WebInspectorClient(),
                 app: settings, browser: browser, deviceHolds: sessions.map(DaemonDeviceHolds.init),
                 headless: true,
-                jevBundleID: { options.demo || options.hub != nil ? nil : settings.jevBundleID },
+                jevScope: { options.demo || options.hub != nil ? .off : settings.jevScope },
                 jevAPIKey: { try await jevKeys.apiKey() }, temporarySimulators: temporary,
                 buildHistoryStore: state.appending(path: "BuildHistory.json"),
                 reviews: reviewHost

@@ -1,28 +1,31 @@
 import Foundation
 import Testing
+import TetherCore
 @testable import Tether
 
 struct JevSettingTests {
-    @Test func permissionIsOffUntilOneAppIsSelectedAndCanOverrideTheLaunchDefault() throws {
+    @Test func switchingOnAllowsAllAppsAndDisablingOverridesOlderGrants() throws {
         let name = "JevSettings-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         Preferences.register(in: defaults, jevDefault: nil)
-        #expect(Preferences.allowedJevBundleID(in: defaults) == nil)
+        #expect(Preferences.jevScope(in: defaults) == .off)
         Preferences.register(in: defaults, jevDefault: "com.example.Start")
-        #expect(Preferences.allowedJevBundleID(in: defaults) == "com.example.Start")
+        #expect(Preferences.jevScope(in: defaults) == .app("com.example.Start"))
         defaults.set("com.example.Sample", forKey: Preferences.jevBundleID)
-        #expect(Preferences.allowedJevBundleID(in: defaults) == "com.example.Sample")
-        defaults.set("", forKey: Preferences.jevBundleID)
+        #expect(Preferences.jevScope(in: defaults) == .app("com.example.Sample"))
+        defaults.set(true, forKey: Preferences.jevEnabled)
+        #expect(Preferences.jevScope(in: defaults) == .allApps)
+        defaults.set(false, forKey: Preferences.jevEnabled)
         Preferences.register(in: defaults, jevDefault: "com.example.Start")
-        #expect(Preferences.allowedJevBundleID(in: defaults) == nil)
+        #expect(Preferences.jevScope(in: defaults) == .off)
     }
 
-    @Test func scopeRequiresOneNonSystemBundleID() {
+    @Test func legacyPreferencesNeverAuthorizeAllApps() {
         for input in ["", " ", "*", "com.apple.Preferences", "COM.Apple.Test", "com.example.*", "a b", "a..b", ".test"] {
-            #expect(Preferences.validJevBundleID(input) == nil)
+            #expect(JevScope(legacyBundleID: input) == .off)
         }
-        #expect(Preferences.validJevBundleID(" com.example.My-App2 ") == "com.example.My-App2")
+        #expect(JevScope(legacyBundleID: " com.example.My-App2 ") == .app("com.example.My-App2"))
     }
 }
 

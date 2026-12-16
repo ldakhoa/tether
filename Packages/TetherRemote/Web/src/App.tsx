@@ -3111,7 +3111,7 @@ function RemoteApp() {
 
       <SettingsDialog
         jev={connectionRef.current && offersJev(toolNameSet)
-          ? { connection: connectionRef.current, device: selectedDevice, tools: toolNameSet } : null}
+          ? { connection: connectionRef.current, tools: toolNameSet } : null}
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         showsFrame={showsFrame}

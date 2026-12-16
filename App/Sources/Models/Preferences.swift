@@ -24,7 +24,8 @@ enum Preferences {
     /// Bool, default true: the agent server offers the `lookin_*` view inspection tools. Read
     /// once when the server is built, so a change applies at the next launch.
     static let lookinToolsEnabled = "LookinToolsEnabled"
-    /// The single authorized iOS Simulator app. An empty value revokes authorization.
+    /// The all-apps switch supersedes any earlier single-app permission.
+    static let jevEnabled = "JevEnabled"
     static let jevBundleID = "JevBundleID"
     static let jevKeys: JevAPIKeyStore = LaunchOptions.current.usesDemo
         ? JevAPIKeyStore(temporary: MemorySecureStore())
@@ -121,7 +122,7 @@ enum Preferences {
             startSimulatorsSlim: true,
             copyScreenshotsToClipboard: true,
             lookinToolsEnabled: true,
-            jevBundleID: validJevBundleID(jevDefault) ?? "",
+            jevBundleID: jevDefault ?? "",
             keyboardCapturePolicy: KeyboardCapturePolicy.default.rawValue,
             stopSimulatorsOnQuit: false,
             askBeforeRiskyActions: true,
@@ -162,12 +163,8 @@ enum Preferences {
         defaults.object(forKey: lookinToolsEnabled) as? Bool ?? true
     }
 
-    static func validJevBundleID(_ value: String?) -> String? {
-        BrowserJevSettings.validBundleID(value)
-    }
-
-    static func allowedJevBundleID(in defaults: UserDefaults = .standard) -> String? {
-        validJevBundleID(defaults.string(forKey: jevBundleID))
+    static func jevScope(in defaults: UserDefaults = .standard) -> JevScope {
+        JevScope(enabled: defaults.object(forKey: jevEnabled) as? Bool, legacyBundleID: defaults.string(forKey: jevBundleID))
     }
 
     static func keyboardCapturePolicy(in defaults: UserDefaults = .standard) -> KeyboardCapturePolicy {

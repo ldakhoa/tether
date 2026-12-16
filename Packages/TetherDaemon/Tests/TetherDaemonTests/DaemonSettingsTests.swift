@@ -1,5 +1,6 @@
 import Foundation
 import TetherAgent
+import TetherCore
 import TetherRecording
 import Testing
 @testable import TetherDaemonCore
@@ -9,6 +10,19 @@ private final class ScratchFile {
     let folder = URL(filePath: NSTemporaryDirectory()).appending(path: "tether-daemon-settings-\(UUID().uuidString)")
     var url: URL { folder.appending(path: "Settings.json") }
     deinit { try? FileManager.default.removeItem(at: folder) }
+}
+
+@Test func legacyJevAccessStaysLimitedUntilTheUserChoosesAllApps() throws {
+    let file = ScratchFile()
+    try FileManager.default.createDirectory(at: file.folder, withIntermediateDirectories: true)
+    try Data(#"{"jev_bundle_id":"com.example.Sample"}"#.utf8).write(to: file.url)
+    let host = DaemonAppControl(file: file.url)
+    #expect(host.jevScope == .app("com.example.Sample"))
+    try host.setJevEnabled(true)
+    let next = DaemonAppControl(file: file.url)
+    #expect(next.jevScope == .allApps)
+    try next.setJevEnabled(false)
+    #expect(DaemonAppControl(file: file.url).jevScope == .off)
 }
 
 @Test func theStandaloneHostOffersOnlyTheSettingsThatChangeWhatItDoes() async throws {

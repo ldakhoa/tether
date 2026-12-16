@@ -616,7 +616,7 @@ export function ToolsPanel({
           aria-labelledby="tab-agent"
         >
           <AgentPanel store={agents} jev={connection && offersJev(toolNames)
-            ? { connection, device: selectedDevice, tools: toolNames } : null} />
+            ? { connection, tools: toolNames } : null} />
         </section>
       )}
 

@@ -1,38 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Connection } from '../lib/connection.ts';
-import type { Device } from '../types.ts';
-import { parseForegroundApp } from '../lib/apps.ts';
-import { callToolMessage, replyText } from '../lib/tools.ts';
-import { GET_JEV, SET_JEV, SET_JEV_KEY, jevChange, jevSimulator, jevStatus, validBundleId } from '../lib/jev.ts';
+import { callToolMessage } from '../lib/tools.ts';
+import { GET_JEV, SET_JEV, SET_JEV_KEY, jevChange, jevStatus } from '../lib/jev.ts';
 import type { JevStatus } from '../lib/jev.ts';
 import { MacSwitch } from '../ui/MacSwitch.tsx';
 
 export interface JevProps {
   connection: Connection;
-  device: Device | null;
   tools: ReadonlySet<string>;
 }
 
 const changed = 'tether:jev-settings-changed';
 
-/** Both entry points read the host. Drafts and API keys never go into browser storage. */
-export function JevSettings({ connection, device, tools, compact = false }: JevProps & { compact?: boolean }) {
+/** Both entry points read the host. API keys never go into browser storage. */
+export function JevSettings({ connection, tools, compact = false }: JevProps & { compact?: boolean }) {
   const [status, setStatus] = useState<JevStatus | null>(null);
   const [readFailed, setReadFailed] = useState(false);
-  const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<'save' | 'remove' | null>(null);
   const key = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
-  const simulator = tools.has('get_foreground_app') ? jevSimulator(device) : null;
-  const selected = useRef(simulator);
-  selected.current = simulator;
 
   useEffect(() => {
     setStatus(null);
     setReadFailed(false);
-    setDraft('');
     setEditing(null);
     setBusy(false);
     setError('');
@@ -67,25 +59,17 @@ export function JevSettings({ connection, device, tools, compact = false }: JevP
     };
   }, [connection]);
 
-  async function run(tool: string, args: Record<string, string>, deviceId = '') {
+  async function run(tool: string, args: Record<string, string>) {
     if (busy) return;
     const ticket = ++generation.current;
     setBusy(true);
     setError('');
     try {
-      const answer = await connection.request((id) => callToolMessage(id, deviceId, tool, args));
+      const answer = await connection.request((id) => callToolMessage(id, '', tool, args));
       if (generation.current !== ticket) return;
-      if (deviceId) {
-        const id = parseForegroundApp(replyText(answer, 'foreground app'));
-        if (!id || !validBundleId(id) || selected.current !== deviceId) throw new Error('Open a test app on the selected iOS simulator.');
-        setDraft(id);
-      } else {
-        const updated = jevStatus(answer);
-        if (tool === SET_JEV && !updated.bundleId) setDraft(args.expected);
-        setStatus(updated);
-        setEditing(null);
-        setReadFailed(false);
-      }
+      setStatus(jevStatus(answer));
+      if (tool === SET_JEV_KEY) setEditing(null);
+      setReadFailed(false);
     } catch (err) {
       if (generation.current !== ticket) return;
       setError(tool === SET_JEV_KEY ? 'Could not update the key. Check the key and Keychain access on the Mac.'
@@ -94,47 +78,36 @@ export function JevSettings({ connection, device, tools, compact = false }: JevP
       if (generation.current === ticket) {
         generation.current++;
         setBusy(false);
-        if (!deviceId) window.dispatchEvent(new Event(changed));
+        window.dispatchEvent(new Event(changed));
       }
     }
   }
 
-  const enabled = Boolean(status?.bundleId);
-  const valid = validBundleId(draft.trim());
-  const title = compact ? 'Jev' : 'Use Jev for Ambiguous Taps';
+  const legacyApp = status?.scope.startsWith('app:') ? status.scope.slice(4) : null;
+  const disabled = busy || readFailed || !status;
+  const toggle = (next: boolean) => { if (status) void run(SET_JEV, jevChange(status, next)); };
   return (
-    <div className="flex flex-col gap-2 py-2.5 text-[12px] text-primary">
-      <div className="flex items-start justify-between gap-3">
+    <div className="flex flex-col gap-2.5 py-2.5 text-[12px] text-primary">
+      <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
-          <div className="font-medium">{title}</div>
-          {enabled && <div className="mt-0.5 font-mono text-[11px] break-all select-text">{status?.bundleId}</div>}
-          <p className="text-[11.5px] leading-snug text-secondary mt-1">
-            On iOS Simulator, Tether shares the tap goal and up to 32 button labels with Jev via OpenCode. Labels can contain private information.
-          </p>
+          <div className="font-medium">{compact ? 'Jev' : 'Use Jev for Ambiguous Taps'}</div>
+          <div className="text-[11.5px] leading-snug text-secondary mt-0.5 break-words">
+            {legacyApp ? 'Only in ' + legacyApp + ' on iOS Simulator.'
+              : compact ? 'All apps on iOS Simulator' : 'Applies to all apps on iOS Simulator. Agents try local matches first.'}
+          </div>
         </div>
-        <MacSwitch ariaLabel="Use Jev for Ambiguous Taps" checked={enabled}
-          disabled={busy || readFailed || !status || (!enabled && !valid)}
-          onCheckedChange={(next) => { if (status) void run(SET_JEV, jevChange(status, next, draft)); }} />
+        <MacSwitch ariaLabel="Use Jev for Ambiguous Taps" checked={!!status && status.scope !== 'off'}
+          disabled={disabled} onCheckedChange={toggle} />
       </div>
+      {legacyApp && <button type="button" className="push-button small self-start" disabled={disabled}
+        onClick={() => toggle(true)}>Use in All Apps</button>}
       {readFailed ? <div role="status" className="text-secondary">Couldn’t read Jev settings. Retrying…</div>
         : !status && <div role="status" className="text-secondary">Waiting for Jev settings from the host…</div>}
-      {status && !enabled && (
-        <>
-          <div className="flex items-center gap-2 flex-wrap">
-            <input className="mac-input flex-1 min-w-[130px]" aria-label="App Bundle ID" placeholder="App bundle ID"
-              value={draft} onChange={(e) => { setDraft(e.target.value); setError(''); }} disabled={busy}
-              autoCapitalize="off" spellCheck={false} autoComplete="off" />
-            {simulator && <button type="button" className="push-button small" disabled={busy}
-              onClick={() => { setDraft(''); void run('get_foreground_app', {}, simulator); }}>Use Current App</button>}
-          </div>
-          {draft && !valid && <span className="text-error">Enter one non-system app bundle ID.</span>}
-        </>
-      )}
       {status && !compact && tools.has(SET_JEV_KEY) && (
         <div className="flex flex-col gap-2 border-t border-separator pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex-1 min-w-[125px]">
-              <div>OpenCode API Key</div>
+              <div className="font-medium">OpenCode API Key</div>
               <div className="text-secondary text-[11.5px]">{!status.keychain ? 'Demo only' : status.hasKey === undefined
                 ? 'Could not check Keychain' : status.hasKey ? 'Saved in Keychain on the Mac' : 'Optional for Jev 1.13 Free'}</div>
             </div>
@@ -166,6 +139,10 @@ export function JevSettings({ connection, device, tools, compact = false }: JevP
           </div>}
         </div>
       )}
+      <p className="text-[11.5px] leading-snug text-secondary">
+        {compact ? 'For unclear taps, OpenCode receives the goal and up to 32 button labels.'
+          : 'For ambiguous taps, OpenCode receives the goal and up to 32 button labels. Labels may contain private information.'}
+      </p>
       {error && <div className="text-error break-words" role="alert">{error}</div>}
     </div>
   );

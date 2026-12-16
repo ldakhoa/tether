@@ -29,7 +29,7 @@ struct JevAPIKeyStoreTests {
     @Test func settingsKeepTheOriginalApprovalAndDeviceChecks() async throws {
         let base = ProtectedRunner()
         let runner = BrowserJevSettings(
-            base, keys: JevAPIKeyStore(temporary: MemorySecureStore()), read: { nil }, write: { _ in }
+            base, keys: JevAPIKeyStore(temporary: MemorySecureStore()), read: { .off }, write: { _ in }
         )
         #expect(await runner.askingTools() == ["uninstall_app"])
         #expect(await runner.hostTools().contains("create_device"))

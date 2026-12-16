@@ -8,7 +8,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
     private let registry: DeviceRegistry
     /// Runs before an agent's input reaches a device's screen.
     private let gate: (any ScreenGate)?
-    private let jevBundleID: @Sendable () -> String?
+    private let jevScope: @Sendable () -> JevScope
     private let jevAPIKey: @Sendable () async throws -> String?
     private let inputObserver: AgentInputObserver?
     /// The adapter of each device's current session, so the core and the app drive one session.
@@ -20,12 +20,12 @@ final class RegistryDeviceHost: FfiDeviceHost {
     init(
         registry: DeviceRegistry, gate: (any ScreenGate)? = nil,
         temporary: TemporarySimulatorRecord = .standard,
-        jevBundleID: @escaping @Sendable () -> String? = { nil },
+        jevScope: @escaping @Sendable () -> JevScope = { .off },
         jevAPIKey: @escaping @Sendable () async throws -> String? = { nil }, inputObserver: AgentInputObserver? = nil
     ) {
         self.registry = registry
         self.gate = gate
-        self.jevBundleID = jevBundleID
+        self.jevScope = jevScope
         self.jevAPIKey = jevAPIKey
         self.temporary = temporary
         self.inputObserver = inputObserver
@@ -69,7 +69,7 @@ final class RegistryDeviceHost: FfiDeviceHost {
         sessions.withLock { sessions in
             if sessions[deviceId]?.session !== session {
                 sessions[deviceId] = SessionAdapter(
-                    session, gate: gate, jevBundleID: jevBundleID, jevAPIKey: jevAPIKey, inputObserver: inputObserver
+                    session, gate: gate, jevScope: jevScope, jevAPIKey: jevAPIKey, inputObserver: inputObserver
                 )
             }
         }

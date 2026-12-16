@@ -73,10 +73,9 @@ extension SettingsItem {
     static let mcpServer = SettingsItem("Enable MCP Server", "Lets coding agents see and control your devices through Tether.")
     static let jev = SettingsItem(
         "Use Jev for Ambiguous Taps",
-        "On iOS Simulator, Tether shares the tap goal and up to 32 button labels with Jev via OpenCode. Labels can contain private information."
+        "Applies to all apps on iOS Simulator. Agents try local matches first."
     )
-    static let jevApp = SettingsItem("App Bundle ID", "Choose one test app for Jev.")
-    static let jevKey = SettingsItem("OpenCode API Key", "Save your optional Jev key in Keychain on this Mac.")
+    static let jevKey = SettingsItem("OpenCode API Key", "Optional for Jev 1.13 Free.")
     static let lookinTools = SettingsItem(
         "Let Agents Inspect an App’s Views (Lookin)",
         "Agents can read the view hierarchy of apps that include LookinServer. Takes effect the next time Tether starts."
@@ -206,7 +205,7 @@ enum SettingsPane: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .capture: [.screenshotFolder, .copyScreenshots, .screenshotFrame, .recordingFormat, .recordingFolder, .recordingFrame]
         case .agents:
             [
-                .mcpServer, .lookinTools, .serverStatus, .jev, .jevApp, .jevKey, .askBeforeRiskyActions, .alwaysAllowedActions,
+                .mcpServer, .lookinTools, .serverStatus, .jev, .jevKey, .askBeforeRiskyActions, .alwaysAllowedActions,
                 .alertWhenDeviceNeedsMe, .playSoundForRequests, .connectAgent, .disconnectAgents, .commandLineTool, .agentSkill,
             ]
         case .automation: [.automationMode, .savedPasscodes]

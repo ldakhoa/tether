@@ -106,7 +106,7 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
             // `tether headless`: no window tools, and the instructions say nobody sees a mirror.
             headless: LaunchOptions.current.headless != nil,
             screenGate: automation,
-            jevBundleID: { Preferences.allowedJevBundleID() },
+            jevScope: { Preferences.jevScope() },
             jevAPIKey: { try await Preferences.jevKeys.apiKey() },
             buildHistoryStore: buildHistoryStore,
             reviewsFolder: reviewsFolder,
@@ -125,8 +125,8 @@ func makeLiveEnvironment(secrets: SecretStorage) -> AppEnvironment {
     )
     let browserTools = BrowserJevSettings(
         AgentToolRunner(server: server), keys: Preferences.jevKeys,
-        read: { Preferences.allowedJevBundleID() },
-        write: { UserDefaults.standard.set($0, forKey: Preferences.jevBundleID) }
+        read: { Preferences.jevScope() },
+        write: { UserDefaults.standard.set($0, forKey: Preferences.jevEnabled) }
     )
     let remote = LiveRemoteControl(
         registry: registry, store: secrets.remoteStore(), toolRunner: browserTools, agents: agents

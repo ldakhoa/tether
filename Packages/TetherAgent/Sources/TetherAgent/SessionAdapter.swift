@@ -13,7 +13,7 @@ internal import TetherCoreFFI
 final class SessionAdapter: FfiSessionHost {
     let session: any DeviceSession
     let gate: (any ScreenGate)?
-    let jevBundleID: @Sendable () -> String?
+    let jevScope: @Sendable () -> JevScope
     let jevAPIKey: @Sendable () async throws -> String?
 
     private let inputObserver: AgentInputObserver?
@@ -21,12 +21,12 @@ final class SessionAdapter: FfiSessionHost {
 
     init(
         _ session: any DeviceSession, gate: (any ScreenGate)? = nil,
-        jevBundleID: @escaping @Sendable () -> String? = { nil },
+        jevScope: @escaping @Sendable () -> JevScope = { .off },
         jevAPIKey: @escaping @Sendable () async throws -> String? = { nil }, inputObserver: AgentInputObserver? = nil
     ) {
         self.session = session
         self.gate = gate
-        self.jevBundleID = jevBundleID
+        self.jevScope = jevScope
         self.jevAPIKey = jevAPIKey
         self.inputObserver = inputObserver
     }
