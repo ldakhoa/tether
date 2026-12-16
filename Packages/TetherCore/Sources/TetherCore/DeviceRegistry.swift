@@ -10,6 +10,13 @@ public actor DeviceRegistry {
     private let backends: [any DeviceBackend]
     private var snapshots: [String: [DeviceDescriptor]] = [:]
     private var inventory: [DeviceDescriptor] = []
+    // A new object marks each uninterrupted period of unambiguous ownership.
+    // Keep entries only for visible devices. Suspended callers retain their own token.
+    private final class Presence {
+        let backendID: String
+        init(_ backendID: String) { self.backendID = backendID }
+    }
+    private var presence: [DeviceID: Presence] = [:]
     private var conflicts: Set<String> = []
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
     private var closing: [DeviceID: Task<Void, Never>] = [:]
@@ -140,9 +147,12 @@ public actor DeviceRegistry {
     // to a replacement provider or operate over a newly opened session.
     private func prepareForMaintenance(_ id: DeviceID) async throws -> any DeviceBackend {
         let owner = try await backend(owning: id)
+        guard let original = presence[id], original.backendID == owner.id else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
         await closeSession(for: id)
         try checkIdentity(id.rawValue)
-        guard inventory.first(where: { $0.id == id })?.backendID == owner.id else {
+        guard presence[id] === original else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
         guard sessions[id] == nil, closing[id] == nil else {
@@ -281,11 +291,11 @@ public actor DeviceRegistry {
     public func session(for id: DeviceID) async throws -> any DeviceSession {
         if let previous = closing[id] {
             try checkIdentity(id.rawValue)
-            guard let owner = inventory.first(where: { $0.id == id })?.backendID else {
+            guard let original = presence[id] else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
             await previous.value
-            guard inventory.first(where: { $0.id == id })?.backendID == owner else {
+            guard presence[id] === original else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
         }
@@ -368,6 +378,15 @@ public actor DeviceRegistry {
         let groups = Dictionary(grouping: rows) { $0.id.rawValue.lowercased() }
         conflicts = Set(groups.compactMap { $0.value.count > 1 ? $0.key : nil })
         inventory = rows.filter { !conflicts.contains($0.id.rawValue.lowercased()) }
+        var current: [DeviceID: Presence] = [:]
+        for device in inventory {
+            if let previous = presence[device.id], previous.backendID == device.backendID {
+                current[device.id] = previous
+            } else {
+                current[device.id] = Presence(device.backendID)
+            }
+        }
+        presence = current
         notifyListeners()
         let booted = Set(inventory.filter(\.isBooted).map(\.id))
         for id in sessions.keys where !booted.contains(id) { beginClose(id) }
