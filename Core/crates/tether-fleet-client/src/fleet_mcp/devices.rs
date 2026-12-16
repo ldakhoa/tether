@@ -861,9 +861,18 @@ impl Connection {
     }
 
     pub(crate) async fn request(&mut self, request: &Request) -> Result<Reply, &'static str> {
+        self.request_observed(request, || {}).await
+    }
+
+    pub(crate) async fn request_observed(
+        &mut self,
+        request: &Request,
+        sent: impl FnOnce(),
+    ) -> Result<Reply, &'static str> {
         send(&mut self.stream, request, MAX_REQUEST)
             .await
             .map_err(|_| LOST)?;
+        sent();
         receive(&mut self.stream, MAX_REPLY).await.map_err(|_| LOST)
     }
 }

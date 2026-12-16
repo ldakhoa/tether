@@ -49,22 +49,39 @@ fn identify(
     Ok(selected.clone())
 }
 
+#[derive(Default)]
+struct ProofTiming {
+    sent: Option<Duration>,
+    received: Option<Duration>,
+    elapsed: Duration,
+}
+
 impl Device {
     fn local_tag(
         &mut self,
         check: &str,
         nonce: &str,
         limit: Duration,
+        timing: &mut ProofTiming,
     ) -> Result<String, &'static str> {
         let check = request(check, json!({"nonce":nonce}));
         let connection = self.connection.as_mut().ok_or(LOST)?;
-        match wait(
+        let start = Instant::now();
+        let result = wait(
             &self.runtime,
             &self.stop,
             limit.min(PROOF_WAIT),
             PROOF_TIMEOUT,
-            connection.request(&check),
-        ) {
+            async {
+                let reply = connection
+                    .request_observed(&check, || timing.sent = Some(start.elapsed()))
+                    .await?;
+                timing.received = Some(start.elapsed());
+                Ok::<_, &'static str>(reply)
+            },
+        );
+        timing.elapsed = start.elapsed();
+        match result {
             Ok(Reply::Done { text }) => Ok(text),
             Ok(_) => Err(MISMATCH),
             Err(message) => {
@@ -256,7 +273,12 @@ pub fn external(
             &drained,
             |device| {
                 let nonce = uuid::Uuid::new_v4().simple().to_string();
-                let proof = device.local_tag(local::CHECK_SHUTDOWN, &nonce, PROOF_WAIT)?;
+                let proof = device.local_tag(
+                    local::CHECK_SHUTDOWN,
+                    &nonce,
+                    PROOF_WAIT,
+                    &mut ProofTiming::default(),
+                )?;
                 let (id, _) = identify(&candidates, &nonce, &proof)?;
                 if boot_id.get_or_insert(id.clone()) != &id {
                     return Err(MISMATCH);
@@ -267,7 +289,12 @@ pub fn external(
         .ok_or(LOST)?;
         let row = &selection.row;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let tag = device.local_tag(local::CHECK, &nonce, PROOF_WAIT)?;
+        let tag = device.local_tag(
+            local::CHECK,
+            &nonce,
+            PROOF_WAIT,
+            &mut ProofTiming::default(),
+        )?;
         let (held, _) = identify(&candidates, &nonce, &tag)?;
         if boot_id.is_some_and(|id| id != held) {
             return Err(MISMATCH.into());
@@ -299,9 +326,15 @@ pub fn external(
                 diagnostic!("Watch the device: {url}");
             }
         }
-        let verify = |device: &mut Device, remaining: Duration| {
+        let mut proof = ProofTiming::default();
+        let mut checks = 0_u64;
+        let mut slowest = Duration::ZERO;
+        let mut verify = |device: &mut Device, remaining: Duration| {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
-            let actual = device.local_tag(local::CHECK, &nonce, remaining)?;
+            checks += 1;
+            proof = ProofTiming::default();
+            let actual = device.local_tag(local::CHECK, &nonce, remaining, &mut proof)?;
+            slowest = slowest.max(proof.elapsed);
             if local::proof(&id, &nonce).as_ref() != Some(&actual) {
                 return Err(MISMATCH);
             }
@@ -351,6 +384,20 @@ pub fn external(
             Err("Device connection lost. Release was not confirmed.")
         };
         drop(device);
+        // Never block child termination or release on timing output. A completed
+        // send is a local observation, not evidence that the Mac received it.
+        if parsed.has("timings") {
+            diagnostic!(
+                "Ownership {}",
+                json!({
+                    "checks": checks,
+                    "maxReplyUs": slowest.as_micros(),
+                    "lastSentUs": proof.sent.map(|v| v.as_micros()),
+                    "lastReplyUs": proof.received.map(|v| v.as_micros()),
+                    "lastElapsedUs": proof.elapsed.as_micros(),
+                })
+            );
+        }
         if let Err(message) = release {
             diagnostic!("{message}");
         }

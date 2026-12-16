@@ -458,6 +458,16 @@ was requested. These durations use a monotonic clock, in microseconds.
 They exclude the later test command. A sample alone cannot establish a
 successful run. Check exit status and cleanup separately.
 
+With the same flag, after the command's release attempt the CLI writes
+a separate `tether-fleet: Ownership ` JSON line. `checks` counts proofs
+before, during and after the command, excluding admission. `maxReplyUs`
+is the longest completed local tag check that returned a tag, or zero if
+none did. For the last check, `lastSentUs`, `lastReplyUs` and `lastElapsedUs`
+measure time from its start to local send completion, decoded reply and
+the final deadline check. A missing send or reply is null. A local send
+does not prove receipt at the Mac. A late reply cannot authorize work.
+These measurements stay on stderr and include no device identifiers.
+
 Use `--command-timeout SECONDS` before `--` to limit the command to 1–86400 whole
 seconds (default 3600). This clock starts at command launch, after admission, boot and
 installation. Verification of continued ownership uses the remaining time. At expiry

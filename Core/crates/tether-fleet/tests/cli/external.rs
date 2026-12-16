@@ -733,6 +733,7 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
             cli(root.path())
                 .env("ANDROID_HOME", root.path())
                 .args(["run", "--hub", &origin, "--device", "Phone"])
+                .args(stall.then_some("--timings"))
                 .args(if expected == 17 {
                     &["--share-video", "--junit", "output.xml"][..]
                 } else {
@@ -742,7 +743,18 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
             expected,
         );
         server.join().unwrap();
+        let mut samples = output
+            .lines()
+            .filter_map(|line| line.strip_prefix("tether-fleet: Ownership "));
         if stall {
+            let sample: Value =
+                serde_json::from_str(samples.next().expect("proof timings")).unwrap();
+            assert_eq!(sample.as_object().unwrap().len(), 5);
+            assert!(sample["checks"].as_u64().unwrap() >= 2);
+            assert!(sample["maxReplyUs"].as_u64().unwrap() < 5_000_000);
+            assert!(sample["lastSentUs"].is_u64());
+            assert_eq!(sample["lastReplyUs"], Value::Null);
+            assert!(sample["lastElapsedUs"].as_u64().unwrap() >= 5_000_000);
             assert!(
                 output.contains("Device ownership check timed out."),
                 "{output}"
@@ -755,6 +767,7 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
                 Err(rustix::io::Errno::SRCH)
             );
         }
+        assert!(samples.next().is_none());
         assert_eq!(
             fs::read_to_string(root.path().join("revoked")).unwrap(),
             "once\n"
