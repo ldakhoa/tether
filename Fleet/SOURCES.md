@@ -204,6 +204,7 @@ E249 Hosted 6e145760 [iOS](https://github.com/ldakhoa/tether/actions/runs/496903
 E250 Local simulator helper deadlines and shared iOS 26.3 login at e0617691. Required hosted test inventory f2deea25.
 E251 Local iOS 26.3 readiness and shutdown checks 0a3c5526, mandatory hosted readiness checks 0232c254.
 E252 Hosted 1812b4b9 frame, pool, clipboard and cleanup passed. Both live suite ownership checks timed out.
+E253 Local ownership proof timing 78d7784d and bounded CI diagnostics 497d5681. Hosted E252 cause unresolved.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
