@@ -187,6 +187,7 @@ E232 fa277116 L5/L6, original simulator directory removal via NOTE_DELETE, slot 
 E233 35cf5998 tests timeout and cancellation through the slot, plus prior strict daemon regression on d9a78479.
 E234 bd6256e1 and d3c94aaf P0-03 Simulator pasteboard preference parsing and CI receipts.
 E235 Hosted [iOS run 49674429399](https://github.com/ldakhoa/tether/actions/runs/49674429399) at ede6938f, private suite still red. Local diagnostic checks at 879f3ee2.
+E236 P1-02 · a06004b1, local macOS external suite process group lifetime regression and CLI checks.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
