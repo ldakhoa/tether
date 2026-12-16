@@ -38,9 +38,25 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
     const qa = browser()
     try {
         qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
+        // A shared Mac can report many simulators. Filter to the disposable
+        // guest before clicking, then verify the precise Start target.
+        qa.run(['fill', 'input[aria-label="Find devices"]', name])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open ' + name + ' on Demo', '--exact'])
-        await until('device controls', () => qa.evaluate('location.pathname.startsWith("/h/") && document.body.innerText.includes(' + JSON.stringify(name) + ')'))
-        qa.run(['find', 'role', 'button', 'click', '--name', 'Start', '--exact'])
+        const start = '#stage-button[title="Start ' + name + '"]'
+        try {
+            await until('target start control', () => qa.evaluate('location.pathname.startsWith("/h/") && !!document.querySelector(' + JSON.stringify(start) + ')'))
+        } catch (error) {
+            // Report only fixed flags. Never copy the address, page content or device names.
+            const flags = qa.evaluate(`({
+                remote: location.pathname.startsWith('/h/'),
+                target: document.body.innerText.includes(${JSON.stringify(name)}),
+                pairing: document.body.innerText.includes('Pair This Browser'),
+                missing: document.body.innerText.includes('Device Unavailable'),
+                start: [...document.querySelectorAll('button')].some(b => b.innerText === 'Start'),
+            })`)
+            throw new Error('Browser boot state ' + JSON.stringify(flags), { cause: error })
+        }
+        qa.run(['click', start])
         if (interrupt) return await interrupt()
         const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
         await until('QA boot and picture', picture)
