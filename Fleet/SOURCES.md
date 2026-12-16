@@ -241,6 +241,7 @@ E286 P0-04 / L1 · 8601914d invalidates device grants before registry updates ar
 E287 L1 / P0-04 · Debug 60c7d771 passed local iOS 26.3 and Android 15 pinned contention after synchronous registration invalidation.
 E288 P0-02 / P0-03 / PERF · ae8c0531 separates the first shared iOS login boot from restart measurements. Three live iOS 26.3 cases and Node fixtures passed locally.
 E289 P0-02 / P0-03 / P1-02 · Hosted e2f7c870 simulator run 49723502275 failed setup and two renewals. Three other workflows passed.
+E290 L3 / L4 / P1-01 · 26b1c891 returns unused alternatives to parallel workers after a confirmed grant. Three demo Macs and earlier MCP ticket exercised.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
