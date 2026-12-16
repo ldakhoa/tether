@@ -278,6 +278,7 @@ E323 P0-04 / L6 · 27a4d88a Core/crates/tether-fleet/src/doctor/worker.rs and te
 E324 P0-04 / P1-02 · 832a270e Scripts/fixtures/fleet-shutdown.mjs, Scripts/test-flow-fleet.mjs, local iOS and Android interruption drills.
 E325 P1-02 / L6 · a3f8b52c Core/crates/tether-hub-link/src/agent.rs and agent/tests.rs, paused Tokio clock.
 E326 P1-02 / L1 · 36f484bf Core/crates/tether-hub/src/http/devices/live.rs, devices.rs and tests/library/devices.rs.
+E327 L6 / P1-02 · af3453ba make standalone-cli fleet-cli DEBUG=1 JOBS=4, E320 native drills and tether-hub history::tests::measures_a_month --ignored.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

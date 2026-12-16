@@ -1883,6 +1883,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E326 · P1-02 / L1 · Inspection found Watch relied on the enclosing task to observe lease expiry or host replacement during capture. 36f484bf uses the same authorization, lease and disconnect checks as device input for Watch request writes, response acceptance and frame publication. Local tether-hub 196 passed, one manual history benchmark ignored, formatting and strict Clippy passed. Duplex test covers absent permission and revocation before the header. Integration tests cover release, EOF, takeover and token revocation. No live stale image disclosure reproduced. Bytes already sent cannot be recalled.
 
+- E327 · L6 / P1-02 · Rebuilt debug standalone daemon, hub and Fleet CLI at af3453ba, then ran the E320 MCP interruption drill. iOS 26.3 passed in 27.82 s and Android 15 in 25.23 s with ended Watch, old-owner denial, replacement quarantine and shared_cleanup failure. This does not simulate the precise clock boundary from E325. The E326 ignored history measurement passed separately and recorded 4,571,136 bytes for 30 days of synthetic per-minute samples on one Mac. No hosted inference.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
