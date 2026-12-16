@@ -742,7 +742,10 @@ actor HostClientSession {
         guard ["boot_device", "restart_device", "erase_device"].contains(tool), !deviceID.isEmpty,
               let device = await registry.devices().first(where: { $0.id.rawValue == deviceID })
         else { return false }
-        return tool == "boot_device" ? device.state == .shutdown : device.state == .booted
+        // Match tether-core's starts_device. The simulator backend can wait for
+        // a shutdown to finish and then boot within this same tool request.
+        if tool == "boot_device" { return device.state == .shutdown || device.state == .shuttingDown }
+        return device.state == .booted
     }
 
     // MARK: Agents

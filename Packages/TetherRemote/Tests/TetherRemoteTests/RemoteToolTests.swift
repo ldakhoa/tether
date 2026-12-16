@@ -353,6 +353,32 @@ struct RemoteToolTests {
         #expect(runner.calls.isEmpty)
     }
 
+    @Test(arguments: [DeviceState.shutdown, .shuttingDown, .booted])
+    func browserBootToolJournalsBeforeDispatch(state: DeviceState) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let journal = try SessionShutdownStore(state: root)
+        let device = DeviceDescriptor(id: "BOOT-TEST", name: "Phone", kind: .simulator, platform: .iOS,
+                                      osVersion: "26.3", modelName: "Test", state: state, backendID: "fake")
+        let sessions = DeviceSessions(shutdownStore: journal) { _ in }
+        await sessions.update(devices: [SessionDevice(device)])
+        let runner = FakeToolRunner(deviceTools: ["boot_device"]) { call in
+            #expect(call.deviceID == device.id.rawValue)
+            #expect(journal.pending(call.deviceID) == (state != .booted))
+            return RemoteToolOutput(text: "{}")
+        }
+        let loop = try await BrowserLoopback(toolRunner: runner, devices: [device], deviceSessions: sessions)
+        defer { loop.cleanUp() }
+        let browser = try await loop.pairedSession()
+        defer { browser.close() }
+        _ = try await browser.callTool("boot_device", on: device.id.rawValue)
+        #expect(runner.calls.count == 1)
+        await sessions.endAll()
+        await sessions.finishShutdowns()
+        #expect(!journal.pending(device.id.rawValue))
+    }
+
     @Test func aCallThatStartsADeviceMayTakeAsLongAsTheStart() {
         for tool in ["boot_device", "restart_device", "erase_device"] {
             #expect(RemoteToolLimits.limit(for: tool, asks: false) == RemoteToolLimits.bootTimeout)
