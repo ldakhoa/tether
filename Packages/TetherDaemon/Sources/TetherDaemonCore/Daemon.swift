@@ -520,8 +520,14 @@ public enum Daemon {
         if options.androidOnly { return android }
         // Simulators listed as real devices for a test would clash with their simulator rows.
         if !options.physicalSimulators.isEmpty, let physical { return [physical.backend] }
+        let sharedProgress = options.json && options.deviceSet != nil && options.hub != nil
         let simulators = SimulatorBackend(
             deviceSetPath: options.deviceSet, networkRouteDirectory: state.appending(path: "NetworkRouting"),
+            sharedBootStage: { stage in
+                if sharedProgress {
+                    DaemonOutput(json: true).emit("simulator_boot", "Shared simulator boot progress.", fields: ["stage": stage.rawValue])
+                }
+            },
             bootsSlim: { settings.slimSimulators }
         )
         return [simulators] + (physical.map { [$0.backend] } ?? []) + android

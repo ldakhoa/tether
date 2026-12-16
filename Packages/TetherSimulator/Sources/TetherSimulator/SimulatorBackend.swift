@@ -41,6 +41,7 @@ public final class SimulatorBackend: DeviceBackend {
     private let deviceSetPathOverride: URL?
     private let dedicatedSet: (any DedicatedSimulatorSet)?
     private let networkRouteDirectory: URL?
+    private let reportBootStage: @Sendable (SimulatorBootStage) -> Void
     private let bootsSlim: @Sendable () -> Bool
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
@@ -56,16 +57,25 @@ public final class SimulatorBackend: DeviceBackend {
     /// - Parameter networkRouteDirectory: Where the simulator proxy helper and fallback library
     ///   are built. Defaults to Tether's folder in Application Support; a host with
     ///   a state folder of its own passes one inside it.
+    /// - Parameter sharedBootStage: Optional progress for shared boots, including the
+    ///   initial stage before opening a device. Dedicated sets receive their own events.
     /// - Parameter bootsSlim: Read at each boot; when it returns true, every boot is slim, as if
     ///   the options had asked for it. For a host whose own setting decides (the standalone host's
     ///   Slim Simulators); the app passes the choice in each boot's options instead.
     public init(
         developerDirectory: URL? = nil, deviceSetPath: URL? = nil, networkRouteDirectory: URL? = nil,
-        dedicatedSet: (any DedicatedSimulatorSet)? = nil, bootsSlim: @escaping @Sendable () -> Bool = { false }
+        dedicatedSet: (any DedicatedSimulatorSet)? = nil,
+        sharedBootStage: @escaping @Sendable (SimulatorBootStage) -> Void = { _ in },
+        bootsSlim: @escaping @Sendable () -> Bool = { false }
     ) {
         self.developerDirectoryOverride = developerDirectory
         self.deviceSetPathOverride = dedicatedSet?.directory ?? deviceSetPath
         self.dedicatedSet = dedicatedSet
+        if let dedicatedSet {
+            self.reportBootStage = { dedicatedSet.bootStage($0) }
+        } else {
+            self.reportBootStage = sharedBootStage
+        }
         self.networkRouteDirectory = networkRouteDirectory
         self.bootsSlim = bootsSlim
     }
@@ -116,7 +126,7 @@ public final class SimulatorBackend: DeviceBackend {
     /// slim only when the simulator's launchd confirms it, so every Tether process reports
     /// `isSlim` until the device shuts down. A device that is already booted is left as it is.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
-        dedicatedSet?.bootStage(.starting)
+        reportBootStage(.starting)
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
         let platform = SimulatorMapping.platform(
@@ -135,7 +145,7 @@ public final class SimulatorBackend: DeviceBackend {
         default:
             startedSlim = try await startBoot(device, services: services, required: tier != nil)
         }
-        dedicatedSet?.bootStage(.state)
+        reportBootStage(.state)
         try await waitForState(of: device, timeout: .seconds(300)) { $0 == .booted }
         if startedSlim {
             // launchd_sim writes the boot time as it starts, so it is there once booted.
@@ -156,15 +166,15 @@ public final class SimulatorBackend: DeviceBackend {
             }
         }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
-        dedicatedSet?.bootStage(.bootstatus)
+        reportBootStage(.bootstatus)
         try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
-        dedicatedSet?.bootStage(.display)
+        reportBootStage(.display)
         try await waitForDisplay(of: device)
         // bootstatus also ends on terminal failures such as DataMigrationFailed while the boot
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
-        dedicatedSet?.bootStage(.interface)
+        reportBootStage(.interface)
         try await waitForUserInterface(of: device)
-        dedicatedSet?.bootStage(.ready)
+        reportBootStage(.ready)
         scheduleSnapshot(connection.deviceSet)
     }
 

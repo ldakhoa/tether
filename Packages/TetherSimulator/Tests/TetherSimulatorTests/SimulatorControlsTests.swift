@@ -64,6 +64,20 @@ struct SimulatorDeviceSetTests {
                 == directory.standardizedFileURL)
     }
 
+    @Test func sharedBootReportsOnlyStagesActuallyReached() async throws {
+        let stages = Mutex<[SimulatorBootStage]>([])
+        let missing = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let backend = SimulatorBackend(deviceSetPath: missing, sharedBootStage: { stage in
+            stages.withLock { $0.append(stage) }
+        })
+        _ = await backend.availability()
+        #expect(stages.withLock { $0.isEmpty })
+        await #expect(throws: (any Error).self) {
+            try await backend.boot(DeviceID(UUID().uuidString))
+        }
+        #expect(stages.withLock { $0 } == [.starting])
+    }
+
     @Test func missingAndNonDirectoryPathsFailBeforeOpeningXcode() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try Data().write(to: file)

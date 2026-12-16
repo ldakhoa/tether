@@ -724,6 +724,16 @@ state. Fleet performs the first boot. The ordinary shared suite without
 `TETHER_TEST_IOS_LOGIN` still tests a simulator that was booted once
 and then shut down. Keep these two boot timings separate.
 
+The login probe prints the last boot stages observed on its joined Mac.
+With `--json`, a shared Mac using `--device-set` emits `simulator_boot`
+for each stage reached. A dedicated simulator uses the same event.
+`starting` precedes lookup. The host then waits for `state`, `bootstatus`,
+`display` and `interface`. A `ready` event means the Simulator backend
+finished its UI check. The run must still verify the local device and
+lease before starting its command. Stage times include observer delay.
+They cannot identify an owner, confirm a release or distinguish concurrent
+boots. Use one isolated guest when diagnosing a slow stage.
+
 The native driver verifies the assigned UDID and generated device name.
 It installs a temporary simulator app with a test-only Keychain group.
 The first launch must find no session file, Keychain entry or cookie for

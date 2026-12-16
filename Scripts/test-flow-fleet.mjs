@@ -1453,12 +1453,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
                 assert.equal(child.signalCode, null, 'suite CLI terminated by signal')
             }
-            if (privateIOS) {
-                const stages = simulatorBootStages(daemon.output)
-                for (const stage of stages.slice(bootCount)) progress('Private simulator boot ' + stage)
-                bootCount = stages.length
-            }
             if (iosLogin) {
+                const stages = simulatorBootStages(daemon.output)
+                const kind = privateIOS ? 'Private' : 'Shared'
+                for (const stage of stages.slice(bootCount)) progress(kind + ' simulator boot ' + stage)
+                bootCount = stages.length
                 const times = child.errors.match(/probe timing (?:bootstatus|install|get-app-container|launch|privacy|terminate) (?:seed|resume|reinstall) [0-9]{1,6}(?=\r?\n)/g) ?? []
                 for (const sample of times.slice(reported)) progress(sample + ' ms')
                 reported = times.length

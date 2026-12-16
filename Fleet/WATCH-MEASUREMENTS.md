@@ -638,6 +638,24 @@ android,232.89,238.31,235.74,237.28,237.74,236.57,236.2,237.52,236.81,237.83
 These are single-lease observations under shared host load. Neither the
 desktop nor a mobile browser decoded the frames in this measurement.
 
+### First iOS tree on a new simulator
+
+Since E414, the interactive iOS keyboard test calls `query_ui_tree` once
+after the ten taps and before timing keyboard transitions. The host may
+enable guest accessibility and wait for the application to respond at this
+point. The read must complete within 60 seconds and still find the empty
+Pulse field with the keyboard hidden. It runs on the original hold, with
+Watch open. A second read starts the normal keyboard test, with the same
+10 seconds per observed change and the original 180 seconds for the
+interactive part of the drill. A failed read still fails the test.
+
+The E414 run used one fresh iPhone 17 on iOS 26.3 with the commands in
+Interactive circuit measurements. Local setup took 24.612 s for boot
+status and 12.195 s for Pulse. The first tree took 4965 ms. The hold took
+139.02 ms to acquire and 412.28 ms more to the first Watch PNG. The test
+received 25 additional frames. The largest Watch PNG was 99897 bytes.
+This one run cannot identify the cause of the earlier hosted timeout.
+
 ### Direct Android agent coverage
 
 The [hosted Android job](../.github/workflows/fleet-android-agent.yml)

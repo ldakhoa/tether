@@ -449,6 +449,8 @@ E414 CI-FRAME P0-03 L6 · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, Scr
 
 E415 U3 U4 · User clarification on 16 Dec 2026 defers standalone iOS and Android Fleet apps. Keep browser journeys, device support and the existing verification fixtures in scope. No new client application is required for this phase.
 
+E416 CI-FRAME P0-03 L6 · SimulatorBackend.reportBootStage, SimulatorControlsTests.sharedBootReportsOnlyStagesActuallyReached, Daemon.backends and Scripts/test-flow-fleet.mjs. See docs/fleet-cli.md for the shared cold test with TETHER_TEST_IOS_LOGIN=1. Existing simulatorBootStages accepts complete records and fixed event and stage values. Dedicated sets retain their own callback.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
