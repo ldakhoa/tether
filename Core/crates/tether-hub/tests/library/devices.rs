@@ -33,6 +33,7 @@ struct TestMac {
 
 #[derive(Default)]
 struct Inspection {
+    skip_next_open: AtomicBool,
     claims: AtomicUsize,
     overloaded: AtomicBool,
     deny: AtomicBool,
@@ -86,6 +87,12 @@ impl HostActions for TestMac {
     ) -> Option<Arc<dyn DeviceAgent>> {
         assert_eq!(size.request(None)["max_long_edge"], 1280);
         assert!(device == StandIn::new("Virtual").devices[0].id || device == "test-emulator");
+        if let Some(probe) = &self.inspection
+            && probe.skip_next_open.swap(false, Ordering::SeqCst)
+        {
+            // Keep the control link up but never dial this circuit.
+            return None;
+        }
         Some(Arc::new(self.clone()))
     }
 }
@@ -1492,6 +1499,29 @@ async fn pool_grants_bind_both_tokens_and_guard_known_session_routes() {
         Reply::QueueInvalidated
     ));
     assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    // Lose a circuit after automatic dispatch, before a Mac can claim it.
+    // The two-second pool cap must win over the normal ten-second handshake.
+    // An ambiguous close cannot return an admission reply or redirect the job.
+    probe.skip_next_open.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let mut unanswered = WsByteStream::new(
+        dial.open_automatic_queue(&choices, &allowed, started + Duration::from_secs(2))
+            .await
+            .unwrap(),
+    );
+    let closed = timeout(
+        Duration::from_secs(5),
+        agent::receive::<Reply>(&mut unanswered, MAX_REPLY),
+    )
+    .await
+    .expect("pool cap must include circuit setup");
+    assert!(closed.is_err());
+    assert!(!probe.skip_next_open.load(Ordering::SeqCst));
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 1);
+    assert!(!actions.held.load(Ordering::SeqCst));
+
+    // A separate caller can reserve the same slot immediately after expiry.
     let mut automatic = WsByteStream::new(
         dial.open_automatic_queue(&choices, &allowed, Instant::now() + Duration::from_secs(2))
             .await
