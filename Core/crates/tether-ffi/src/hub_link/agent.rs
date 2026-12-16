@@ -474,6 +474,12 @@ impl DeviceAgent for RemoteAgent {
             Err(ToolFailure::Invalid(_)) => return failed("Check the device tool's arguments."),
             Err(ToolFailure::Cancelled) => return failed("Cancelled."),
             other => {
+                if tool == "boot_device"
+                    && let Err(ToolFailure::Failed(message)) = &other
+                    && message == tether_hub_link::agent::START_STORAGE_FAILURE
+                {
+                    return failed(tether_hub_link::agent::START_STORAGE_FAILURE);
+                }
                 if let Err(ToolFailure::Failed(message)) = &other
                     && let Some(reason) = tether_core::flow::paste_warning(tool, message)
                 {

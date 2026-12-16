@@ -18,6 +18,9 @@ mod tests;
 pub const MAX_REQUEST: usize = 64 * 1024;
 pub const MAX_REPLY: usize = 12 * 1024 * 1024;
 pub const IDLE: Duration = Duration::from_secs(300);
+/// Exact public refusal from DeviceSessions. Keep other host errors private.
+pub const START_STORAGE_FAILURE: &str =
+    "The Mac could not record this start. Check Fleet storage before retrying.";
 pub const SHARE: &str = "share_live";
 pub const FRAME: &str = "watch_frame";
 pub const ACTIVITY: &str = "watch_activity";

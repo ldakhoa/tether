@@ -451,7 +451,7 @@ fn admission_sample(stderr: &str) -> Value {
 
 #[test]
 fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
-    for case in ["wrong", "denied", "missing", "retry", "lost"] {
+    for case in ["wrong", "denied", "storage", "missing", "retry", "lost"] {
         let root = tempdir().unwrap();
         let dir = root.path();
         fake_avd(dir);
@@ -475,9 +475,13 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                     [check, boot, release]
                 );
             }
-            let reply = if case == "denied" {
+            let reply = if matches!(case, "denied" | "storage") {
                 Reply::Failed {
-                    message: "approval denied".into(),
+                    message: if case == "storage" {
+                        agent::START_STORAGE_FAILURE.into()
+                    } else {
+                        format!("{} private-response", agent::START_STORAGE_FAILURE)
+                    },
                 }
             } else {
                 Reply::Done {
@@ -493,13 +497,13 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 case != "retry",
                 (case == "lost").then_some(Fault::LoseBootReply),
             );
-            if matches!(case, "missing" | "denied" | "lost") {
+            if matches!(case, "missing" | "denied" | "storage" | "lost") {
                 interrupted(&listener, 2);
             }
             match case {
                 "lost" => assert_eq!(actions, [check, boot]),
                 "wrong" => assert_eq!(actions, [check, release]),
-                "denied" => assert_eq!(actions, [check, boot, release]),
+                "denied" | "storage" => assert_eq!(actions, [check, boot, release]),
                 "missing" => {
                     assert_eq!(actions, [check, boot, local::CHECK, "check_flow", release])
                 }
@@ -555,6 +559,12 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 "{output}"
             );
         }
+        assert!(!output.contains("private-response"));
+        assert_eq!(
+            output.contains(agent::START_STORAGE_FAILURE),
+            case == "storage",
+            "{case}"
+        );
         assert_eq!(dir.join("began").exists(), case == "retry", "{case}");
         server.join().unwrap();
     }

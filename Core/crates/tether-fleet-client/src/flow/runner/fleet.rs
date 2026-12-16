@@ -383,6 +383,11 @@ impl Device {
                             device.release()?;
                             reason
                         }
+                        Reply::Failed { message }
+                            if message == tether_hub_link::agent::START_STORAGE_FAILURE =>
+                        {
+                            return Err(tether_hub_link::agent::START_STORAGE_FAILURE);
+                        }
                         _ => {
                             return Err(
                                 "The Mac could not boot the held device. Check Mac approval and fleet support.",
