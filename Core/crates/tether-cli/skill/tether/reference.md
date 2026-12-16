@@ -117,9 +117,10 @@ Tether may offer more tools than this file lists.
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
 - `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`).
-  Returns settled, waited_ms, reason (ax-quiet, frames-quiet or timeout), and a diff from the
-  last ref snapshot or diff. The added and removed lists contain elements with refs. The
-  changed list contains before and after elements for label, value or enabled changes.
+  Returns settled, waited_ms, reason (ax-quiet, frames-quiet, layout-quiet or timeout), and a
+  diff from the last ref snapshot or diff. layout-quiet means the elements stopped moving while
+  some text (a price, a clock) kept changing. The added and removed lists contain elements with
+  refs. The changed list contains before and after elements for label, value or enabled changes.
   A timeout returns the diff through the last completed UI read.
 - `wait_for`: `label`, `identifier`, `value`, `role`, `state`, `timeout_ms` and `gone`. Combine filters to require an exact match on one node.
 - `assert_ui`: `label`, `identifier`, `value`, `role`, `state` and `predicate`. Checks immediately. Use `visible` (default), `hidden`, `exists` (including offscreen), `absent`, or an element state such as `enabled`, `disabled`, `selected`, `focused`, `checked` or `unchecked`.

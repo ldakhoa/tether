@@ -152,6 +152,48 @@ async fn settle_waits_for_the_tree_and_display_token_to_stop_changing() {
     assert!(result["waited_ms"].as_u64().unwrap() >= 750);
 }
 
+/// A price that changes on every read, in a label whose width follows its text.
+fn ticker(price: u32) -> UiElement {
+    let text = format!("BTC {price}");
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new(
+            "StaticText",
+            Rect::new(24.0, 40.0, 8.0 * text.len() as f64, 20.0),
+        )
+        .label(text),
+        UiElement::new("Button", Rect::new(24.0, 300.0, 200.0, 40.0)).label("Buy"),
+    ])
+}
+
+#[tokio::test]
+async fn settle_ends_when_only_text_keeps_changing() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let tokens: Vec<u64> = (1..=40).collect();
+    phone.set_display_change_tokens(&tokens);
+    phone.show_ui_trees_first((1..=40).map(|i| ticker(9 * 10u32.pow(i % 4))).collect());
+    let result = output(&h, "settle", json!({"format": "json"})).await;
+    assert_eq!(result["reason"], "layout-quiet");
+    assert_eq!(result["settled"], true);
+    let waited = result["waited_ms"].as_u64().unwrap();
+    assert!((600..2_000).contains(&waited), "waited {waited} ms");
+}
+
+#[tokio::test]
+async fn settle_keeps_waiting_while_an_element_moves() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let tokens: Vec<u64> = (1..=40).collect();
+    phone.set_display_change_tokens(&tokens);
+    phone.show_ui_trees_first(
+        (0..40)
+            .map(|i| screen("Welcome", "Continue", 100.0 + f64::from(i)))
+            .collect(),
+    );
+    let result = output(&h, "settle", json!({"timeout_ms": 1_200, "format": "json"})).await;
+    assert_eq!(result["reason"], "timeout");
+}
+
 #[tokio::test]
 async fn each_device_has_its_own_refs_and_diff_baseline() {
     let h = Harness::new(vec![]);
