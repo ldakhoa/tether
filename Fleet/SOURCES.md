@@ -461,6 +461,8 @@ E420 CI-FRAME SAFE-RENEW L4-PROOF · Scripts/fixtures/fleet-input/timing{,.test}
 
 E421 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs and Scripts/test-flow-fleet.mjs. Repeat the E420 iOS commands. Fleet Watch reports focusMs from the acknowledged tap and keyboardStableMs from first observed focus. The guest must still display, hide and echo the exact synthetic text. See the E421 job for the previous timing failure.
 
+E422 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-simulator.mjs, Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/test-flow-fleet.mjs. Repeat E420 and inspect Pulse iOS inventory and the terminal guest removal check. For Android set TETHER_TEST_FLEET_RACE, TETHER_TEST_FLEET_INPUT and TETHER_TEST_FLEET_KEYBOARD to 1 with bash Scripts/test-flow-live.sh android-frame. The Linux job covers the agent directly. For late renewals use TETHER_TEST_PROOF_TIMING=1 and cargo test --locked -p tether-hub-link --lib agent:: in Core.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

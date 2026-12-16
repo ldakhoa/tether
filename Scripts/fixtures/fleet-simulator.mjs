@@ -23,10 +23,13 @@ export function simulatorSet(inventory, { name, id, firstBoot }) {
 }
 
 // CoreSimulator can stall for over a minute after bootstatus on hosted Macs.
-// Let one fresh, read-only listing finish within the existing 180 s non-boot
-// budget. No cached inventory, repeated boot or raw command output.
+// Use the same ceiling for each fresh listing during Pulse setup. Each call
+// still counts against its phase's aggregate budget.
+export const postBootInventoryBudget = 120_000
+
+// No cached inventory, repeated boot or raw command output.
 export function readSimulatorInventory(run = execFileSync, afterBoot = false, now = () => performance.now()) {
-    const timeout = afterBoot ? 120_000 : 30_000
+    const timeout = afterBoot ? postBootInventoryBudget : 30_000
     const start = now()
     let inventory
     try {

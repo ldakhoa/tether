@@ -1960,6 +1960,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             if (iosFrame) {
                 prepared = performance.now() - start
                 assert.ok(prepared < preparation, 'Pulse iOS preparation deadline')
+                context.diagnostic('Pulse iOS inventory ' + JSON.stringify(decode.inventory))
                 context.diagnostic('Pulse iOS prepared in ' + Math.round(prepared) + ' ms')
             }
         }

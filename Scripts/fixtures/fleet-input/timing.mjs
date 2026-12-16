@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { postBootInventoryBudget } from '../fleet-simulator.mjs'
 
 // Cold hosted runtimes can take longer to acknowledge installation than
 // to boot. Keep preparation separate from the actual Watch input deadline.
@@ -82,8 +83,12 @@ export function prepare(directory, platform, name, env = process.env, run = exec
             if (now() - start >= timeout) throw new Error('Pulse iOS ' + stage + ' deadline')
             return result
         }
+        // A fresh listing can also stall after install. Check the exact
+        // guest before each command, sharing the original setup deadline.
+        const inventory = decode.inventory = { checks: 0, maxMs: 0 }
         function verify() {
-            const listing = sim('list', 30_000, 'devices', 'booted', '-j')
+            const start = now()
+            const listing = sim('list', postBootInventoryBudget, 'devices', 'booted', '-j')
             try {
                 const { devices } = JSON.parse(listing)
                 const targets = Object.values(devices).flat().filter(d => d.name === name || d.udid === id)
@@ -93,10 +98,14 @@ export function prepare(directory, platform, name, env = process.env, run = exec
             } catch {
                 throw new Error('Pulse iOS identity unconfirmed')
             }
+            const elapsed = Math.round(now() - start)
+            inventory.checks++
+            inventory.maxMs = Math.max(inventory.maxMs, elapsed)
+            return elapsed
         }
-        verify()
+        inventory.beforeInstallMs = verify()
         sim('install', 120_000, id, join(directory, 'Pulse.app'))
-        verify()
+        inventory.beforeLaunchMs = verify()
         sim('launch', 180_000, id, 'dev.tether.pulse',
             ...(env.TETHER_TEST_FLEET_KEYBOARD === '1' ? ['--check-keyboard'] : []))
         if (env.TETHER_TEST_FLEET_KEYBOARD === '1') {

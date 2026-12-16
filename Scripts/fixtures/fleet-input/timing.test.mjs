@@ -147,7 +147,52 @@ test('shares a bounded iOS preparation deadline and pins each mutation', () => {
         elapsed += stage === 'list' ? 25_000 : 110_000
         return inventory(iosTarget)
     }, () => elapsed)
-    assert.deepEqual(calls, [['list', 30_000], ['install', 120_000], ['list', 30_000], ['launch', 150_000]])
+    assert.deepEqual(calls, [['list', 120_000], ['install', 120_000], ['list', 120_000], ['launch', 150_000]])
+})
+
+test('one slow list after installation still verifies the pinned guest before launch', () => {
+    const calls = []
+    let ms = 0
+    const decode = prepare('/', 'ios', name, env, (tool, args, options) => {
+        if (tool === 'bash') return
+        const stage = args[1]
+        calls.push(stage)
+        if (stage === 'list') {
+            assert.deepEqual(args.slice(2), ['devices', 'booted', '-j'])
+            const duration = calls.length === 1 ? 500 : 75_000
+            if (duration >= options.timeout) throw Object.assign(new Error(), { code: 'ETIMEDOUT' })
+            ms += duration
+            return inventory(iosTarget)
+        }
+        assert.equal(args[2], iosTarget.udid)
+        if (stage === 'install') ms += 80_000
+        if (stage === 'launch') assert.equal(options.timeout, 174_500)
+    }, () => ms)
+    assert.deepEqual(calls, ['list', 'install', 'list', 'launch'])
+    assert.deepEqual(decode.inventory, { checks: 2, beforeInstallMs: 500, beforeLaunchMs: 75_000, maxMs: 75_000 })
+})
+
+test('post-install inventory has both a command cap and the remaining preparation deadline', () => {
+    for (const busy of [false, true]) for (const fault of ['late', 'timeout', 'replaced']) {
+        const calls = []
+        let ms = 0, limit
+        const run = (tool, args, options) => {
+            if (tool === 'bash') { ms += 20_000; return }
+            calls.push(args[1])
+            if (calls.length <= 2) {
+                ms += busy ? 110_000 : 1000
+                return inventory(iosTarget)
+            }
+            limit = options.timeout
+            if (fault === 'timeout') throw Object.assign(new Error('private'), { code: 'ETIMEDOUT' })
+            ms += limit - (fault === 'late' ? 0 : 1)
+            return inventory({ ...iosTarget, name: 'private' })
+        }
+        const message = { late: 'list deadline', timeout: 'list timeout', replaced: 'identity unconfirmed' }[fault]
+        assert.throws(() => prepare('/', 'ios', name, env, run, () => ms), { message: 'Pulse iOS ' + message })
+        assert.equal(limit, busy ? 90_000 : 120_000)
+        assert.deepEqual(calls, ['list', 'install', 'list'])
+    }
 })
 
 test('stops on timeout or late success without leaking paths or replaying iOS input setup', () => {
