@@ -3,6 +3,10 @@
 const diagnostics = new Map([
     ['The Mac could not boot the held device. Check Mac approval and fleet support.', 'boot refused or failed'],
     ['Fleet readiness check failed. Check the hold, build and platform.', 'readiness failed'],
+    ['Simulator inventory deadline exceeded.', 'inventory deadline exceeded'],
+    ['Cannot read simulator inventory.', 'inventory unreadable'],
+    ['Invalid simctl JSON.', 'inventory invalid JSON'],
+    ['Missing simctl devices.', 'inventory missing devices'],
     ['Cannot list available simulators with simctl.', 'inventory failed'],
     ['TETHER_SIM_DEVICE_SET must name an existing absolute directory.', 'invalid device set'],
     ['Live sharing failed. Check the hub and Mac watch limits.', 'live sharing failed'],

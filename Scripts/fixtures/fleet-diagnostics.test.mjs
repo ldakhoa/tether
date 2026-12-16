@@ -39,8 +39,10 @@ test('only exact CLI milestones and driver stages reach job logs', () => {
         'tether-fleet: Preparing Fleet run ' + id,
         'tether-fleet: Started Fleet run ' + id + ' secret',
         'tether-fleet: Started Fleet run abc',
+        'tether-fleet: Simulator inventory deadline exceeded.',
+        'tether-fleet: Cannot read simulator inventory. /private',
         'tether-fleet: Cannot list available simulators with simctl.',
-    ].join('\n')), ['preparing run', 'inventory failed'])
+    ].join('\n')), ['preparing run', 'inventory deadline exceeded', 'inventory failed'])
     assert.deepEqual(suiteDiagnostics('tether-fleet: Started Fleet run ' + id), ['started run'])
     assert.equal(lastWorkerCheck('worker check: ios private identity\nworker check: ios private identity secret'),
         'worker check: ios private identity')

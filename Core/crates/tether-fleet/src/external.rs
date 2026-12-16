@@ -61,10 +61,25 @@ pub fn devices(android: bool, shutdown: bool) -> Result<Vec<(String, String)>, S
         }
         let set = std::env::var_os("TETHER_SIM_DEVICE_SET");
         simulator_inventory(&mut command, set.as_deref().map(std::path::Path::new))?;
-        let (_, json) = probe::read(&mut command, Duration::from_secs(12), 8 * 1024 * 1024)
-            .filter(|(ok, _)| *ok)
-            .ok_or("Cannot list available simulators with simctl.")?;
-        simulators(&json, shutdown)
+        // A newly booted CoreSimulator set may still be busy servicing
+        // launch requests. Bound one read, then require the exact native
+        // identity and a fresh lease proof before dispatch as usual.
+        let limit = if shutdown { 12 } else { 60 };
+        read_simulators(&mut command, shutdown, Duration::from_secs(limit))
+    }
+}
+
+fn read_simulators(
+    command: &mut std::process::Command,
+    shutdown: bool,
+    limit: Duration,
+) -> Result<Vec<(String, String)>, String> {
+    let start = std::time::Instant::now();
+    match probe::read(command, limit, 8 * 1024 * 1024) {
+        Some((true, json)) => simulators(&json, shutdown),
+        Some((false, _)) => Err("Cannot list available simulators with simctl.".into()),
+        None if start.elapsed() >= limit => Err("Simulator inventory deadline exceeded.".into()),
+        None => Err("Cannot read simulator inventory.".into()),
     }
 }
 
@@ -157,6 +172,35 @@ fn emulators(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inventory_errors_do_not_expose_output_or_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = probe::command("/bin/sh");
+        command
+            .current_dir(root.path())
+            .args(["-c", "echo started >> attempts; exec /bin/sleep 10"]);
+        assert_eq!(
+            read_simulators(&mut command, false, Duration::from_millis(500)),
+            Err("Simulator inventory deadline exceeded.".into())
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("attempts")).unwrap(),
+            "started\n"
+        );
+        let mut failed = probe::command("/bin/sh");
+        failed.args(["-c", "echo private; exit 1"]);
+        assert_eq!(
+            read_simulators(&mut failed, false, Duration::from_secs(2)),
+            Err("Cannot list available simulators with simctl.".into())
+        );
+        let mut malformed = probe::command("/bin/echo");
+        malformed.arg("private");
+        assert_eq!(
+            read_simulators(&mut malformed, false, Duration::from_secs(2)),
+            Err("Invalid simctl JSON.".into())
+        );
+    }
+
     #[test]
     fn explicit_simulator_sets_do_not_fall_back_to_the_default() {
         let root = tempfile::tempdir().unwrap();
