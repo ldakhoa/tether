@@ -334,7 +334,11 @@ extension DeviceSessions {
         // A missed heartbeat does not end a named Fleet lease. Only the local
         // agent uses the shorter idle threshold for making room.
         let idle = kept
-            .filter { $0.value.holder == .anAgent }
+            .filter { id, hold in
+                // A spectator can be active even when the local agent is idle.
+                // Use current visibility, since a cached view grant may outlive a stream.
+                hold.holder == .anAgent && !connections.values.contains { $0.shows(id) }
+            }
             .map { (id: $0.key, lastCall: $0.value.lastCall ?? $0.value.since) }
             .filter { now.timeIntervalSince($0.lastCall) > SessionAdmission.agentIdleBeforeFreeing }
             .sorted { $0.lastCall < $1.lastCall }

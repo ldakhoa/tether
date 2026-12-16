@@ -1482,7 +1482,8 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   A named Fleet lease keeps its place until release or expiry, even when
   the most recent renewal was more than a minute ago. To make room, the Mac
   can free devices held by its local agent for more than a minute without a
-  tool call, longest idle first. If that cannot free enough capacity, the Mac
+  tool call, longest idle first. A device still shown in any connected
+  browser is ineligible for this eviction. If that cannot free enough capacity, the Mac
   refuses the start. A refused queued start returns a still-stopped device
   to the pool when no boot is pending. An already-running device remains held.
   Release devices you have finished using.

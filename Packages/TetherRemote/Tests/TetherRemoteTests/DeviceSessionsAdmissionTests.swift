@@ -559,6 +559,40 @@ struct DeviceSessionsAdmissionTests {
         await sessions.endAll()
     }
 
+    @Test func idleLocalGuestStaysWhileAnyBrowserIsWatching() async throws {
+        let f = Fixture(agentDevices: 1)
+        let sessions = f.sessions
+        var running: Set<String> = []
+        await f.devices(running: running)
+        try #require(await agentStarts(f, Self.tablet, running: &running) == .go(note: nil))
+        let first = await f.connect(Self.ana)
+        let second = await f.connect(Self.ben)
+        await sessions.show(first, devices: [Self.tablet])
+        let view = await sessions.admit(second, Self.tablet, for: .view)
+        let grant = try #require(view.grant)
+        let original = try #require(await sessions.state(of: Self.tablet))
+        f.clock.advance(by: SessionAdmission.agentIdleBeforeFreeing + 1)
+        try #require(await sessions.claimAgent(Self.phone, owner: "new") == .granted)
+
+        for count in [2, 1] {
+            if count == 1 { await sessions.show(first, devices: []) }
+            let answer = await sessions.beginFlowStart(Self.phone, owner: "new")
+            if answer == .granted { await sessions.endStart(Self.phone, owner: "new") }
+            #expect(answer == .capacity)
+            await sessions.finishShutdowns()
+            #expect(grant.isValid)
+            #expect(await sessions.state(of: Self.tablet) == original)
+            #expect(f.shutDowns.withLock { $0.isEmpty })
+        }
+        await sessions.release(second, Self.tablet)
+        try #require(await sessions.beginFlowStart(Self.phone, owner: "new") == .granted)
+        await sessions.endStart(Self.phone, owner: "new")
+        await sessions.finishShutdowns()
+        #expect(!grant.isValid)
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+        await sessions.endAll()
+    }
+
     @Test func queuedAgentStartKeepsAnIdleOwnerWhoResumedWhileWaiting() async throws {
         let f = Fixture(loadLimit: nil, agentDevices: 1)
         var running: Set<String> = []
