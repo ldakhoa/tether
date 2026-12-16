@@ -523,6 +523,38 @@ async fn blocked_watch_output_cannot_extend_the_idle_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn watch_cannot_resume_a_partial_header_at_idle_expiry() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(1);
+    tokio::spawn(serve(host, mac.clone(), false));
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    request(&mut client, FRAME).await;
+    // Free one byte of capacity but do not poll the writer until expiry.
+    client.read_u8().await.unwrap();
+    advance(Duration::from_secs(1)).await;
+    assert!(client.read_u8().await.is_err(), "continued expired header");
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn watch_cannot_reply_when_renewal_becomes_ready_at_idle_expiry() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    advance(IDLE - Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    mac.capturing.notified().await;
+    // Queue a successful ownership check, then resume the task at expiry.
+    mac.finish_renew.notify_one();
+    advance(Duration::from_secs(1)).await;
+    assert!(client.read_u8().await.is_err(), "late Watch reply");
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn buffered_command_cannot_restart_an_expired_hold() {
     let mac = Arc::new(Mac::default());
     // This fake sets revoked when the tree query actually runs.

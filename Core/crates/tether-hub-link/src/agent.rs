@@ -368,7 +368,10 @@ const REPLY_WRITE: Duration = Duration::from_secs(15);
 // executor must neither resume expired provider work nor accept a result
 // from a poll that crossed the deadline.
 async fn provider_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> io::Result<T> {
-    let deadline = Instant::now() + limit;
+    provider_until(Instant::now() + limit, work).await
+}
+
+async fn provider_until<T>(deadline: Instant, work: impl Future<Output = T>) -> io::Result<T> {
     tokio::pin!(work);
     timeout_at(
         deadline,
@@ -503,14 +506,14 @@ async fn run_claimed(
                 let Some(data) = (tokio::select! {
                     biased;
                     _ = stream.read_u8() => return Ok(SessionEnd::PeerDuringFrame),
-                    result = timeout_at(idle, capture) => result?,
+                    result = provider_until(idle, capture) => result?,
                 }) else {
                     return Ok(SessionEnd::FrameUnverified);
                 };
                 let png = data
                     .filter(|bytes| crate::watch::valid_frame(bytes))
                     .unwrap_or_default();
-                timeout_at(idle.min(Instant::now() + REPLY_WRITE), async {
+                provider_until(idle.min(Instant::now() + REPLY_WRITE), async {
                     stream.write_u32(png.len() as u32).await?;
                     stream.write_all(&png).await?;
                     stream.flush().await
