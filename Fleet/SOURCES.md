@@ -331,6 +331,14 @@ E357 CI L1 · .github/workflows/fleet-frame.yml, Scripts/fixtures/check_fleet_sl
 
 E358 SAFE · R/Sources/TetherRemoteKit/RemoteChannel.outgoing, TetherRemoteHost/WebClientServer.relay and TetherRemoteClient/RemoteSession. BrowserAccessTests.relayCanDialAFormerClientPort and LoopbackTests. swift test --package-path Packages/TetherRemote -j 4 with and without --no-parallel.
 
+E359 SES SAFE · Scripts/test-flow-live.sh ios-suite and android-suite, FLOW_IOS=26-3, FLOW_ANDROID_API=35 and TETHER_TEST_BROWSER_BOOT_LOSS=1. Protocol 14, E356 timing, E358 loopback.
+
+E360 L1 SAFE · H/src/fleet.rs, fleet/circuit_tests.rs pending_circuit and inspection_requires, fleet/queue.rs and http/devices/inspect.rs. Paused-time synthetic inventories, cargo test -p tether-hub.
+
+E361 L4 L5 · R/DeviceSessions.retireIdleWorker, TetherDaemonCore/FleetWorkerCapacity, FleetWorkerPool, Daemon, SessionCleanupTests, DaemonShutdownTests and FleetWorkerPoolTests. Compare pinned packages/relay/src/RelayServer.ts freeOneForMemory and admission/capacity.ts.
+
+E362 CI L5 · Scripts/test-flow-live.sh android-pressure, FleetPressureLiveTests, .github/workflows/fleet-devices.yml and Scripts/fixtures/check_fleet_slots.py --slots and --leases. Hosted results pending a later push.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
