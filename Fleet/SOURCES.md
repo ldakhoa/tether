@@ -248,6 +248,7 @@ E293 L6 / P1-02 · Local Android 15 shared emulator recovery passed the same e4f
 E294 P0-04 / P1-02 / L6 · ba6eb959 kills the temporary hub during shared shutdown and tests revision fencing, native exit and reuse locally on both platforms.
 E295 P0-02 / P0-03 / P0-04 / P1-02 · Hosted 6ca38063 passed frame, cold shared suite, two private iOS leases and named cleanup suites under high aggregate CPU use.
 E296 L3 / L4 / P1-01 · 062b6aa6 and 7d53ce97 recheck a previously saturated Mac without moving existing tickets or extending their deadline.
+E297 AUTH / L1 / L3 · bf405c21 retires idle Watch feeds and blocked sends. ba6a03cd verifies queued QA tokens stay invalid after immediate role restoration.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
