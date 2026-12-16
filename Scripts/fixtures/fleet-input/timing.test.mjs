@@ -9,6 +9,36 @@ const env = {
     ANDROID_HOME: '/tmp/sdk', TETHER_SIM_UDIDS: '12345678-1234-1234-1234-123456789abc',
 }
 
+const listing = 'emulator-5554 device model:pixel transport_id:21\n'
+function withEmulator(run) {
+    return (tool, args) => {
+        if (args[0] === 'devices') return 'other device transport_id:12\n' + listing
+        if (args.includes('get-serialno')) return env.TETHER_EMULATOR_SERIAL
+        if (tool.endsWith('/adb') && !args.includes('emu')) assert.deepEqual(args.slice(0, 2), ['-t', '21'])
+        return run(tool, args)
+    }
+}
+
+test('requires one online Android transport before installing or changing the test guest', () => {
+    for (const devices of ['', listing + listing, listing.replace('device ', 'offline '),
+        'emulator-5554 device', listing.replace(':21', ':0'), listing.trim() + ' transport_id:2']) {
+        const commands = []
+        assert.throws(() => prepare('/', 'android', name, env, (_, args) => {
+            commands.push(args[0])
+            return devices
+        }), /ambiguous test emulator|invalid adb transport/)
+        assert.deepEqual(commands, ['Scripts/fixtures/fleet-input/build.sh', 'devices'])
+    }
+    const actions = []
+    assert.throws(() => prepare('/', 'android', name, env, (_, args) => {
+        if (args.includes('devices')) return listing
+        if (args.includes('emu')) return name
+        if (args.includes('get-serialno')) return 'emulator-5600'
+        if (args.includes('install') || args.includes('shell')) actions.push(args)
+    }), /test emulator changed/)
+    assert.deepEqual(actions, [])
+})
+
 test('requires isolated frame mode before any command', () => {
     for (const key of ['TETHER_ISOLATED_TEST_DEVICES', 'TETHER_SIM_HELD', 'TETHER_FRAME_MODE']) {
         let commands = 0
@@ -20,10 +50,10 @@ test('requires isolated frame mode before any command', () => {
 test('refuses mismatched virtual devices before installation', () => {
     for (const platform of ['ios', 'android']) {
         const commands = []
-        assert.throws(() => prepare('/', platform, name, env, (_, args) => {
+        assert.throws(() => prepare('/', platform, name, env, withEmulator((_, args) => {
             commands.push(args)
             return platform === 'ios' ? JSON.stringify({ devices: { os: [{ name, udid: 'different' }] } }) : 'different'
-        }))
+        })))
         assert.equal(commands.length, 2)
         assert.ok(!commands.flat().includes('install'))
     }
@@ -32,13 +62,59 @@ test('refuses mismatched virtual devices before installation', () => {
 test('rechecks Android identity after install before launch', () => {
     let reads = 0
     let launch = false
-    assert.throws(() => prepare('/', 'android', name, env, (_, args) => {
+    assert.throws(() => prepare('/', 'android', name, env, withEmulator((_, args) => {
         if (args.includes('emu')) return ++reads === 1 ? name : 'changed'
         if (args.includes('shell')) launch = true
         return 'Success'
-    }))
+    })))
     assert.equal(reads, 2)
     assert.equal(launch, false)
+})
+
+test('only the isolated keyboard AVD can change handwriting settings and launch after readback', () => {
+    for (const scenario of ['non-keyboard', 'before put', 'before get', 'before launch', 'ignored', 'confirmed']) {
+        const actions = []
+        const checks = ['initial', 'before put', 'before get', 'before launch']
+        const keyboard = scenario === 'non-keyboard' ? '0' : '1'
+        const run = (_, args) => {
+            if (args.includes('emu')) return checks.shift() === scenario ? 'wrong device' : name
+            if (args.includes('install')) return 'Success'
+            if (args.includes('settings')) {
+                const method = actions.length ? 'get' : 'put'
+                assert.deepEqual(args, ['-t', '21', 'shell', 'settings', method,
+                    'secure', 'stylus_handwriting_enabled', ...(method === 'get' ? [] : ['0'])])
+                actions.push(method)
+                return scenario === 'ignored' ? '1' : '0\n'
+            }
+            if (args.includes('am')) { actions.push('launch'); return 'Status: ok' }
+        }
+        const start = () => prepare('/', 'android', name, { ...env, TETHER_TEST_FLEET_KEYBOARD: keyboard }, withEmulator(run))
+        if (scenario === 'non-keyboard' || scenario === 'confirmed') start()
+        else assert.throws(start)
+        assert.deepEqual(actions, {
+            'non-keyboard': ['launch'], 'before put': [], 'before get': ['put'],
+            'before launch': ['put', 'get'], ignored: ['put', 'get'], confirmed: ['put', 'get', 'launch'],
+        }[scenario])
+    }
+})
+
+test('reads only fixed Pulse events from the same Android test device and process', () => {
+    let changed = false
+    const decode = prepare('/', 'android', name, env, withEmulator((_, args) => {
+        if (args.includes('emu')) return changed ? 'reused' : name
+        if (args.includes('install')) return 'Success'
+        if (args.includes('am')) return 'Status: ok'
+        if (args.includes('pidof')) return '421'
+        if (args.includes('logcat')) {
+            assert.ok(args.includes('--pid=421'))
+            return 'front\nfocus\neditor\npreIme\nkey\nupdated\nprivate entry\nkey 7\nclick\nback\n'
+        }
+        return ''
+    }))
+    assert.deepEqual(decode.keyboardEvents(), ['front', 'focus', 'editor', 'preIme', 'key', 'updated', 'back'])
+    assert.equal(decode.clicks(), 1)
+    changed = true
+    assert.throws(() => decode.keyboardEvents())
 })
 
 const iosTarget = { name, udid: env.TETHER_SIM_UDIDS, state: 'Booted' }

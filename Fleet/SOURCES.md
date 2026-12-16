@@ -439,6 +439,8 @@ E409 L1 L2 L7 · Core/crates/tether-hub-link/src/{protocol,connector}.rs, tether
 
 E410 L1 L6 · CHANGELOG L481, L1181, H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs. From Core run `../Scripts/heavy.sh cargo test --locked -p tether-hub --test library devices::replacement::`. H/tests/library/devices/replacement.rs waits on provider events. See E410 for limits and the deliberate shutdown difference.
 
+E411 CI-FRAME SAFE · Scripts/fixtures/fleet-input/{Pulse.java,timing.mjs,timing.test.mjs}, android-session/build.sh and Scripts/test-flow-fleet.mjs. E388 commands and WATCH-MEASUREMENTS record first-use interference and the bounded keyboard runs. Check `node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs` and the Python suites test_flow_simulator, test_check_fleet_slots and android-agent-ci/test_probe. No raw keys, screen text or device logs in failure diagnostics.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

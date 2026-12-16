@@ -1999,6 +1999,10 @@ if (process.env.TETHER_LIVE_FRAME) {
                 }
                 await checkInspection(true)
             }, () => call(target.sessionId, 'disconnect_device')).catch(error => {
+                if (keyboard && input?.keyboardEvents) {
+                    try { context.diagnostic('Pulse input events ' + JSON.stringify(input.keyboardEvents())) }
+                    catch { context.diagnostic('Pulse input events unavailable') }
+                }
                 context.diagnostic('Frame session failed ' + JSON.stringify({
                     platform, attempt, elapsedMs: Math.round(performance.now() - granted),
                     receivedFrame: Boolean(sample.width), verifiedTaps: sample.inputMs?.length,

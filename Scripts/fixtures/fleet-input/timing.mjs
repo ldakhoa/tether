@@ -21,22 +21,47 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         assert.match(serial, /^emulator-\d+$/)
         assert.equal(env.TETHER_EMULATOR_AVD, name)
         assert.match(env.TETHER_EMULATOR_PID, /^[1-9]\d*$/)
-        const adb = (...args) => command(join(env.ANDROID_HOME, 'platform-tools/adb'), '-s', serial, ...args)
-        const verify = () => assert.equal(adb('emu', 'avd', 'name').split(/\r?\n/)[0], name)
+        const tool = join(env.ANDROID_HOME, 'platform-tools/adb')
+        // The console port may be reassigned. A mutation must use the
+        // original adb transport even if a new guest takes the same serial.
+        const rows = command(tool, 'devices', '-l').split(/\r?\n/)
+            .map(line => line.trim().split(/\s+/)).filter(row => row[0] === serial)
+        assert.ok(rows.length === 1 && rows[0][1] === 'device', 'missing or ambiguous test emulator')
+        const ids = rows[0].filter(field => field.startsWith('transport_id:'))
+        assert.ok(ids.length === 1 && /^transport_id:[1-9]\d*$/.test(ids[0]), 'invalid adb transport')
+        const transport = ids[0].split(':')[1]
+        const adb = (...args) => command(tool, '-t', transport, ...args)
+        const verify = () => {
+            const current = command(tool, '-s', serial, 'emu', 'avd', 'name').split(/\r?\n/)[0]
+            assert.ok(current === name && adb('get-serialno').trim() === serial, 'test emulator changed')
+        }
         verify()
         assert.match(adb('install', join(directory, 'Pulse.apk')), /Success/)
         verify()
+        if (env.TETHER_TEST_FLEET_KEYBOARD === '1') {
+            // This fresh, throwaway AVD tests the software keyboard. As in
+            // AndroidFrameworkFieldTests, exclude Gboard's first-use stylus lesson.
+            const setting = 'stylus_handwriting_enabled'
+            adb('shell', 'settings', 'put', 'secure', setting, '0')
+            verify()
+            assert.equal(adb('shell', 'settings', 'get', 'secure', setting).trim(), '0',
+                'Android did not confirm the keyboard fixture setting')
+            verify()
+        }
         assert.match(adb('shell', 'am', 'start', '-W', '-n', 'dev.tether.pulse/.Pulse',
             ...(env.TETHER_TEST_FLEET_KEYBOARD === '1' ? ['--ez', 'keyboard', 'true'] : [])), /Status: ok/)
-        // Only inspect our synthetic app's click count after a failed trial.
-        // Keep device logs out of test output and never replay a tap.
-        decode.clicks = () => {
+        // Only fixed events from this fixture's current process can leave
+        // the guest. Never include key codes, typed text or real log lines.
+        const events = () => {
             verify()
             const pid = adb('shell', 'pidof', 'dev.tether.pulse').trim()
             assert.match(pid, /^[1-9]\d*$/)
             return adb('logcat', '-d', '--pid=' + pid, '-v', 'raw', '-s', 'TetherPulse:I')
-                .split(/\r?\n/).filter(line => line === 'click').length
+                .split(/\r?\n/).filter(line =>
+                    /^(?:create|click|editor|preIme|focus|blur|updated|empty|key|elsewhere|front|back)$/.test(line))
         }
+        decode.clicks = () => events().filter(line => line === 'click').length
+        decode.keyboardEvents = () => events().filter(line => line !== 'click').slice(-40)
     } else {
         assert.equal(platform, 'ios')
         const id = env.TETHER_SIM_UDIDS
@@ -125,5 +150,5 @@ export function probe(decode, now = () => performance.now(), sleep = delay) {
         }
         return samples
     }
-    return { receive, measure }
+    return { receive, measure, keyboardEvents: decode.keyboardEvents }
 }

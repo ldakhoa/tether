@@ -13,6 +13,7 @@ import android.widget.TextView;
 public final class Pulse extends Activity implements android.text.TextWatcher {
     private View target;
     private TextView value;
+    private EditText field;
     private boolean entered;
     private int focusGeneration;
     private boolean ready;
@@ -40,7 +41,22 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
             // Consume other gestures, including a stray hit on the background.
             target.setOnTouchListener((view, event) ->
                 Math.abs(event.getRawX() / dp - 120) > 12 || Math.abs(event.getRawY() / dp - 240) > 12);
-            EditText field = new EditText(this);
+            field = new EditText(this) {
+                @Override public android.view.inputmethod.InputConnection onCreateInputConnection(
+                        android.view.inputmethod.EditorInfo attributes) {
+                    android.view.inputmethod.InputConnection connection = super.onCreateInputConnection(attributes);
+                    if (connection != null) android.util.Log.i("TetherPulse", "editor");
+                    return connection;
+                }
+                @Override public boolean onKeyPreIme(int code, android.view.KeyEvent event) {
+                    if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                        android.util.Log.i("TetherPulse", "preIme");
+                    }
+                    return super.onKeyPreIme(code, event);
+                }
+            };
+            field.setOnFocusChangeListener((view, focused) ->
+                android.util.Log.i("TetherPulse", focused ? "focus" : "blur"));
             field.setContentDescription("Pulse input");
             field.setSingleLine(true);
             field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -78,7 +94,15 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
     @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
     @Override public void onTextChanged(CharSequence text, int start, int before, int count) {}
     @Override public void afterTextChanged(android.text.Editable text) {
+        android.util.Log.i("TetherPulse", text.length() > 0 ? "updated" : "empty");
         value.setText("Pulse value [" + text + "]");
+    }
+
+    @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (field != null && event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            android.util.Log.i("TetherPulse", field.isFocused() ? "key" : "elsewhere");
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     // On a fresh AVD the focused window may keep drawing without an entry
@@ -93,6 +117,7 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (field != null) android.util.Log.i("TetherPulse", focused ? "front" : "back");
         int generation = ++focusGeneration;
         if (!focused || ready) return;
         if (entered) {

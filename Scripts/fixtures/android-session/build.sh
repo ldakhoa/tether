@@ -14,7 +14,8 @@ tools="$ANDROID_HOME/build-tools/35.0.0"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 javac --release 11 -classpath "$jar" -d "$tmp" "$src/$name.java"
-"$tools/d8" --min-api 28 --lib "$jar" --output "$tmp" "$tmp/dev/tether/$package/$name.class"
+# Include nested views in the fixture. Only this package was compiled in the new directory.
+"$tools/d8" --min-api 28 --lib "$jar" --output "$tmp" "$tmp/dev/tether/$package/"*.class
 "$tools/aapt2" link -I "$jar" --manifest "$src/AndroidManifest.xml" -o "$tmp/base.apk"
 (cd "$tmp" && zip -q base.apk classes.dex)
 keytool -genkeypair -keystore "$tmp/debug.p12" -storepass testonly -alias probe \

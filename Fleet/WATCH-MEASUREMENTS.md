@@ -793,3 +793,39 @@ once a second while the entire test command runs and on process exit.
 The shared volume includes other builds and delayed filesystem reclamation.
 These observations cannot isolate per-device storage or prove a safe density.
 This is a single successful run per platform. No hosted latency is inferred.
+
+## Isolated keyboard measurements on 16 December 2026
+
+E411. Use the E388 commands and test settings on the same M5 Pro, local
+loopback and debug binaries at 40c17729. Run once with an iPhone 17 on
+iOS 26.3 and four times on separate Pixel 5 API 35 Google APIs ARM64
+emulators. iOS boot status took 29.414 s. Pulse preparation took 15.158 s.
+The simulator was removed. The iOS result here is local. GitHub job
+[153526444424](https://github.com/ldakhoa/tether/actions/runs/49827533855/job/153526444424)
+failed its interactive and cold-suite checks on that revision.
+
+An earlier fresh Android control trial failed after ten verified taps.
+The editor had focus. Six key-downs reached the view before input method
+processing. No dispatch or edit followed. The empty value remained at the
+ten-second limit. No input was replayed. As in AndroidFrameworkFieldTests,
+the keyboard fixture now disables stylus handwriting on its temporary AVD
+before launching Pulse and checks the setting. This excludes one source
+of first-use interference. It does not identify the cause of every dropped
+key or establish reliability with handwriting enabled. The final Android row
+also pins adb operations to the original transport. The emulator processes
+exited. No developer setting or device was changed.
+
+The table lists milliseconds for grant, first PNG after grant and each
+tap to the first matching Watch image. Sizes are bytes. Each successful
+run includes handoff, ten distinct color transitions, keyboard display,
+one text submission, exact readback and dismissal with the text intact.
+These are Watch measurements. Browser frame sizes are a separate experiment.
+
+```csv
+platform,grant_ms,first_png_ms,max_png_B,screenshot_B,max_tree_B,tap1_ms,tap2_ms,tap3_ms,tap4_ms,tap5_ms,tap6_ms,tap7_ms,tap8_ms,tap9_ms,tap10_ms
+ios,63.7,368.99,99687,61607,9710,307.37,224.78,219.13,220.8,235.12,298.99,222.89,234.17,234.75,223
+android,3.08,222.51,84247,17982,1946,131.54,239.15,236.16,234.56,236.85,236.5,238.49,234.75,237.03,233.78
+android,3.66,222.52,84229,17785,1946,232.17,233.54,236.69,236.1,237.08,236.25,237.99,238.09,234.32,238.4
+android,3.25,222,84240,17751,1946,227.74,235.28,235.38,233.5,239.27,236.5,233.63,237.48,227.82,227.5
+android,3.02,221.16,84426,17784,1946,106,238.09,231.05,231.85,237,237.36,233.86,240.03,228.88,238.76
+```

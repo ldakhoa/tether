@@ -202,7 +202,7 @@ Review .github/workflows/fleet-{devices,frame,web}.yml, .github/actions/fleet-fl
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
 | [Roadmap L28](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L28) | Replay a saved flow unattended in CI and inspect the resulting evidence. | Open |
-| [Roadmap L129](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L129) | Require first-frame smoke tests against real iOS and Android virtual devices in CI. | Partial · E333 earlier hosted iOS, E335 local, E385 and E387 failures. Verify both hosted fixtures including cleanup. Android agent CI alone cannot establish full Mac integration. |
+| [Roadmap L129](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L129) | Require first-frame smoke tests against real iOS and Android virtual devices in CI. | Partial · E333 earlier hosted iOS, E385 and E387 failures, E403 hosted Android DEX. E411 verifies local first frames and exact input. Hosted iOS failed at 40c17729. Verify the full Android hub path on a trusted runner. |
 
 ## P1 · SET
 
