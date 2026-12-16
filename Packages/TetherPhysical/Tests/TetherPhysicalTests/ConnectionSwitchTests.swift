@@ -17,6 +17,9 @@ struct ConnectionSwitchTests {
     final class FakeDeviceCtl: Sendable {
         private let transport: Mutex<String>
         private let listings = Mutex(0)
+        let lockQueries = Mutex(0)
+        let lockUnavailable = Mutex(false)
+        let listingDelay = Mutex(Duration.zero)
         let activePanel = Mutex<String?>(nil)
         let awake = Mutex(false)
         let passcodeRequired = Mutex(true)
@@ -46,8 +49,11 @@ struct ConnectionSwitchTests {
                 let body: Data
                 if command.starts(with: ["list", "devices"]) {
                     listings.withLock { $0 += 1 }
+                    try await Task.sleep(for: listingDelay.withLock { $0 })
                     body = try Self.listing(transport: transport.withLock { $0 }, features: features, tunnelAddress: tunnelAddress)
                 } else if command.starts(with: ["device", "info", "lockState"]) {
+                    lockQueries.withLock { $0 += 1 }
+                    if lockUnavailable.withLock({ $0 }) { throw DeviceError.operationFailed("lock state unavailable") }
                     if passcodeRequired.withLock({ $0 }) {
                         body = try Fixture.data("lockState")
                     } else {
@@ -176,6 +182,50 @@ struct ConnectionSwitchTests {
     }
 
     private static let phone = DeviceID(Fixture.phoneID)
+
+    @Test("Simultaneous lists share work but a subsequent request checks for new devices")
+    func overlappingLists() async throws {
+        let fake = FakeDeviceCtl(transport: "wired")
+        fake.listingDelay.withLock { $0 = .milliseconds(100) }
+        let backend = backend(fake, capture: FakeCaptureSource())
+        async let first = backend.devices()
+        async let second = backend.devices()
+        let (a, b) = try await (first, second)
+        #expect(a == b && !a.isEmpty)
+        #expect(fake.listCount == 1)
+        _ = try await backend.devices()
+        #expect(fake.listCount == 2)
+        #expect(fake.lockQueries.withLock { $0 } == 1)
+    }
+
+    @Test("Failed lock reads cool down only for listings and only on the same connection")
+    func lockReadFailure() async throws {
+        let fake = FakeDeviceCtl(transport: "wired")
+        fake.lockUnavailable.withLock { $0 = true }
+        let backend = backend(fake, capture: FakeCaptureSource())
+        for _ in 0..<4 { _ = try await backend.devices() }
+        #expect(fake.lockQueries.withLock { $0 } == 1)
+        #expect(await backend.isLocked(Self.phone) == nil)
+        #expect(fake.lockQueries.withLock { $0 } == 2)
+        fake.setTransport("localNetwork")
+        _ = try await backend.devices()
+        #expect(fake.lockQueries.withLock { $0 } == 3)
+        fake.lockUnavailable.withLock { $0 = false }
+        #expect(await backend.isLocked(Self.phone) == true)
+        #expect(fake.lockQueries.withLock { $0 } == 4)
+    }
+
+    @Test("A failed lock read is retried after its short lifetime")
+    func retryLockRead() async throws {
+        let fake = FakeDeviceCtl(transport: "wired")
+        fake.lockUnavailable.withLock { $0 = true }
+        var timing = Self.fastTiming
+        timing.lockFailureLifetime = .zero
+        let backend = PhysicalDeviceBackend(deviceCtl: DeviceCtl(runner: fake.runner), timing: timing)
+        _ = try await backend.devices()
+        _ = try await backend.devices()
+        #expect(fake.lockQueries.withLock { $0 } == 2)
+    }
 
     private func picture(width: Int, height: Int) throws -> IOSurface {
         let surface = try #require(IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4, .pixelFormat: UInt32(0x4247_5241)]))

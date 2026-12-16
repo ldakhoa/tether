@@ -6,6 +6,8 @@ public actor DeviceRegistry {
     private let backends: [any DeviceBackend]
     private var snapshots: [String: [DeviceDescriptor]] = [:]
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
+    private var refreshing: Task<Void, Never>?
+    private var revisions: [String: UInt] = [:]
     private var observers: [Task<Void, Never>] = []
     private let updates = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true, initial: [])
     private let closings = Broadcaster<DeviceID>(delivery: .everyValue, replaysLatest: false)
@@ -38,16 +40,36 @@ public actor DeviceRegistry {
         backends.flatMap { snapshots[$0.id] ?? [] }
     }
 
-    /// Asks every backend for its devices now. A backend that fails contributes its last
-    /// known list.
+    /// Fetch independent inventories in parallel. Overlapping callers can share the same work,
+    /// but the next request after it finishes always goes to the backends again.
     @discardableResult
     public func refresh() async -> [DeviceDescriptor] {
-        for backend in backends {
-            if let devices = try? await backend.devices() {
-                apply(devices, from: backend.id)
+        if refreshing == nil {
+            refreshing = Task {
+                defer { refreshing = nil }
+                let started = revisions
+                await withTaskGroup(of: (String, [DeviceDescriptor]?).self) { group in
+                    for backend in backends {
+                        group.addTask { (backend.id, try? await backend.devices()) }
+                    }
+                    for await (id, snapshot) in group {
+                        // On failure keep the last good list. A newer watch event also wins
+                        // over an older request that was still waiting for its response.
+                        if let snapshot, revisions[id] == started[id] {
+                            apply(snapshot, from: id)
+                        }
+                    }
+                }
             }
         }
+        await refreshing?.value
         return devices()
+    }
+
+    /// A listing started before the mutation may still describe the previous state.
+    private func refreshAfterChange() async {
+        await refreshing?.value
+        await refresh()
     }
 
     /// Yields the merged device list now, then again whenever it changes.
@@ -93,13 +115,13 @@ public actor DeviceRegistry {
 
     public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
         try await backend(owning: id).boot(id, options: options)
-        await refresh()
+        await refreshAfterChange()
     }
 
     public func shutdown(_ id: DeviceID) async throws {
         await closeSession(for: id)
         try await backend(owning: id).shutdown(id)
-        await refresh()
+        await refreshAfterChange()
     }
 
     // MARK: Creating and removing devices
@@ -129,7 +151,7 @@ public actor DeviceRegistry {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
         let device = try await backend.createDevice(name: name, templateID: templateID, runtimeID: runtimeID)
-        await refresh()
+        await refreshAfterChange()
         return device
     }
 
@@ -160,12 +182,12 @@ public actor DeviceRegistry {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw DeviceError.operationFailed("A device needs a name.") }
         try await backend(owning: id).renameDevice(id, to: name)
-        await refresh()
+        await refreshAfterChange()
     }
 
     public func cloneSimulator(_ id: DeviceID, name: String) async throws -> DeviceDescriptor {
         let copy = try await backend(owning: id).cloneSimulator(id, name: name)
-        await refresh()
+        await refreshAfterChange()
         return copy
     }
 
@@ -173,14 +195,14 @@ public actor DeviceRegistry {
         let backend = try await backend(owning: id)
         await closeSession(for: id)
         try await backend.eraseSimulator(id)
-        await refresh()
+        await refreshAfterChange()
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {
         let backend = try await backend(owning: id)
         await closeSession(for: id)
         try await backend.deleteDevice(id)
-        await refresh()
+        await refreshAfterChange()
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
@@ -188,7 +210,7 @@ public actor DeviceRegistry {
         let backend = try await backend(owning: id)
         await closeSession(for: id)
         try await backend.wipeDeviceData(id)
-        await refresh()
+        await refreshAfterChange()
     }
 
     /// The settings Edit… shows for a stopped Android emulator.
@@ -199,7 +221,7 @@ public actor DeviceRegistry {
     /// Writes an Android emulator's changed settings for its next start.
     public func configureEmulator(_ id: DeviceID, _ configuration: EmulatorConfiguration) async throws {
         try await backend(owning: id).configureEmulator(id, configuration)
-        await refresh()
+        await refreshAfterChange()
     }
 
     /// Copies a stopped Android emulator under a new name; see `DeviceBackend.duplicateDevice`.
@@ -207,7 +229,7 @@ public actor DeviceRegistry {
         _ id: DeviceID, name: String, progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> DeviceDescriptor {
         let copy = try await backend(owning: id).duplicateDevice(id, name: name, progress: progress)
-        await refresh()
+        await refreshAfterChange()
         return copy
     }
 
@@ -223,7 +245,7 @@ public actor DeviceRegistry {
         let backend = try await backend(owning: id)
         await closeSession(for: id)
         try await backend.unpairDevice(id)
-        await refresh()
+        await refreshAfterChange()
     }
 
     /// The shared session for a booted device, opened on first use.
@@ -279,6 +301,7 @@ public actor DeviceRegistry {
     private func apply(_ devices: [DeviceDescriptor], from backendID: String) {
         guard snapshots[backendID] != devices else { return }
         snapshots[backendID] = devices
+        revisions[backendID, default: 0] &+= 1
 
         // A session is only valid while its device stays booted.
         let known = Set(self.devices().map(\.id))

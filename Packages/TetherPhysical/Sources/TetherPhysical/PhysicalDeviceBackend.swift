@@ -112,8 +112,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
 
     private struct State {
         var records: [DeviceID: PhysicalMapping.DeviceRecord] = [:]
-        /// Lock state per device, refreshed at most every `lockStateLifetime`.
-        var lockStates: [DeviceID: (value: LockStateResult, at: ContinuousClock.Instant)] = [:]
+        /// A failed read leaves the lock state unknown.
+        var lockStates: [DeviceID: (value: LockStateResult?, at: ContinuousClock.Instant)] = [:]
+        var listing: Task<[PhysicalMapping.DeviceRecord], Error>?
         var watcher: Task<Void, Never>?
         var monitor: USBDeviceMonitor?
         var subscribers = 0
@@ -136,6 +137,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     struct WatchTiming: Sendable {
         /// The pause between a USB notification and the first listing.
         var firstListingDelay: Duration = .seconds(1)
+        /// Avoid retrying an unavailable service on every inventory read.
+        var lockFailureLifetime: Duration = .seconds(5)
         var settleInterval: Duration = .milliseconds(1500)
         var settleWindow: Duration = .seconds(15)
         /// How often the loop checks for a USB notification.
@@ -243,15 +246,42 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     }
 
     func refreshRecords() async throws -> [PhysicalMapping.DeviceRecord] {
+        try Task.checkCancellation()
+        // Startup, USB notifications and client requests can overlap. Share
+        // only the work in progress so the next listing still sees new devices.
+        let listing = state.withLock { state in
+            if let listing = state.listing { return listing }
+            let listing = Task { [self] in
+                defer { self.state.withLock { $0.listing = nil } }
+                return try await readRecords()
+            }
+            state.listing = listing
+            return listing
+        }
+        let records = try await listing.value
+        try Task.checkCancellation()
+        return records
+    }
+
+    private func readRecords() async throws -> [PhysicalMapping.DeviceRecord] {
         let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
         var records: [PhysicalMapping.DeviceRecord] = []
         for device in list.devices {
             guard var record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
             if let only = options.onlyUDIDs, !only.contains(record.udid?.uppercased() ?? "") { continue }
+            let id = record.descriptor.id
+            state.withLock { state in
+                let previous = state.records[id]
+                if record.descriptor.state != .booted || previous?.transportType != record.transportType
+                    || previous?.tunnelAddress != record.tunnelAddress || previous?.udid != record.udid
+                {
+                    state.lockStates[id] = nil
+                }
+            }
             // A device that is otherwise usable is unusable while locked since its restart:
             // CoreDevice cannot reach its services until the passcode is entered once.
             if record.descriptor.state == .booted && !record.isSimulator,
-                let lock = await lockState(for: record.descriptor.id),
+                let lock = await lockState(for: id, listing: true),
                 let remapped = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators, lockState: lock)
             {
                 record = remapped
@@ -262,6 +292,8 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         let sorted = records.sorted { $0.descriptor.name.localizedStandardCompare($1.descriptor.name) == .orderedAscending }
         let sessions = state.withLock { state -> [DeviceID: PhysicalDeviceSession] in
             state.records = Dictionary(sorted.map { ($0.descriptor.id, $0) }, uniquingKeysWith: { $1 })
+            let present = state.records.keys
+            state.lockStates = state.lockStates.filter { present.contains($0.key) }
             state.sessions = state.sessions.filter { $0.value.session != nil }
             return state.sessions.compactMapValues(\.session)
         }
@@ -300,19 +332,20 @@ public final class PhysicalDeviceBackend: DeviceBackend {
 
     /// The device's lock state, cached for a while; nil when it cannot be read (simulators,
     /// devices that are not reachable).
-    private func lockState(for id: DeviceID) async -> LockStateResult? {
-        let cached = state.withLock { state -> LockStateResult? in
-            guard let entry = state.lockStates[id], ContinuousClock.now - entry.at < Self.lockStateLifetime else { return nil }
-            return entry.value
+    private func lockState(for id: DeviceID, listing: Bool = false) async -> LockStateResult? {
+        if let entry = state.withLock({ $0.lockStates[id] }) {
+            let age = ContinuousClock.now - entry.at
+            if let value = entry.value, age < Self.lockStateLifetime { return value }
+            // A direct check or opening a session always retries an earlier failure.
+            if listing && entry.value == nil && age < timing.lockFailureLifetime { return nil }
         }
-        if let cached { return cached }
-        guard
-            let value = try? await deviceCtl.run(
-                ["device", "info", "lockState", "--device", id.rawValue],
-                as: LockStateResult.self, operation: "read the lock state", timeout: .seconds(15)
-            )
-        else { return nil }
-        state.withLock { $0.lockStates[id] = (value, .now) }
+        let value = try? await deviceCtl.run(
+            ["device", "info", "lockState", "--device", id.rawValue],
+            as: LockStateResult.self, operation: "read the lock state", timeout: .seconds(15)
+        )
+        if !Task.isCancelled {
+            state.withLock { $0.lockStates[id] = (value, .now) }
+        }
         return value
     }
 

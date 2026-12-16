@@ -49,6 +49,11 @@ public enum Daemon {
             ? nil : DaemonPhysicalDevices(state: state, options: options, interactive: interactive)
         let registry = DeviceRegistry(backends: backends(for: options, state: state, settings: settings, physical: physical))
         if let physical { settings.attach(physical, registry: registry) }
+        // Overlap the first listing with service setup, but keep the inventory and
+        // temporary-device cleanup complete before accepting commands.
+        await registry.start()
+        async let inventory = registry.refresh()
+
         // The standalone host's own capture proxy. Its certificate and ports stay in the state
         // folder, so they are never the app's.
         var network: ProxyNetworkCaptureService?
@@ -115,8 +120,7 @@ public enum Daemon {
             )
         )
 
-        await registry.start()
-        _ = await registry.refresh()
+        _ = await inventory
         let avds = try await avdsToBoot(options.bootAVDs, in: registry)
         await temporary.deleteLeftovers(using: registry)
         // Noted whether or not a browser is listening, so what the CLI boots counts too.
