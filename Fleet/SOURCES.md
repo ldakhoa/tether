@@ -293,6 +293,18 @@ E338 CONTRACT · [Behavior checks](BEHAVIORS.md) and READINESS include the 16 De
 
 E339 SES / P0-04 · 9647b93e, Scripts/test-flow-live.sh, Scripts/test-flow-fleet.mjs interruptQueuedBoot and Scripts/fixtures/fleet-browser.mjs.
 
+E340 SES-END · H/src/fleet.rs, H/tests/sessions.rs, Packages/TetherAgent HubLink and HubLinkTests, Core/crates/tether-hub-link/src/connector.rs.
+
+E341 L4-COUNT · R/Sources/TetherRemoteHost/DeviceSessions, SessionCleanupTests, Scripts/fixtures/check_fleet_slots.py and docs/fleet.md.
+
+E342 L4-WAIT · C/src/flow/runner/fleet.rs and fleet/admission_tests.rs, docs/flows.md.
+
+E343 SES / UX1 · Scripts/fixtures/fleet-browser.mjs, FLOW_IOS=26-3 TETHER_TEST_BROWSER_BOOT_LOSS=1 bash Scripts/test-flow-live.sh ios-suite.
+
+E344 L5-MCP · Packages/TetherAgent HubLink.beginAgentStart and HubLinkTests, Scripts/test-flow-fleet.mjs, .github/workflows/fleet-frame.yml, docs/fleet.md.
+
+E345 CI · .github/workflows/fleet-frame.yml steps 9 and 10, GitHub Actions for 89364d1e.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
