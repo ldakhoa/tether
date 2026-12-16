@@ -117,6 +117,7 @@ LEASES = {
         "firstGrantCancelsWorkerExpiryAndSharedHostsIgnoreIt()",
         "immediateReuseBeforeInventoryRefreshStillTracksTheSecondBoot()",
         "lapsedBootCannotBeReplacedByAnotherStartOrBrowser()",
+        "lateCompletionCannotClearExpiredStartBeforeTimer(released:)",
         "lateHeartbeatDuringBootLeavesCleanupToTheMatchingCallback()",
         "processDeathDuringFleetBootFencesOnlyTheStartingDevice()",
         "localAgentReleaseWaitsForBootOnJoinedMac(alreadyRunning:)",

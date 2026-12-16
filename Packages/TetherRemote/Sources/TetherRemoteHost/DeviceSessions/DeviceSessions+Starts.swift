@@ -199,8 +199,13 @@ extension DeviceSessions {
 
     private func finishStart(_ deviceID: String, owner: String?, browser: UUID?) {
         guard let start = activeStarts[deviceID], start.owner == owner, start.browser == browser else { return }
-        activeStarts[deviceID] = nil
-        finishReleasedStart(deviceID)
+        // After sleep, a callback can reach the actor before the expiry task.
+        if start.requiresCleanup && clock.now >= start.deadline {
+            expireFleetStart(deviceID)
+        } else {
+            activeStarts[deviceID] = nil
+            finishReleasedStart(deviceID)
+        }
         publishWaits()
     }
 

@@ -612,6 +612,27 @@ struct SessionCleanupTests {
         #expect(await replacement.agentCall("one") == .shutdownFailed)
     }
 
+    @Test(arguments: [false, true])
+    func lateCompletionCannotClearExpiredStartBeforeTimer(released: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clock = DelayedClock()
+        let store = try SessionShutdownStore(state: root)
+        let sessions = DeviceSessions(grace: 600, clock: clock, shutdownStore: store) { _ in
+            Issue.record("An expired restart must not shut down a developer device")
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first", restart: true) == .granted)
+        if released { try #require(await sessions.agentDone("one", agent: .agent(name: "first"))) }
+        clock.advance(SessionAdmission.fleetBootLapsesAfter)
+        await sessions.endStart("one", owner: "first")
+        if !released { try #require(await sessions.agentDone("one", agent: .agent(name: "first"))) }
+        #expect(store.pending("one"))
+        #expect(await sessions.agentCall("one") == .shutdownFailed)
+    }
+
     @Test func failedShutdownRemainsQuarantinedAcrossRestart() async throws {
         struct Failure: Error {}
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
