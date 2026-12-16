@@ -239,6 +239,7 @@ E284 P0-02 / P1-02 · 557608fd bounds the Fleet harness pre-test bootstatus wait
 E285 P0-04 / L1 · c5ba481f and 352a8061 pin delayed shutdown to a registration and retire replaced holds. Two fake race variants plus live local loopback checks.
 E286 P0-04 / L1 · 8601914d invalidates device grants before registry updates arrive. Frozen-consumer regression and local Swift suites.
 E287 L1 / P0-04 · Debug 60c7d771 passed local iOS 26.3 and Android 15 pinned contention after synchronous registration invalidation.
+E288 P0-02 / P0-03 / PERF · ae8c0531 separates the first shared iOS login boot from restart measurements. Three live iOS 26.3 cases and Node fixtures passed locally.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
