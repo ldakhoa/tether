@@ -14,7 +14,6 @@ export default defineConfig({
       if (dir) appendFileSync(join(dir, 'THIRD-PARTY-LICENSES.txt'), `\n${readFileSync(new URL('./NOTICE', import.meta.url), 'utf8')}`);
     },
   }],
-  publicDir: false,
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   build: {
     outDir: 'dist',

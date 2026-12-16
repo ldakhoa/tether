@@ -1,10 +1,37 @@
-import { KeyRound, LogOut, Monitor } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { KeyRound, LogOut, Monitor, Moon, Sun } from 'lucide-react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { setTheme, theme } from './theme.ts';
 import { Badge } from './components/ui/badge.tsx';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { displayNameError, passwordError, type ProfileChange, type ProfileSettings } from './profileSettings.ts';
+
+const themes = [
+  ['system', 'System', Monitor],
+  ['light', 'Light', Sun],
+  ['dark', 'Dark', Moon],
+] as const;
+
+function ThemeSetting() {
+  const current = useSyncExternalStore(theme.subscribe, theme.getSnapshot);
+  const [temporary, setTemporary] = useState(false);
+  return <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+    <div>
+      <div id="theme-label" className="font-medium">Theme</div>
+      <div id="theme-note" className="detail" role="status">{temporary ? 'Storage unavailable. Applies to this page only.' : 'Applies to Fleet in this browser.'}</div>
+    </div>
+    <div role="radiogroup" aria-labelledby="theme-label" aria-describedby="theme-note" className="inline-flex rounded-lg bg-muted p-1 max-sm:w-full">
+      {themes.map(([value, label, Icon]) => <label key={value} className="cursor-pointer max-sm:flex-1">
+        <input type="radio" className="peer sr-only" name="fleet-theme" value={value}
+          checked={current === value} onChange={() => setTemporary(!setTheme(value))} />
+        <span className="flex h-9 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground peer-checked:bg-card peer-checked:text-accent-text peer-checked:shadow-sm peer-focus-visible:ring-2 peer-focus-visible:ring-ring md:h-7">
+          <Icon size={14} aria-hidden />{label}
+        </span>
+      </label>)}
+    </div>
+  </div>;
+}
 
 type Editor = 'profile' | 'password' | 'sign_out_others';
 
@@ -124,6 +151,7 @@ export function Profile({ settings }: { settings: ProfileSettings }) {
         {edit('profile', 'Edit name')}
       </div>
       {form('profile')}
+      <ThemeSetting />
     </section>
     <section aria-labelledby="security-heading">
       <h2 id="security-heading">Security</h2>

@@ -1,4 +1,5 @@
 import './style.css';
+import { initializeTheme } from './theme.ts';
 import { Popover } from '@base-ui/react/popover';
 import {
   Activity, ArrowLeft, Boxes, ChevronDown, CircleUserRound, Keyboard, KeyRound, ListChecks, LogOut, Radio,
@@ -445,6 +446,7 @@ function DashboardApp() {
 
 const shell = document.getElementById('fleet-shell');
 const activity = document.getElementById('watch-activity');
+if (shell || activity) initializeTheme();
 if (activity) mountActivity(activity);
 if (shell) {
   const draw: Draw = model => current.set(model);
