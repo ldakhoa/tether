@@ -2,13 +2,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 
-export function browser() {
+export function browser({ measureWire = false } = {}) {
     const session = 'fleet-' + randomUUID()
     const env = { AGENT_BROWSER_DEFAULT_TIMEOUT: '5000' }
     for (const key of ['PATH', 'HOME', 'TMPDIR', 'AGENT_BROWSER_EXECUTABLE_PATH']) {
         if (process.env[key]) env[key] = process.env[key]
     }
+    if (measureWire) env.AGENT_BROWSER_INIT_SCRIPTS = fileURLToPath(new URL('./fleet-input/web-wire.js', import.meta.url))
     function run(args, input) {
         try {
             return execFileSync('agent-browser', ['--session', session, ...args], {
@@ -29,6 +31,60 @@ export function browser() {
             assert.equal(evaluate('(async()=> (await fetch("/api/account",' + JSON.stringify(request) + ')).status)()'), 200)
             run(['open', origin])
         },
+    }
+}
+
+// A separate browser member must own the same disposable guest before MCP.
+// Validate each document independently. Resume never inherits a prior count.
+export function webWireSample(raw) {
+    assert.ok(raw?.sockets === 1 && raw.errors === 0, 'expected one clean remote socket')
+    const result = {}
+    for (const key of ['sent', 'received', 'key', 'delta']) {
+        const { count, maxBytes } = raw[key] ?? {}
+        assert.ok(Number.isSafeInteger(count) && count >= 0 && (count > 0 || key === 'delta'),
+            'missing ' + key + ' sample')
+        assert.ok(Number.isSafeInteger(maxBytes) && (count ? maxBytes > 0 : maxBytes === 0),
+            'invalid ' + key + ' size')
+        if (key === 'sent' || key === 'received') assert.ok(maxBytes <= 1024 * 1024, 'oversized ' + key + ' message')
+        result[key] = { count, maxBytes }
+    }
+    const { firstKeyMs, firstDrawMs, keyframeRequests } = raw
+    assert.ok(Number.isFinite(firstKeyMs) && firstKeyMs >= 0 && Number.isFinite(firstDrawMs)
+        && firstDrawMs >= firstKeyMs, 'missing keyframe or out-of-order first draw')
+    assert.ok(Number.isSafeInteger(keyframeRequests) && keyframeRequests >= 0, 'invalid request count')
+    return { ...result, firstKeyMs: Math.round(firstKeyMs), firstDrawMs: Math.round(firstDrawMs),
+        keyToDrawMs: +(firstDrawMs - firstKeyMs).toFixed(2), keyframeRequests }
+}
+
+export async function checkRemoteWire({ origin, name, invite, until, held, challenge }) {
+    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/)
+    assert.match(name, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
+    const qa = browser({ measureWire: true })
+    try {
+        qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
+        qa.run(['fill', 'input[aria-label="Find devices"]', name])
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Open ' + name + ' on Demo', '--exact'])
+        const picture = () => qa.evaluate('location.pathname === "/h/demo/" && document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+        const size = async () => {
+            await until('browser picture', picture)
+            await until('matching active browser hold', () => held(true))
+            await until('first decoded picture on the canvas', () => qa.evaluate('Number.isFinite(window.__fleetSizes?.().firstDrawMs)'))
+            return webWireSample(qa.evaluate('window.__fleetSizes()'))
+        }
+        const first = await size()
+        const session = qa.evaluate('new URL(location.href).searchParams.get("session")')
+        assert.ok(session)
+        await challenge()
+        assert.ok(await held(true), 'MCP displaced the browser')
+        qa.run(['reload'])
+        const resumed = await size()
+        assert.ok(qa.evaluate('new URL(location.href).searchParams.get("session")') === session,
+            'browser resumed another session')
+        qa.run(['find', 'role', 'button', 'click', '--name', 'End Session', '--exact'])
+        await until('release after keyframe measurement', () => held(false))
+        return { first, resumed }
+    } finally {
+        qa.run(['close'])
     }
 }
 

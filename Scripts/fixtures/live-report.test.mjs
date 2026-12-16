@@ -25,6 +25,12 @@ test('keyboard reports cannot pass with another platform, a basic frame or a ski
     const env = { TETHER_LIVE_FRAME: 'ios', TETHER_FRAME_MODE: 'frame',
         TETHER_TEST_FLEET_KEYBOARD: '1', TETHER_TEST_FLEET_INPUT: '1', TETHER_TEST_FLEET_RACE: '1' }
     assert.match(liveTitle(env), /ios.*keyboard readback after owner handoff/)
+    const browser = { ...env, TETHER_TEST_FLEET_BROWSER_WIRE: '1', TETHER_TEST_FLEET_WIRE: '1' }
+    assert.match(liveTitle(browser), /after owner handoff and Web Remote resume$/)
+    for (const flag of ['TETHER_TEST_FLEET_WIRE', 'TETHER_TEST_FLEET_KEYBOARD', 'TETHER_TEST_FLEET_INPUT']) {
+        assert.throws(() => liveTitle({ ...browser, [flag]: '0' }))
+    }
+    assert.throws(() => liveTitle({ ...browser, TETHER_TEST_FLEET_HTTPS: '1' }))
     assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_LIVE_FRAME: 'android' }))
     assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_TEST_FLEET_RACE: '0' }))
     assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_TEST_FLEET_KEYBOARD: '0' }))

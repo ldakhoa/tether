@@ -837,7 +837,25 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { directory, target, devices, watchFrame, checkExpiry, recoverHub, raceClaims, handoffs, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        async function browserWire(call) {
+            assert.ok(wire && !publicOrigin && target.name === liveName && target.state === 'booted')
+            const { checkRemoteWire } = await import('./fixtures/fleet-browser.mjs')
+            const { sessionId, revision } = target
+            const held = async busy => (await devices()).some(row =>
+                row.sessionId === sessionId && row.revision === revision && row.busy === busy)
+            assert.ok(await held(false))
+            const invitation = await account({ action: 'invite', email: 'picture@example.com', role: 'qa' })
+            const sample = await checkRemoteWire({
+                origin, name: liveName, invite: invitation.link.split('#')[1], until, held,
+                challenge: async () => {
+                    const refusal = await call(sessionId, 'connect_device', { revision }, true)
+                    assert.ok(typeof refusal === 'string' && refusal.includes('already in use'),
+                        'expected the held device to reject MCP as busy')
+                },
+            })
+            context.diagnostic('Fleet Web Remote sample ' + JSON.stringify({ platform: android ? 'android' : 'ios', ...sample }))
+        }
+        return { directory, target, devices, watchFrame, browserWire, checkExpiry, recoverHub, raceClaims, handoffs, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -1900,7 +1918,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                 assert.notEqual(process.env[flag], '1', flag)
             }
         }
-        const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite,
+        const { directory, target, devices, captureAgent, watchFrame, browserWire, checkInspection, externalSuite,
             hub, daemon, raceClaims, handoffs, recoverHub, checkExpiry } = await fleet(context, {
             android, liveName, deviceSet, preboot, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
         })
@@ -1936,6 +1954,7 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
         }
         const { call, agent } = await captureAgent({ pulseScreenshots: keyboard })
+        if (process.env.TETHER_TEST_FLEET_BROWSER_WIRE === '1') await browserWire(call)
         const qualified = await call(undefined, 'list_devices', {
             platform, capabilities: android ? 'logs,ui_tree,rotation' : 'logs,ui_tree,app_data',
         })

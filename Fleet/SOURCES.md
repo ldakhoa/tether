@@ -443,6 +443,8 @@ E411 CI-FRAME SAFE · Scripts/fixtures/fleet-input/{Pulse.java,timing.mjs,timing
 
 E412 L2 L3 SES · CHANGELOG L1033. Scripts/test-flow-fleet.mjs and Fleet/README.md. Use `TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test --test-name-pattern='^an offline Mac|^reconnecting a Mac|^provider device features|^parallel flow queue respects' Scripts/test-flow-fleet.mjs` with the built CLIs, Web Remote and an isolated Chrome session.
 
+E413 SAFE-WS L1 VID · CHANGELOG L1260. Scripts/fixtures/fleet-browser.mjs, fleet-input/web-wire.js and web-wire.test.mjs, live-report, Scripts/test-flow-fleet.mjs. Packages/TetherRemote/Web/src/lib/{bench,connection,mirror}.ts provide the timeline. Use the Web Remote commands in WATCH-MEASUREMENTS. No production interface changes.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

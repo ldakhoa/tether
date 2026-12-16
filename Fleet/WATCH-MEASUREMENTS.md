@@ -829,3 +829,46 @@ android,3.66,222.52,84229,17785,1946,232.17,233.54,236.69,236.1,237.08,236.25,23
 android,3.25,222,84240,17751,1946,227.74,235.28,235.38,233.5,239.27,236.5,233.63,237.48,227.82,227.5
 android,3.02,221.16,84426,17784,1946,106,238.09,231.05,231.85,237,237.36,233.86,240.03,228.88,238.76
 ```
+
+## Joining and resuming Web Remote on 16 December 2026
+
+E413. On the same M5 Pro, the 40c17729 debug binaries and the E412 fixtures
+with this probe, use Chrome 159.0.8154.107 with agent-browser 0.45.1 and the
+built Web Remote. Use the SDKs and JDK from the interactive circuit check.
+The opt-in flag requires local loopback. Every invocation creates an isolated
+browser profile, QA member and guest. No permissions on a personal browser
+or shared emulator are needed.
+
+```sh
+make standalone-cli fleet-cli standalone-web DEBUG=1 JOBS=4
+export TETHER_TEST_FLEET_RACE=1 TETHER_TEST_FLEET_INPUT=1
+export TETHER_TEST_FLEET_KEYBOARD=1 TETHER_TEST_FLEET_WIRE=1
+export TETHER_TEST_FLEET_BROWSER_WIRE=1
+FLOW_ANDROID_API=35 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+FLOW_IOS=26-3 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+```
+
+Each row describes one document with one clean WebSocket. The first page
+includes initial pairing. The reload retains the same hold. An agent cannot
+obtain it until the user ends it. Sent and received are whole WebSocket
+messages, counted in the browser. The inner Mac circuit still uses chunks
+up to 64 KiB. The page's bounded `?bench` recorder counts encoded video
+payload bytes received by Connection and records decoded canvas draws.
+The first two times start at the document time origin and round to the
+nearest millisecond. The difference uses unrounded times. They exclude
+the dashboard click and do not measure display scanout. Requests count
+explicit keyframe requests observed by the recorder. Receipt of a keyframe
+does not demonstrate which component triggered it.
+
+```csv
+platform,document,sent_count,max_sent_B,received_count,max_received_B,keyframes,max_key_B,deltas,max_delta_B,first_key_ms,first_draw_ms,key_to_draw_ms,keyframe_requests
+android,first,18,97,29,2748,1,1296,0,0,729,810,80.8,0
+android,resumed,13,96,22,2814,1,1296,0,0,97,120,23,0
+ios,first,18,99,25,4554,1,2071,0,0,2399,2548,149.2,0
+ios,resumed,15,99,27,4554,1,2071,1,798,207,232,25.4,0
+```
+
+The Pulse screen is almost static. A single join and reload per platform
+cannot establish peak payloads, motion latency, sustained resource use,
+recovery from packet loss or performance over a remote link. The separate
+Watch trial then verifies ten taps and an exact field readback over MCP.
