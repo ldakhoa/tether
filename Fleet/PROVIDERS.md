@@ -74,6 +74,31 @@ through a normal boot. Do not send speculative values or temporary transport
 readiness as features. Use the Mac's access, admission and session checks before
 any operation, even when the device advertises support.
 
+### Native discovery
+
+Swift publishes the optional `DeviceDescriptor.inventoryCapabilities` subset.
+The Mac translates its option set to the wire names above. No connection,
+boot, permission prompt or clipboard read is needed. Missing data from an old
+snapshot yields no device features. Fleet never advertises physical devices
+to automation clients.
+
+Both native virtual providers report `ui_tree`, `apps`, `open_url`,
+`system_actions`, `settings`, `diagnostic_reports` and `logs`.
+
+- Apple simulators also report `app_data` and, except on tvOS, `location`.
+  Screen, input, rotation and additional displays need a live session.
+- Android emulators also report `display`, `touch`, `keyboard`,
+  `hardware_buttons` and `rotation`. Fleet requires an enabled hinge, a
+  positive hinge count and a valid second display or display region before
+  reporting `foldable`. The model name alone is insufficient. Location,
+  multi-touch and emulator events depend on a controller, agent or console.
+- Demo devices use a synthetic inventory. Do not infer production coverage
+  from their reports.
+
+A feature such as `logs` describes device support. Access to live logs,
+capture and other operations is checked separately. The feature names do
+not describe a complete list of what a connected session can do.
+
 ## One owner per circuit
 
 Implement [DeviceAgent](../Core/crates/tether-hub-link/src/agent.rs) with a

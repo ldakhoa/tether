@@ -290,6 +290,8 @@ impl Capabilities {
     pub const DIGITAL_CROWN: Self = Self(1 << 16);
     /// `press_button(Action)` works (Apple Watch Ultra).
     pub const ACTION_BUTTON: Self = Self(1 << 17);
+    /// An Android emulator with a reachable console.
+    pub const EMULATOR_EVENTS: Self = Self(1 << 18);
 
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)

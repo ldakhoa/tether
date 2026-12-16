@@ -11,7 +11,7 @@ public protocol DeviceAudioPreview: AnyObject, Sendable {
     func setAudioPreviewEnabled(_ enabled: Bool)
 }
 
-public struct DeviceCapabilities: OptionSet, Hashable, Sendable {
+public struct DeviceCapabilities: OptionSet, Hashable, Sendable, Codable {
     public let rawValue: UInt32
     public init(rawValue: UInt32) { self.rawValue = rawValue }
 

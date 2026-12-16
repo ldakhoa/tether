@@ -417,6 +417,8 @@ E400 AUTH L1 CI-FRAME · Packages/TetherDaemon/Sources/TetherDaemonCore/Daemon.s
 
 E401 CI-FRAME PERF · Scripts/fixtures/fleet-input/keyboard.mjs and keyboard.test.mjs. Run node --test Scripts/fixtures/fleet-input/*.test.mjs. The iOS reproduction uses the E388 interactive configuration and an isolated fresh simulator. Do not intentionally fill a shared host for this test.
 
+E402 L2 L4 L7 · Packages/TetherCore Device and DeviceSession, TetherSimulator SimulatorMapping, TetherAndroid AndroidBackend, TetherAgent HubLink, Core/crates/tether-ffi/src/hub_link.rs and Scripts/test-flow-fleet.mjs. Rebuild both CLIs with DEBUG=1. Run the provider device features test with node --test, the two E388 jobs and the suites in the E402 entry. The per-provider table in PROVIDERS.md distinguishes static support from live checks.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

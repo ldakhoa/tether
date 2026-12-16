@@ -496,7 +496,13 @@ public enum Daemon {
     ) -> [any DeviceBackend] {
         // The demo's real phone stands for the real devices a Mac would list.
         func served(_ devices: [DeviceDescriptor]) -> [DeviceDescriptor] {
-            options.realDevices ? devices : devices.filter { $0.kind != .physical }
+            devices.compactMap { device in
+                if device.kind == .physical { return options.realDevices ? device : nil }
+                var row = device
+                row.inventoryCapabilities = [.display, .touch, .keyboard, .apps, .uiTree, .logs]
+                if row.kind == .emulator { row.inventoryCapabilities?.insert(.emulatorEvents) }
+                return row
+            }
         }
         if options.demo {
             if options.androidOnly || !options.bootAVDs.isEmpty {

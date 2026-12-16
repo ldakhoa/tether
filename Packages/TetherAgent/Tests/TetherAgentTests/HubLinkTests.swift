@@ -472,6 +472,22 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         Issue.record("No reading of this Mac's load in 15 seconds")
     }
 
+    @Test func reportsOnlyAdvertisedVirtualFeaturesWithoutOpeningTheDevice() throws {
+        var row = FakeBackend.sampleDevices()[1]
+        let before = try JSONEncoder().encode(row)
+        #expect(try JSONDecoder().decode(DeviceDescriptor.self, from: before).inventoryCapabilities == nil)
+        #expect(hubDevice(row, session: nil, start: nil).capabilities == 0)
+        let supported: DeviceCapabilities = [.uiTree, .logs, .location]
+        row.inventoryCapabilities = supported
+        #expect(try JSONDecoder().decode(DeviceDescriptor.self, from: JSONEncoder().encode(row)) == row)
+        for phase in [DeviceState.shutdown, .booting, .booted, .shuttingDown] {
+            row.state = phase
+            #expect(hubDevice(row, session: nil, start: nil).capabilities == supported.rawValue)
+        }
+        row.kind = .physical
+        #expect(hubDevice(row, session: nil, start: nil).capabilities == 0)
+    }
+
     @Test func tellsTheHubEachDevicesModelAndWhyItIsUnavailable() {
         func device(_ state: DeviceState, model: String, reason: String?) -> DeviceDescriptor {
             DeviceDescriptor(

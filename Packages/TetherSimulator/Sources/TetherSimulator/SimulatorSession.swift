@@ -68,8 +68,7 @@ public final class SimulatorSession: DeviceSession, AppProcessReporting {
             $0 == .faceID ? info.supportsFaceID : info.supportsTouchID
         }
 
-        var capabilities: DeviceCapabilities = [.uiTree, .apps, .openURL, .systemActions, .settings, .appData, .diagnosticReports, .logs]
-        if device.platform != .tvOS { capabilities.insert(.location) }
+        var capabilities = SimulatorMapping.inventoryCapabilities(for: device.platform)
         if orientation != nil && device.platform != .tvOS && device.platform != .watchOS { capabilities.insert(.rotation) }
         if display != nil { capabilities.insert(.display) }
         if hid != nil {

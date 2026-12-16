@@ -29,6 +29,13 @@ struct SimulatorRecord: Hashable, Sendable {
 enum SimulatorMapping {
     static let backendID = "simulator"
 
+    // Display, HID, orientation and extra screens need a live session.
+    static func inventoryCapabilities(for platform: DevicePlatform) -> DeviceCapabilities {
+        var capabilities: DeviceCapabilities = [.uiTree, .apps, .openURL, .systemActions, .settings, .appData, .diagnosticReports, .logs]
+        if platform != .tvOS { capabilities.insert(.location) }
+        return capabilities
+    }
+
     static func state(raw: UInt) -> DeviceState {
         switch raw {
         case 1: .shutdown
@@ -77,7 +84,8 @@ enum SimulatorMapping {
             unavailabilityReason: state == .unavailable ? "The simulator is being created." : nil,
             isSlim: record.isSlim && (state == .booted || state == .booting),
             serviceTier: state == .booted || state == .booting ? record.serviceTier : nil,
-            isTemporary: record.isTemporary
+            isTemporary: record.isTemporary,
+            inventoryCapabilities: inventoryCapabilities(for: platform)
         )
     }
 

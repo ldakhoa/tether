@@ -760,3 +760,36 @@ runner and SDK checks in .github/workflows/fleet-android-agent.yml.
 Log timestamps include decoding and reporting overhead. Do not treat
 their difference as tap latency. This job bypasses the Mac, the Fleet
 hub, and the Watch PNG path.
+
+## Native feature selection on 16 December 2026
+
+E402. Same local hardware, debug tools and two commands as E388. One fresh
+Pixel 5 Android 15 and one fresh iPhone 17 iOS 26.3. Before claiming the
+interactive lease the MCP client filtered for UI tree and log support,
+plus rotation on Android or app data on iOS. It checked the exact revision
+of the provisioned target. Both verified the competing owners, Watch
+retirement, keyboard and ten tap responses. All times below are milliseconds
+on loopback. First PNG is measured from grant. Tap times end at the first
+matching PNG. Peak message sizes refer to the two named hub directions.
+
+| Guest | Watch size | Grant | First PNG | Tap median | Tap max | From Mac, B | To MCP, B | Free GiB, start / low / end |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| android | 591 × 1280 | 3.31 | 221.07 | 236.62 | 291.7 | 65536 | 24075 | 12.98 / 12.80 / 14.41 |
+| ios | 589 × 1280 | 108.14 | 546.18 | 222.365 | 288.41 | 65536 | 65536 | 14.49 / 4.78 / 13.11 |
+
+```csv
+platform,grant_ms,first_png_ms,max_png_B,screenshot_B,max_tree_B,tap1_ms,tap2_ms,tap3_ms,tap4_ms,tap5_ms,tap6_ms,tap7_ms,tap8_ms,tap9_ms,tap10_ms
+android,3.31,221.07,84314,18019,1946,291.7,236.38,238.28,234.85,236.42,236.82,238.25,238.57,230.93,234.45
+ios,108.14,546.18,847542,61848,9695,288.41,222.4,219.97,247.46,222.33,218.13,223.34,214.83,232.2,217.24
+```
+
+iOS boot status took 30.321 s and input fixture preparation took 15070 ms.
+The first iOS attempt (E401) missed the initial tree deadline and produced
+no successful latency sample. The result above is a fresh guest after
+cleaning generated build files. Both simulator removals were confirmed.
+The boot status check, preparation and enrollment are outside the tap timer.
+For storage, record Python `shutil.disk_usage(".").free` at startup, about
+once a second while the entire test command runs and on process exit.
+The shared volume includes other builds and delayed filesystem reclamation.
+These observations cannot isolate per-device storage or prove a safe density.
+This is a single successful run per platform. No hosted latency is inferred.

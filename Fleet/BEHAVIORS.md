@@ -43,7 +43,7 @@ Review H/src/http/devices.rs, tether-hub-link/src/device_filter.rs and C/src/lib
 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
-| [0.27.0 L429](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L429) | Validate announced capabilities against a common vocabulary and reject unknown required capabilities. | Partial · E5–7, E399. Six host flags and 19 device names. Tether discards unknown announcements. Compare native reports and each upstream operation separately. |
+| [0.27.0 L429](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L429) | Validate announced capabilities against a common vocabulary and reject unknown required capabilities. | Partial · E5–7, E399, E402. Six host flags and 19 device names. Swift inventory, CLI and MCP discovery tested. Unknown announcements are discarded. Compare each upstream operation separately. |
 | [0.20.0 L813](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L813) | Refuse unscoped screenshots or network actions with multiple emulators and report the candidate count. | Open |
 | [0.20.0 L829](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L829) | Reconnect after hub restart and verify commands resolve the owned simulator alongside unrelated running devices. | Open |
 | [0.18.0 L1033](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L1033) | Disconnect a host and verify dashboard, CLI, MCP and automatic selection stop offering its devices. | Open |

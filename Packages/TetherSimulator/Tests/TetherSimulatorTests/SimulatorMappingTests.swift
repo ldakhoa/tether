@@ -91,6 +91,19 @@ struct DescriptorTests {
         #expect(descriptor.backendID == "simulator")
     }
 
+    @Test func announcedFeaturesSurviveBootAndExcludeLiveOnlyServices() throws {
+        let stopped = try #require(SimulatorMapping.descriptor(for: Self.record(state: 1))?.inventoryCapabilities)
+        #expect(stopped.isSuperset(of: [.uiTree, .apps, .settings, .logs, .location]))
+        #expect(stopped.isDisjoint(with: [.display, .keyboard, .rotation, .touch, .multiTouch, .foldable]))
+        for state in [UInt(2), 3, 4] {
+            #expect(SimulatorMapping.descriptor(for: Self.record(state: state))?.inventoryCapabilities == stopped)
+        }
+        let tv = Self.record(runtime: "com.apple.CoreSimulator.SimRuntime.tvOS-26-3", family: "Apple TV")
+        let tvFeatures = try #require(SimulatorMapping.descriptor(for: tv)?.inventoryCapabilities)
+        #expect(!tvFeatures.contains(.location))
+        #expect(tvFeatures.contains(.logs))
+    }
+
     @Test func aTemporarySimulatorSaysSo() throws {
         var record = Self.record()
         #expect(try #require(SimulatorMapping.descriptor(for: record)).isTemporary == false)

@@ -538,13 +538,9 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     // MARK: Capabilities & Display
 
     public var capabilities: DeviceCapabilities {
-        var caps: DeviceCapabilities = [
-            .display, .touch, .keyboard, .hardwareButtons, .uiTree, .apps, .openURL, .systemActions, .logs, .rotation,
-            .settings, .diagnosticReports,
-        ]
+        var caps = AndroidBackend.inventoryCapabilities(foldable: foldableSpec != nil)
         if controller != nil || agent != nil { caps.insert(.multiTouch) }
         if controller != nil || console != nil { caps.insert(.location) }
-        if foldableSpec != nil { caps.insert(.foldable) }
         if !isPhysicalDevice, console != nil { caps.insert(.emulatorEvents) }
         return caps
     }

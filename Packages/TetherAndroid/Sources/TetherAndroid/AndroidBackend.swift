@@ -142,9 +142,36 @@ public final class AndroidBackend: DeviceBackend {
                 DeviceDescriptor(
                     id: DeviceID(emulator.avdName), name: emulator.avdName.replacingOccurrences(of: "_", with: " "),
                     kind: .emulator, platform: .android, osVersion: "", modelName: "Android Emulator",
-                    state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID))
+                    state: booted.contains(emulator.processID) ? .booted : .booting, backendID: Self.backendID,
+                    inventoryCapabilities: Self.inventoryCapabilities(foldable: false)))
         }
         return descriptors
+    }
+
+    // The interactive UI may infer a posture from a name. Scheduling needs
+    // explicit hinge support and a known second screen or display region.
+    private static func hasFoldableHardware(_ avd: AVD) -> Bool {
+        guard avd.config["hw.sensor.hinge"]?.lowercased() == "yes",
+              let hinges = avd.config["hw.sensor.hinge.count"].flatMap(Int.init), hinges > 0,
+              let spec = avd.foldableSpec else { return false }
+        let sizes: [CGSize]
+        switch spec.layout {
+        case .dynamicPhysical: return false
+        case let .dualDisplay(inner, _, cover, _): sizes = [inner, cover]
+        case let .displayRegion(full, _, region): sizes = [full, region.size]
+        }
+        return sizes.allSatisfy { $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 }
+    }
+
+    // Location, multi-touch and emulator events require a live controller,
+    // console or agent. Foldability comes from the AVD configuration.
+    static func inventoryCapabilities(foldable: Bool) -> DeviceCapabilities {
+        var caps: DeviceCapabilities = [
+            .display, .touch, .keyboard, .hardwareButtons, .uiTree, .apps, .openURL, .systemActions, .logs, .rotation,
+            .settings, .diagnosticReports,
+        ]
+        if foldable { caps.insert(.foldable) }
+        return caps
     }
 
     static func descriptor(for avd: AVD, emulator: RunningEmulator?, isBooted: Bool, isStarting: Bool) -> DeviceDescriptor {
@@ -163,7 +190,8 @@ public final class AndroidBackend: DeviceBackend {
             id: DeviceID(avd.name), name: avd.displayName, kind: .emulator, platform: .android,
             osVersion: avd.apiLevel.map(AndroidParsing.androidVersion(apiLevel:)) ?? "",
             modelName: avd.modelName, modelIdentifier: avd.config["hw.device.name"], state: state,
-            backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor)
+            backendID: backendID, unavailabilityReason: reason, formFactor: avd.formFactor,
+            inventoryCapabilities: inventoryCapabilities(foldable: hasFoldableHardware(avd)))
     }
 
     public func deviceChanges() -> AsyncStream<[DeviceDescriptor]> {

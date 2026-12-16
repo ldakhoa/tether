@@ -141,6 +141,40 @@ struct AndroidPhysicalBackendTests {
 
 @Suite("Android foldable specs, AVD templates & video framing")
 struct AndroidFoldableTests {
+    @Test func schedulingNeedsAHingeAndASecondDisplayOrRegion() throws {
+        let config = [
+            "hw.device.name": "pixel_9_pro_fold",
+            "hw.display1.width": "1080", "hw.display1.height": "2424",
+            "hw.sensor.hinge": "yes", "hw.sensor.hinge.count": "1",
+        ]
+        // Same marketing model and API version. Only one AVD has a real
+        // hinge configuration. Do not infer features from the name.
+        let root = URL(fileURLWithPath: "/synthetic")
+        var avd = AVD(name: "Guest", iniURL: root, folderURL: root, config: config, systemImageURL: root)
+        func reported(_ guest: AVD) -> DeviceDescriptor {
+            AndroidBackend.descriptor(for: guest, emulator: nil, isBooted: false, isStarting: false)
+        }
+        let fold = reported(avd)
+        let features = try #require(fold.inventoryCapabilities)
+        #expect(features.isSuperset(of: [.foldable, .display, .uiTree, .logs, .rotation]))
+        #expect(features.isDisjoint(with: [.location, .multiTouch, .emulatorEvents]))
+        avd.config["hw.sensor.hinge"] = "no"
+        let other = reported(avd)
+        #expect(other.modelName == fold.modelName)
+        #expect(other.osVersion == fold.osVersion)
+        #expect(other.inventoryCapabilities == features.subtracting(.foldable))
+        avd.config = ["hw.device.name": "pixel_9_pro_fold"]
+        #expect(reported(avd).inventoryCapabilities == other.inventoryCapabilities)
+        avd.config["hw.sensor.hinge"] = "yes"
+        avd.config["hw.sensor.hinge.count"] = "1"
+        #expect(reported(avd).inventoryCapabilities == other.inventoryCapabilities)
+        avd.config["hw.displayRegion.0.1.width"] = "1080"
+        avd.config["hw.displayRegion.0.1.height"] = "2268"
+        #expect(reported(avd).inventoryCapabilities == features)
+        avd.config["hw.displayRegion.0.1.width"] = "inf"
+        #expect(reported(avd).inventoryCapabilities == other.inventoryCapabilities)
+    }
+
     @Test func parsesDualDisplayPixelFoldConfig() {
         let config: [String: String] = [
             "hw.device.name": "pixel_9_pro_fold",

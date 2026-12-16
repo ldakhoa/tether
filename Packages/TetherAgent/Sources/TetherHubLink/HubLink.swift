@@ -597,6 +597,7 @@ func hubDevice(_ device: DeviceDescriptor, session: FfiHubSession?, start: FfiHu
         platform: device.platform.rawValue,
         osVersion: device.osVersion.isEmpty ? nil : device.osVersion,
         serviceTier: device.isSlim && device.state == .booted ? device.serviceTier?.name.rawValue ?? "reduced" : nil,
+        capabilities: device.kind == .physical ? 0 : device.inventoryCapabilities?.rawValue ?? 0,
         state: device.state.rawValue,
         session: session,
         start: start,

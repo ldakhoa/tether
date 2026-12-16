@@ -319,7 +319,11 @@ Mac features in the same comma-separated list. For instance, `single_use,ui_tree
 requires a disposable worker whose device reports accessibility tree support.
 A device with missing features or no revision cannot satisfy a device feature
 filter. Older Macs report no device features. A device may support more after
-boot than the provider can confirm at discovery. See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
+boot than the provider can confirm at discovery. For example, a native iOS
+simulator can report `app_data` while stopped. Its display needs a live
+session, so filtering on `display` would exclude it. Android requires a
+configured hinge and a second display or display region for `foldable`.
+See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
 
 Use `--capabilities agents_only` to restrict a job to automation hosts that
 disable browser pairing and local MCP. These hosts can keep device state.

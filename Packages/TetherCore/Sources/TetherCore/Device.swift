@@ -84,6 +84,9 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
     /// The device's form factor when the backend knows it (Android tablets and foldables).
     /// Nil lets the UI infer the shape from `platform`, `modelIdentifier` and `modelName`.
     public var formFactor: DeviceFormFactor?
+    /// A conservative subset of session features the backend can announce
+    /// without booting the device or opening a transport. Nil on older snapshots.
+    public var inventoryCapabilities: DeviceCapabilities?
 
     public init(
         id: DeviceID,
@@ -101,7 +104,8 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         serviceTier: SimulatorServiceTier? = nil,
         isTemporary: Bool = false,
         serialNumber: String? = nil,
-        formFactor: DeviceFormFactor? = nil
+        formFactor: DeviceFormFactor? = nil,
+        inventoryCapabilities: DeviceCapabilities? = nil
     ) {
         self.id = id
         self.name = name
@@ -119,6 +123,7 @@ public struct DeviceDescriptor: Identifiable, Hashable, Sendable, Codable {
         self.isTemporary = isTemporary
         self.serialNumber = serialNumber
         self.formFactor = formFactor
+        self.inventoryCapabilities = inventoryCapabilities
     }
 
     public var isBooted: Bool { state == .booted }

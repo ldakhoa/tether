@@ -27,6 +27,39 @@ use crate::{on_runtime, runtime};
 
 mod agent;
 
+// Keep transport names independent of the native option-set bit order. A
+// provider feature absent from this table is never inferred from the OS.
+fn device_capabilities(mask: u32) -> tether_hub_link::device_filter::DeviceCapabilities {
+    use tether_core::model::Capabilities as C;
+    let supported = C(mask);
+    [
+        (C::DISPLAY, "display"),
+        (C::TOUCH, "touch"),
+        (C::KEYBOARD, "keyboard"),
+        (C::HARDWARE_BUTTONS, "hardware_buttons"),
+        (C::UI_TREE, "ui_tree"),
+        (C::APPS, "apps"),
+        (C::OPEN_URL, "open_url"),
+        (C::MULTI_TOUCH, "multi_touch"),
+        (C::SYSTEM_ACTIONS, "system_actions"),
+        (C::APP_DATA, "app_data"),
+        (C::DIAGNOSTIC_REPORTS, "diagnostic_reports"),
+        (C::LOGS, "logs"),
+        (C::ROTATION, "rotation"),
+        (C::SETTINGS, "settings"),
+        (C::LOCATION, "location"),
+        (C::FOLDABLE, "foldable"),
+        (C::DIGITAL_CROWN, "digital_crown"),
+        (C::ACTION_BUTTON, "action_button"),
+        (C::EMULATOR_EVENTS, "emulator_events"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| supported.contains(*bit))
+    .map(|(_, name)| name.to_string())
+    .collect::<Vec<_>>()
+    .into()
+}
+
 /// How to reach the hub and the page server the hub's circuits go to. It is not `Debug`: the
 /// token must never reach a log.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
@@ -68,6 +101,8 @@ pub struct FfiHubDevice {
     pub platform: String,
     pub os_version: Option<String>,
     pub service_tier: Option<String>,
+    /// Inventory-time subset of the Swift DeviceCapabilities mask.
+    pub capabilities: u32,
     pub state: String,
     /// Who holds the device, on a Mac that keeps sessions; none when it is free.
     pub session: Option<FfiHubSession>,
@@ -448,7 +483,7 @@ impl HostActions for Actions {
                     platform: device.platform,
                     os_version: device.os_version,
                     service_tier: device.service_tier,
-                    capabilities: Default::default(),
+                    capabilities: device_capabilities(device.capabilities),
                     state: device.state,
                     session: device.session.map(SessionSummary::from),
                     start: device.start.map(|start| StartSummary {
@@ -738,6 +773,7 @@ mod tests {
                 platform: "iOS".into(),
                 os_version: Some("26.3".into()),
                 service_tier: None,
+                capabilities: (1 << 4) | (1 << 11),
                 state: "booted".into(),
                 session: Some(FfiHubSession {
                     id: "hold-1".into(),
@@ -893,6 +929,19 @@ mod tests {
     }
 
     #[test]
+    fn native_inventory_features_match_the_public_vocabulary() {
+        use tether_hub_link::device_filter::{DEVICE_CAPABILITIES, DeviceCapabilities};
+        assert!(device_capabilities(0).is_empty());
+        assert!(device_capabilities(1 << 31).is_empty());
+        for (bit, &name) in DEVICE_CAPABILITIES.iter().enumerate() {
+            assert_eq!(
+                device_capabilities(1 << bit),
+                DeviceCapabilities::from(vec![name.to_owned()])
+            );
+        }
+    }
+
+    #[test]
     fn passes_pairing_and_devices_through() {
         let (statuses, _) = mpsc::unbounded_channel();
         let recorder = Arc::new(Recorder::new(statuses.clone(), false));
@@ -925,6 +974,9 @@ mod tests {
             let devices = actions.devices().await;
             assert_eq!(devices.len(), 1);
             assert_eq!(devices[0].os_version.as_deref(), Some("26.3"));
+            assert!(devices[0].capabilities.contains("ui_tree"));
+            assert!(devices[0].capabilities.contains("logs"));
+            assert!(!devices[0].capabilities.contains("rotation"));
             // A session goes to the hub with its state named.
             let session = devices[0].session.as_ref().unwrap();
             assert_eq!(

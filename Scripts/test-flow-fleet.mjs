@@ -537,6 +537,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             previous = status
             if (matches[0]?.state === expected && !matches[0].busy) return matches[0]
         }, 1200)
+        // The provider reports these before a claim, including for a stopped
+        // worker. Never probe a guest just to populate discovery.
+        for (const name of ['ui_tree', 'apps', 'logs', android ? 'rotation' : 'app_data']) {
+            assert.ok(target.capabilities.includes(name), 'provider omitted ' + name)
+        }
+        assert.ok(!target.capabilities.includes(android ? 'app_data' : 'emulator_events'))
         if (pooled) assert.ok(existsSync(poolMarker), 'ready worker lacks a pool reservation')
         if (worker || privateIOS) {
             assert.equal((await devices()).length, 1)
@@ -1920,6 +1926,11 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
         }
         const { call, agent } = await captureAgent({ pulseScreenshots: keyboard })
+        const qualified = await call(undefined, 'list_devices', {
+            platform, capabilities: android ? 'logs,ui_tree,rotation' : 'logs,ui_tree,app_data',
+        })
+        assert.ok(qualified.items.some(row => row.sessionId === target.sessionId && row.revision === target.revision))
+        assert.ok(!qualified.items.some(row => row.kind === 'physical'))
         const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)
         assert.ok(Number.isInteger(count) && count >= 1 && count <= 20)
         let measure
@@ -2084,6 +2095,38 @@ if (process.env.TETHER_TEST_RUN_EXPIRY === '1') {
         assert.match(final.errorMessage, /cleanup is unconfirmed/)
     })
 }
+
+test('provider device features filter CLI and MCP results on one mixed Mac without claiming a neighbor', async context => {
+    const { devices, captureAgent, standalone, origin } = await fleet(context, { mixed: true })
+    const invoke = await standalone()
+    await invoke(['login', origin])
+    const { call } = await captureAgent({ uploadBuild: false })
+    const rows = await devices()
+    const expected = rows.filter(row => row.kind === 'emulator')
+    assert.equal(expected.length, 2)
+    assert.equal(rows.filter(row => row.kind === 'simulator').length, 2)
+    const apple = rows.find(row => row.kind === 'simulator' && row.state === 'booted')
+    const before = rows.map(row => [row.sessionId, row.revision, row.busy, row.state])
+    const capabilities = 'emulator_events,ui_tree,logs'
+    const filtered = await invoke(['devices', 'list', '--capabilities', capabilities])
+    const mcp = await call(undefined, 'list_devices', { capabilities })
+    const pins = items => items.map(({sessionId, revision}) => [sessionId, revision]).sort()
+    assert.deepEqual(pins(filtered.items), pins(expected))
+    assert.deepEqual(pins(mcp.items), pins(expected))
+    assert.deepEqual((await call(undefined, 'list_devices', { platform: 'ios', capabilities })).items, [])
+    assert.deepEqual((await invoke(['devices', 'list', '--capabilities', 'foldable'])).items, [])
+    await invoke(['flow', 'run', 'flows', '--session', apple.sessionId, '--capabilities', capabilities], { expected: 2 })
+    assert.deepEqual((await devices()).map(row => [row.sessionId, row.revision, row.busy, row.state]), before)
+    const chosen = mcp.items.find(row => row.state === 'booted')
+    await call(chosen.sessionId, 'connect_device', { revision: chosen.revision })
+    try {
+        const listing = await devices()
+        assert.deepEqual(listing.filter(row => row.busy).map(row => row.sessionId), [chosen.sessionId])
+    } finally {
+        await call(chosen.sessionId, 'disconnect_device')
+    }
+    await until('matched device released', async () => !(await devices()).some(row => row.busy))
+})
 
 test('standalone CLI uses the hub exclusively, separates scopes and records a parallel run', async context => {
     const { standalone, origin, cold, devices, report, read } = await fleet(context)
