@@ -575,6 +575,14 @@ deny a competing token, the command must never run and the report must mark
 the job aborted with cleanup unconfirmed. The harness retires its own test
 device on exit. Production recovery still requires operator verification.
 
+To interrupt a local agent boot on the same joined Mac, replace
+`TETHER_TEST_SHARED_BOOT_LOSS=1` with `TETHER_TEST_LOCAL_BOOT_LOSS=1`.
+After the first suite shuts down, the harness calls `boot_device` on
+the temporary daemon's local socket, waits for its marker and native
+startup, then kills that daemon. The local command must fail. The
+replacement must retain the marker and deny a separate Fleet token.
+This local command does not create a second Fleet run.
+
 To verify [pool lease expiry](fleet.md#restrict-device-control-by-pool)
 on a booted test device, run each command separately.
 
