@@ -66,14 +66,13 @@ public enum SessionWording {
         }
     }
 
-    /// Why an agent may not start another device: with it, the agents would keep more started
-    /// than the Mac allows them, and too few of theirs have gone a minute without a call to make
-    /// room. `weight` is what the kept devices count for, `adding` what the new one would.
+    /// Active Fleet leases and devices that cannot be safely reclaimed still count.
+    /// `weight` is what the kept devices count for, `adding` what the new one would.
     static func agentCap(devices: Int, weight: Int, adding: Int, cap: Int) -> String {
         let kept = devices == 1 ? "1 device" : "\(devices) devices"
         let counted = weight == devices && adding == 1 ? "" : " (an Android emulator counts as two)"
-        return "Agents already keep \(kept) started on this Mac, and it allows them \(cap)\(counted): this one does not fit, "
-            + "and none that would make room has gone a minute without a call. Call release_device on one you are done with, then try again."
+        return "Agents already keep \(kept) started on this Mac, and it allows them \(cap)\(counted). "
+            + "Too few idle devices can be released safely. Call release_device on one you are done with, then try again."
     }
 
     /// Who has the device, in a sentence: "Test iPhone is in use by Ana."

@@ -1269,6 +1269,11 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   A person who is still connected cannot lose their device. A device an agent drives can be
   watched by anyone paired, without sending input, and taken over with Take Control; the agents'
   calls on it are then refused until that person's session ends.
+  Taking control through Web Remote needs protocol 14 on both ends. Each
+  confirmation applies to one agent session or one period of absence. It
+  cannot claim a free device or displace a replacement. Older Macs and pages
+  that both predate this check can still accept device-only confirmations.
+  Upgrade the Mac and reload the page.
 - **At the end of a session**, a simulator or emulator the session started is shut down; one that
   was already running is left running, and a real device is never turned off. Removing a pairing,
   or the invite a member joined with, ends that person's sessions at once. When the Mac's daemon
@@ -1474,11 +1479,13 @@ for the people already on it. Nothing here applies to a Mac that keeps no sessio
   A cold start still counts while the Mac waits for running inventory. A failed
   start can look the same during this interval. Release the device to return
   capacity, or wait for expiry or eligible idle cleanup.
-  Past the cap, the agents' device that has gone longest without a tool call is freed and shut
-  down, when that was more than a minute ago and freeing it makes room; otherwise the start is
-  refused with the count, and `release_device` frees one. A device the agents took while it was
-  off and could not start (by the cap, or by a wait that ran out) is free again at once, rather
-  than after their grace period; one they held while it ran stays theirs.
+  A named Fleet lease keeps its place until release or expiry, even when
+  the most recent renewal was more than a minute ago. To make room, the Mac
+  can free devices held by its local agent for more than a minute without a
+  tool call, longest idle first. If that cannot free enough capacity, the Mac
+  refuses the start. A refused queued start returns a still-stopped device
+  to the pool when no boot is pending. An already-running device remains held.
+  Release devices you have finished using.
 - **One limit per fleet.** The hub sends its load limit and cap to each Mac when the Mac connects,
   and the Mac uses them instead of its own options; a Mac's own `--agent-devices` still wins over
   the hub's cap. A Mac that is not joined uses `tether serve --load-limit` and `--agent-devices`.

@@ -58,9 +58,9 @@ struct WaitingStart {
 /// refused, so that a tool call never outlasts the agent's own time limit.
 ///
 /// Before an agent starts a device, the agents' cap is checked: devices the agents started and
-/// still hold, an Android emulator counting as two. Past it, the agents' device that has gone
-/// longest without a call is freed and shut down if that was more than a minute ago; otherwise
-/// the start is refused.
+/// still hold, an Android emulator counting as two. Only devices held by the local agent for
+/// more than a minute without a call can be freed, longest idle first. Fleet leases count
+/// towards the cap until released or expired.
 extension DeviceSessions {
     /// How often a waiting start looks again (memory may free up without anything saying so).
     static let startRecheck: TimeInterval = 2
@@ -331,7 +331,10 @@ extension DeviceSessions {
         // Frees the devices idle longest, but only if that makes enough room: a start that would
         // be refused anyway shuts nothing down.
         let now = clock.now
+        // A missed heartbeat does not end a named Fleet lease. Only the local
+        // agent uses the shorter idle threshold for making room.
         let idle = kept
+            .filter { $0.value.holder == .anAgent }
             .map { (id: $0.key, lastCall: $0.value.lastCall ?? $0.value.since) }
             .filter { now.timeIntervalSince($0.lastCall) > SessionAdmission.agentIdleBeforeFreeing }
             .sorted { $0.lastCall < $1.lastCall }

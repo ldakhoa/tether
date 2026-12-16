@@ -14,7 +14,7 @@ struct DeviceSessionsAdmissionTests {
     static let watch = "00000000-0000-0000-0000-00000000B003"
     static let pixel = "00000000-0000-0000-0000-00000000B004"
 
-    static let capSentenceEnd = ": this one does not fit, and none that would make room has gone a minute without a call. "
+    static let capSentenceEnd = ". Too few idle devices can be released safely. "
         + "Call release_device on one you are done with, then try again."
 
     final class Fixture: Sendable {
@@ -496,6 +496,67 @@ struct DeviceSessionsAdmissionTests {
             await f.sessions.endStart(deviceID)
         }
         return answer
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func agentCapPreservesNamedLeaseDuringDelayedRenewal(local: Bool, inventoryPending: Bool) async throws {
+        let f = Fixture(agentDevices: 2)
+        let sessions = f.sessions
+        await f.devices(running: [])
+        try #require(await sessions.claimAgent(Self.pixel, owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart(Self.pixel, owner: "first") == .granted)
+        if !inventoryPending { await f.devices(running: [Self.pixel]) }
+        await sessions.endStart(Self.pixel, owner: "first")
+        let original = try #require(await sessions.state(of: Self.pixel))
+
+        // A delayed heartbeat can exceed the local idle threshold without reaching lease expiry.
+        f.clock.advance(by: SessionAdmission.agentIdleBeforeFreeing + 1)
+        if local {
+            try #require(await sessions.agentCall(Self.phone) == nil)
+            if case .go = await sessions.beginStart(Self.phone, by: .agent) {
+                await sessions.endStart(Self.phone)
+                Issue.record("A local start displaced a live Fleet lease")
+            }
+        } else {
+            try #require(await sessions.claimAgent(Self.phone, owner: "second") == .granted)
+            let answer = await sessions.beginFlowStart(Self.phone, owner: "second")
+            if answer == .granted { await sessions.endStart(Self.phone, owner: "second") }
+            #expect(answer == .capacity)
+        }
+        await sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 }.isEmpty)
+        #expect(await sessions.state(of: Self.pixel)?.sessionID == original.sessionID)
+        #expect(await sessions.renewAgent(Self.pixel, owner: "first") == nil)
+        await sessions.endAll()
+    }
+
+    @Test func agentCapSkipsAnOlderNamedLeaseWhenALocalDeviceCanMakeRoom() async throws {
+        let f = Fixture(agentDevices: 2)
+        let sessions = f.sessions
+        var running: Set<String> = [Self.phone]
+        await f.devices(running: [])
+        try #require(await sessions.claimAgent(Self.phone, owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart(Self.phone, owner: "first") == .granted)
+        await f.devices(running: running)
+        await sessions.endStart(Self.phone, owner: "first")
+        f.clock.advance(by: 1)
+        try #require(await agentStarts(f, Self.tablet, running: &running) == .go(note: nil))
+        f.clock.advance(by: SessionAdmission.agentIdleBeforeFreeing + 1)
+
+        // An emulator needs both places. A refusal must leave both devices alone.
+        try #require(await sessions.claimAgent(Self.pixel, owner: "second") == .granted)
+        let answer = await sessions.beginFlowStart(Self.pixel, owner: "second")
+        if answer == .granted { await sessions.endStart(Self.pixel, owner: "second") }
+        #expect(answer == .capacity)
+        await sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 }.isEmpty)
+        try #require(await sessions.claimAgent(Self.watch, owner: "third") == .granted)
+        try #require(await sessions.beginFlowStart(Self.watch, owner: "third") == .granted)
+        await sessions.endStart(Self.watch, owner: "third")
+        await sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+        #expect(await sessions.renewAgent(Self.phone, owner: "first") == nil)
+        await sessions.endAll()
     }
 
     @Test func queuedAgentStartKeepsAnIdleOwnerWhoResumedWhileWaiting() async throws {

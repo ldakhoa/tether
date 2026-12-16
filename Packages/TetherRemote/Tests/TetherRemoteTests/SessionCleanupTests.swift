@@ -133,10 +133,11 @@ struct SessionCleanupTests {
                                       shutdownStore: store) { _ in stops.withLock { $0 += 1 } }
         let cold = SessionDevice(id: "two", name: "Tablet", isRunning: false, isReal: false)
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false), cold])
-        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
-        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        // Only an idle local device is eligible. A named lease would refuse the start before journaling.
+        try #require(await sessions.agentCall("one") == nil)
+        try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false), cold])
-        await sessions.endStart("one", owner: "first")
+        await sessions.endStart("one")
         clock.advance(SessionAdmission.agentIdleBeforeFreeing + 1)
         let agent: SessionHolder = local ? .anAgent : .agent(name: "second")
         try #require(await sessions.agentCall("two", agent: agent) == nil)
@@ -155,7 +156,8 @@ struct SessionCleanupTests {
         }
         await sessions.finishShutdowns()
         try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: journal)
-        #expect(await sessions.state(of: "one")?.holder == .agent(name: "first"))
+        #expect(await sessions.fleetInventory().unavailable["two"] != nil)
+        #expect(await sessions.state(of: "one")?.holder == .anAgent)
         #expect(await sessions.activeStarts.isEmpty)
         #expect(stops.withLock { $0 } == 0)
         #expect(store.pending("one"))
