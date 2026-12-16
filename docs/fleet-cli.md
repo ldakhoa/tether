@@ -575,6 +575,22 @@ deny a competing token, the command must never run and the report must mark
 the job aborted with cleanup unconfirmed. The harness retires its own test
 device on exit. Production recovery still requires operator verification.
 
+To test hub loss while the Mac stays online, run each platform separately.
+
+```sh
+TETHER_TEST_SHARED_HUB_LOSS=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
+TETHER_TEST_SHARED_HUB_LOSS=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+After the first successful shutdown, the harness waits for native startup
+and a pending report for the next job. It kills only the temporary hub
+and restarts it with the same state. The original runner must exit with
+code 2 without starting its command. The harness checks the new inventory
+revision, native shutdown and removal of the Mac's pending marker before
+running a fresh suite on the same device. A stale revision must fail.
+The aborted report describes what the interrupted runner knew at exit.
+Later cleanup is verified independently on the Mac.
+
 To interrupt a local agent boot on the same joined Mac, replace
 `TETHER_TEST_SHARED_BOOT_LOSS=1` with `TETHER_TEST_LOCAL_BOOT_LOSS=1`.
 After the first suite shuts down, the harness calls `boot_device` on
@@ -844,8 +860,9 @@ The manual Fleet virtual devices workflow combines this check with
 Tools 35.0.0 under `ANDROID_HOME` to sign the disposable test APK.
 The selected emulator API does not change these build dependencies.
 The workflow requires the default branch, `TETHER_DEVICE_CI=1` and
-the `tether-virtual-devices` runner group. It runs the shared boot and
-shutdown interruption drills separately after each platform’s normal cold suite.
+the `tether-virtual-devices` runner group. After each platform’s normal
+cold suite, it tests hub loss during boot, daemon loss during boot and
+daemon loss during shutdown separately.
 
 For daemon loss with a leased but stopped Android device, run
 

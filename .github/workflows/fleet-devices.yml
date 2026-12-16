@@ -46,6 +46,10 @@ jobs:
         env:
           TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Recover after hub loss during shared iOS boot
+        env:
+          TETHER_TEST_SHARED_HUB_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
       - name: Verify shared iOS boot interruption before command dispatch
         env:
           TETHER_TEST_SHARED_BOOT_LOSS: '1'
@@ -80,6 +84,10 @@ jobs:
           TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Recover after hub loss during shared Android boot
+        env:
+          TETHER_TEST_SHARED_HUB_LOSS: '1'
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify shared Android boot interruption before command dispatch
         env:

@@ -39,19 +39,26 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const ios = privateIOS && await import('./fixtures/ios-session/private.mjs')
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
+    const sharedHubLoss = process.env.TETHER_TEST_SHARED_HUB_LOSS === '1'
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
     const localBootLoss = process.env.TETHER_TEST_LOCAL_BOOT_LOSS === '1'
     const browserBootLoss = process.env.TETHER_TEST_BROWSER_BOOT_LOSS === '1'
-    const interruptions = [sharedBootLoss, localBootLoss, browserBootLoss].filter(Boolean)
+    const interruptions = [sharedBootLoss, sharedHubLoss, localBootLoss, browserBootLoss].filter(Boolean)
     if (interruptions.length) {
         assert.equal(interruptions.length, 1, 'run each boot interruption separately')
         assert.ok(liveName && !worker && suite && !privateIOS, 'boot interruption requires a shared cold suite')
-        if (!sharedBootLoss) assert.ok(!dedicated, 'browser and local boot require a shared Mac')
+        if (browserBootLoss || localBootLoss) assert.ok(!dedicated, 'browser and local boot require a shared Mac')
         assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run boot and timeout checks separately')
     }
     const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
     if (shutdownLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
     const shutdownRace = shutdownLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
+    if (sharedHubLoss) {
+        assert.ok(!shutdownRace, 'run hub loss separately from shutdown contention')
+        for (const key of ['TETHER_TEST_SUITE_VIDEO', 'TETHER_TEST_IOS_LOGIN']) {
+            assert.notEqual(process.env[key], '1', 'hub loss needs an unmodified second suite')
+        }
+    }
     if (shutdownRace) assert.ok(liveName && !worker && suite, 'shutdown contention requires a shared cold suite')
     if (privateIOS) {
         assert.ok(liveName && suite && !android && !deviceSet && !sharedBootLoss && !shutdownRace)
@@ -646,6 +653,21 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 return
             }
             if (localBootLoss || browserBootLoss) return interruptLocalBoot(target)
+            if (sharedHubLoss) {
+                interruptedRuns.add(first)
+                await interruptBoot(target, 'shared-hub')
+                const fresh = await liveTarget()
+                assert.equal(fresh.sessionId, target.sessionId)
+                assert.notEqual(fresh.revision, target.revision)
+                const challenger = await captureAgent({ newToken: true })
+                await challenger.call(target.sessionId, 'connect_device', { revision: target.revision }, true)
+                challenger.agent.stdin.end()
+                for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
+                await externalSuite(fresh)
+                assert.ok(!existsSync(join(directory, 'unexpected-dispatch')))
+                progress('Fresh job completed after hub restart with stale revision refused')
+                return
+            }
             if (sharedBootLoss) {
                 interruptedRuns.add(first)
                 return interruptBoot(target, 'shared-loss')
@@ -1048,7 +1070,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             return
         }
         let pending
-        if (fault === 'shared-loss') {
+        if (fault === 'shared-loss' || fault === 'shared-hub') {
             const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
             pending = join(directory, 'daemon', 'FleetShutdown', key)
         }
@@ -1087,7 +1109,26 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.ok((await devices()).some(row => row.sessionId === target.sessionId
                 && row.state === 'booting' && row.busy), 'lost boot interruption window')
         }
-        if (fault === 'shared-loss') {
+        if (fault === 'shared-hub') {
+            const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
+            const pid = await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
+            assert.ok(existsSync(pending))
+            assert.equal(child.exitCode, null)
+            assert.ok(!existsSync(marker))
+            await crashHub()
+            await restartHub()
+            await until('shared cleanup after hub loss', async () => {
+                const row = (await devices()).find(item => item.sessionId === target.sessionId)
+                if (!row) return
+                assert.notEqual(row.revision, target.revision)
+                if (row.busy || row.state === 'unavailable') return
+                assert.equal(row.state, 'shutdown')
+                assert.ok(!existsSync(pending), 'device advertised before cleanup')
+                confirmNativeShutdown({ guest, pid, deviceSet, liveName })
+                return true
+            }, 1200)
+            progress('Hub restarted during native boot and Mac confirmed shutdown before reuse')
+        } else if (fault === 'shared-loss') {
             const challenger = await captureAgent({ newToken: true })
             await waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until })
             assert.equal(child.exitCode, null)
@@ -1139,7 +1180,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(final.flows[0].status, 'not-run')
         assert.equal(final.flows[0].startedAt, null)
         progress('Interrupted report closed by ' + final.finishedBy)
-        progress(fault + ' during cold boot ' + (worker ? 'retired the worker' : 'quarantined the device') + ' without dispatching the command')
+        const outcome = worker ? 'retired the worker'
+            : fault === 'shared-hub' ? 'stopped the device' : 'quarantined the device'
+        progress(fault + ' during cold boot ' + outcome + ' without dispatching the command')
     }
     async function expireCommand(target) {
         assert.equal(target.maxLeaseSeconds, 10)
@@ -1512,7 +1555,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         if (privateIOS) {
             assert.ok(!android && suite && !warm)
             for (const flag of ['TETHER_TEST_LEASE_EXPIRY', 'TETHER_TEST_FLEET_WORKER', 'TETHER_TEST_SUITE_TIMEOUT',
-                'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_LOCAL_BOOT_LOSS', 'TETHER_TEST_BROWSER_BOOT_LOSS',
+                'TETHER_TEST_SHARED_HUB_LOSS', 'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_LOCAL_BOOT_LOSS', 'TETHER_TEST_BROWSER_BOOT_LOSS',
                 'TETHER_TEST_SHUTDOWN_RACE', 'TETHER_TEST_SHUTDOWN_LOSS']) {
                 assert.notEqual(process.env[flag], '1', flag)
             }

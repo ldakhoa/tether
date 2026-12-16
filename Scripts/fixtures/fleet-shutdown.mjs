@@ -24,7 +24,7 @@ export function confirmNativeShutdown(native) {
 export async function waitForNativeBoot({ android, daemon, target, deviceSet, liveName, until }) {
     if (android) {
         const { guestPID } = await import('./fleet-host-loss.mjs')
-        await until('native emulator launch', () => guestPID(daemon.pid, target.name, { launching: true }))
+        return until('native emulator launch', () => guestPID(daemon.pid, target.name, { launching: true }))
     } else {
         await until('native simulator boot', () => {
             const state = simulatorState({ deviceSet, liveName })
