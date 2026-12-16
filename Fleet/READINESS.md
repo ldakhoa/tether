@@ -1705,6 +1705,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E236 · P1-02 · Local macOS a06004b1. At c2093f53 a same-group helper ignoring TERM wrote a late marker after its leader exited. The CLI now observes exit with waitid NOWAIT and signals remaining helpers before reaping the leader, final proof and release. Regression passed for leader exit 0 and 7 with neither delayed marker written. A signalled leader still returned 143. On Darwin an otherwise empty group with an unreaped leader returned EPERM, confirmed separately with a disposable shell. Cargo test and Clippy --all-targets for tether-fleet-client and tether-fleet passed (147 tests). No real device exercised here. Detached or privileged helpers and abrupt CLI death remain outside this guarantee. Hosted checks pending.
 
+- E237 · P0-03 / L6 · Local macOS fa14c58d. At 4018cfd4 a fake provider accepted warm access to a redirected data directory, accepted cold access to a replacement and received a deletion request. The daemon now binds both directories with separate descriptors and requires two macOS deletion events. Tests cover missing storage, symlink, replacement and moving data outside a deleted UUID directory. All 37 required XML cases passed including stopped iOS 26.3 provisioning, CLI doctor and retirement. Six Python verifier tests passed. No private boot locally. Hosted first boot, release under load and cross-account isolation still require verification. These directory checks do not attest individual file contents.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
