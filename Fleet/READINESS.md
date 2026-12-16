@@ -1887,6 +1887,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E328 · P0-03 / L6 · af96b033 local Android 15 Google APIs arm64, Android SDK 35 and Build Tools 35.0.0. The signed probe flushes a Secure, HttpOnly cookie for login.fleet.invalid without a network request. Require it after force-stop and reinstall alongside the preferences token, Keystore signature and granted permissions. Require no cookie or login and denied permissions on the next disposable emulator. The docs/fleet-cli.md login command passed cold (61.70 s) and with TETHER_TEST_FLEET_WARM=1 (91.10 s). All 85 Node fixture tests passed, including missing, duplicated and contradictory instrumentation results. System accounts, external identity providers, other WebView versions and hosted Android remain unverified.
 
+- E329 · P0-02 / P0-03 · Local Xcode 27.2, M5 Pro, iPhone 17. On 356b2e05 the iOS 27.0 authenticated ios-frame race passed with 6.68 ms grant and 231.40 ms to the first PNG on loopback (one sample). TETHER_TEST_IOS_LOGIN=1 ios-suite failed at seed status. The probe crashed in UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption. 2a48cd28 activates the single-use check on a UIWindowScene and preserves the foreground requirement. Repeated the cold suite on iOS 27.0 (108.96 s) and 26.3 (64.44 s). Both passed sandbox, Keychain, cookie and three permission checks through reinstall and confirmed simulator removal. Shared simulator only. The hosted failures need separate log analysis.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
