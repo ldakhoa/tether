@@ -1257,9 +1257,9 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   within it, from any of their browsers, resumes it; when it runs out, the session ends. Look
   under **Waiting for you** in **Devices** or **Builds** to resume a device or end its session.
   To return to the build too, use the original review link. An agent session expires after the grace
-  period without a call or renewal. The Mac rejects late renewals and start requests
-  even when its expiry timer is delayed. If a boot is in progress, cleanup must
-  finish before another lease can start.
+  period without a call or renewal. Even if the expiry timer is delayed, the Mac refuses
+  late renewals, starts and attempts to reopen or take over the expired session.
+  If a boot is in progress, cleanup must finish before another lease can start.
 - **Someone else's device** is not shown: no picture, no screenshots and no tool calls; the page
   says who has it and since when. A device that waits for its person can be taken over after
   confirming, and the person who lost it is told who took it and when as soon as they come back.

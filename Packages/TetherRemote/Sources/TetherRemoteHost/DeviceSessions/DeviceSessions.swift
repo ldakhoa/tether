@@ -100,6 +100,13 @@ public actor DeviceSessions {
         /// An agent's latest tool call on the device.
         var lastCall: Date?
 
+        func isExpired(at now: Date) -> Bool {
+            if let deadline = confirmationDeadline, deadline <= now { return true }
+            if let deadline = waitingUntil, deadline <= now { return true }
+            if let deadline = agentDeadline, deadline <= now { return true }
+            return false
+        }
+
         func state(for deviceID: String) -> DeviceSessionState {
             DeviceSessionState(sessionID: sessionID, installation: installation, deviceID: deviceID,
                                holder: holder, since: since, waitingUntil: waitingUntil)
@@ -117,9 +124,11 @@ public actor DeviceSessions {
         var resumed: (device: String, session: UUID)?
 
         func accepts(_ deviceID: String, hold: Hold?, now: Date) -> Bool {
+            // A normal tab or spectator can arrive after wake before the expiry timer.
+            // It must not clear a due deadline or inherit the old device's cleanup.
+            if let hold, hold.isExpired(at: now) { return false }
             guard let resumed, resumed.device == deviceID else { return true }
-            guard let hold, hold.sessionID == resumed.session, hold.holder.key == person.key else { return false }
-            return hold.waitingUntil.map { $0 > now } ?? true
+            return hold?.sessionID == resumed.session && hold?.holder.key == person.key
         }
 
         func shows(_ deviceID: String) -> Bool { shown.contains(deviceID) || touched.contains(deviceID) }
@@ -560,7 +569,8 @@ public actor DeviceSessions {
     ) async -> String? {
         guard !Task.isCancelled, let member = administrator.memberID, isCurrentAdministrator(member), acceptsDevice(deviceID),
               var hold = holds[deviceID], hold.sessionID.uuidString == sessionID, replacement != hold.sessionID,
-              hold.waitingUntil == nil, let previous = hold.holder.person, let owner = previous.memberID,
+              hold.waitingUntil == nil, !hold.isExpired(at: clock.now),
+              let previous = hold.holder.person, let owner = previous.memberID,
               owner != member, fleetMembers?.contains(owner) == true else {
             return "The session changed. Refresh and choose it again."
         }
@@ -773,14 +783,8 @@ public actor DeviceSessions {
     public func tick() {
         let now = clock.now
         checkUnusedWorker(at: now)
-        for (deviceID, hold) in holds {
-            if let deadline = hold.confirmationDeadline, deadline <= now {
-                end(deviceID, reason: .expired)
-            } else if let until = hold.waitingUntil, until <= now {
-                end(deviceID, reason: .expired)
-            } else if let deadline = hold.agentDeadline, deadline <= now {
-                end(deviceID, reason: .expired)
-            }
+        for (deviceID, hold) in holds where hold.isExpired(at: now) {
+            end(deviceID, reason: .expired)
         }
         settle()
     }
@@ -998,7 +1002,9 @@ public actor DeviceSessions {
     func settle() {
         let now = clock.now
         for (deviceID, var hold) in holds {
-            guard case .person(let person) = hold.holder else { continue }
+            // A roster update can disable confirmation before the timer fires.
+            // Preserve any deadline already reached until tick retires the hold.
+            guard case .person(let person) = hold.holder, !hold.isExpired(at: now) else { continue }
             let shown = connections.values.contains {
                 $0.person.key == person.key && $0.shows(deviceID) && $0.accepts(deviceID, hold: hold, now: now)
             }

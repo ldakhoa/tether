@@ -12,6 +12,80 @@ struct SessionCleanupTests {
         func sleep(until deadline: Date) async throws { try await Task.sleep(for: .seconds(3600)) }
     }
 
+    @Test(arguments: ["show", "open", "takeOver"])
+    func delayedTimerCannotReviveAnExpiredMember(action: String) async throws {
+        let clock = DelayedClock()
+        let stops = Shared(0)
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in stops.withLock { $0 += 1 } }
+        let listener = SessionListener(changed: { _ in }, lost: { _, _ in }, notice: { _ in })
+        let owner = SessionPerson.member(id: "one", name: "Ana")
+        let first = UUID(), next = UUID(), link = UUID()
+        await sessions.update(devices: [SessionDevice(id: "phone", name: "Phone", isRunning: false, isReal: false)])
+        await sessions.connect(first, person: owner, listener: listener)
+        await sessions.show(first, devices: ["phone"])
+        let old = try #require(await sessions.state(of: "phone")?.sessionID)
+        await sessions.update(devices: [SessionDevice(id: "phone", name: "Phone", isRunning: true, isReal: false)])
+        await sessions.disconnect(first)
+        clock.advance(10)
+        let visitor = action == "takeOver" ? SessionPerson.member(id: "two", name: "Ben") : owner
+        await sessions.connect(next, person: visitor, listener: listener)
+        switch action {
+        case "show": await sessions.show(next, devices: ["phone"])
+        case "open": #expect(await sessions.open(next, "phone", for: .view) != nil)
+        default: #expect(await sessions.takeOver(next, "phone") != nil)
+        }
+        await sessions.connect(link, person: owner, listener: listener)
+        #expect(await sessions.resume(link, "phone", sessionID: old.uuidString) != nil)
+        await sessions.tick()
+        await sessions.finishShutdowns()
+        #expect(await sessions.state(of: "phone") == nil)
+        #expect(stops.withLock { $0 } == 1)
+        await sessions.endAll()
+    }
+
+    @Test func delayedTimerCannotTransferAnExpiredAgentToASpectator() async throws {
+        let clock = DelayedClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Stopped a warm device") }
+        await sessions.update(devices: [SessionDevice(id: "phone", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("phone", owner: "worker") == .granted)
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "one", name: "Ana"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        clock.advance(9)
+        try #require(await sessions.open(tab, "phone", for: .view) == nil)
+        let old = try #require(await sessions.state(of: "phone")?.sessionID)
+        clock.advance(1)
+        #expect(await sessions.admit(tab, "phone", for: .view).grant == nil)
+        #expect(await sessions.takeOver(tab, "phone") != nil)
+        await sessions.tick()
+        #expect(await sessions.state(of: "phone") == nil)
+        try #require(await sessions.open(tab, "phone", for: .control) == nil)
+        #expect(await sessions.state(of: "phone")?.sessionID != old)
+        await sessions.endAll()
+    }
+
+    @Test func delayedTimerCannotTransferAnUnconfirmedExpiredMember() async throws {
+        let clock = DelayedClock()
+        let sessions = DeviceSessions(grace: 60, clock: clock) { _ in Issue.record("Stopped a warm device") }
+        await sessions.update(devices: [SessionDevice(id: "phone", name: "Phone", isRunning: true, isReal: false)])
+        await sessions.endSessions(ofMembersNotIn: ["qa", "admin"], administrators: ["admin"], requiresConfirmation: true)
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "qa", name: "Ana"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        await sessions.show(tab, devices: ["phone"])
+        let old = try #require(await sessions.state(of: "phone")?.sessionID)
+        clock.advance(10)
+        let admin = SessionPerson.member(id: "admin", name: "Ben")
+        #expect(await sessions.transferSession("phone", sessionID: old.uuidString, to: admin, replacement: UUID()) != nil)
+        await sessions.endSessions(ofMembersNotIn: ["qa", "admin"], requiresConfirmation: false)
+        #expect(await sessions.open(tab, "phone", for: .view) != nil)
+        await sessions.tick()
+        #expect(await sessions.state(of: "phone") == nil)
+        await sessions.endAll()
+    }
+
     @Test func delayedTimerCannotReviveAnExpiredWorker() async throws {
         let clock = DelayedClock()
         let retired = Shared(0)
