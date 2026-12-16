@@ -15,19 +15,30 @@ extension DeviceSessions {
         let sessions = DeviceSessions(
             grace: grace, clock: clock, fleetAgentsOnly: fleetAgentsOnly, afterSingleUse: afterSingleUse,
             admission: admission, shutdownStore: shutdownStore, deviceScope: deviceScope
-        ) { deviceID in
-            try await registry.shutdown(DeviceID(deviceID))
-        }
+        ) { _ in throw SessionRefusal.notHeld }
         let updates = registry.deviceUpdates()
-        let (stream, continuation) = AsyncStream<[SessionDevice]>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let relay = Task {
-            for await devices in updates { continuation.yield(devices.map(SessionDevice.init)) }
-            continuation.finish()
-        }
-        continuation.onTermination = { _ in relay.cancel() }
-        await sessions.update(devices: registry.devices().map(SessionDevice.init))
-        await sessions.follow(stream)
+        await sessions.updateRegistry(targets(in: registry))
+        await sessions.followRegistry(updates, registry: registry)
         return sessions
+    }
+
+    private static func targets(in registry: DeviceRegistry) async -> [RegistryTarget] {
+        await registry.registeredDevices().map { device, token in
+            RegistryTarget(device: SessionDevice(device), token: token) {
+                try await registry.shutdown(device.id, requiring: token)
+            }
+        }
+    }
+
+    private func followRegistry(_ updates: AsyncStream<[DeviceDescriptor]>, registry: DeviceRegistry) {
+        following?.cancel()
+        following = Task { [weak self] in
+            for await _ in updates {
+                let snapshot = await Self.targets(in: registry)
+                guard !Task.isCancelled else { return }
+                await self?.updateRegistry(snapshot)
+            }
+        }
     }
 }
 

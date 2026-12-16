@@ -853,3 +853,52 @@ struct SessionCleanupTests {
         #expect(await sessions.agentCall("two") == nil)
     }
 }
+
+#if os(macOS)
+import TetherCore
+import TetherCoreTesting
+
+extension SessionCleanupTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func releasedHoldCannotShutDownReplacement(delayedCallback: Bool) async throws {
+        let left = FakeBackend(id: "left")
+        let right = FakeBackend(id: "right", devices: [])
+        let registry = DeviceRegistry(backends: [left, right])
+        await registry.refresh()
+        let sessions = await DeviceSessions.serving(registry)
+        let id = "FAKE-IPAD"
+        let agent = SessionHolder.agent(name: "worker")
+        try #require(await sessions.claimAgent(id, owner: "worker") == .granted)
+        try #require(await sessions.beginFlowStart(id, owner: "worker") == .granted)
+        try await registry.boot(DeviceID(id))
+        try await HostSessionsTests.eventuallyAsync("original boot") {
+            await sessions.devices[id]?.isRunning == true
+        }
+        if delayedCallback {
+            #expect(await sessions.agentDone(id, agent: agent))
+        } else {
+            await sessions.endStart(id, owner: "worker")
+        }
+
+        var replacement = try #require(FakeBackend.sampleDevices(backendID: "right").first { $0.id.rawValue == id })
+        replacement.state = .booted
+        replacement.name = "Replacement"
+        left.setDevices([])
+        right.setDevices([replacement])
+        await registry.refresh()
+        try await HostSessionsTests.eventuallyAsync("replacement inventory") {
+            await sessions.deviceName(id) == "Replacement"
+        }
+        if delayedCallback {
+            await sessions.endStart(id, owner: "worker")
+        } else {
+            #expect(await sessions.renewAgent(id, owner: "worker") != nil)
+            await sessions.agentDone(id, agent: agent)
+        }
+        await sessions.finishShutdowns()
+        #expect(try await registry.resolve(id).isBooted)
+        #expect(await sessions.fleetInventory().unavailable[id] != nil)
+        #expect(await sessions.claimAgent(id, owner: "next") != .granted)
+    }
+}
+#endif

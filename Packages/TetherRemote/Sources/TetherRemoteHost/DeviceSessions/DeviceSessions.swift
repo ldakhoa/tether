@@ -147,6 +147,12 @@ public actor DeviceSessions {
     var holds: [String: Hold] = [:]
     var connections: [UUID: Connection] = [:]
     var devices: [String: SessionDevice] = [:]
+    struct RegistryTarget: Sendable {
+        let device: SessionDevice
+        let token: UUID
+        let stop: @Sendable () async throws -> Void
+    }
+    private var registryTargets: [String: RegistryTarget]?
     /// What decides whether the Mac hands out a free device and lets devices start: see
     /// `DeviceSessions+Admission.swift`.
     var admission: SessionAdmission
@@ -178,7 +184,7 @@ public actor DeviceSessions {
         return nil
     }
 
-    private var following: Task<Void, Never>?
+    var following: Task<Void, Never>?
 
     /// `shutDown` turns a simulator or emulator off when its session ends; it runs in a task of
     /// its own, so a slow shutdown holds up nothing else. `admission` sets the load limit, the
@@ -298,6 +304,7 @@ public actor DeviceSessions {
 
     private func acceptsDevice(_ deviceID: String) -> Bool {
         !spent && deviceScope(deviceID) != .unavailable && !deleting.contains(deviceID)
+            && (registryTargets == nil || registryTargets?[deviceID] != nil)
     }
 
     func withFreeDevice<Result: Sendable>(
@@ -326,6 +333,29 @@ public actor DeviceSessions {
             }
             devices[device.id] = device
         }
+    }
+
+    // Registry snapshots are complete. A coalesced update can skip the empty
+    // interval between two registrations, so compare tokens even for equal IDs.
+    func updateRegistry(_ targets: [RegistryTarget]) {
+        let next = Dictionary(uniqueKeysWithValues: targets.map { ($0.device.id, $0) })
+        var revoked = false
+        for (id, previous) in registryTargets ?? [:] where next[id]?.token != previous.token {
+            let hold = holds[id]
+            if activeStarts[id] != nil || releasedStarts[id] != nil
+                || (hold?.offWhenTaken == true && (hold?.startedDevice == true || hold?.bootMarker != nil)) {
+                // A replacement must never inherit shutdown work from a lost target.
+                expireFleetStart(id)
+            }
+            if hold != nil {
+                end(id, reason: .revoked)
+                revoked = true
+            }
+            devices[id] = nil
+        }
+        registryTargets = next
+        update(devices: targets.map(\.device))
+        if revoked { settle() }
     }
 
     public func withdrawDevice(_ deviceID: String) async {
@@ -902,11 +932,16 @@ public actor DeviceSessions {
     private func stopReleasedDevice(_ device: SessionDevice, marker: SessionShutdownStore.Marker?) {
         let deviceID = device.id
         let shutDown = self.shutDown
+        let target = registryTargets?[deviceID]
         // Install the barrier in the same actor turn that removed the hold. Inventory
         // updates can arrive out of order, so a reported power change cannot lift it.
         shutdowns[deviceID] = Task {
             do {
-                try await shutDown(deviceID)
+                if let target {
+                    try await target.stop()
+                } else {
+                    try await shutDown(deviceID)
+                }
                 try marker?.finish()
                 // The registry stream can lag the backend. The next grant must know
                 // it is starting a stopped device even before the next inventory event.
