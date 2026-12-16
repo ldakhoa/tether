@@ -4,6 +4,86 @@ import Testing
 
 @Suite("Session cleanup")
 struct SessionCleanupTests {
+    // Model an actor receiving a call after wake, before its expiry timer runs.
+    private final class DelayedClock: SessionClock {
+        private let time = Shared(Date(timeIntervalSince1970: 1000))
+        var now: Date { time.withLock { $0 } }
+        func advance(_ seconds: TimeInterval) { time.withLock { $0.addTimeInterval(seconds) } }
+        func sleep(until deadline: Date) async throws { try await Task.sleep(for: .seconds(3600)) }
+    }
+
+    @Test func delayedTimerCannotReviveAnExpiredWorker() async throws {
+        let clock = DelayedClock()
+        let retired = Shared(0)
+        let sessions = DeviceSessions(grace: 10, clock: clock, afterSingleUse: {
+            retired.withLock { $0 += 1 }
+        }) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        clock.advance(9)
+        #expect(await sessions.renewAgent("one", owner: "first") == nil)
+        clock.advance(10)
+        #expect(await sessions.renewAgent("one", owner: "first") != nil)
+        #expect(await sessions.fleetInventory().retiring)
+        #expect(await sessions.state(of: "one") == nil)
+        #expect(await sessions.claimAgent("one", owner: "second") != .granted)
+        await sessions.tick()
+        #expect(retired.withLock { $0 } == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func delayedTimerCannotAuthorizeAnExpiredStart(restart: Bool) async throws {
+        let clock = DelayedClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: restart, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        clock.advance(11)
+        #expect(await sessions.beginFlowStart("one", owner: "first", restart: restart) != .granted)
+        #expect(await sessions.state(of: "one") == nil)
+        try #require(await sessions.claimAgent("one", owner: "next") == .granted)
+        #expect(await sessions.renewAgent("one", owner: "first") != nil)
+        #expect(await sessions.renewAgent("one", owner: "next") == nil)
+        await sessions.endAll()
+    }
+
+    @Test func expiredDuringResourceProbeCannotStart() async throws {
+        let clock = DelayedClock()
+        let slow = Shared(false)
+        let admission = SessionAdmission(readings: {
+            if slow.withLock({ $0 }) { clock.advance(10) }
+            return nil
+        })
+        let sessions = DeviceSessions(grace: 10, clock: clock, admission: admission) { _ in
+            Issue.record("Unexpected shutdown")
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        slow.withLock { $0 = true }
+        #expect(await sessions.beginFlowStart("one", owner: "first") != .granted)
+        #expect(await sessions.state(of: "one") == nil)
+        #expect(await sessions.activeStarts.isEmpty)
+    }
+
+    @Test func lateHeartbeatDuringBootLeavesCleanupToTheMatchingCallback() async throws {
+        let clock = DelayedClock()
+        let stops = Shared(0)
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        clock.advance(10)
+        #expect(await sessions.renewAgent("one", owner: "first") != nil)
+        await sessions.endStart("one", owner: "other")
+        #expect(await sessions.agentCall("one", agent: .agent(name: "next")) == .shuttingDown)
+        #expect(stops.withLock { $0 } == 0)
+        await sessions.endStart("one", owner: "first")
+        await sessions.finishShutdowns()
+        #expect(stops.withLock { $0 } == 1)
+        #expect(await sessions.claimAgent("one", owner: "next") == .granted)
+        #expect(await !sessions.agentDone("one", agent: .agent(name: "first")))
+        await sessions.endAll()
+    }
+
     private func releaseStartedDevice(_ sessions: DeviceSessions) async throws {
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
         try #require(await sessions.agentCall("one") == nil)

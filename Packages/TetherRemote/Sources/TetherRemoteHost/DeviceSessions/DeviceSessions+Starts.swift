@@ -66,6 +66,7 @@ extension DeviceSessions {
     private static let storageFailure = "The Mac could not record this start. Check Fleet storage before retrying."
 
     public func beginFlowStart(_ deviceID: String, owner: String, restart: Bool = false) -> FleetAgentAccess {
+        expireDueAgent(deviceID)
         guard !Task.isCancelled, holds[deviceID]?.holder == .agent(name: owner),
               let device = devices[deviceID], !device.isReal else {
             return .refused("The agent needs control of this virtual device.")
@@ -83,6 +84,9 @@ extension DeviceSessions {
             return .refused("The device state changed before the start.")
         }
         guard overload() == nil else { return .load }
+        // Resource probes can outlast a lease. Check again before evicting
+        // another idle device or persisting a boot marker.
+        guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
         guard makeRoomForAgents(starting: deviceID) == nil else { return .capacity }
         guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
         return .granted
@@ -151,6 +155,7 @@ extension DeviceSessions {
             }
         }
         waitingStarts[id] = nil
+        if requester == .agent { expireDueAgent(deviceID) }
         // A person may bypass the wait for a different device, but must never
         // replace a boot whose callback still owns cleanup on this one.
         guard !Task.isCancelled, cleanupRefusal(deviceID) == nil, activeStarts[deviceID]?.requiresCleanup != true,

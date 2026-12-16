@@ -574,6 +574,7 @@ public actor DeviceSessions {
     public func agentCall(_ deviceID: String, agent: SessionHolder = .anAgent) -> SessionRefusal? {
         // A late timer must not let a claim through after the deadline.
         if unusedDeadline != nil { checkUnusedWorker(at: clock.now) }
+        if expireDueAgent(deviceID) == agent { return .notHeld }
         if afterSingleUse != nil, !holds.isEmpty, holds[deviceID] == nil { return .notHeld }
         if fleetAgentsOnly {
             guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID], !device.isReal else {
@@ -708,6 +709,17 @@ public actor DeviceSessions {
     public func finishShutdowns() async {
         // Each task removes itself before returning. A waiter must never clear a later shutdown.
         while let task = shutdowns.values.first { await task.value }
+    }
+
+    /// After sleep the actor can receive a request before its timer fires.
+    /// Expire in the same turn so a late heartbeat cannot extend its own lease.
+    @discardableResult
+    func expireDueAgent(_ deviceID: String) -> SessionHolder? {
+        guard let hold = holds[deviceID], let deadline = hold.agentDeadline,
+              deadline <= clock.now else { return nil }
+        end(deviceID, reason: .expired)
+        settle()
+        return hold.holder
     }
 
     /// Ends what is due: sessions whose grace period ran out, agents that stopped calling.
