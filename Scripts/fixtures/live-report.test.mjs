@@ -21,6 +21,18 @@ test('live report distinguishes cold, warm, frame, private pair and interruption
     assert.throws(() => liveTitle({ ...pair, TETHER_LIVE_FRAME: 'android' }))
 })
 
+test('keyboard reports cannot pass with another platform, a basic frame or a skipped handoff', () => {
+    const env = { TETHER_LIVE_FRAME: 'ios', TETHER_FRAME_MODE: 'frame',
+        TETHER_TEST_FLEET_KEYBOARD: '1', TETHER_TEST_FLEET_INPUT: '1', TETHER_TEST_FLEET_RACE: '1' }
+    assert.match(liveTitle(env), /ios.*keyboard readback after owner handoff/)
+    assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_LIVE_FRAME: 'android' }))
+    assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_TEST_FLEET_RACE: '0' }))
+    assert.notEqual(liveTitle(env), liveTitle({ ...env, TETHER_TEST_FLEET_KEYBOARD: '0' }))
+    assert.throws(() => liveTitle({ ...env, TETHER_FRAME_MODE: 'suite' }))
+    assert.throws(() => liveTitle({ ...env, TETHER_TEST_FLEET_INPUT: '0' }))
+    assert.throws(() => liveTitle({ ...env, TETHER_HANDOFF_SAMPLES: '3' }))
+})
+
 test('private JUnit reports require exactly one success for the requested drill', t => {
     const root = mkdtempSync(join(tmpdir(), 'live-report-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))

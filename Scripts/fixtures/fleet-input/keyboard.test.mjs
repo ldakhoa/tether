@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { checkKeyboard } from './keyboard.mjs'
+
+function fixture(platform, initial, failure) {
+    let visible = false, value = '', time = 0, pending = false
+    const actions = []
+    const check = () => {
+        if (failure === 'closed' && actions.length) throw new Error('closed')
+    }
+    async function call(name, args) {
+        if (name === 'query_ui_tree') {
+            const state = visible ? 'visible' : 'hidden'
+            const tree = { label: 'Pulse input', value, status: 'Pulse keyboard ' + state }
+            if (platform === 'android') tree.readout = 'Pulse value [' + value + ']'
+            if (pending) {
+                visible = initial
+                pending = false
+            }
+            if (failure === 'conflict') tree.old = 'Pulse keyboard visible'
+            if (failure === 'late') time += 11000
+            return platform === 'ios' ? tree : JSON.stringify(tree)
+        }
+        actions.push(name)
+        if (name === 'tap') {
+            assert.deepEqual(args, { label: 'Pulse input' })
+            if (platform === 'ios') visible = initial
+            else pending = true
+        } else if (name === 'toggle_keyboard') {
+            if (failure === 'lost') throw new Error('lost')
+            if (failure !== 'unchanged') visible = !visible
+        } else if (name === 'hide_keyboard') {
+            visible = false
+            if (failure === 'cleared') value = ''
+        } else if (name === 'type_text') {
+            assert.ok(visible)
+            if (failure !== 'missing') value = args.text
+        } else assert.fail('unexpected action')
+    }
+    return { actions, run: () => checkKeyboard(platform, call, check, ms => { time += ms }, () => time) }
+}
+
+test('reads text and both keyboard states through the original lease', async () => {
+    for (const [platform, visible, expected] of [
+        ['ios', true, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text']],
+        ['ios', false, ['tap', 'toggle_keyboard', 'type_text', 'toggle_keyboard']],
+        ['android', true, ['tap', 'type_text', 'hide_keyboard']],
+    ]) {
+        const { actions, run } = fixture(platform, visible)
+        const result = await run()
+        assert.ok(result.maxTreeBytes > 0)
+        assert.equal(result.keyboard, 'verified')
+        assert.deepEqual(actions, expected)
+    }
+})
+
+test('does not replay an action after a lost reply, Watch loss or unconfirmed change', async () => {
+    for (const [failure, expected] of [
+        ['lost', ['tap', 'toggle_keyboard']], ['closed', ['tap']], ['late', []], ['conflict', []],
+        ['unchanged', ['tap', 'toggle_keyboard']], ['missing', ['tap', 'type_text']],
+        ['cleared', ['tap', 'type_text', 'hide_keyboard']],
+    ]) {
+        const { actions, run } = fixture(['missing', 'cleared'].includes(failure) ? 'android' : 'ios', true, failure)
+        await assert.rejects(run(), /lost|closed|Pulse did not confirm|Conflicting/)
+        assert.deepEqual(actions, expected)
+    }
+})

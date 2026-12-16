@@ -21,7 +21,8 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         verify()
         assert.match(adb('install', join(directory, 'Pulse.apk')), /Success/)
         verify()
-        assert.match(adb('shell', 'am', 'start', '-W', '-n', 'dev.tether.pulse/.Pulse'), /Status: ok/)
+        assert.match(adb('shell', 'am', 'start', '-W', '-n', 'dev.tether.pulse/.Pulse',
+            ...(env.TETHER_TEST_FLEET_KEYBOARD === '1' ? ['--ez', 'keyboard', 'true'] : [])), /Status: ok/)
         // Only inspect our synthetic app's click count after a failed trial.
         // Keep device logs out of test output and never replay a tap.
         decode.clicks = () => {
@@ -38,7 +39,8 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         const { devices } = JSON.parse(command('xcrun', 'simctl', 'list', 'devices', 'booted', '-j'))
         assert.deepEqual(Object.values(devices).flat().filter(d => d.name === name).map(d => d.udid), [id])
         command('xcrun', 'simctl', 'install', id, join(directory, 'Pulse.app'))
-        command('xcrun', 'simctl', 'launch', id, 'dev.tether.pulse')
+        command('xcrun', 'simctl', 'launch', id, 'dev.tether.pulse',
+            ...(env.TETHER_TEST_FLEET_KEYBOARD === '1' ? ['--check-keyboard'] : []))
     }
     return decode
 }

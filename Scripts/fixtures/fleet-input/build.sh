@@ -10,7 +10,7 @@ ios)
     mkdir "$out/Pulse.app"
     cp "$src/Info.plist" "$out/Pulse.app/"
     xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios17.0-simulator" \
-        -fobjc-arc -Werror -framework UIKit -framework Foundation \
+        -fobjc-arc -Werror -framework UIKit -framework Foundation -framework CoreGraphics \
         "$src/Pulse.m" -o "$out/Pulse.app/Pulse"
     codesign -s - "$out/Pulse.app"
     ;;

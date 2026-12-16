@@ -411,6 +411,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         socket.onmessage = event => {
             if (!(event.data instanceof ArrayBuffer)) return
             frames++
+            if (sample) sample.maxPngBytes = Math.max(sample.maxPngBytes ?? 0, event.data.byteLength)
             if (!frame && sample) sample.received = performance.now()
             receive?.(event.data)
             if (frame) return
@@ -884,10 +885,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.ok(response.ok, 'upload: ' + response.status)
         return (await response.json()).id
     }
-    async function captureAgent({ uploadBuild = true, newToken = false, credential = control } = {}) {
+    async function captureAgent({ uploadBuild = true, newToken = false, credential = control, pulseScreenshots = false } = {}) {
         const buildId = !liveName && uploadBuild ? await uploadFixture() : undefined
         if (newToken) credential = await account({ action: 'token', name: 'Second control token', host: false, write: false, devices: true })
         const agent = start('tether-fleet', ['mcp', '--hub', origin, '--allow-devices', '--share-live',
+            ...(pulseScreenshots ? ['--allow-screenshots'] : []),
             ...(liveName ? [] : ['--allow-clear-state', '--share-verified-flows'])], {
             TETHER_HUB_API_TOKEN: credential.token,
         })
@@ -913,8 +915,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         agent.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         async function call(sessionId, name, fields = {}, failure = false) {
             const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } })
+            if (pulseScreenshots && name === 'screenshot') {
+                assert.ok(!reply.isError && reply.content[0].type === 'image')
+                assert.equal(reply.content[0].mimeType, 'image/png')
+                const image = Buffer.from(reply.content[0].data, 'base64')
+                assert.equal(image.toString('hex', 0, 8), '89504e470d0a1a0a')
+                assert.ok(image.length <= 8 * 1024 * 1024)
+                return image.length
+            }
             const text = reply.content[0].text
-            assert.equal(Boolean(reply.isError), failure, `${name}: ${text}`)
+            assert.equal(Boolean(reply.isError), failure, pulseScreenshots ? name : `${name}: ${text}`)
             return text.startsWith('{') ? JSON.parse(text) : text
         }
         const claim = (sessionId, revision) => ask('tools/call', {
@@ -1813,6 +1823,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         assert.match(liveName, /^TetherTest-Flow-[a-f0-9]{8}-[a-f0-9]{3}$/i)
         assert.ok(['ios', 'android'].includes(platform))
         let deviceSet
+        const keyboard = process.env.TETHER_TEST_FLEET_KEYBOARD === '1'
         const android = platform === 'android'
         if (privateIOS) {
             assert.ok(!android && suite && !warm)
@@ -1869,14 +1880,11 @@ if (process.env.TETHER_LIVE_FRAME) {
         })
         if (transfers) return handoffs(target, transfers, platform)
         if (expiry) return checkExpiry(target)
-        let input
-        if (process.env.TETHER_TEST_FLEET_INPUT === '1') {
+        const testInput = process.env.TETHER_TEST_FLEET_INPUT === '1'
+        if (testInput) {
             assert.ok(!suite && !process.env.TETHER_FRAME_SAMPLES)
-            for (const flag of ['TETHER_TEST_HUB_RESTART', 'TETHER_TEST_FLEET_RACE', 'TETHER_WATCH_RESOURCES']) {
-                assert.notEqual(process.env[flag], '1', flag)
-            }
-            const { prepare, probe } = await import('./fixtures/fleet-input/timing.mjs')
-            input = probe(prepare(directory, platform, liveName))
+            assert.notEqual(process.env.TETHER_TEST_HUB_RESTART, '1')
+            assert.notEqual(process.env.TETHER_WATCH_RESOURCES, '1')
         }
         if (process.env.TETHER_TEST_HUB_RESTART === '1') {
             assert.ok(!suite, 'hub restart needs a booted frame target')
@@ -1890,7 +1898,13 @@ if (process.env.TETHER_LIVE_FRAME) {
             await raceClaims(target)
         }
         if (suite) return externalSuite()
-        const { call, agent } = await captureAgent()
+        // Only install on the verified test guest after both racing claims have ended.
+        let input
+        if (testInput) {
+            const { prepare, probe } = await import('./fixtures/fleet-input/timing.mjs')
+            input = probe(prepare(directory, platform, liveName))
+        }
+        const { call, agent } = await captureAgent({ pulseScreenshots: keyboard })
         const count = Number(process.env.TETHER_FRAME_SAMPLES ?? 1)
         assert.ok(Number.isInteger(count) && count >= 1 && count <= 20)
         let measure
@@ -1912,7 +1926,27 @@ if (process.env.TETHER_LIVE_FRAME) {
             try {
                 const observe = input ? async check => {
                     const taps = Number(process.env.TETHER_TEST_INPUT_SAMPLES ?? 10)
-                    sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }), taps)
+                    try {
+                        sample.inputMs = await input.measure(check, () => call(target.sessionId, 'tap', { x: 120, y: 240 }), taps)
+                    } catch (error) {
+                        if (keyboard) {
+                            check()
+                            const tree = JSON.stringify(await call(target.sessionId, 'query_ui_tree'))
+                            context.diagnostic('Pulse controls ' + JSON.stringify({
+                                field: tree.includes('Pulse input'), target: tree.includes('Fleet timing target'),
+                                hidden: tree.includes('Pulse keyboard hidden'), shown: tree.includes('Pulse keyboard visible'),
+                            }))
+                        }
+                        throw error
+                    }
+                    if (keyboard) {
+                        const { checkKeyboard } = await import('./fixtures/fleet-input/keyboard.mjs')
+                        const send = (name, fields) => call(target.sessionId, name, fields)
+                        Object.assign(sample, await checkKeyboard(platform, send, check))
+                        check()
+                        sample.screenshotBytes = await send('screenshot')
+                        check()
+                    }
                 } : measure && (check => measure('watch', attempt, check))
                 assert.ok(await watchFrame(session.watchUrl, sample, observe, input?.receive) > 0)
                 if (measure || input) {
@@ -1930,6 +1964,8 @@ if (process.env.TETHER_LIVE_FRAME) {
             context.diagnostic('Fleet Watch ' + JSON.stringify({
                 transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
                 daemonOneWayDelayMs: Number(process.env.TETHER_TEST_LINK_DELAY_MS ?? 0),
+                maxPngBytes: sample.maxPngBytes, screenshotBytes: sample.screenshotBytes,
+                keyboard: sample.keyboard, maxTreeBytes: sample.maxTreeBytes,
                 platform, attempt, inputMs: sample.inputMs, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),

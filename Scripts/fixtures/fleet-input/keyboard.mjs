@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
+
+// Never repeat a mutation, even after an ambiguous reply. Only observe the tree
+// while waiting for the guest to settle. Keep trees out of diagnostics.
+export async function checkKeyboard(platform, call, check, sleep = delay, now = () => performance.now()) {
+    assert.ok(['android', 'ios'].includes(platform))
+    const text = '827146'
+    let maxTreeBytes = 0
+    async function send(name, fields) {
+        check()
+        const result = await call(name, fields)
+        check()
+        return result
+    }
+    async function observe(stage, visible, typed) {
+        const deadline = now() + 10000
+        let snapshot
+        do {
+            const tree = await send('query_ui_tree')
+            const value = typeof tree === 'string' ? tree : JSON.stringify(tree)
+            maxTreeBytes = Math.max(maxTreeBytes, Buffer.byteLength(value))
+            const shown = value.includes('Pulse keyboard visible')
+            const hidden = value.includes('Pulse keyboard hidden')
+            assert.ok(!(shown && hidden), 'Conflicting keyboard states')
+            if (now() >= deadline) break
+            const field = value.includes('Pulse input')
+            const matched = platform === 'android' ? value.includes('Pulse value [' + (typed ? text : '') + ']')
+                : value.includes(text) === typed
+            snapshot = { field, shown, hidden, matched, empty: value.includes('Pulse value []'), digits: value.includes(text) }
+            if ((shown || hidden) && field && (visible === undefined || visible === shown) && matched) return shown
+            await sleep(200)
+        } while (now() < deadline)
+        throw new Error('Pulse did not confirm ' + stage + ' ' + JSON.stringify(snapshot))
+    }
+    await observe('an empty field', false, false)
+    await send('tap', { label: 'Pulse input' })
+    if (platform === 'ios') {
+        // Simulator may have a hardware keyboard attached. Make a round trip
+        // from the observed state so both toggle directions are exercised.
+        await sleep(900)
+        const visible = await observe('focus state', undefined, false)
+        if (visible) {
+            await send('toggle_keyboard')
+            await observe('keyboard dismissal', false, false)
+        }
+        await send('toggle_keyboard')
+        await observe('keyboard display', true, false)
+        await send('type_text', { text })
+        await observe('typed text', true, true)
+        if (!visible) {
+            await send('toggle_keyboard')
+            await observe('text after dismissal', false, true)
+        }
+    } else {
+        await observe('keyboard display', true, false)
+        await send('type_text', { text })
+        await observe('typed text', true, true)
+        await send('hide_keyboard')
+        await observe('text after dismissal', false, true)
+    }
+    return { keyboard: 'verified', maxTreeBytes }
+}

@@ -11,6 +11,13 @@ export function liveTitle(env) {
     assert.ok(['frame', 'suite', 'private-suite'].includes(mode))
     if (warm) assert.ok(platform === 'android' && mode === 'suite' && env.TETHER_TEST_FLEET_WORKER === '1')
     if (loss) assert.equal(mode, 'private-suite')
+    if (env.TETHER_TEST_FLEET_KEYBOARD === '1') {
+        assert.equal(mode, 'frame')
+        assert.equal(env.TETHER_TEST_FLEET_INPUT, '1')
+        assert.equal(env.TETHER_HANDOFF_SAMPLES, undefined)
+        const race = env.TETHER_TEST_FLEET_RACE === '1' ? ' after owner handoff' : ''
+        return `live device sends verified ${platform} tap frames and keyboard readback${race}`
+    }
     if (mode === 'private-suite') {
         assert.equal(platform, 'ios')
         return loss ? 'live device sends a watch frame before private iOS daemon loss'
