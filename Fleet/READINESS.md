@@ -1845,6 +1845,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E306 · L7 / P1-02 · Before cdf2c9f4 all three synthetic client values reached the reusable emulator process. The temporary host token was absent. After rebuilding the joining daemon with all four variables removed before child launch, the same local Android 15 command loss case passed. The test checks the known AVD home as a positive control, reports only a count on failure and observes quarantine and wrapper cleanup. It does not cover unrelated secrets, other providers, prior processes or hosted runners. Debug serve and hub serve help also verified for E305.
 
+- E307 · P1-02 / L6 · The hosted simulator workflow now requests a separate private command loss drill after the two-account suite. Interrupt only an active driver on the pinned private simulator. Require it to exit without JUnit, Watch to end, a rejected old claim, an aborted environment report with release unconfirmed and both doctor and replacement daemon to refuse the root before and after scoped test deletion. 29e02be3 / e5507330. Local 33 iOS fixture tests passed including marker and data substitution, missing driver, unrelated startup refusal and unexpected inventory. Real debug doctor with synthetic guest and marker, then marker alone, reported simulator_cleanup fail and reported ok after both were removed. Node syntax and actionlint passed. The Mac has not run this new live private test. Hosted simulator proof pending. Test disposal models manual intervention only.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
