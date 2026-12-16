@@ -289,6 +289,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const { rehearse } = await import('./fixtures/fleet-restore.mjs')
         return rehearse({
             directory, hub, address, origin, serve, listening, request, read, account, control, tokenID,
+            credentials: [host.token, control.token, cookie.slice(cookie.indexOf('=') + 1)],
+            settings: async () => {
+                const response = await request('account settings', origin + '/api/account', { headers: { cookie } })
+                assert.ok(response.ok)
+                return response.json()
+            },
             login: async () => {
                 cookie = ''
                 await account({ action: 'sign_in', email: 'admin@example.com', password: adminPassword })
