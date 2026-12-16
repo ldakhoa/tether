@@ -155,6 +155,18 @@ else
     if [[ $1 == android-suite ]]; then
         export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
         Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
+        if [[ ${TETHER_TEST_SHARED_COMMAND_LOSS:-0} == 1 ]]; then
+            node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { gone } from './Scripts/fixtures/fleet-host-loss.mjs'
+const pid = Number(readFileSync(join(process.env.ANDROID_AVD_HOME, 'command-loss.pid'), 'utf8'))
+assert.ok(Number.isSafeInteger(pid) && pid > 1)
+assert.ok(gone(pid), 'shared test emulator still running after wrapper cleanup')
+console.log('Verified original emulator process exit after test wrapper cleanup.')
+NODE
+        fi
     elif [[ $1 == android-idle ]]; then
         TETHER_TEST_OWNED_AVD=1 Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
     elif [[ $suite == AndroidFrameworkFieldTests ]]; then

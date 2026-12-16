@@ -57,21 +57,25 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const socket = join(directory, 'demo.sock')
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const sharedHubLoss = process.env.TETHER_TEST_SHARED_HUB_LOSS === '1'
+    const commandLoss = process.env.TETHER_TEST_SHARED_COMMAND_LOSS === '1'
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
     const localBootLoss = process.env.TETHER_TEST_LOCAL_BOOT_LOSS === '1'
     const browserBootLoss = process.env.TETHER_TEST_BROWSER_BOOT_LOSS === '1'
-    const interruptions = [sharedBootLoss, sharedHubLoss, localBootLoss, browserBootLoss].filter(Boolean)
+    const interruptions = [commandLoss, sharedBootLoss, sharedHubLoss, localBootLoss, browserBootLoss].filter(Boolean)
     if (interruptions.length) {
-        assert.equal(interruptions.length, 1, 'run each boot interruption separately')
-        assert.ok(liveName && !worker && suite && !privateIOS, 'boot interruption requires a shared cold suite')
+        assert.equal(interruptions.length, 1, 'run each interruption separately')
+        assert.ok(liveName && !worker && suite && !privateIOS, 'interruption requires a shared cold suite')
         if (browserBootLoss || localBootLoss) assert.ok(!dedicated, 'browser and local boot require a shared Mac')
-        assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run boot and timeout checks separately')
+        assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run interruption and timeout checks separately')
     }
     const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
     const shutdownHubLoss = process.env.TETHER_TEST_SHUTDOWN_HUB_LOSS === '1'
     if (shutdownHubLoss) assert.ok(!shutdownLoss, 'interrupt the hub and Mac separately')
     if (shutdownLoss || shutdownHubLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
     const shutdownRace = shutdownLoss || shutdownHubLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
+    if (commandLoss) {
+        assert.ok(!shutdownRace && process.env.TETHER_TEST_SUITE_VIDEO !== '1')
+    }
     if (sharedHubLoss) {
         assert.ok(!shutdownRace, 'run hub loss separately from shutdown contention')
         for (const key of ['TETHER_TEST_SUITE_VIDEO', 'TETHER_TEST_IOS_LOGIN']) {
@@ -1402,6 +1406,50 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.ok(!existsSync(join(directory, 'conflict')))
         const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
         let pid = guest?.guestPID(daemon.pid, target.name)
+        if (commandLoss) {
+            const challenger = await captureAgent({ newToken: true })
+            const key = createHash('sha256').update(android ? target.name : process.env.TETHER_SIM_UDIDS).digest('hex')
+            const marker = join(directory, 'daemon', 'FleetShutdown', key)
+            const driverPID = Number(readFileSync(join(directory, 'ready'), 'utf8'))
+            assert.ok(Number.isSafeInteger(driverPID) && driverPID > 1)
+            process.kill(driverPID, 0)
+            assert.equal(child.exitCode, null)
+            const { row } = await verifyQuarantine({
+                daemon, marker, pending: target, challenger, inventoryRows, until, progress,
+                restart: () => { daemon = startDaemon(); return daemon },
+            })
+            await until('interrupted command exit', () => child.exitCode !== null, 300)
+            await child.done
+            assert.equal(child.exitCode, 2)
+            assert.throws(() => process.kill(driverPID, 0), { code: 'ESRCH' })
+            assert.ok(!existsSync(join(directory, 'suite.xml')))
+            await assertWatchEnded(origin + '/watch#' + active.watchSessionIds[0])
+            await assertStaleRevision(challenger, target)
+            challenger.agent.stdin.end()
+            // A shared guest can outlive its daemon. Keep the marker in place.
+            // The disposable device wrapper verifies process exit after teardown.
+            if (guest) {
+                writeFileSync(join(process.env.ANDROID_AVD_HOME, 'command-loss.pid'), String(pid), { flag: 'wx' })
+                for (let i = 0; i < 30 && !guest.gone(pid); i++) {
+                    await delay(1000)
+                    assert.equal((await row())?.state, 'unavailable')
+                    assert.ok(existsSync(marker))
+                }
+                progress(guest.gone(pid) ? 'Shared emulator exited before teardown'
+                    : 'Shared emulator still running after 30 seconds, external cleanup required')
+            }
+            assert.equal((await row()).state, 'unavailable')
+            assert.ok(existsSync(marker))
+            const final = await report()
+            assert.equal(final.status, 'aborted')
+            assert.equal(final.watchSessionIds, undefined)
+            assert.equal(final.flows[0].failureKind, 'environment')
+            assert.equal(final.failureKind, 'environment')
+            assert.equal(final.errorMessage, final.flows[0].failureMessage)
+            assert.match(final.errorMessage, /release was not confirmed/i)
+            progress('Interrupted driver exited, Watch ended and run recorded unconfirmed release')
+            return run.id
+        }
         const challenger = shutdownRace ? await captureAgent({ newToken: true }) : undefined
         writeFileSync(join(directory, 'finish'), '')
         if (challenger) {

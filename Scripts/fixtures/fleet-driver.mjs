@@ -143,7 +143,7 @@ if (platform === 'android') {
         writeFileSync('login-ios', '', { flag: 'wx' })
     }
 }
-writeFileSync('ready', '', { flag: 'wx' })
+writeFileSync('ready', String(process.pid), { flag: 'wx' })
 for (let attempt = 0; attempt < 600 && !existsSync('finish'); attempt++) await delay(100)
 assert.ok(existsSync('finish'), 'runner did not finish checking the live session')
 writeFileSync('suite.xml', '<testsuite><testcase name="Native identity"/><testcase name="Optional check"><skipped/></testcase></testsuite>', { flag: 'wx' })

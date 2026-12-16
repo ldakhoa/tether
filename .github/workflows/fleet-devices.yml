@@ -50,6 +50,10 @@ jobs:
         env:
           TETHER_TEST_SHARED_HUB_LOSS: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify iOS driver termination and quarantine after daemon loss
+        env:
+          TETHER_TEST_SHARED_COMMAND_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
       - name: Verify shared iOS boot interruption before command dispatch
         env:
           TETHER_TEST_SHARED_BOOT_LOSS: '1'
@@ -93,6 +97,10 @@ jobs:
       - name: Recover after hub loss during shared Android boot
         env:
           TETHER_TEST_SHARED_HUB_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android driver termination and quarantine after daemon loss
+        env:
+          TETHER_TEST_SHARED_COMMAND_LOSS: '1'
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify shared Android boot interruption before command dispatch
         env:

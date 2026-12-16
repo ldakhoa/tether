@@ -444,7 +444,10 @@ After the command exits, the CLI checks that the same Mac still holds the booted
 device for this run, even for commands shorter than one second. If that check
 fails, Fleet skips video retrieval and JUnit publication, reports an interrupted
 run and returns 2 for a successful command. A nonzero child exit code is preserved.
-The CLI attempts release before uploading results.
+The CLI attempts release before uploading results. If that attempt also
+fails after an interruption, the run and its failed case both retain the
+original reason and warn that release was not confirmed. Check the Mac's
+state before retrying the command.
 
 For local measurements, add `--timings` before `--`. After verifying
 the native target, the CLI writes one `tether-fleet: Admission ` line
@@ -569,6 +572,26 @@ checks the native state again and removes only the matching test marker.
 A fresh daemon must be able to run the second command on that same device.
 See [shared device recovery](fleet.md#recover-a-shared-device-after-interrupted-shutdown)
 for the manual procedure on a real host.
+
+To test daemon loss while a native command is running, use a disposable
+shared test device. Run one command at a time.
+
+```sh
+TETHER_TEST_SHARED_COMMAND_LOSS=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
+TETHER_TEST_SHARED_COMMAND_LOSS=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
+```
+
+After the native identity check, a Watch frame and a rejected competing
+runner, the harness kills only its temporary daemon. The driver must exit
+without writing JUnit, Watch must end and the hub must show an aborted run
+with release unconfirmed. A replacement daemon using the same state must
+keep the device unavailable and reject the old revision. The harness
+disposes of the test device without lifting quarantine for another job.
+A shared emulator can continue running after daemon loss. The Android
+test checks quarantine for up to 30 seconds while the emulator runs and
+verifies process exit after the test wrapper cleans up. That final check
+does not prove autonomous recovery. For a shared Mac, follow the
+[manual recovery procedure](fleet.md#recover-a-shared-device-after-interrupted-shutdown).
 
 To interrupt a shared Fleet agent boot before command dispatch, run
 either of these separately from the shutdown drills.
