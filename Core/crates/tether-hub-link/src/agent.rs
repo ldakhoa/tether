@@ -361,6 +361,28 @@ impl Drop for Lease {
 const CONTROL_WRITE: Duration = Duration::from_secs(5);
 const REPLY_WRITE: Duration = Duration::from_secs(15);
 
+// Tokio timeout polls a ready future before checking its timer. A stalled
+// executor must neither resume expired provider work nor accept a result
+// from a poll that crossed the deadline.
+async fn provider_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> io::Result<T> {
+    let deadline = Instant::now() + limit;
+    tokio::pin!(work);
+    timeout_at(
+        deadline,
+        std::future::poll_fn(|cx| {
+            if Instant::now() >= deadline {
+                return std::task::Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+            }
+            let result = work.as_mut().poll(cx);
+            if Instant::now() >= deadline {
+                return std::task::Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+            }
+            result.map(Ok)
+        }),
+    )
+    .await?
+}
+
 pub(crate) async fn serve(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     agent: Arc<dyn DeviceAgent>,
@@ -372,7 +394,7 @@ pub(crate) async fn serve(
     let claim = tokio::select! {
         biased;
         _ = stream.read_u8() => return,
-        result = timeout(Duration::from_secs(10), agent.claim()) => result,
+        result = provider_timeout(Duration::from_secs(10), agent.claim()) => result,
     };
     match claim {
         Ok(Ok(())) => {}
@@ -390,7 +412,7 @@ pub(crate) async fn serve(
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
             if !matches!(
-                timeout(Duration::from_secs(4), agent.renew()).await,
+                provider_timeout(Duration::from_secs(4), agent.renew()).await,
                 Ok(true)
             ) {
                 break;
@@ -419,11 +441,11 @@ pub(crate) async fn serve(
             }
             if request.tool == FRAME && request.arguments.is_empty() && sharing {
                 let capture = async {
-                    let data = timeout(Duration::from_secs(2), agent.frame())
+                    let data = provider_timeout(Duration::from_secs(2), agent.frame())
                         .await
                         .ok()
                         .flatten();
-                    let valid = timeout(Duration::from_secs(2), agent.renew())
+                    let valid = provider_timeout(Duration::from_secs(2), agent.renew())
                         .await
                         .unwrap_or(false);
                     valid.then_some(data)
@@ -466,7 +488,10 @@ pub(crate) async fn serve(
                 && request.tool == "install_app"
                 && let Some(id) = request.build_id()
             {
-                Some(timeout(Duration::from_secs(120), build::stage(&mut stream, id)).await??)
+                Some(
+                    provider_timeout(Duration::from_secs(120), build::stage(&mut stream, id))
+                        .await??,
+                )
             } else {
                 None
             };
@@ -484,9 +509,9 @@ pub(crate) async fn serve(
             let reply = tokio::select! {
                 biased;
                 _ = stream.read_u8() => return Ok(false),
-                result = timeout(limit, operation) => result?,
+                result = provider_timeout(limit, operation) => result?,
             };
-            if reading && !timeout(Duration::from_secs(4), agent.renew()).await? {
+            if reading && !provider_timeout(Duration::from_secs(4), agent.renew()).await? {
                 return Ok(false);
             }
             timeout(REPLY_WRITE, send(&mut stream, &reply, MAX_REPLY)).await??;
@@ -494,6 +519,8 @@ pub(crate) async fn serve(
         }
     };
     let disconnect = tokio::select! {
+        // A failed renewal fences even input already waiting in the stream.
+        biased;
         _ = refresh => false,
         result = session => matches!(result, Ok(true)),
     };
@@ -501,7 +528,10 @@ pub(crate) async fn serve(
     // still need time to close its streams. Never confirm a timed-out release.
     if disconnect
         && let Some(task) = lease.release()
-        && matches!(timeout(Duration::from_secs(5), task).await, Ok(Ok(())))
+        && matches!(
+            provider_timeout(Duration::from_secs(5), task).await,
+            Ok(Ok(()))
+        )
     {
         let _ = timeout(
             CONTROL_WRITE,

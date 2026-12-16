@@ -36,7 +36,11 @@ checks local device identity and ownership independently of hub admission.
    incompatible device must never silently move a pinned target.
 3. Renew only the same live owner. The connector checks every three
    seconds with a four-second renewal deadline. A provider needs its own
-   expiry and cleanup mechanism for host or process loss.
+   expiry and cleanup mechanism for host or process loss. A failed or
+   expired renewal takes precedence over buffered commands. Provider
+   deadlines are exclusive. The connector checks before and after polling
+   work and discards late results, including claim and release replies.
+   A provider call that already dispatched may still have side effects.
 4. Enforce the provider's operation allowlist and local approvals at
    execution. Check cancellation before dispatch. Stop pending work on
    cancellation. Do not replay a dispatched operation after losing its

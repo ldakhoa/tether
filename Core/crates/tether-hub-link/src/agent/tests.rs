@@ -190,6 +190,9 @@ struct Mac {
     booted: Notify,
     refuse: AtomicBool,
     slow_claim: AtomicBool,
+    finish_claim: Notify,
+    slow_renew: AtomicBool,
+    finish_renew: Notify,
     slow_release: AtomicBool,
     releasing: Notify,
     finish_release: Notify,
@@ -208,12 +211,15 @@ impl DeviceAgent for Mac {
         }
         if self.slow_claim.load(Ordering::SeqCst) {
             self.preparing.notify_one();
-            std::future::pending::<()>().await;
+            self.finish_claim.notified().await;
         }
         Ok(())
     }
 
     async fn renew(&self) -> bool {
+        if self.slow_renew.load(Ordering::SeqCst) {
+            self.finish_renew.notified().await;
+        }
         !self.revoked.load(Ordering::SeqCst)
     }
 
@@ -583,4 +589,101 @@ async fn cold_boot_can_outlast_idle_but_still_requires_ownership_and_has_a_deadl
             .unwrap();
         released(&mac).await;
     }
+}
+
+// Drive the server by hand so provider completion and timeout are both
+// observable on its next poll, independent of the runtime's scheduling.
+async fn poll_once(mut serving: std::pin::Pin<&mut impl Future<Output = ()>>) {
+    tokio::select! {
+        biased;
+        _ = &mut serving => panic!("provider ended early"),
+        _ = std::future::ready(()) => {}
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_rejects_late_claim() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_claim.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    advance(Duration::from_secs(10)).await;
+    mac.finish_claim.notify_one();
+    tokio::select! {
+        biased;
+        _ = serving => {}
+        _ = std::future::ready(()) => panic!("accepted expired claim"),
+    }
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_rejects_late_boot() {
+    let mac = Arc::new(Mac::default());
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    request(&mut client, "boot_device").await;
+    poll_once(serving.as_mut()).await;
+    mac.booting.notified().await;
+    advance(Duration::from_secs(360)).await;
+    mac.booted.notify_one();
+    timeout(Duration::from_secs(1), serving).await.unwrap();
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_rejects_late_release() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_release.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    request(&mut client, "disconnect_device").await;
+    poll_once(serving.as_mut()).await;
+    mac.releasing.notified().await;
+    advance(Duration::from_secs(5)).await;
+    mac.finish_release.notify_one();
+    mac.released.notified().await;
+    serving.await;
+    assert!(client.read_u8().await.is_err());
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn provider_deadline_fences_buffered_input_on_late_renewal() {
+    let mac = Arc::new(Mac::default());
+    mac.slow_renew.store(true, Ordering::SeqCst);
+    let (mut client, host) = duplex(4096);
+    let mut serving = Box::pin(serve(host, mac.clone(), false));
+    poll_once(serving.as_mut()).await;
+    assert!(matches!(reply(&mut client).await, Reply::Ready));
+    advance(Duration::from_secs(3)).await;
+    poll_once(serving.as_mut()).await;
+    advance(Duration::from_secs(4)).await;
+    mac.finish_renew.notify_one();
+    request(&mut client, "boot_device").await;
+    timeout(Duration::from_secs(1), serving).await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(1), mac.booting.notified())
+            .await
+            .is_err()
+    );
+    released(&mac).await;
+}
+
+#[tokio::test]
+async fn provider_deadline_checks_both_sides_of_a_poll() {
+    let expired = provider_timeout(Duration::ZERO, async { panic!("expired work was polled") });
+    assert_eq!(expired.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    let late = provider_timeout(Duration::from_millis(5), async {
+        std::thread::sleep(Duration::from_millis(20));
+        "private result"
+    });
+    assert_eq!(late.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
