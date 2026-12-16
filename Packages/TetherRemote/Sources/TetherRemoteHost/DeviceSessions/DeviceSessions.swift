@@ -683,6 +683,12 @@ public actor DeviceSessions {
             hold.agentDeadline = now.addingTimeInterval(grace)
             hold.lastCall = now
             holds[deviceID] = hold
+            // Only the agent's private timestamps changed. Keep the earliest
+            // expiry armed without waking unrelated member confirmations.
+            if hold.holder.isAgent {
+                schedule()
+                return nil
+            }
         case let hold?:
             return .held(hold.state(for: deviceID))
         }

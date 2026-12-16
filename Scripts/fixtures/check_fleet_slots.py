@@ -138,6 +138,8 @@ LEASES = {
         "browserRestartAndHandoffKeepOriginalBootOwnership(admitted:)",
         "joinedMacLeavesOutsideAndPreexistingBootsRunning()",
         "outsideBootCannotConsumeCapacityOrBeEvicted(emulator:idle:)",
+        "renewingAgentKeepsEarlierConfirmationDeadline()",
+        "renewingAgentReschedulesExpiryWithoutWakingMembers(local:shorter:)",
         "anotherClaimCannotInvalidateALongFleetBoot()",
         "bootMarkerFollowsColdHoldButClearsAfterWarmRestart(alreadyRunning:)",
         "browserReleaseDuringBootPreservesTheBarrier(alreadyRunning:)",

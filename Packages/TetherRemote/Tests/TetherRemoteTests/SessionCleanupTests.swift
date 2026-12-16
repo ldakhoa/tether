@@ -199,6 +199,94 @@ struct SessionCleanupTests {
         await sessions.endAll()
     }
 
+    // Observe the same stream a member awaiting confirmation uses. Install and
+    // remove it in one actor turn so a real state change cannot race the check.
+    private static func confirmationEventsDuringRenewal(
+        _ sessions: isolated DeviceSessions, local: Bool
+    ) throws -> AsyncStream<Void> {
+        let id = UUID()
+        let (events, waiter) = AsyncStream<Void>.makeStream()
+        sessions.confirmationWaiters[id] = waiter
+        defer {
+            sessions.confirmationWaiters[id] = nil
+            waiter.finish()
+        }
+        if local {
+            try #require(sessions.agentCall("one") == nil)
+        } else {
+            try #require(sessions.renewAgent("one", owner: "worker") == nil)
+        }
+        return events
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func renewingAgentReschedulesExpiryWithoutWakingMembers(local: Bool, shorter: Bool) async throws {
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Stopped a developer device") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        let changes = Shared<[[DeviceSessionState]]>([])
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "viewer", name: "Ana"), listener: SessionListener(
+            changed: { snapshot in changes.withLock { $0.append(snapshot) } }, lost: { _, _ in }, notice: { _ in }
+        ))
+        let agent: SessionHolder = local ? .anAgent : .agent(name: "worker")
+        try #require(await sessions.agentCall("one", agent: agent) == nil)
+        let original = try #require(await sessions.state(of: "one"))
+        let spectator = try #require(await sessions.admit(tab, "one", for: .view).grant)
+        try #require(changes.withLock { $0 } == [[], [original]])
+
+        clock.advance(by: 4)
+        if shorter { await sessions.setGrace(3) }
+        let events = try await Self.confirmationEventsDuringRenewal(sessions, local: local)
+        for await _ in events { Issue.record("A renewal woke a member confirmation waiter") }
+        // Pass the old deadline for an extension. A shortened grace must
+        // instead fire before the original timer. Do not call tick manually.
+        clock.advance(by: shorter ? 2 : 9)
+        #expect(await sessions.state(of: "one") == original)
+        #expect(changes.withLock { $0 } == [[], [original]])
+        #expect(spectator.isValid)
+        clock.advance(by: 1)
+        try await HostSessionsTests.eventuallyAsync("renewed timer to expire") {
+            await sessions.state(of: "one") == nil
+        }
+        #expect(!spectator.isValid)
+        #expect(changes.withLock { $0 } == [[], [original], []])
+        await sessions.endAll()
+    }
+
+    @Test func renewingAgentKeepsEarlierConfirmationDeadline() async throws {
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: ["one", "two"].map {
+            SessionDevice(id: $0, name: $0, isRunning: true, isReal: false)
+        })
+        await sessions.endSessions(ofMembersNotIn: ["member"], requiresConfirmation: true)
+        try #require(await sessions.claimAgent("one", owner: "worker") == .granted)
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "member", name: "Ana"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        let waiting = Task { await sessions.admit(tab, "two", for: .control) }
+        defer { waiting.cancel() }
+        try await HostSessionsTests.eventuallyAsync("member to wait for confirmation") {
+            await sessions.confirmationWaiters.count == 1
+        }
+        clock.advance(by: 9)
+        try #require(await sessions.renewAgent("one", owner: "worker") == nil)
+        clock.advance(by: 1)
+        try await HostSessionsTests.eventuallyAsync("member confirmation expiry") {
+            await sessions.confirmationWaiters.isEmpty
+        }
+        #expect(await waiting.value.grant == nil)
+        #expect(await sessions.state(of: "two") == nil)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "worker"))
+        clock.advance(by: 9)
+        try await HostSessionsTests.eventuallyAsync("agent expiry after member confirmation") {
+            await sessions.state(of: "one") == nil
+        }
+        await sessions.endAll()
+    }
+
     @Test func staleRenewalPreservesTheOriginalDeadline() async throws {
         let clock = DelayedClock()
         let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }
