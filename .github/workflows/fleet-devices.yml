@@ -34,6 +34,10 @@ jobs:
         run: jq --version
       - name: Build the daemon, bindings and both CLIs
         run: make standalone-cli fleet-cli
+      - name: Verify cold boot refusal and recovery with a full demo journal
+        env:
+          TETHER_TEST_JOURNAL_FULL: '1'
+        run: Scripts/heavy.sh node --test --test-name-pattern='^full shutdown journal' Scripts/test-flow-fleet.mjs
       - name: Receive an iPhone frame through the hub
         env:
           TETHER_TEST_FLEET_RACE: '1'

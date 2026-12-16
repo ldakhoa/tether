@@ -20,7 +20,7 @@ async function until(description, check, attempts = 120) {
     throw new Error(`Timed out waiting for ${description}`)
 }
 
-async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, videoSettings = {}, liveName, deviceSet, privateIOS = false, suite = false } = {}) {
+async function fleet(context, { android = false, mixed = false, recovery = false, dedicated = false, cap = 2, leaseLimit, demoState, videoSettings = {}, liveName, deviceSet, privateIOS = false, suite = false } = {}) {
     const started = Date.now()
     function progress(stage) {
         if (liveName) context.diagnostic(`${stage} after ${Date.now() - started} ms`)
@@ -319,7 +319,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const { delayedHub } = await import('./fixtures/fleet-delay.mjs')
         daemonOrigin = await delayedHub(context, address, Number(process.env.TETHER_TEST_LINK_DELAY_MS))
     }
-    const startDaemon = (credential = host, state = 'daemon', endpoint = socket) => start('tether-daemon', [
+    const startDaemon = (credential = host, state = demoState ?? 'daemon', endpoint = socket) => start('tether-daemon', [
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', daemonOrigin, '--state-dir', state, '--socket', endpoint,
@@ -1800,6 +1800,38 @@ test('simultaneous pinned claims recover after killing the winning MCP process',
     const { devices, raceClaims } = await fleet(context)
     await raceClaims((await devices()).find(row => row.state === 'booted'))
 })
+
+if (process.env.TETHER_TEST_JOURNAL_FULL === '1') {
+    test('full shutdown journal refuses a cold boot and recovers after restart', async context => {
+        const { withJournalVolume } = await import('./fixtures/fleet-storage.mjs')
+        await withJournalVolume(async (demoState, pressure) => {
+            await context.test('cold start under APFS pressure', async child => {
+                const { devices, cold, stopDemoMac, run, finish } = await fleet(child, { demoState })
+                assert.equal(cold.name, 'Fake iPad')
+                const tablet = async () => (await devices()).find(row => row.sessionId === cold.sessionId)
+                const journal = join(demoState, 'FleetShutdown')
+                await pressure(async () => {
+                    const attempt = run('smoke.yml', '--session', cold.sessionId)
+                    const flows = await finish(attempt, 2, cold, 'unavailable')
+                    assert.equal(flows.length, 1)
+                    assert.equal(flows[0].problem.kind, 'environment')
+                    assert.equal(flows[0].problem.message, 'The Mac could not record this start. Check Fleet storage before retrying.')
+                    assert.deepEqual(flows[0].steps, [])
+                    assert.deepEqual(readdirSync(journal), [])
+                })
+                assert.equal((await tablet()).state, 'unavailable')
+                const restart = await stopDemoMac()
+                await restart()
+                const restored = await tablet()
+                assert.notEqual(restored.revision, cold.revision)
+                assert.equal(restored.state, 'shutdown')
+                const flows = await finish(run('smoke.yml', '--session', cold.sessionId), 0)
+                assert.equal(flows[0].status, 'passed')
+                assert.deepEqual(readdirSync(journal), [])
+            })
+        })
+    })
+}
 
 test('a shared shutdown marker blocks only its device through Mac restart until operator recovery', async context => {
     const { directory, devices, cold, stopDemoMac, captureAgent, run, finish } = await fleet(context)

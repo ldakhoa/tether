@@ -699,6 +699,20 @@ key nor the token. No external account is used. Cloud backup,
 system accounts, identity providers and hardware-backed keys need separate
 verification.
 
+To test a full Mac shutdown journal after building the standalone CLI on macOS,
+use a disposable demo daemon. Allow 512 MiB free on the temporary volume.
+
+```sh
+TETHER_TEST_JOURNAL_FULL=1 Scripts/heavy.sh node --test --test-name-pattern='^full shutdown journal' Scripts/test-flow-fleet.mjs
+```
+
+Only the demo daemon's state uses the temporary 128 MiB APFS image.
+The test verifies that both file writes and directory creation return
+`ENOSPC`. A cold flow must stop before its first step with a storage error.
+After space returns, the device stays unavailable until the demo daemon
+restarts. This case covers refusal before boot. A pending shutdown marker
+on an actual host still requires [operator recovery](fleet.md#recover-a-shared-device-after-interrupted-shutdown).
+
 To test free space changing after provisioning, run
 
 ```sh
