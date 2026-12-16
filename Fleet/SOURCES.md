@@ -216,6 +216,7 @@ E261 P0-03 / L6 · 3aaec9ca local ownership proof measurements include the in-fl
 E262 P0-04 / P1-02 · 6a217842 local Chrome QA boot interruption on iOS 26.3 and Android 15 plus local CLI regression.
 E263 P0-04 / P1-01 · 8332a61e local admission regression fixed. Hosted 79dafc81 shared suite passed, private boot lost its connection.
 E264 L6 / P1-02 · 2033071b and 5e7f52c3 local APFS ENOSPC boot refusal and recovery, Android 15 storage pressure. Hosted coverage pending.
+E265 P1-02 / L6 · d771de33 and e4dad21b separate renewal timeout, owner refusal and peer loss. Local iOS shared circuit verified. Hosted attribution pending.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
