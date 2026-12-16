@@ -160,7 +160,7 @@ done
 fingerprint="$(web_fingerprint)"
 if [[ -f "$WEB_OUT/index.html" && -s "$WEB_OUT/THIRD-PARTY-LICENSES.txt" \
     && -s "$WEB_OUT/dashboard/ui.js" && -s "$WEB_OUT/dashboard/ui.css" \
-    && -s "$WEB_OUT/dashboard/selectorReview.js" \
+    && -s "$WEB_OUT/dashboard/theme.js" && -s "$WEB_OUT/dashboard/selectorReview.js" \
     && -s "$WEB_OUT/dashboard/THIRD-PARTY-LICENSES.txt" \
     && -f "$WEB_BUILD_STAMP" && "$(cat "$WEB_BUILD_STAMP")" == "$fingerprint" ]]; then
     echo "==> web client up to date"

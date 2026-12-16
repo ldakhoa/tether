@@ -115,6 +115,7 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
         let folder = config.web_root.as_ref().unwrap().join("dashboard");
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("ui.js"), "script").unwrap();
+        std::fs::write(folder.join("theme.js"), "theme").unwrap();
         std::fs::write(folder.join("selectorReview.js"), "review").unwrap();
         std::fs::write(folder.join("ui.js.br"), "compressed").unwrap();
         std::fs::write(folder.join("ui.css"), "style").unwrap();
@@ -129,7 +130,9 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
         only_hub_headers(&answer, &[]);
         let policy = answer.header("content-security-policy").unwrap();
         assert!(!policy.contains("wasm-unsafe-eval"));
-        assert!(answer.text().contains("/dashboard/ui.js"), "{path}");
+        let html = answer.text();
+        assert!(html.find("/dashboard/theme.js").unwrap() < html.find("/dashboard/ui.js").unwrap());
+        assert!(html.find("/dashboard/theme.js").unwrap() < html.find("</head>").unwrap());
         assert!(answer.text().contains("/dashboard/ui.css"), "{path}");
         assert!(answer.text().contains("/fleet-icon.png"), "{path}");
         if path == "/watch" {
@@ -139,6 +142,7 @@ async fn dashboard_loads_only_its_public_files_under_the_hub_policy() {
     }
     for (path, kind, text) in [
         ("ui.js", "text/javascript", "script"),
+        ("theme.js", "text/javascript", "theme"),
         ("selectorReview.js", "text/javascript", "review"),
         ("ui.css", "text/css", "style"),
         ("THIRD-PARTY-LICENSES.txt", "text/plain", "credits"),

@@ -37,12 +37,18 @@ pub fn watch_script() -> Response<Body> {
 
 fn dashboard(template: &'static str, page: Option<&crate::webpage::WebPage>) -> Response<Body> {
     let content_type = "text/html; charset=utf-8";
-    if page.is_some_and(|page| {
+    if let Some(page) = page.filter(|page| {
         page.file("dashboard/ui.js").is_some() && page.file("dashboard/ui.css").is_some()
     }) {
+        let theme = if page.file("dashboard/theme.js").is_some() {
+            r#"<script src="/dashboard/theme.js"></script>"#
+        } else {
+            ""
+        };
         let assets = "<link rel=\"stylesheet\" href=\"/dashboard/ui.css\">\n\
             <script type=\"module\" src=\"/dashboard/ui.js\"></script>\n</head>";
-        return file(template.replacen("</head>", assets, 1), content_type);
+        let html = template.replacen("</head>", &format!("{theme}{assets}"), 1);
+        return file(html, content_type);
     }
     file(template, content_type)
 }

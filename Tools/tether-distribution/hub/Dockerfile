@@ -77,7 +77,7 @@ COPY --from=wasm /out/pkg src/pkg
 RUN npm run --silent build \
  && cd ../Sources/TetherRemoteHost/Web \
  && test -s index.html && test -s dashboard/ui.js && test -s dashboard/ui.css \
- && test -s dashboard/selectorReview.js && test -s dashboard/THIRD-PARTY-LICENSES.txt
+ && test -s dashboard/theme.js && test -s dashboard/selectorReview.js && test -s dashboard/THIRD-PARTY-LICENSES.txt
 
 # glibc and libgcc, and nothing else: no shell, no package manager.
 FROM gcr.io/distroless/cc-debian13:nonroot

@@ -277,6 +277,7 @@ pub async fn handle(
         (
             Method::GET | Method::HEAD,
             "/dashboard/ui.js"
+            | "/dashboard/theme.js"
             | "/dashboard/ui.css"
             | "/dashboard/selectorReview.js"
             | "/dashboard/THIRD-PARTY-LICENSES.txt",
