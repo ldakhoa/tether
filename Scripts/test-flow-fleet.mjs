@@ -1811,6 +1811,59 @@ test('one MCP queue request takes only the first released candidate across two M
     await first.call(left.sessionId, 'disconnect_device')
 })
 
+test('two accounts keep making progress through repeated grants on two demo Macs', async context => {
+    const { devices, captureAgent, addDemoMac, qaAccess } = await fleet(context)
+    const targets = [(await devices()).find(row => row.state === 'booted'), await addDemoMac()]
+    const qa = await qaAccess()
+    const clients = await Promise.all(Array.from({ length: 6 }, (_, i) =>
+        captureAgent({ uploadBuild: false, credential: i % 2 ? qa.credential : undefined })))
+    const connect = (i, target, fields = {}) =>
+        clients[i].call(target.sessionId, 'connect_device', { revision: target.revision, ...fields })
+    const owners = [0, 1]
+    await Promise.all(targets.map((target, i) => connect(i, target)))
+    const pending = new Map()
+    const wins = clients.map(() => 0)
+    const joined = clients.map(() => 0)
+    let longest = 0
+    const enqueue = (i, turn) => {
+        joined[i] = turn
+        assert.ok(!pending.has(i) && !owners.includes(i))
+        const [left, right] = targets
+        pending.set(i, connect(i, left, { waitSeconds: 8,
+            alternatives: [{ sessionId: right.sessionId, revision: right.revision }] })
+            .then(result => ({ i, result }), error => ({ i, error })))
+    }
+    for (let i = 2; i < clients.length; i++) enqueue(i, 0)
+    // Maintain four competing requests until the last four handoffs.
+    // Drain all waiters so a leaked or starved ticket fails the test.
+    for (let turn = 0; turn < 48; turn++) {
+        const slot = turn % targets.length
+        const { sessionId } = targets[slot]
+        const old = owners[slot]
+        await clients[old].call(sessionId, 'disconnect_device')
+        const { i, result, error } = await Promise.race(pending.values())
+        if (error) throw error
+        assert.equal(result.sessionId, sessionId)
+        pending.delete(i)
+        owners[slot] = i
+        wins[i]++
+        longest = Math.max(longest, turn + 1 - joined[i])
+        if (turn < 44) enqueue(old, turn + 1)
+        await clients[i].call(sessionId, 'query_ui_tree')
+    }
+    assert.equal(pending.size, 0)
+    context.diagnostic('Grants per client, alternating admin and QA: ' + wins.join(', '))
+    context.diagnostic('Longest wait including winning grant: ' + longest)
+    assert.ok(wins.every(count => count > 0))
+    // Allow scheduling jitter, but no request should sit out half the test.
+    assert.ok(longest < 24)
+    await Promise.all(targets.map(({ sessionId }, i) => clients[owners[i]].call(sessionId, 'disconnect_device')))
+    await until('both queues empty', async () => {
+        const rows = await devices()
+        return targets.every(target => rows.some(row => row.sessionId === target.sessionId && !row.busy))
+    })
+})
+
 test('parallel flow queue respects model, competing claims and pinned targets', async context => {
     const { devices, captureAgent, addDemoMac, run, finish } = await fleet(context)
     const left = (await devices()).find(row => row.state === 'booted')
