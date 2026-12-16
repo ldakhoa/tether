@@ -333,7 +333,9 @@ struct SessionCleanupTests {
     private func releaseStartedDevice(_ sessions: DeviceSessions) async throws {
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
         try #require(await sessions.agentCall("one") == nil)
+        try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        await sessions.endStart("one")
         try #require(await sessions.agentDone("one"))
     }
 
@@ -830,6 +832,84 @@ struct SessionCleanupTests {
         await sessions.endAll()
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func outsideBootCannotConsumeCapacityOrBeEvicted(emulator: Bool, idle: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let clock = DelayedClock()
+        let stops = Shared<[String]>([])
+        let sessions = DeviceSessions(grace: 600, clock: clock, admission: SessionAdmission(agentDevices: 1),
+                                      shutdownStore: store) { id in stops.withLock { $0.append(id) } }
+        await sessions.update(devices: [
+            SessionDevice(id: "outside", name: "Developer", isRunning: false, isReal: false, isEmulator: emulator),
+            SessionDevice(id: "owned", name: "Build", isRunning: false, isReal: false),
+        ])
+        try #require(await sessions.agentCall("outside") == nil)
+        let original = try #require(await sessions.state(of: "outside")?.sessionID)
+        // A developer starts the device independently of the agent's tool call.
+        for starting in [true, false] {
+            await sessions.update(devices: [SessionDevice(id: "outside", name: "Developer", isRunning: true,
+                                                          isReal: false, isStarting: starting, isEmulator: emulator)])
+        }
+        if idle { clock.advance(SessionAdmission.agentIdleBeforeFreeing + 1) }
+        try #require(await sessions.claimAgent("owned", owner: "build") == .granted)
+        let answer = await sessions.beginFlowStart("owned", owner: "build")
+        if answer == .granted { await sessions.endStart("owned", owner: "build") }
+        #expect(answer == .granted)
+        await sessions.finishShutdowns()
+        #expect(await sessions.state(of: "outside")?.sessionID == original)
+        #expect(stops.withLock { $0 }.isEmpty)
+        #expect(!store.pending("outside"))
+        await sessions.endAll()
+        #expect(stops.withLock { $0 } == ["owned"])
+        #expect(!store.pending("owned"))
+    }
+
+    @Test(arguments: [false, true])
+    func browserRestartAndHandoffKeepOriginalBootOwnership(admitted: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let clock = DelayedClock()
+        let stops = Shared(0)
+        let sessions = DeviceSessions(grace: 10, clock: clock, shutdownStore: store) { _ in stops.withLock { $0 += 1 } }
+        let cold = SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)
+        let running = SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)
+        await sessions.update(devices: [cold])
+        await sessions.endSessions(ofMembersNotIn: ["owner", "admin"], administrators: ["admin"])
+        let tab = UUID()
+        await sessions.connect(tab, person: .member(id: "owner", name: "Ana"), listener: SessionListener(
+            changed: { _ in }, lost: { _, _ in }, notice: { _ in }
+        ))
+        await sessions.show(tab, devices: ["one"])
+        let grant = try #require(await sessions.currentAccess(tab, "one"))
+        if admitted { try #require(await sessions.beginBrowserStart("one", connection: tab, grant: grant) == .go(note: nil)) }
+        await sessions.update(devices: [running])
+        if admitted { await sessions.endBrowserStart("one", connection: tab) }
+        #expect(store.pending("one") == admitted)
+
+        // Restarting a developer's guest must not make its shutdown the browser's responsibility.
+        try #require(await sessions.beginBrowserStart("one", connection: tab, grant: grant) == .go(note: nil))
+        #expect(store.pending("one"))
+        await sessions.update(devices: [cold])
+        await sessions.update(devices: [running])
+        await sessions.endBrowserStart("one", connection: tab)
+        #expect(store.pending("one") == admitted)
+        let original = try #require(await sessions.state(of: "one")?.sessionID)
+        let admin = SessionPerson.member(id: "admin", name: "Ben")
+        try #require(await sessions.transferSession("one", sessionID: original.uuidString, to: admin, replacement: UUID()) == nil)
+        clock.advance(10)
+        await sessions.tick()
+        await sessions.finishShutdowns()
+        #expect(await sessions.state(of: "one") == nil)
+        #expect(!store.pending("one"))
+        #expect(stops.withLock { $0 } == (admitted ? 1 : 0))
+        await sessions.endAll()
+    }
+
     @Test(arguments: ["flow", "queued", "local"], [false, true])
     func coldStartCountsBeforeRunningInventory(path: String, emulator: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -1227,6 +1307,35 @@ import TetherCore
 import TetherCoreTesting
 
 extension SessionCleanupTests {
+    @Test(.timeLimit(.minutes(1)))
+    func joinedMacLeavesOutsideAndPreexistingBootsRunning() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let backend = FakeBackend()
+        let registry = DeviceRegistry(backends: [backend])
+        await registry.refresh()
+        let sessions = await DeviceSessions.serving(registry, shutdownStore: store)
+        try #require(await sessions.claimAgent("FAKE-IPAD", owner: "worker") == .granted)
+        try #require(await sessions.agentCall("FAKE-IPHONE") == nil)
+        // A separate registry models a local App window using the same backend.
+        let developer = DeviceRegistry(backends: [backend])
+        await developer.refresh()
+        try await developer.boot(DeviceID("FAKE-IPAD"))
+        await registry.refresh()
+        try await HostSessionsTests.eventuallyAsync("outside boot") {
+            await sessions.devices["FAKE-IPAD"]?.isRunning == true
+        }
+        try #require(await sessions.agentDone("FAKE-IPAD", agent: .agent(name: "worker")))
+        await sessions.endAll()
+        await developer.refresh()
+        for id in ["FAKE-IPAD", "FAKE-IPHONE"] {
+            #expect(try await developer.resolve(id).isBooted)
+            #expect(!store.pending(id))
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func releasedHoldCannotShutDownReplacement(delayedCallback: Bool) async throws {
         let left = FakeBackend(id: "left")

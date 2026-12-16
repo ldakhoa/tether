@@ -95,10 +95,10 @@ public actor DeviceSessions {
         var waitingUntil: Date?
         /// When an agent's session ends without another tool call.
         var agentDeadline: Date?
-        /// The device was off when it was taken. One that was running is never shut down for the
-        /// session, however often it went off and on while it was held.
+        /// Taken while off, with no outside boot observed before this hold started it.
+        /// A developer's running guest stays warm through restarts and handoffs.
         var offWhenTaken = false
-        /// The device was off when it was taken and went from off to running while it was held.
+        /// A running transition was observed for a device this hold started.
         var startedDevice = false
         /// Count a completed cold start until the registry observes it running or the hold ends.
         var awaitingRunning = false
@@ -350,7 +350,13 @@ public actor DeviceSessions {
                 failedShutdowns.insert(device.id)
             }
             if var hold = holds[device.id], hold.offWhenTaken, device.isRunning, devices[device.id]?.isRunning == false {
-                hold.startedDevice = true
+                // A joined Mac records every admitted boot before it starts. An
+                // unmarked boot belongs to someone else, even if we held it first.
+                if shutdownStore != nil, hold.bootMarker == nil {
+                    hold.offWhenTaken = false
+                } else {
+                    hold.startedDevice = true
+                }
                 hold.awaitingRunning = false
                 holds[device.id] = hold
             }
