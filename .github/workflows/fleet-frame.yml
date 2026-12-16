@@ -71,10 +71,12 @@ jobs:
       - name: Build the daemon, bindings and both CLIs
         id: build
         run: make standalone-cli fleet-cli
-      - name: Receive a simulator frame over an authenticated Fleet watch connection
+      - name: Verify iOS owner handoff, authenticated Watch frames, touch and keyboard readback
         env:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_FLEET_RACE: '1'
+          TETHER_TEST_FLEET_INPUT: '1'
+          TETHER_TEST_FLEET_KEYBOARD: '1'
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -106,6 +108,7 @@ jobs:
           TETHER_HEAVY_INHERIT_PRIORITY: '1'
         run: bash Scripts/test-flow-live.sh ios-private-suite
       - name: Check interrupted simulator identity and recovery guards
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node --test Scripts/fixtures/ios-session/private.test.mjs
       - name: Verify quarantine after daemon loss during a private iOS command
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -136,5 +139,5 @@ jobs:
           reports="$(mktemp -d)"
           trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherAgent -j "$JOBS" \
-            --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink|HubLinkTests/dedicatedBoot' --xunit-output "$reports/link.xml"
+            --filter 'HubLinkTests/replacingTheLinkDuringAdmission|HubLinkTests/endingAHoldRequiresTheCurrentLink|HubLinkTests/dedicatedBoot|HubLinkTests/localProof' --xunit-output "$reports/link.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --link "$reports"/link*.xml

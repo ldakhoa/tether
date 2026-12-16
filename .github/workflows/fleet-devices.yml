@@ -38,9 +38,11 @@ jobs:
         env:
           TETHER_TEST_JOURNAL_FULL: '1'
         run: Scripts/heavy.sh node --test --test-name-pattern='^full shutdown journal' Scripts/test-flow-fleet.mjs
-      - name: Receive an iPhone frame through the hub
+      - name: Verify iOS handoff, Watch frames, touch and keyboard readback
         env:
           TETHER_TEST_FLEET_RACE: '1'
+          TETHER_TEST_FLEET_INPUT: '1'
+          TETHER_TEST_FLEET_KEYBOARD: '1'
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
         env:
@@ -92,9 +94,11 @@ jobs:
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --emulator "$reports"/avd*.xml
       - name: Check Android search, touch and silent recording
         run: bash Scripts/test-flow-live.sh android
-      - name: Receive an Android frame through the hub
+      - name: Verify Android handoff, Watch frames, touch and keyboard readback
         env:
           TETHER_TEST_FLEET_RACE: '1'
+          TETHER_TEST_FLEET_INPUT: '1'
+          TETHER_TEST_FLEET_KEYBOARD: '1'
         run: bash Scripts/test-flow-live.sh android-frame
       - name: Verify a cold Android suite, native identity, live frame and JUnit results
         run: bash Scripts/test-flow-live.sh android-suite
