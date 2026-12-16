@@ -202,6 +202,7 @@ E247 Local multi-process contention at 1d5cca1b using 58a13242 debug binaries.
 E248 Local suite boot measurements at dbdfcb71 and 77b5e1d7. Raw data and reproduction in fe75c146.
 E249 Hosted 6e145760 [iOS](https://github.com/ldakhoa/tether/actions/runs/49690301334), local CI evidence split 0d32e1e3 and Swift compatibility 276f5b3d.
 E250 Local simulator helper deadlines and shared iOS 26.3 login at e0617691. Required hosted test inventory f2deea25.
+E251 Local iOS 26.3 readiness and shutdown checks 0a3c5526, mandatory hosted readiness checks 0232c254.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
