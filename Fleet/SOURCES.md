@@ -385,6 +385,8 @@ E384 L3-SPREAD · e661068e C/src/flow/fleet.rs group_queued and scheduling_tests
 
 E385 CI-FRAME · fbb42f47, workflow run 49792695573 and Scripts/fixtures/android-agent-ci/probe.py. Follow the running macOS run 49792695424 separately.
 
+E386 SES · Fleet/Web and R/Web npm test, make standalone-web DEBUG=1 JOBS=4, Scripts/test-flow-fleet.mjs with TETHER_TEST_FLEET_BROWSER=1 and test names starting browser cold boot and two browser accounts. TetherRemote swift test --no-parallel filtered to DeviceSessionsTests, DeviceSessionsAdmissionTests, HostSessionsTests, SessionCleanupTests, SessionConfirmationTests and RemoteToolTests/browserBootToolJournals. Scripts/fixtures/check_fleet_slots.py --leases. cargo test -p tether-hub --test sessions. Follow up against pinned CHANGELOG L214, L230, L907, L934 and L969.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
