@@ -261,6 +261,8 @@ E306 L7 / P1-02 · Joining daemon child credential boundary measured with isolat
 E307 P1-02 / L6 · Booted private iOS daemon interruption, identity-bound test cleanup and refusal checks at 29e02be3 and e5507330.
 E308 L6 / P1-02 · b8b73650 managed Android active command through two SDK timer periods, fresh Watch connection and post-loss exit.
 E309 P1-02 / L6 · 9f267802 and d57c11e2 shared boot interruption and missing run setup acknowledgement.
+E310 P1-02 / RUN · e55c77a4 distinguishes pre-launch interruption from a driver that had already started.
+E311 P0-02 / P1-02 · Hosted 40a6503e shared and private simulator proof timeouts before the scheduling trial.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
