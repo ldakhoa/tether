@@ -1797,6 +1797,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E282 · P0-04 / L1 · 958d33fb adds a separate DeviceIdentityTests step to fleet-frame.yml after the live checks, conditional on a successful build and no cancellation. The identity verifier requires exactly one passing xUnit record for each of five methods including E280 and E281. Local workflow command verified 5/5, actionlint and 10 verifier tests passed including rejection of substituted lease reports. Swift xUnit aggregates parameter variants by method. Hosted execution of this new step is pending.
 
+- E283 · P0-04 / L1 · At a1b1c7fa fake delayed startup admitted shutdown and deletion before the Mac backend returned. 57a50268 excludes maintenance and another start on that ID until boot finishes, including refresh after success. Sessions remain available if the backend can already stream. The success and error variants verify another device can shut down and the original target can shut down after the callback. Local 250 Core, 415 Remote, 6/6 identity methods and 10 verifier tests passed. Rebuilt debug CLIs and daemon ran Scripts/test-flow-live.sh with TETHER_TEST_FLEET_RACE=1 for ios-frame and android-frame. Both verified pinned contention, owner loss, Watch retirement and successor release. Single loopback request-to-grant and grant-to-PNG samples were 17.10 and 243.58 ms on iOS 26.3, 3.72 and 242.54 ms on API 35. Live tests did not inject boot-time deletion. Cross-registry interference and hosted results remain open.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

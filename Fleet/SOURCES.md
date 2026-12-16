@@ -234,6 +234,7 @@ E279 L1 / P0-04 · 11f2974b pins maintenance across Mac teardown. Local suspende
 E280 L1 / P0-04 · e8ab1970 rejects teardown spanning observed ID disappearance or temporary collision. Four fake inventory transitions tested locally.
 E281 P0-04 / L1 · 515525ba excludes new registry work while Mac maintenance is in flight. Successful and failed shutdown exercised locally.
 E282 P0-04 / L1 · 958d33fb requires five registry tests in hosted simulator workflow. Local xUnit check and workflow lint passed.
+E283 P0-04 / L1 · 57a50268 excludes teardown and duplicate boot while the Mac registry starts a device. Local iOS 26.3 and Android API 35 loopback races passed.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
