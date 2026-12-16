@@ -22,7 +22,7 @@ let deploymentTarget: DeploymentTargets = .iOS("26.0")
 
 // The same version as the Mac app and the command-line tool (Project.swift, Core/Cargo.toml);
 // change the three together.
-let version = "0.5.3"
+let version = "0.6.0"
 
 let bundleID = Environment.tetherIosBundleId.getString(default: "$(TETHER_IOS_BUNDLE_PREFIX).Tether.ios")
 
