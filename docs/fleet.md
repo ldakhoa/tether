@@ -857,6 +857,20 @@ excluding provisioning and hub connection. A failed warmup triggers retirement.
 By default the daemon exits after one lease or idle expiry. Leave the flag
 off to boot on demand.
 
+**Memory pressure.** A warm worker checks macOS memory pressure every
+three seconds while awaiting its first lease. If pressure is critical, it
+can withdraw the unused guest early. The worker rechecks its private
+device and pressure before it seals admission. A claim that won first
+keeps its lease. Shared devices and cold workers are ineligible.
+
+Workers sharing one pool directory retire at most one guest at a time
+for pressure. Separate pools and standalone workers decide independently.
+A persistent critical reading can retire more guests in sequence. Look
+for `worker_pressure` followed by `retired`. Only confirmed retirement
+releases the slot. A worker reclaimed before first use exits without
+replenishing. Use `JOBS=4 bash Scripts/test-flow-live.sh android-pressure`
+to exercise this on a disposable emulator with simulated pressure.
+
 **Bounded replenishment (experimental).** To serve a short sequence of CI jobs,
 append `--detached --fleet-worker-warm --fleet-worker-idle 15m --fleet-worker-limit 4`
 to a disposable worker command. Choose a total count from 1 to 16 including
@@ -867,7 +881,7 @@ provisions a fresh device with a new ID. Expect a gap while it boots.
 Wait for a new inventory entry and use its current revision. Never resubmit
 an action whose dispatch result is unknown.
 
-An idle expiry ends the entire sequence. Errors during provisioning or
+An idle expiry or pressure retirement ends the sequence. Errors during provisioning or
 retirement also stop the sequence. Check for `retired` before each
 `replenishing` event and for successful exit after the last retirement.
 Never run a restart loop over unconfirmed cleanup. The host token and
