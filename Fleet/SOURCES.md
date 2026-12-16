@@ -339,6 +339,14 @@ E361 L4 L5 · R/DeviceSessions.retireIdleWorker, TetherDaemonCore/FleetWorkerCap
 
 E362 CI L5 · Scripts/test-flow-live.sh android-pressure, FleetPressureLiveTests, .github/workflows/fleet-devices.yml and Scripts/fixtures/check_fleet_slots.py --slots and --leases. Hosted results pending a later push.
 
+E363 L3 / L4 · 3a7ba38c C/src/flow/fleet.rs group_queued, flow/runner/fleet.rs and Scripts/test-flow-fleet.mjs, two waiting workers.
+
+E364 L5 / L6 · 2273a9f3 TetherDaemonCore FleetWorkerPool.swift and pool tests including unconfirmedExitAndUnexpectedContentBlockReuse.
+
+E365 AUTH · 3e25c4f6 H/tests/accounts.rs, local HTTP and persisted state.
+
+E366 AUTH / OPS · 20f16008 Scripts/fixtures/fleet-restore.mjs, Scripts/test-flow-fleet.mjs offline snapshot and docs/fleet.md.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
