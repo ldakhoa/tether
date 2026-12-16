@@ -30,6 +30,7 @@ REQUIRED = {
         "interruptedProvisioningBlocksTheNextWorkerEvenWithoutInventory()",
         "interruptedRemovalWaitKeepsMarkerAndDoesNotRepeatDeletion(cancel:)",
         "killedWorkerLeavesAnEmptySetQuarantined()",
+        "lateProviderCleanupStillRequiresBothOriginalDirectories()",
         "pasteboardChangesBlockBootAndSessionButNeverCleanup()",
         "privacyMustSurviveUntilRetirement(changeMarker:)",
         "privateSetRejectsConcurrentWorkersAndSymlinks()",

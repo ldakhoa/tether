@@ -163,7 +163,7 @@ struct FleetSimulatorSlotTests {
         let marker = set.directory.appending(path: ".tether-pending")
         try manager.createDirectory(at: original.appending(path: "data"), withIntermediateDirectories: true)
         try set.bindDevice(id)
-        let wait = Task { try await provider.retire() }
+        let wait = Task { try await provider.retire(removalTimeout: .seconds(10)) }
         defer { wait.cancel() }
         let deadline = ContinuousClock.now + .seconds(3)
         while try await !source.devices().isEmpty, ContinuousClock.now < deadline {
@@ -186,6 +186,38 @@ struct FleetSimulatorSlotTests {
         try manager.removeItem(at: original)
         // The fake backend rejects another delete of the already retired ID.
         try await provider.retire()
+        #expect(!manager.fileExists(atPath: marker.path))
+    }
+
+    @Test func lateProviderCleanupStillRequiresBothOriginalDirectories() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetLate-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let set = try FleetDeviceSet(state: root)
+        let source = FakeBackend(devices: [], useSimulatorUUIDs: true)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", deviceSet: set, syncs: { false }
+        )
+        let original = set.directory.appending(path: provider.created.id.rawValue)
+        let moved = root.appending(path: "moved")
+        let data = original.appending(path: "data")
+        let marker = set.directory.appending(path: ".tether-pending")
+        try manager.createDirectory(at: data, withIntermediateDirectories: true)
+        try set.bindDevice(provider.created.id.rawValue)
+        let retirement = Task { try await provider.retire() }
+        defer { retirement.cancel() }
+        let deadline = ContinuousClock.now + .seconds(3)
+        while try await !source.devices().isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(try await source.devices().isEmpty)
+        try manager.moveItem(at: data, to: moved)
+        try manager.removeItem(at: original)
+        try await Task.sleep(for: .seconds(12))
+        #expect(manager.fileExists(atPath: marker.path))
+        try manager.removeItem(at: moved)
+        try await retirement.value
         #expect(!manager.fileExists(atPath: marker.path))
     }
 

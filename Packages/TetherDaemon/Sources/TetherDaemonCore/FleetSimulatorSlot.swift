@@ -142,6 +142,10 @@ actor FleetSimulatorSlot: DeviceBackend {
     /// The caller closes the registry session first. A failure leaves the slot
     /// unavailable. Only this instance can retry, and every retry checks identity.
     func retire() async throws {
+        try await retire(removalTimeout: .seconds(45))
+    }
+
+    func retire(removalTimeout: Duration) async throws {
         retired = true
         guard deletion != .confirmed else { return }
         guard operations == 0, !deleting else {
@@ -167,7 +171,7 @@ actor FleetSimulatorSlot: DeviceBackend {
         if let deviceSet {
             // An empty inventory can precede deletion of the original directory.
             // Wait for the filesystem event without repeating the provider call.
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + removalTimeout
             while !deviceSet.removalConfirmed(), ContinuousClock.now < deadline {
                 try deviceSet.verifyIdentity()
                 try await Task.sleep(for: .milliseconds(100))
