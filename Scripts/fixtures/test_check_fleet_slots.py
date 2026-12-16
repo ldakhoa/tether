@@ -2,7 +2,7 @@ import io
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_fleet_slots import CLIPBOARD, LEASES, REQUIRED, SLOTS, check
+from check_fleet_slots import CLIPBOARD, LEASES, REQUIRED, SIMULATOR, SLOTS, check
 
 
 class SlotEvidenceTests(unittest.TestCase):
@@ -68,6 +68,18 @@ class SlotEvidenceTests(unittest.TestCase):
         ET.SubElement(late, "skipped")
         with self.assertRaises(ValueError):
             check([self.report()], LEASES)
+
+    def test_clipboard_alone_cannot_cover_simulator_deadlines(self):
+        with self.assertRaises(ValueError):
+            check([self.report()], SIMULATOR)
+        for suite, names in SIMULATOR.items():
+            if suite not in CLIPBOARD:
+                for name in names:
+                    ET.SubElement(self.root, "testcase", classname=suite, name=name)
+        check([self.report()], SIMULATOR)
+        ET.SubElement(self.root.find("testcase[@name='expiredBudgetNeverStartsACommand()']"), "skipped")
+        with self.assertRaises(ValueError):
+            check([self.report()], SIMULATOR)
 
     def test_missing_pool_case(self):
         self.root.remove(self.root.find("testcase[@name='concurrentReservationsAndStaleRelease()']"))

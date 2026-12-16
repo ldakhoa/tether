@@ -14,6 +14,28 @@ CLIPBOARD = {
     ),
 }
 
+SIMULATOR = {
+    **CLIPBOARD,
+    "TetherSimulatorTests.AwaitBridgeTests": (
+        "aLateCallbackAfterTheTimeoutIsIgnored()",
+        "cancelledCallerNeverInvokesTheBridge()",
+        "expiredBudgetNeverInvokesTheBridge()",
+        "resumesWithTheCallbackResult()",
+        "timesOutWhenTheCallbackNeverComes()",
+    ),
+    "TetherSimulatorTests.SubprocessTests": (
+        "aChildExitCannotAuthorizeLatePipeOutput()",
+        "cancellationStopsPipesHeldByAHelper()",
+        "capturesOutputAndStatus()",
+        "expiredBudgetNeverStartsACommand()",
+        "inheritedUnreadInputCannotKeepTheCallerWaiting()",
+        "largeOutputDoesNotStall()",
+        "passesEnvironment()",
+        "stopsAtTheTimeout()",
+        "writesLargeInputWhileReadingBothStreams()",
+    ),
+}
+
 SLOTS = {
     "TetherDaemonTests.DaemonShutdownTests": (
         "enablingSyncAfterAdmissionStopsTheGenerationAndBlocksReplenishment()",
@@ -119,6 +141,7 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--leases", dest="required", action="store_const", const=LEASES)
     group.add_argument("--slots", dest="required", action="store_const", const=SLOTS)
+    group.add_argument("--simulator", dest="required", action="store_const", const=SIMULATOR)
     group.add_argument("--clipboard", dest="required", action="store_const", const=CLIPBOARD)
     parser.add_argument("reports", nargs="+")
     args = parser.parse_args()

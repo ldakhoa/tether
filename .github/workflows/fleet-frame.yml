@@ -90,14 +90,14 @@ jobs:
           Scripts/heavy.sh swift test --package-path Packages/TetherDaemon -j "$JOBS" \
             --filter 'FleetSimulatorSlot(Live)?Tests/|FleetWorkerPoolTests/|DaemonShutdownTests/' --xunit-output "$reports/slots.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --slots "$reports"/slots*.xml
-      - name: Verify simulator clipboard isolation independently of provisioning
+      - name: Verify simulator clipboard isolation and operation deadlines
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           reports="$(mktemp -d)"
           trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherSimulator -j "$JOBS" \
-            --filter 'SimulatorClipboardTests/' --xunit-output "$reports/clipboard.xml"
-          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --clipboard "$reports"/clipboard*.xml
+            --filter 'SimulatorClipboardTests/|AwaitBridgeTests/|SubprocessTests/' --xunit-output "$reports/simulator.xml"
+          /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --simulator "$reports"/simulator*.xml
       - name: Verify login isolation across two single-use iOS leases
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: bash Scripts/test-flow-live.sh ios-private-suite
