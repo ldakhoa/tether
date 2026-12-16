@@ -1897,6 +1897,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E333 · P0-02 / P0-03 / P1-02 · [Hosted e7760861](https://github.com/ldakhoa/tether/actions/runs/49757011749/job/153282232153) failed on iOS 26.5. After 155.30 s bootstatus, post-boot simctl list timed out. Shared login checks passed before a first Watch frame timeout. Private interruption setup failed after reaching display, before driver execution, release unconfirmed. Both suites sampled 99.8% host CPU busy. This does not establish causation. Two private accounts passed native isolation and retirement in 556.27 s. Cleanup 47, identity 7 and admission replacement 1 verified. 93c7d17c repeats only the timed-out read once under the same non-boot budget, with all identity checks intact. Local 86 fixtures passed including lost inventory and replacement on retry. Local iOS 26.3 frame race passed in 40.75 s with confirmed removal. No hosted result yet for this change.
 
+- E334 · MEDIA / P1-02 · The dc5f6f85 demo with --share-video and --share-live closed a static-device Watch before its first frame. The local recording captured geometry and the old token suppressed an identical image. 800c57fa only marks the token sent after a valid nonempty Watch write and flush. Local FFI 40 and hub-link 89 passed including malformed frames, timeout, static capture, idle expiry and a partial write. Strict Clippy passed. Rebuilt debug demo passed the same failing case and both timed video tests on the E322 volume. This demonstrates the video interaction, not the cause of the E333 hosted timeout without recording.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
