@@ -11,6 +11,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-muted: var(--muted);
@@ -39,7 +40,9 @@
   --sidebar: light-dark(#f7f8fa, #151619);
   --card: light-dark(#fff, #16171a);
   --popover: light-dark(#fff, #202125);
-  --primary: light-dark(#5557c7, #6365d6);
+  /* Web Remote blues. Use the deeper shades behind small white labels. */
+  --primary: #006ee6;
+  --primary-hover: #0066d6;
   --primary-foreground: #fff;
   --muted: light-dark(#f6f7f9, #1b1c20);
   --muted-foreground: light-dark(#60636e, #a4a6b0);
@@ -47,11 +50,11 @@
   --selection: light-dark(#e7e8ee, #2a2b32);
   --border: light-dark(#e6e7eb, #2a2b31);
   --input: light-dark(#d9dbe2, #383a42);
-  --ring: light-dark(#6668df, #9799ff);
+  --ring: light-dark(#007aff, #0a84ff);
   --text: var(--foreground);
   --secondary: var(--muted-foreground);
   --separator: var(--border);
-  --accent: light-dark(#5052ba, #adafff);
+  --accent: light-dark(#0066d6, #4da3ff);
   --grid: var(--border);
   --cpu: var(--ring);
   --memory: light-dark(#0a8d88, #54c5be);
@@ -71,7 +74,7 @@ body {
 
 button:enabled, select:enabled, summary { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
-input, progress { accent-color: var(--primary); }
+input, progress { accent-color: var(--ring); }
 :where(a, summary, button, input, select, textarea):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 :where(article, [role="listitem"]):has([data-list-item]:focus-visible) { background: var(--selection); }
 .thin-scroll { scrollbar-width: thin; }
@@ -124,7 +127,7 @@ body.account[data-dashboard] #access { margin: 0; padding: 22px; box-shadow: 0 6
 .fleet-link svg { color: var(--secondary); }
 .fleet-link:hover { background: var(--highlight); }
 .fleet-link[aria-current="page"] { background: var(--selection); }
-.fleet-link[aria-current="page"] svg { color: var(--accent); }
+.fleet-link[aria-current="page"] svg { color: var(--ring); }
 .fleet-heading { @apply mb-2 px-1 text-xs font-medium text-muted-foreground; }
 .fleet-dot { @apply mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground; }
 [data-tone="free"] .fleet-dot { background: var(--online); }
@@ -184,7 +187,7 @@ button:is(:not([class]), [class=""], .failure, .destructive):enabled:hover, .pus
 button.primary, main form button[type="submit"]:not(.destructive, .failure), main #entry button {
   @apply border-transparent bg-primary text-primary-foreground;
 }
-main button:is(.primary, [type="submit"]):enabled:hover { background: color-mix(in srgb, var(--primary) 90%, var(--foreground)); }
+main #entry button:enabled:hover, main button:is(.primary, [type="submit"]):enabled:hover { background: var(--primary-hover); }
 main button:is(.failure, .destructive) { color: var(--overloaded); }
 main button:disabled { opacity: 0.5; }
 main #entry button { width: 100%; margin-top: 4px; }
@@ -224,7 +227,6 @@ main #entry button { width: 100%; margin-top: 4px; }
   }
   .fleet-nav { gap: 1px; }
   .fleet-link { min-height: 28px; padding: 4px 8px; border-radius: 8px; }
-  .fleet-link[aria-current="page"] svg { color: currentColor; }
   #fleet-shell [data-compact="true"] .fleet-title { flex-direction: column; }
   body[data-dashboard="workspace"]:has(> #fleet-shell > [data-compact="true"]) { grid-template-columns: 64px minmax(0, 1fr); }
   #fleet-shell [data-compact="true"] :is(.fleet-brand, .fleet-link span, .fleet-member, .fleet-account > svg) { display: none; }

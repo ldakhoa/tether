@@ -206,7 +206,7 @@ function AccountMenu({ model, mobile = false }: { model: FleetView; mobile?: boo
 function Identity({ model }: { model: FleetView | SettingsView }) {
   return (
     <span className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-primary/12 text-xs font-semibold text-primary" aria-hidden>
+      <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ring/5 text-xs font-semibold text-accent-text" aria-hidden>
         {Array.from(model.member.trim())[0]?.toUpperCase() || 'T'}
       </span>
       <span className="fleet-member min-w-0"><span className="block truncate font-medium">{model.member}</span>
