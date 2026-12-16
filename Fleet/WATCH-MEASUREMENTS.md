@@ -506,3 +506,57 @@ receipt of the first binary message, checked for PNG structure and dimensions
 driver also checks app state and permissions before opening Watch. Different
 probes and host policies limit comparisons. These samples do not establish
 capacity, network latency, warm iOS performance or a production target.
+
+## Alternating accounts on one booted device, 16 December 2026
+
+Local harness cef73537, debug tools built at bf405c21. Apple M5 Pro,
+24 GiB, macOS 27.2.1, Xcode 27.2, Node 26.8.1, Caddy 2.10.0,
+OpenSSL 4.1.0. Run separately with the Android SDK and runtimes installed.
+
+```sh
+make standalone-cli fleet-cli DEBUG=1 JOBS=4
+export JOBS=4 TETHER_TEST_FLEET_HTTPS=1 TETHER_HANDOFF_SAMPLES=100
+FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-frame
+FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-frame
+```
+
+Two local MCP processes use separate QA and admin credentials on loopback.
+A QA browser session cookie authenticates Watch over local Caddy WSS.
+Each run warms one fresh shared device with a QA claim and a validated PNG.
+The other account requests the same session and revision with an eight-second
+wait. The holder starts disconnecting after a nominal 100 ms. The next grant
+must arrive after release starts. Node opens Watch on grant, checks a fresh
+URL and PNG structure, then checks that the previous URL reports ended.
+The accounts alternate 100 times. Both runs passed, including retirement
+of the final link and inventory returning to free at the same revision.
+
+[Samples and resource windows](handoffs-2026-12-16.jsonl) use performance.now()
+in the harness. Each row gives nearest-rank p50 / p95 / p99 / max in ms.
+Release to grant subtracts requestToReleaseStartMs from requestToGrantMs
+after rounding to hundredths. Release acknowledgement is measured separately.
+The request includes client and transport costs. Arrival at the hub queue
+was not timestamped. PNG receipt precedes validation and excludes decoding
+and display. Images were 589 × 1280 on iOS and 591 × 1280 on Android.
+
+| Interval | iOS 26.3 | Android 15 |
+| --- | --- | --- |
+| Request to release start | 101.29 / 102.57 / 103.43 / 104.88 | 101.73 / 102.51 / 102.72 / 103.02 |
+| Request to grant | 110.67 / 118.84 / 129.83 / 143.37 | 104.79 / 106.45 / 107.96 / 108.56 |
+| Release start to acknowledgement | 1.78 / 4.94 / 14.76 / 18.75 | 1.20 / 1.50 / 2.67 / 4.23 |
+| Release start to grant | 9.05 / 17.21 / 28.33 / 38.49 | 2.90 / 4.50 / 6.44 / 6.57 |
+| Grant to first PNG | 250.80 / 306.12 / 333.23 / 352.30 | 240.88 / 246.51 / 248.67 / 249.83 |
+
+Darwin ps sampled 11 times over the first 10.774 s on iOS and 10.476 s
+on Android. Each cell gives CPU time as a percentage of one core over that
+window and peak sampled RSS in MiB, including shared pages.
+
+| Device | Hub | Daemon | QA MCP | Admin MCP |
+| --- | --- | --- | --- | --- |
+| iOS | 1.6% / 15.8 | 10.4% / 84.0 | 0.3% / 13.3 | 0.3% / 13.4 |
+| Android | 1.0% / 28.3 | 24.8% / 314.8 | 0.2% / 14.8 | 0.2% / 14.8 |
+
+Other workloads shared the Mac. Memory pressure reached warning during iOS
+and returned to normal before Android. iOS bootstatus took 31.073 s outside
+the sample. Guest, proxy and helper memory are excluded. These measurements
+cover one device per run, with no WAN or hosted runners. They cannot establish
+device density, fairness across Macs or a service-level guarantee.
