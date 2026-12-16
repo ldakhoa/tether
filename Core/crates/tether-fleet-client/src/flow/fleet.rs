@@ -65,6 +65,7 @@ impl Build {
 }
 
 pub(super) struct Selection {
+    pub host: String,
     pub alternatives: Vec<Selection>,
     pub row: Row,
     pub revision: Option<String>,
@@ -511,6 +512,7 @@ impl Fleet {
         Ok(candidates
             .into_iter()
             .map(|entry| Selection {
+                host: entry.host,
                 alternatives: Vec::new(),
                 revision: entry.revision,
                 row: Row {
@@ -594,6 +596,29 @@ fn rank_parallel(devices: &mut Vec<Device>, limit: usize) {
     devices.truncate(count);
 }
 
+pub(super) fn group_queued(devices: &mut Vec<Selection>, workers: usize) {
+    // Preserve the ranked primaries. Straight round robin can undo host
+    // spreading: A1 B1 A2 B2 leaves each worker waiting on just one Mac.
+    // Fill the shortest lists first, preferring fewer tickets on this Mac.
+    // Start at the original slot so ties keep their round-robin order.
+    let remaining = devices.split_off(workers);
+    for (index, candidate) in remaining.into_iter().enumerate() {
+        let start = index % workers;
+        let slot = (start..workers)
+            .chain(0..start)
+            .min_by_key(|&i| {
+                let primary = &devices[i];
+                let same_host = std::iter::once(primary)
+                    .chain(&primary.alternatives)
+                    .filter(|target| target.host == candidate.host)
+                    .count();
+                (primary.alternatives.len(), same_host)
+            })
+            .expect("an alternative requires a primary");
+        devices[slot].alternatives.push(candidate);
+    }
+}
+
 #[cfg(test)]
 mod scheduling_tests {
     use super::*;
@@ -645,5 +670,96 @@ mod scheduling_tests {
         assert_eq!(rows[0].host, "c");
         rank_parallel(&mut rows, 0);
         assert!(rows.is_empty());
+    }
+
+    // Use the actual two-second queue configuration: no refresh round is
+    // available to recover a stranded candidate before this wait expires.
+    fn queued(workers: usize, hosts: &[&str], over_limit: &str) -> Vec<Vec<String>> {
+        use crate::{flow, spec};
+        let args = [
+            "run".into(),
+            "--hub".into(),
+            "http://127.0.0.1:9000".into(),
+            "--parallel".into(),
+            workers.to_string(),
+            "--platform".into(),
+            "ios".into(),
+            "--queue-seconds".into(),
+            "2".into(),
+        ];
+        let options = flow::OPTIONS.iter().collect::<Vec<_>>();
+        let parsed = spec::parse(&args, &options).unwrap();
+        let fleet = Fleet::prepare(&parsed, Some("test-device"), None)
+            .unwrap()
+            .unwrap();
+        let rows: Vec<_> = hosts
+            .iter()
+            .enumerate()
+            .map(|(i, &host)| {
+                json!({
+                    "sessionId":format!("{i:043}"), "revision":format!("{i:043}"),
+                    "host":host, "hostOverLimit":host == over_limit, "busy":true, "hidden":false,
+                    "name":"phone", "displayName":format!("{host}{i}"),
+                    "platform":"iOS", "kind":"simulator", "state":"booted"
+                })
+            })
+            .collect();
+        let bytes = serde_json::to_vec(&json!({"items":rows})).unwrap();
+        let mut ranked = fleet
+            .select_devices(&bytes, workers, &HashSet::new(), false)
+            .unwrap();
+        let active = workers.min(ranked.len());
+        group_queued(&mut ranked, active);
+        ranked
+            .iter()
+            .map(|primary| {
+                std::iter::once(primary)
+                    .chain(&primary.alternatives)
+                    .map(|selection| selection.row.name.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn queued_workers_can_both_use_supply_released_on_either_mac() {
+        // When only B releases two slots, each worker needs a different
+        // B ticket. Likewise if only A releases. Keep the ranked primaries.
+        let groups = queued(2, &["a", "a", "b", "b"], "");
+        assert_eq!(groups, [["a0", "b3"], ["b2", "a1"]]);
+        let three = queued(3, &["a", "b", "c", "a", "b", "c", "a", "b", "c"], "");
+        assert_eq!(
+            three,
+            [["a0", "c5", "b7"], ["b1", "a3", "c8"], ["c2", "b4", "a6"]]
+        );
+    }
+
+    #[test]
+    fn queued_workers_spread_a_partial_round_without_duplicating_tickets() {
+        let groups = queued(2, &["a", "b", "a"], "");
+        assert_eq!(groups, [vec!["a0"], vec!["b1", "a2"]]);
+        let full = queued(2, &["a", "b", "a", "b", "a", "b", "a", "b", "a"], "");
+        assert_eq!(full, [["a0", "b3", "a4", "b7"], ["b1", "a2", "b5", "a6"]]);
+    }
+
+    #[test]
+    fn queued_workers_retain_distinct_host_order_and_rank_over_limit_hosts_last() {
+        assert_eq!(
+            queued(2, &["a", "b", "c", "d"], ""),
+            [["a0", "c2"], ["b1", "d3"]]
+        );
+        assert_eq!(
+            queued(2, &["a", "a", "a", "a"], ""),
+            [["a0", "a2"], ["a1", "a3"]]
+        );
+        assert_eq!(
+            queued(2, &["a", "b", "a", "b"], "a"),
+            [["b1", "a0"], ["b3", "a2"]]
+        );
+        assert_eq!(
+            queued(1, &["a", "a", "b", "b", "c"], ""),
+            [["a0", "b2", "c4", "a1"]]
+        );
+        assert_eq!(queued(3, &["a", "b"], ""), [["a0"], ["b1"]]);
     }
 }

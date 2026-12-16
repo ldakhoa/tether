@@ -22,7 +22,7 @@ use super::{Case, Driver, Flow, Options, Problem, Recording, Runner, Step};
 use crate::devices::Row;
 use crate::fleet_mcp::devices::{Connection, QueueWait, valid_image};
 use crate::flow::{
-    fleet::{Fleet, Selection},
+    fleet::{Fleet, Selection, group_queued},
     live, replay,
     video::{Capture, Publisher},
 };
@@ -689,12 +689,7 @@ pub(in crate::flow) fn run_fleet(
         .min(pending.len());
     let assigned = devices.iter().map(|d| d.row.id.clone()).collect();
     if fleet.queue_seconds.is_some() {
-        // One candidate belongs to exactly one worker, including when the
-        // discovery list is shorter than the requested parallelism.
-        let remaining = devices.split_off(workers);
-        for (index, candidate) in remaining.into_iter().enumerate() {
-            devices[index % workers].alternatives.push(candidate);
-        }
+        group_queued(&mut devices, workers);
     }
     let alternates = Alternates {
         release_unconfirmed: Arc::default(),

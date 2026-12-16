@@ -2379,6 +2379,41 @@ test('parallel flow queue respects model, competing claims and pinned targets', 
     await first.call(left.sessionId, 'disconnect_device')
 })
 
+test('two waiting workers can use both devices freed on one Mac', async context => {
+    const { devices, captureAgent, addDemoMac, recordedFlow, read } = await fleet(context)
+    const neighbor = await addDemoMac()
+    const rows = (await devices()).filter(row => row.kind === 'simulator' && !row.hidden)
+    assert.equal(rows.length, 4)
+    const owners = await Promise.all(rows.map(async row => {
+        const owner = await captureAgent({ uploadBuild: false })
+        await owner.call(row.sessionId, 'connect_device', { revision: row.revision })
+        return { row, release: () => owner.call(row.sessionId, 'disconnect_device') }
+    }))
+    const onNeighbor = owners.filter(({ row }) => row.host === neighbor.host)
+    assert.equal(onNeighbor.length, 2)
+    await until('both hosts fully booked', async () => (await devices()).filter(row => row.busy).length === 4)
+    const job = await recordedFlow('hold.yml', 'hold.yml', '--parallel', '2', '--platform', 'ios',
+        '--queue-seconds', '2', '--share-live')
+    await until('parallel run registered', async () => (await (await read('runs')).json()).items.length === 1)
+    await delay(200)
+    assert.equal(job.exitCode, null, job.errors)
+    await Promise.all(onNeighbor.map(owner => owner.release()))
+    await until('two live workers on a single available Mac', async () => {
+        assert.equal(job.exitCode, null, job.errors)
+        const [run] = (await (await read('runs')).json()).items
+        const detail = await (await read('runs/' + run.id)).json()
+        return detail.watchSessionIds?.length === 2 && detail.flows.filter(f => f.status === 'running').length === 2
+    }, 65)
+    assert.ok(job.kill('SIGINT'))
+    await job.done
+    assert.equal(job.exitCode, 130)
+    await until('only the two original owners left', async () => {
+        const active = (await devices()).filter(row => row.busy)
+        return active.length === 2 && active.every(row => row.host !== neighbor.host)
+    })
+    await Promise.all(owners.filter(({ row }) => row.host !== neighbor.host).map(owner => owner.release()))
+})
+
 test('parallel workers can adopt an unused queue alternative after a sibling wins', async context => {
     const { devices, captureAgent, addDemoMac, recordedFlow, read } = await fleet(context)
     const idle = (await devices()).find(row => row.state === 'booted')
