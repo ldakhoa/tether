@@ -37,6 +37,7 @@ let package = Package(
                 .product(name: "TetherSimulator", package: "TetherSimulator"),
                 // Pairs with a running daemon as a browser does.
                 .product(name: "TetherRemoteClient", package: "TetherRemote"),
+                .product(name: "TetherRemoteHost", package: "TetherRemote"),
                 .product(name: "TetherAgent", package: "TetherAgent"),
                 .product(name: "TetherPhysical", package: "TetherPhysical"),
             ],

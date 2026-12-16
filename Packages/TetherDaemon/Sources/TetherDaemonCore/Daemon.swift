@@ -370,6 +370,16 @@ public enum Daemon {
             await sessions?.expireUnusedWorker(after: idle)
             output.emit("waiting", "Unused worker will retire after \(Int(idle)) seconds.")
         }
+        let pressureMonitor: Task<FleetWorkerCapacity.Retirement?, Never>?
+        if options.fleetWorkerWarm, let sessions, let slot {
+            pressureMonitor = FleetWorkerCapacity.monitorWarmWorker(
+                sessions, device: slot.created.id.rawValue, pool: reservation
+            ) {
+                try slot.verifyForClaim(warm: true)
+            }
+        } else {
+            pressureMonitor = nil
+        }
         let pasteboardMonitor = options.fleetSimulator == nil ? nil : shutdown.monitorPasteboard(stop: stop)
         if !shutdown.requested { hubLink?.start() }
         if let notice = DaemonPasteboardNotice.notice(options: options) {
@@ -423,6 +433,12 @@ public enum Daemon {
         var iterator = stops.makeAsyncIterator()
         let retiredNormally = await iterator.next() != nil
         pasteboardMonitor?.cancel()
+        pressureMonitor?.cancel()
+        let pressureRetirement = await pressureMonitor?.value
+        defer { try? pressureRetirement?.poolLock?.close() }
+        if pressureRetirement != nil {
+            output.emit("worker_pressure", "Retiring unused warm device under critical memory pressure.", fields: generation)
+        }
         let syncEnabled = await pasteboardMonitor?.value == true
         if syncEnabled {
             output.emit("simulator_pasteboard_sync", "Pasteboard sync enabled. Stopping the dedicated simulator.")
