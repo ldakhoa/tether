@@ -1685,3 +1685,33 @@ async fn saturated_alternative_obeys_budget_connection_and_group_cancellation() 
         first.try_recv().is_err() && second.try_recv().is_err() && replacement.try_recv().is_err()
     );
 }
+
+#[tokio::test]
+async fn contradictory_virtual_platform_revokes_the_lease_and_cannot_be_reselected() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let connection = lease.connection;
+    let devices = lock(&shared.hosts)["one"].devices.clone();
+    for (kind, platform) in [
+        ("simulator", "Android"),
+        ("emulator", "iOS"),
+        ("emulator", "unknown"),
+    ] {
+        let mut changed = devices.clone();
+        changed[0].kind = kind.into();
+        changed[0].platform = platform.into();
+        shared.set_devices("one", connection, changed);
+        assert!(lease.disconnected.is_cancelled());
+        let hosts = lock(&shared.hosts);
+        assert!(!hosts["one"].agent_revisions.contains_key("a"));
+        assert_eq!(hosts["one"].agent_revisions["b"], revisions["b"]);
+    }
+    drop(lease);
+    shared.set_devices("one", connection, devices);
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &revisions["a"]),
+        Err(CircuitError::NotConnected)
+    ));
+    assert!(receiver.try_recv().is_err());
+}

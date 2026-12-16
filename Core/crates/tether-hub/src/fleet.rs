@@ -313,7 +313,15 @@ impl LiveHost {
                 revisions.remove(&row.id);
                 continue;
             }
-            if !matches!(row.kind.as_str(), "simulator" | "emulator") {
+            // Keep unknown inventory visible to humans, but never mint a
+            // claim revision for a platform the agent cannot identify.
+            if !matches!(
+                (row.kind.as_str(), row.platform.as_str()),
+                (
+                    "simulator",
+                    "iOS" | "iPadOS" | "tvOS" | "watchOS" | "visionOS"
+                ) | ("emulator", "android" | "Android")
+            ) {
                 continue;
             }
             let prior = old.get(&row.id).filter(|previous| {

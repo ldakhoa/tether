@@ -298,6 +298,10 @@ tether-fleet devices list --platform ios --kind simulator --model 'iPhone 17' --
 tether-fleet devices list --platform android --capabilities end_session,disconnect_grace
 ```
 
+The hub only issues agent revisions for simulators reporting iOS, iPadOS,
+watchOS, tvOS or visionOS and emulators reporting Android. An unknown or
+contradictory platform prevents a claim, even with a pinned ID.
+
 `ios` includes iPadOS. `--model` matches the exact reported model, including case.
 OS versions compare numerically with inclusive bounds and zero-filled missing
 components. For example, `18.10` is newer than `18.9` and `--max-os 18` means
