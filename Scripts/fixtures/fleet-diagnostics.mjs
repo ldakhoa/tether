@@ -118,7 +118,9 @@ export function ownershipSample(stderr) {
 // malformed samples and incomplete log lines. Each clock starts at receipt.
 export function proofStages(stderr, role) {
     const stages = role === 'hub' ? ['received', 'dequeued', 'authorized', 'sent', 'header', 'forwarded']
-        : role === 'host' ? ['received', 'provider', 'completed', 'replied'] : null
+        : role === 'host' ? ['received', 'provider', 'completed', 'replied']
+        : role === 'callback' ? ['received', 'registry', 'renewed'] : null
+    const prefix = role === 'callback' ? 'Fleet callback ' : 'Fleet proof '
     if (!stages) return
     let checks = 0
     let lastUs = {}
@@ -126,8 +128,8 @@ export function proofStages(stderr, role) {
     let next = 0
     let previous = 0
     for (const line of stderr.split(/\r?\n/).slice(0, -1)) {
-        if (!line.startsWith('Fleet proof ')) continue
-        const match = /^Fleet proof ([a-z]+) (\d+)$/.exec(line)
+        if (!line.startsWith(prefix)) continue
+        const match = /^([a-z]+) (\d+)$/.exec(line.slice(prefix.length))
         if (!match || match[1] !== stages[next]) return
         if (!next) {
             checks++

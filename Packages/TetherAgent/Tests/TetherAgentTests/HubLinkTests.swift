@@ -161,6 +161,90 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         await sessions.endAll()
     }
 
+    @Test func localProofRequiresTheCurrentLinkAndNamedHold() async throws {
+        let fixture = Fixture()
+        let id = "FAKE-IPHONE"
+        var device = FakeBackend.sampleDevices()[0]
+        fixture.backend.setDevices([device])
+        await fixture.registry.refresh()
+        let sessions = await DeviceSessions.serving(fixture.registry)
+        // The browser registry stays booted while the agent registry changes.
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.server)
+        let desk = PairingDesk(server: server)
+        let host = LinkHost(owner: link, generation: 0, desk: desk, sessions: sessions, registry: fixture.registry)
+        let old = LinkHost(owner: link, generation: -1, desk: desk, sessions: sessions, registry: fixture.registry)
+        link.setAllowsAgents(true)
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .verifyBooted) != .granted)
+        #expect(await sessions.state(of: id) == nil)
+        try #require(await host.agentAccess(device: id, owner: "worker", request: .claim) == .granted)
+        #expect(await host.agentAccess(device: id, owner: "other", request: .verifyBooted) != .granted)
+        #expect(await old.agentAccess(device: id, owner: "worker", request: .verifyBooted) != .granted)
+        let cancelled = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await host.agentAccess(device: id, owner: "worker", request: .verifyBooted) == .granted
+        }.value
+        #expect(!cancelled)
+        link.setAllowsAgents(false)
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .verifyBooted) != .granted)
+        link.setAllowsAgents(true)
+        for state in DeviceState.allCases {
+            device.state = state
+            fixture.backend.setDevices([device])
+            await fixture.registry.refresh()
+            let booted = await host.agentAccess(device: id, owner: "worker", request: .verifyBooted)
+            let shutDown = await host.agentAccess(device: id, owner: "worker", request: .verifyShutdown)
+            #expect((booted == .granted) == (state == .booted))
+            #expect((shutDown == .granted) == (state == .shutdown))
+        }
+        device.state = .booted
+        fixture.backend.setDevices([device])
+        await fixture.registry.refresh()
+        try #require(await host.agentAccess(device: id, owner: "worker", request: .verifyBooted) == .granted)
+        await host.releaseAgent(device: id, owner: "worker")
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .verifyBooted) != .granted)
+        #expect(await sessions.state(of: id) == nil)
+        #expect(fixture.backend.bootOptions.isEmpty)
+        await link.stop()
+        await sessions.endAll()
+    }
+
+    @Test func localProofRejectsConflictsAndCanonicalAliases() async throws {
+        let other = FakeBackend(id: "other", devices: [])
+        let fixture = Fixture(registryBackends: { [$0, other] })
+        let id = "CAF\u{C9}"
+        let alias = "CAFE\u{301}"
+        var device = DeviceDescriptor(id: DeviceID(id), name: "Phone", kind: .emulator, platform: .android,
+                                      osVersion: "15", modelName: "Phone", state: .shutdown, backendID: fixture.backend.id)
+        fixture.backend.setDevices([device])
+        await fixture.registry.refresh()
+        // Keep the hold and session inventory unchanged to exercise the
+        // agent registry check independently of session update delivery.
+        let sessions = DeviceSessions { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(device)])
+        let server = try await makeServer(sessions: sessions)
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test", agents: fixture.server)
+        let host = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: sessions, registry: fixture.registry)
+        link.setAllowsAgents(true)
+        try #require(await sessions.claimAgent(id, owner: "worker") == .granted)
+        try #require(await host.agentAccess(device: id, owner: "worker", request: .verifyShutdown) == .granted)
+        #expect(await host.agentAccess(device: alias, owner: "worker", request: .verifyShutdown) != .granted)
+        other.setDevices([DeviceDescriptor(id: DeviceID(id.lowercased()), name: "Other", kind: .simulator, platform: .iOS,
+                                           osVersion: "26.3", modelName: "Other", state: .shutdown, backendID: other.id)])
+        await fixture.registry.refresh()
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .verifyShutdown) != .granted)
+        other.setDevices([])
+        device.kind = .physical
+        fixture.backend.setDevices([device])
+        await fixture.registry.refresh()
+        #expect(await host.agentAccess(device: id, owner: "worker", request: .verifyShutdown) != .granted)
+        #expect(await sessions.renewAgent(id, owner: "worker") == nil)
+        await link.stop()
+        await sessions.endAll()
+    }
+
     @Test func dedicatedBootChecksTheNamedLeaseAndMacCapacity() async throws {
         let fixture = Fixture()
         let sessions = DeviceSessions(fleetAgentsOnly: true) { _ in }

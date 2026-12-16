@@ -340,6 +340,7 @@ final class LinkHost: FfiHubLinkHost {
     private let generation: Int
     private let desk: PairingDesk
     private let sessions: DeviceSessions?
+    private let registry: DeviceRegistry?
     private let videos: FlowVideos?
 
     init(owner: HubLink, generation: Int, desk: PairingDesk, sessions: DeviceSessions?, registry: DeviceRegistry?) {
@@ -347,6 +348,7 @@ final class LinkHost: FfiHubLinkHost {
         self.generation = generation
         self.desk = desk
         self.sessions = sessions
+        self.registry = registry
         if let registry, let sessions {
             videos = FlowVideos(registry: registry, sessions: sessions)
         } else {
@@ -413,6 +415,23 @@ final class LinkHost: FfiHubLinkHost {
         }
         guard let sessions, current() else {
             return .refused(message: "Device sessions are unavailable.")
+        }
+        if request == .verifyBooted || request == .verifyShutdown {
+            // Local proofs require the agent registry's exact device, not a
+            // browser inventory or the last state reported to the hub.
+            let timer = FleetLocalProofTimer()
+            let expected: DeviceState = request == .verifyBooted ? .booted : .shutdown
+            guard let registry, let registered = await registry.virtualDeviceCheck(device, state: expected) else {
+                return .refused(message: "Local device unavailable.")
+            }
+            timer.mark(.registry)
+            let permitted: @Sendable () -> Bool = { current() && registered() }
+            guard permitted(), await sessions.renewAgent(device, owner: owner, current: permitted) == nil else {
+                return .refused(message: "Local device unavailable.")
+            }
+            timer.mark(.renewed)
+            guard permitted() else { return .refused(message: "Local device unavailable.") }
+            return .granted
         }
         if request == .renew {
             if let refusal = await sessions.renewAgent(device, owner: owner, current: current) {

@@ -257,6 +257,8 @@ pub enum FfiAgentRequest {
     Renew,
     BeginFlowStart,
     BeginFlowRestart,
+    VerifyBooted,
+    VerifyShutdown,
 }
 
 #[derive(uniffi::Enum)]

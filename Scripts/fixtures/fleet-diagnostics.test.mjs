@@ -138,3 +138,16 @@ test('renewal breakdown binds one bounded sample to the peak of its lease', () =
         assert.deepEqual(leaseEndings(bad), [])
     }
 })
+
+test('separates the Mac registration lookup and lease renewal from the Rust provider clock', () => {
+    const start = 'Fleet callback received 2\nFleet callback registry 81\n'
+    const first = 'Fleet proof received 0\n' + start + 'Fleet callback renewed 112\n'
+    assert.deepEqual(proofStages(first + start, 'callback'), {
+        checks: 2, lastUs: { received: 2, registry: 81 },
+        maxUs: { received: 2, registry: 81, renewed: 112 },
+    })
+    assert.deepEqual(proofStages(first, 'host').lastUs, { received: 0 })
+    for (const invalid of ['renewed 80', 'renewed 92 private', 'received 2', 'unknown 90']) {
+        assert.equal(proofStages(start + 'Fleet callback ' + invalid + '\n', 'callback'), undefined)
+    }
+})

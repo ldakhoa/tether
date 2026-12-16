@@ -386,21 +386,18 @@ impl DeviceAgent for RemoteAgent {
             };
         }
         if matches!(request.tool.as_str(), local::CHECK | local::CHECK_SHUTDOWN) {
-            let expected = if request.tool == local::CHECK_SHUTDOWN {
-                DeviceState::Shutdown
+            // The Mac verifies the exact virtual registration, expected state
+            // and named lease together. Never authorize using the hub inventory.
+            let verify = if request.tool == local::CHECK_SHUTDOWN {
+                FfiAgentRequest::VerifyShutdown
             } else {
-                DeviceState::Booted
+                FfiAgentRequest::VerifyBooted
             };
             if request.arguments.len() == 1
                 && let Some(nonce) = request.arguments.get("nonce").and_then(Value::as_str)
                 && let Some(text) = local::proof(&self.lease.device, nonce)
-                && self
-                    .tools
-                    .registry
-                    .exact_virtual_device(&self.lease.device)
-                    .await
-                    .is_some_and(|device| device.state == expected)
-                && self.renew().await
+                && !cancel.is_cancelled()
+                && self.lease.access(verify).await.is_ok()
                 && !cancel.is_cancelled()
             {
                 return Reply::Done { text };

@@ -1379,9 +1379,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             const relay = proofStages(relayProcess.errors.slice(hubOffset), 'hub')
             const hostLog = hostProcess.errors.slice(hostOffset)
             const host = proofStages(hostLog, 'host')
+            const callback = proofStages(hostLog, 'callback')
             const endings = leaseEndings(hostLog)
             if (endings.length) context.diagnostic('Lease endings ' + JSON.stringify(endings))
-            if (relay || host) context.diagnostic('Ownership stages ' + JSON.stringify({ relay, host }))
+            if (relay || host || callback) context.diagnostic('Ownership stages ' + JSON.stringify({ relay, host, callback }))
         }
     }
     async function runExternalSuite(target, previousRun) {
