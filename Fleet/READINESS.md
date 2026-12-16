@@ -1879,6 +1879,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E324 · P0-04 / P1-02 · 832a270e local debug Scripts/test-flow-live.sh ios-suite (26.3) and android-suite (15) with TETHER_TEST_SHUTDOWN_LOSS=1 TETHER_TEST_SUITE_TIMEOUT=1 passed in 36.51 and 34.39 s. After SIGKILL doctor failed, retained the marker and replacement denied access. After native exit and manual recovery in disposable state doctor passed and inventory returned. TETHER_TEST_MCP_BOOT_LOSS=1 also passed on both (22.16 and 24.90 s), including denied access, marker retention and Watch closure. All 83 Node fixtures passed. Hosted runs and automatic recovery are separate gates.
 
+- E325 · P1-02 / L6 · At 05c7fc69 a paused-clock Mac test received a Watch reply header when renewal became ready at the exact idle deadline. a3f8b52c guards both capture and writing before and after each poll. Local tether-hub-link 88 passed including renewal at expiry, resuming a partial header at expiry and single release. Formatting and strict Clippy passed. The fixture used a synthetic empty frame. It did not demonstrate real image disclosure or test a stalled Mac in CI.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
