@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use http::StatusCode;
@@ -13,6 +14,19 @@ pub struct Actor {
     pub token_id: Option<String>,
     pub name: String,
     pub role: Role,
+}
+
+// Only a current roster entry proves authorship. Do not copy names to
+// new history rows or match old rows by a possibly reused display name.
+pub type Contributors<'a> = HashMap<&'a str, &'a str>;
+
+fn contributor<'a>(
+    row: &Row,
+    column: &str,
+    names: &Contributors<'a>,
+) -> rusqlite::Result<Option<&'a str>> {
+    let id = row.get::<_, Option<String>>(column)?;
+    Ok(id.as_deref().and_then(|id| names.get(id).copied()))
 }
 
 #[derive(Debug)]
@@ -165,7 +179,7 @@ fn list(
     database: &Connection,
     sql: &str,
     args: impl rusqlite::Params,
-    row: fn(&Row) -> rusqlite::Result<Value>,
+    row: impl FnMut(&Row) -> rusqlite::Result<Value>,
 ) -> Result<Value> {
     let items = database
         .prepare(sql)?
@@ -373,6 +387,7 @@ pub fn add_build(
     fields: &Value,
     asset: &Asset,
     now: i64,
+    names: &Contributors<'_>,
 ) -> Result<Value> {
     let meta = asset
         .build
@@ -381,11 +396,11 @@ pub fn add_build(
     let app = match_app(database, meta, fields, now)?;
     let review = status(fields, "status")?;
     database.execute(
-        "INSERT INTO builds(app_id,platform,bundle_id,file_version,file_number,version_name,build_number,label,status,uploader,uploaded_at,completed_at,file,bytes,process_name)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+        "INSERT INTO builds(app_id,platform,bundle_id,file_version,file_number,version_name,build_number,label,status,uploader,uploader_id,uploaded_at,completed_at,file,bytes,process_name)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'',?10,?11,?12,?13,?14,?15)",
         params![app, meta.platform, meta.bundle_id, meta.version, meta.number,
             text(fields, "version_name")?, text(fields, "build_number")?, text(fields, "label")?,
-            review, actor.name, now, (review == Some("Done")).then_some(now), asset.file, asset.bytes, meta.process_name],
+            review, actor.id, now, (review == Some("Done")).then_some(now), asset.file, asset.bytes, meta.process_name],
     )?;
     let build_id = database.last_insert_rowid();
     if let Some(body) = fields.get("comment") {
@@ -399,28 +414,42 @@ pub fn add_build(
             now,
         )?;
     }
-    build(database, build_id)
+    build(database, build_id, names)
 }
 
 const BUILD: &str = "SELECT b.*, a.name, COALESCE(b.version_name,b.file_version) AS version, COALESCE(b.build_number,b.file_number) AS number FROM builds b JOIN apps a ON a.id=b.app_id";
 
-fn build_row(row: &Row) -> rusqlite::Result<Value> {
+fn build_row(row: &Row, names: &Contributors<'_>) -> rusqlite::Result<Value> {
     let string = |key: &str| row.get::<_, Option<String>>(key);
     let number = |key: &str| row.get::<_, Option<i64>>(key);
     Ok(
         json!({"id":number("id")?, "app_id":number("app_id")?, "name":string("name")?, "platform":string("platform")?, "bundle_id":string("bundle_id")?,
         "process_name":string("process_name")?, "version_name":string("version")?, "build_number":string("number")?, "version_label":string("label")?, "status_label":string("status")?,
-        "binary":{"version_name":string("file_version")?,"build_number":string("file_number")?}, "uploader":string("uploader")?,
+        "binary":{"version_name":string("file_version")?,"build_number":string("file_number")?}, "uploader":contributor(row, "uploader_id", names)?.unwrap_or_default(),
         "uploaded_at":number("uploaded_at")?, "completed_at":number("completed_at")?, "delete_after":number("delete_after")?, "bytes":number("bytes")?}),
     )
 }
 
-pub fn build(database: &Connection, build_id: i64) -> Result<Value> {
-    Ok(database.query_row(&format!("{BUILD} WHERE b.id=?1"), [build_id], build_row)?)
+pub fn require_build(database: &Connection, build_id: i64) -> Result<()> {
+    database.query_row("SELECT 1 FROM builds WHERE id=?1", [build_id], |_| Ok(()))?;
+    Ok(())
 }
 
-pub fn preview(database: &Connection, build_id: i64, now: i64) -> Result<Value> {
-    let build = build(database, build_id)?;
+pub fn build(database: &Connection, build_id: i64, names: &Contributors<'_>) -> Result<Value> {
+    Ok(
+        database.query_row(&format!("{BUILD} WHERE b.id=?1"), [build_id], |row| {
+            build_row(row, names)
+        })?,
+    )
+}
+
+pub fn preview(
+    database: &Connection,
+    build_id: i64,
+    now: i64,
+    names: &Contributors<'_>,
+) -> Result<Value> {
+    let build = build(database, build_id, names)?;
     let (total, recordings): (i64, i64) = database.query_row(
         "SELECT (SELECT COUNT(*) FROM comments WHERE build_id=?1),
                 (SELECT COUNT(*) FROM recordings WHERE build_id=?1 AND expires_at>?2)",
@@ -429,12 +458,12 @@ pub fn preview(database: &Connection, build_id: i64, now: i64) -> Result<Value> 
     )?;
     let comments = list(
         database,
-        "SELECT id,author,created_at,substr(body,1,280),length(body)>280,mime IS NOT NULL
+        "SELECT id,author_id,created_at,substr(body,1,280),length(body)>280,mime IS NOT NULL
          FROM comments WHERE build_id=?1 ORDER BY id DESC LIMIT 3",
         [build_id],
         |row| {
             Ok(json!({
-                "id": row.get::<_, i64>(0)?, "author": row.get::<_, String>(1)?,
+                "id": row.get::<_, i64>(0)?, "author": contributor(row, "author_id", names)?.unwrap_or("Removed member"),
                 "createdAt": row.get::<_, i64>(2)?, "body": row.get::<_, String>(3)?,
                 "truncated": row.get::<_, bool>(4)?, "image": row.get::<_, bool>(5)?,
             }))
@@ -473,7 +502,7 @@ pub fn installed_build(database: &Connection, receipt: &str, platform: &str) -> 
         .ok()
 }
 
-pub fn builds(database: &Connection, fields: &Value) -> Result<Value> {
+pub fn builds(database: &Connection, fields: &Value, names: &Contributors<'_>) -> Result<Value> {
     let limit = fields["limit"]
         .as_str()
         .and_then(|value| value.parse::<i64>().ok())
@@ -518,12 +547,18 @@ pub fn builds(database: &Connection, fields: &Value) -> Result<Value> {
             limit,
             limit.saturating_mul(page)
         ],
-        build_row,
+        |row| build_row(row, names),
     )?;
     Ok(json!({"items":items,"total":total}))
 }
 
-pub fn edit(database: &Connection, build_id: i64, fields: &Value, now: i64) -> Result<Value> {
+pub fn edit(
+    database: &Connection,
+    build_id: i64,
+    fields: &Value,
+    now: i64,
+    names: &Contributors<'_>,
+) -> Result<Value> {
     let review = status(fields, "status_label")?;
     let has = |key: &str| fields.get(key).is_some();
     changed(database.execute("UPDATE builds SET version_name=CASE WHEN ?2 THEN ?3 ELSE version_name END,
@@ -531,7 +566,7 @@ pub fn edit(database: &Connection, build_id: i64, fields: &Value, now: i64) -> R
         status=CASE WHEN ?8 THEN ?9 ELSE status END,
         completed_at=CASE WHEN NOT ?8 THEN completed_at WHEN ?9='Done' THEN COALESCE(completed_at,?10) ELSE NULL END WHERE id=?1",
         params![build_id,has("version_name"),text(fields,"version_name")?,has("build_number"),text(fields,"build_number")?,has("version_label"),text(fields,"version_label")?,has("status_label"),review,now])?)?;
-    build(database, build_id)
+    build(database, build_id, names)
 }
 
 pub fn remove_build(database: &Connection, build_id: i64) -> Result<Value> {
@@ -558,16 +593,21 @@ pub fn schedule(database: &Connection, build_id: i64, delete: bool, now: i64) ->
     Ok(json!({"ok":true,"delete_after":deadline}))
 }
 
-pub fn comments(database: &Connection, actor: &Actor, build_id: i64) -> Result<Value> {
+pub fn comments(
+    database: &Connection,
+    actor: &Actor,
+    build_id: i64,
+    names: &Contributors<'_>,
+) -> Result<Value> {
     list(
         database,
-        "SELECT id,body,created_at,author,mime,author_id=?2 OR ?3 FROM comments WHERE build_id=?1 ORDER BY id",
+        "SELECT id,body,created_at,author_id,mime,author_id=?2 OR ?3 FROM comments WHERE build_id=?1 ORDER BY id",
         params![build_id, actor.id, actor.role == Role::Admin],
         |row| {
             let comment: i64 = row.get(0)?;
             let attachments = row.get::<_,Option<String>>(4)?.map(|mime| json!({"id":comment,"file_path":format!("/api/v1/comments/{comment}/image"),"mime":mime})).into_iter().collect::<Vec<_>>();
             Ok(
-                json!({"id":comment,"body":row.get::<_,String>(1)?,"created_at":row.get::<_,i64>(2)?,"author":row.get::<_,String>(3)?,"attachments":attachments,"can_delete":row.get::<_,bool>(5)?}),
+                json!({"id":comment,"body":row.get::<_,String>(1)?,"created_at":row.get::<_,i64>(2)?,"author":contributor(row, "author_id", names)?.unwrap_or("Removed member"),"attachments":attachments,"can_delete":row.get::<_,bool>(5)?}),
             )
         },
     )
@@ -587,9 +627,9 @@ pub fn add_comment(
             "Add an image or a comment of up to 10,000 characters.",
         ));
     }
-    build(database, build_id)?;
-    database.execute("INSERT INTO comments(build_id,author_id,author,body,created_at,file,mime) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![build_id,actor.id,actor.name,body,now,image.map(|asset| &asset.file),image.map(|asset|asset.mime)])?;
+    require_build(database, build_id)?;
+    database.execute("INSERT INTO comments(build_id,author_id,author,body,created_at,file,mime) VALUES(?1,?2,'',?3,?4,?5,?6)",
+        params![build_id,actor.id,body,now,image.map(|asset| &asset.file),image.map(|asset|asset.mime)])?;
     Ok(json!({"id":database.last_insert_rowid()}))
 }
 
@@ -605,15 +645,20 @@ pub fn remove_comment(database: &Connection, actor: &Actor, comment: i64) -> Res
     changed(database.execute("DELETE FROM comments WHERE id=?1", [comment])?)
 }
 
-pub fn recordings(database: &Connection, build_id: Option<i64>, now: i64) -> Result<Value> {
+pub fn recordings(
+    database: &Connection,
+    build_id: Option<i64>,
+    now: i64,
+    names: &Contributors<'_>,
+) -> Result<Value> {
     list(
         database,
-        "SELECT id,build_id,author,created_at,expires_at,bytes,mime FROM recordings WHERE (build_id=?1 OR ?1 IS NULL) AND expires_at>?2 ORDER BY id DESC",
+        "SELECT id,build_id,author_id,created_at,expires_at,bytes,mime FROM recordings WHERE (build_id=?1 OR ?1 IS NULL) AND expires_at>?2 ORDER BY id DESC",
         params![build_id, now],
         |row| {
             let recording: i64 = row.get(0)?;
             Ok(
-                json!({"id":recording,"buildId":row.get::<_,i64>(1)?,"author":row.get::<_,String>(2)?,"createdAt":row.get::<_,i64>(3)?,
+                json!({"id":recording,"buildId":row.get::<_,i64>(1)?,"author":contributor(row, "author_id", names)?.unwrap_or_default(),"createdAt":row.get::<_,i64>(3)?,
                 "expiresAt":row.get::<_,i64>(4)?,"fileSize":row.get::<_,i64>(5)?,"mime":row.get::<_,String>(6)?,"url":format!("/api/v1/recordings/{recording}")}),
             )
         },
@@ -627,9 +672,9 @@ pub fn add_recording(
     video: &Asset,
     now: i64,
 ) -> Result<Value> {
-    build(database, build_id)?;
-    database.execute("INSERT INTO recordings(build_id,author,created_at,expires_at,file,mime,bytes) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-        params![build_id,actor.name,now,now+72*3600,video.file,video.mime,video.bytes])?;
+    require_build(database, build_id)?;
+    database.execute("INSERT INTO recordings(build_id,author,author_id,created_at,expires_at,file,mime,bytes) VALUES(?1,'',?2,?3,?4,?5,?6,?7)",
+        params![build_id,actor.id,now,now+72*3600,video.file,video.mime,video.bytes])?;
     let recording = database.last_insert_rowid();
     Ok(json!({"id":recording,"url":format!("/api/v1/recordings/{recording}")}))
 }

@@ -430,6 +430,15 @@ impl Team {
             .filter(|seconds| valid_grace(*seconds))
     }
 
+    /// Stable public IDs survive credential rotation. A removed member's
+    /// ID is never reused, even when the same email rejoins.
+    pub fn contributors(&self) -> crate::library::Contributors<'_> {
+        self.people
+            .iter()
+            .map(|person| (person.id.as_str(), person.name.as_str()))
+            .collect()
+    }
+
     pub fn actor(&self, key: &str) -> Option<crate::library::Actor> {
         let person = self.person(key).ok()?;
         Some(crate::library::Actor {

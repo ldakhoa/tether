@@ -1563,6 +1563,44 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
     let attachment = note["attachments"][0]["file_path"].as_str().unwrap();
     let movie = clip["url"].as_str().unwrap();
 
+    // Names are not identities. Two active people may share a label. A
+    // rename must affect only the caller's own rows, including previews.
+    for (cookie, name) in [(&admin, "Alex"), (&member, "Tester")] {
+        ok(send(
+            &fleet,
+            cookie,
+            "POST",
+            account,
+            json!({"action":"profile","name":name}),
+        )
+        .await);
+    }
+    let other = ok(upload(
+        &fleet,
+        &admin,
+        "/api/v1/builds",
+        multipart("admin.apk", &package, &[]),
+    )
+    .await);
+    assert_eq!(other["uploader"], "Alex");
+    let preview_path = "/api/v1/builds/1/preview";
+    let preview = ok(fleet.get(preview_path, &admin).await);
+    assert_eq!(preview["build"]["uploader"], "Tester");
+    assert_eq!(preview["comments"][0]["author"], "Tester");
+    assert_eq!(ok(fleet.get(comments, &admin).await)[0]["author"], "Tester");
+    let clips_path = "/api/v1/recordings?buildId=1";
+    let recordings = ok(fleet.get(clips_path, &admin).await);
+    assert_eq!(recordings[0]["author"], "Tester");
+    ok(send(
+        &fleet,
+        &member,
+        "POST",
+        account,
+        json!({"action":"profile","name":"Alex"}),
+    )
+    .await);
+    assert_eq!(ok(fleet.get("/api/v1/builds/1", &admin).await), build);
+
     let mut tokens = Vec::new();
     for (name, route, denied) in [
         ("Read", attachment, StatusCode::UNAUTHORIZED),
@@ -1588,6 +1626,35 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
         tokens.push((auth, route, denied));
     }
 
+    // Wait for the server to accept the headers and start reading the
+    // multipart body. Revoke membership while the upload is still in flight.
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::time::{Duration, timeout};
+    let body = multipart("late.apk", &package, &[]);
+    let mut pending = BufReader::new(tokio::net::TcpStream::connect(fleet.address).await.unwrap());
+    let headers = format!(
+        "POST /api/v1/builds HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {member}\r\nContent-Type: {FORM}\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+        fleet.address,
+        fleet.origin(),
+        body.len()
+    );
+    pending
+        .get_mut()
+        .write_all(headers.as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    timeout(Duration::from_secs(5), pending.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(line.trim(), "HTTP/1.1 100 Continue");
+    line.clear();
+    timeout(Duration::from_secs(5), pending.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(line, "\r\n");
     ok(send(
         &fleet,
         &admin,
@@ -1596,6 +1663,14 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
         json!({"action":"remove","id":id}),
     )
     .await);
+    pending.get_mut().write_all(&body).await.unwrap();
+    line.clear();
+    timeout(Duration::from_secs(5), pending.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(line.starts_with("HTTP/1.1 401 "), "{line}");
+    drop(pending);
     let members = ok(fleet.get(account, &admin).await);
     assert_eq!(members["members"].as_array().unwrap().len(), 1);
     assert_eq!(members["members"][0], members["profile"]);
@@ -1608,6 +1683,10 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
         assert_eq!(rejected.json()["error"], "No such team member.");
     }
 
+    let mut masked = build.clone();
+    masked["uploader"] = json!("");
+    let mut retained_note = note.clone();
+    retained_note["author"] = json!("Removed member");
     let check_removed = async |fleet: &Fleet| {
         for (auth, route, denied) in &tokens {
             assert_eq!(
@@ -1618,10 +1697,28 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
                 *denied
             );
         }
-        assert_eq!(ok(fleet.get("/api/v1/builds/1", &admin).await), build);
-        assert_eq!(ok(fleet.get(comments, &admin).await), json!([note]));
-        let clips = ok(fleet.get("/api/v1/recordings?buildId=1", &admin).await);
-        assert_eq!(clips[0]["author"], "Alex");
+        let builds = ok(fleet.get("/api/v1/builds", &admin).await);
+        assert_eq!(builds["total"], 2);
+        assert_eq!(builds["items"], json!([other, masked]));
+        assert_eq!(ok(fleet.get("/api/v1/builds/1", &admin).await), masked);
+        assert_eq!(
+            ok(send(fleet, &admin, "PATCH", "/api/v1/builds/1", json!({})).await),
+            masked
+        );
+        let preview = ok(fleet.get(preview_path, &admin).await);
+        assert_eq!(preview["build"], masked);
+        assert_eq!(preview["comments"][0]["author"], "Removed member");
+        assert_eq!(preview["comments"][0]["body"], "Needs review");
+        assert_eq!(
+            ok(fleet.get(comments, &admin).await),
+            json!([retained_note])
+        );
+        let clips = ok(fleet.get(clips_path, &admin).await);
+        assert_eq!(clips[0]["author"], "");
+        assert_eq!(ok(fleet.get("/api/v1/recordings", &admin).await), clips);
+        for value in [&builds, &preview, &clips, &retained_note] {
+            assert!(!value.to_string().contains(id.as_str().unwrap()));
+        }
         assert_eq!(clips[0]["buildId"], 1);
         assert_eq!(clips[0]["url"], movie);
         for (path, bytes) in [
@@ -1658,6 +1755,8 @@ async fn removing_a_contributor_preserves_reviews_without_transferring_ownership
             .status,
         StatusCode::FORBIDDEN
     );
+    check_removed(&fleet).await;
+    fleet.restart().await;
     check_removed(&fleet).await;
 }
 

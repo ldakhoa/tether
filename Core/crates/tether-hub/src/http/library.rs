@@ -17,7 +17,7 @@ use super::{
     Body, Shared, attachment, bearer, error, header_text, json_response, member, read_json,
     same_origin, secure,
 };
-use crate::accounts::Role;
+use crate::accounts::{Role, Team};
 use crate::library::{self, Actor, Asset, Error, Result, denied, id, invalid, missing, setting};
 use crate::runs;
 
@@ -36,8 +36,16 @@ pub(super) fn authenticate(
     route: &str,
     headers: &HeaderMap,
 ) -> Result<Actor> {
-    shared.refresh();
-    let fleet = shared.fleet();
+    Ok(authenticate_with_team(shared, method, route, headers)?.0)
+}
+
+// Use the same roster for access control and the review's bylines.
+fn authenticate_with_team(
+    shared: &Shared,
+    method: &Method,
+    route: &str,
+    headers: &HeaderMap,
+) -> Result<(Actor, Team)> {
     let reading = *method == Method::GET;
     let webhooks = route.split('/').next() == Some("webhooks");
     let unauthorized = || {
@@ -46,19 +54,22 @@ pub(super) fn authenticate(
             "Sign in to use the build library.".into(),
         )
     };
+    let team;
     let actor = if headers.contains_key(header::AUTHORIZATION) {
+        shared.refresh();
+        team = shared.fleet().team;
         let token = bearer(headers).ok_or_else(unauthorized)?;
-        let (key, token_id) = fleet.team.api_key(token, false).ok_or_else(unauthorized)?;
+        let (key, token_id) = team.api_key(token, false).ok_or_else(unauthorized)?;
         if headers.contains_key(header::ORIGIN) && !same_origin(shared, headers) {
             return Err(denied());
         }
         let writable = webhooks
             || (*method == Method::POST
                 && (matches!(route, "builds" | "comments" | "runs") || route.starts_with("runs/")));
-        if (!reading || webhooks) && (!writable || fleet.team.api_key(token, true).is_none()) {
+        if (!reading || webhooks) && (!writable || team.api_key(token, true).is_none()) {
             return Err(denied());
         }
-        fleet.team.actor(key).map(|mut actor| {
+        team.actor(key).map(|mut actor| {
             actor.token_id = Some(token_id.to_owned());
             actor
         })
@@ -67,7 +78,8 @@ pub(super) fn authenticate(
             return Err(denied());
         }
         let user = member(shared, headers).ok_or_else(unauthorized)?;
-        fleet.team.actor(&user.key)
+        team = shared.fleet().team;
+        team.actor(&user.key)
     }
     .ok_or_else(unauthorized)?;
     if route == "settings" && (actor.token_id.is_some() || (!reading && actor.role != Role::Admin))
@@ -80,7 +92,7 @@ pub(super) fn authenticate(
     {
         return Err(denied());
     }
-    Ok(actor)
+    Ok((actor, team))
 }
 
 pub(super) async fn handle(
@@ -191,8 +203,10 @@ async fn execute(
             .upload
             .map(|upload| upload.prepare(&route, &folder))
             .transpose()?;
-        let actor = authenticate(&worker, &method, &route, &headers)?;
+        // A slow upload, package inspection or another writer can outlive a
+        // membership. Authorize again immediately before the transaction.
         let mut database = worker.history.database();
+        let (actor, team) = authenticate_with_team(&worker, &method, &route, &headers)?;
         let transaction = database.transaction()?;
         let request = Operation {
             method,
@@ -202,7 +216,11 @@ async fn execute(
             actor,
             now: crate::fleet::now(),
         };
-        let mut reply = request.apply(&transaction, prepared.as_ref().map(|(_, asset)| asset))?;
+        let mut reply = request.apply(
+            &transaction,
+            prepared.as_ref().map(|(_, asset)| asset),
+            &team,
+        )?;
         let mut saved = None;
         if let Some((file, asset)) = prepared {
             let path = folder.join(asset.file);
@@ -295,7 +313,12 @@ struct Operation {
 }
 
 impl Operation {
-    fn apply(&self, database: &rusqlite::Connection, asset: Option<&Asset>) -> Result<Reply> {
+    fn apply(
+        &self,
+        database: &rusqlite::Connection,
+        asset: Option<&Asset>,
+        team: &Team,
+    ) -> Result<Reply> {
         let Self {
             method,
             route,
@@ -347,19 +370,28 @@ impl Operation {
             ("POST", ["apps", _, "split"]) => {
                 library::rearrange(database, item()?, None, fields, *now)?
             }
-            ("GET", ["builds"]) => library::builds(database, query)?,
-            ("GET", ["builds", _]) => library::build(database, item()?)?,
-            ("GET", ["builds", _, "preview"]) => library::preview(database, item()?, *now)?,
+            ("GET", ["builds"]) => library::builds(database, query, &team.contributors())?,
+            ("GET", ["builds", _]) => library::build(database, item()?, &team.contributors())?,
+            ("GET", ["builds", _, "preview"]) => {
+                library::preview(database, item()?, *now, &team.contributors())?
+            }
             ("POST", ["builds"]) => {
                 status = StatusCode::CREATED;
-                library::add_build(database, actor, fields, file()?, *now)?
+                library::add_build(database, actor, fields, file()?, *now, &team.contributors())?
             }
-            ("PATCH", ["builds", _]) => library::edit(database, item()?, fields, *now)?,
+            ("PATCH", ["builds", _]) => {
+                library::edit(database, item()?, fields, *now, &team.contributors())?
+            }
             ("DELETE", ["builds", _]) => library::remove_build(database, item()?)?,
             ("POST" | "DELETE", ["builds", _, "schedule-deletion"]) => {
                 library::schedule(database, item()?, method == Method::POST, *now)?
             }
-            ("GET", ["comments"]) => library::comments(database, actor, id(&query["build_id"])?)?,
+            ("GET", ["comments"]) => library::comments(
+                database,
+                actor,
+                id(&query["build_id"])?,
+                &team.contributors(),
+            )?,
             ("POST", ["comments"]) => {
                 status = StatusCode::CREATED;
                 library::add_comment(
@@ -372,9 +404,12 @@ impl Operation {
                 )?
             }
             ("DELETE", ["comments", _]) => library::remove_comment(database, actor, item()?)?,
-            ("GET", ["recordings"]) => {
-                library::recordings(database, query.get("buildId").map(id).transpose()?, *now)?
-            }
+            ("GET", ["recordings"]) => library::recordings(
+                database,
+                query.get("buildId").map(id).transpose()?,
+                *now,
+                &team.contributors(),
+            )?,
             ("POST", ["recordings", "upload"]) => {
                 status = StatusCode::CREATED;
                 library::add_recording(database, actor, id(&query["buildId"])?, file()?, *now)?

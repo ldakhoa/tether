@@ -3,7 +3,7 @@ use rusqlite::{Connection, Row, params};
 use serde_json::{Value, json};
 use tether_hub_link::agent::services::ServiceTier;
 
-use crate::library::{Actor, Error, Result, build, denied, id, invalid, missing};
+use crate::library::{Actor, Error, Result, denied, id, invalid, missing, require_build};
 
 pub mod video;
 
@@ -124,7 +124,7 @@ pub fn create(database: &Connection, actor: &Actor, fields: &Value, now: i64) ->
         .map(id)
         .transpose()?;
     if let Some(build_id) = build_id {
-        build(database, build_id)?;
+        require_build(database, build_id)?;
     }
     let run = uuid::Uuid::new_v4().to_string();
     let tier = fields

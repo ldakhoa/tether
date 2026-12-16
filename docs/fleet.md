@@ -459,6 +459,24 @@ identifiers for iOS and Android. Choose **Manage App** to move a platform to ano
 it into its own app, rename an app or delete it. Comments, recordings and run results stay with
 the build. **Deleting an app immediately deletes its builds and their associated material.**
 
+### Who appears on a review
+
+When an administrator removes someone, their builds, image comments and recordings
+stay available under the usual access and retention rules. On the next load, the
+build and recording omit the person's name and the comments say **Removed member**.
+Renaming an active account updates its bylines. Rejoining with the same email or
+name does not restore the old account's comment permissions. Removing an account
+leaves the content intact, including any names in the files or comment text.
+
+The hub uses account IDs for these bylines. After the schema 11 upgrade, earlier
+builds and recordings have no displayed uploader because the old rows stored only
+a name. Comments already have IDs. The migration preserves the older strings in
+private storage. Protect backups and restore the database and roster together.
+A snapshot taken before removal can restore the former member and their access.
+Review the [restore checklist](#running-the-hub) before reconnecting.
+
+### Finding and testing builds
+
 Builds are grouped by version. On a wider screen, **Find an app** appears for more than six apps;
 on a narrow screen, open the app menu. Search by label or version and filter by review status. Editing
 the version or build number only changes how the build is displayed. Clear it to restore the

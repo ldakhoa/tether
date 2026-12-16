@@ -757,7 +757,8 @@ async fn library_file(
         let database = shared.history.database();
         let download = library::download(&database, "builds", id, crate::fleet::now())
             .map_err(|_| "Choose an existing build whose review is not Done.")?;
-        let info = library::build(&database, id).map_err(|_| "No such build.")?;
+        let info = library::build(&database, id, &library::Contributors::new())
+            .map_err(|_| "No such build.")?;
         let expected = match platform {
             Platform::Ios => "ios",
             Platform::Android => "android",

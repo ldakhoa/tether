@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::*;
 use crate::accounts::Role;
 use crate::archive::Metadata;
-use crate::library::{Actor, Asset, add_build, edit};
+use crate::library::{Actor, Asset, Contributors, add_build, edit};
 use crate::webhooks::{approve, destination, remove, save};
 
 const URL: &str = "https://hooks.example.com/reviews";
@@ -45,12 +45,27 @@ fn database() -> Connection {
             number: None,
         }),
     };
-    add_build(&database, &actor, &json!({"status":"Done"}), &asset, now()).unwrap();
+    add_build(
+        &database,
+        &actor,
+        &json!({"status":"Done"}),
+        &asset,
+        now(),
+        &Contributors::new(),
+    )
+    .unwrap();
     database
 }
 
 fn review(database: &Connection, status: &str) {
-    edit(database, 1, &json!({"status_label":status}), now()).unwrap();
+    edit(
+        database,
+        1,
+        &json!({"status_label":status}),
+        now(),
+        &Contributors::new(),
+    )
+    .unwrap();
 }
 
 fn count(database: &Connection) -> i64 {
@@ -65,7 +80,14 @@ fn count(database: &Connection) -> i64 {
 fn only_committed_review_changes_queue_a_snapshot() {
     let mut database = database();
     review(&database, "Done");
-    edit(&database, 1, &json!({"version_label":"QA"}), now()).unwrap();
+    edit(
+        &database,
+        1,
+        &json!({"version_label":"QA"}),
+        now(),
+        &Contributors::new(),
+    )
+    .unwrap();
     review(&database, "In Progress");
     assert_eq!(count(&database), 0);
     let transaction = database.transaction().unwrap();

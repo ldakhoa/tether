@@ -71,6 +71,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE flow_runs ADD COLUMN report_deadline INTEGER;
      CREATE INDEX flow_runs_by_deadline ON flow_runs(report_deadline)
      WHERE status='running' AND report_deadline IS NOT NULL;",
+    // The roster lives in hub.json. A legacy display name cannot establish
+    // who contributed a particular file. Leave unknown IDs unset.
+    "ALTER TABLE builds ADD COLUMN uploader_id TEXT;
+     ALTER TABLE recordings ADD COLUMN author_id TEXT;",
 ];
 
 /// One report, as the hub records it.
@@ -556,9 +560,64 @@ mod tests {
             .unwrap();
         migrate(&mut database).unwrap();
         migrate(&mut database).unwrap();
-        let build = crate::library::build(&database, 1).unwrap();
+        let build =
+            crate::library::build(&database, 1, &crate::library::Contributors::new()).unwrap();
         assert_eq!(build["bundle_id"], "org.example.old");
         assert_eq!(build.get("process_name"), Some(&serde_json::Value::Null));
+    }
+
+    #[test]
+    fn contributor_migration_is_atomic_and_never_infers_identity_from_a_label() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..10] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "PRAGMA user_version = 10;
+             INSERT INTO apps(name, created_at) VALUES('Test', 10);
+             INSERT INTO builds(app_id,platform,uploader,uploaded_at,file,bytes)
+                  VALUES(1,'android','Alex',11,'old.apk',120);
+             INSERT INTO recordings(build_id,author,created_at,expires_at,file,mime,bytes)
+                  VALUES(1,'Alex',12,123,'old.webm','video/webm',45);
+             INSERT INTO comments(build_id,author_id,author,body,created_at)
+                  VALUES(1,'old-id','Alex','Check this',13);
+             ALTER TABLE recordings ADD COLUMN author_id TEXT;",
+        )
+        .unwrap();
+        // Simulate the second ALTER failing after the first one succeeded.
+        assert!(migrate(&mut db).is_err());
+        let version = |db: &Connection| {
+            db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(version(&db), 10);
+        assert!(db.prepare("SELECT uploader_id FROM builds").is_err());
+        db.execute_batch("ALTER TABLE recordings DROP COLUMN author_id;")
+            .unwrap();
+        migrate(&mut db).unwrap();
+        migrate(&mut db).unwrap();
+        assert_eq!(version(&db), MIGRATIONS.len() as i64);
+        let names = crate::library::Contributors::from([("replacement", "Alex")]);
+        let review = crate::library::preview(&db, 1, 99, &names).unwrap();
+        assert_eq!(review["build"]["uploader"], "");
+        assert_eq!(review["build"]["bytes"], 120);
+        assert_eq!(review["comments"][0]["author"], "Removed member");
+        assert_eq!(review["comments"][0]["body"], "Check this");
+        let videos = crate::library::recordings(&db, Some(1), 99, &names).unwrap();
+        assert_eq!(videos[0]["author"], "");
+        assert_eq!(videos[0]["fileSize"], 45);
+        let names = crate::library::Contributors::from([("old-id", "Renamed")]);
+        let review = crate::library::preview(&db, 1, 99, &names).unwrap();
+        assert_eq!(review["comments"][0]["author"], "Renamed");
+        assert_eq!(review["build"]["uploader"], "");
+        let old: (String, String) = db
+            .query_row(
+                "SELECT b.uploader,r.author FROM builds b JOIN recordings r ON b.id=r.build_id",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(old, ("Alex".into(), "Alex".into()));
     }
 
     #[test]

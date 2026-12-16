@@ -405,6 +405,8 @@ E394 L1 L4 AUTH · Core/crates/tether-core/tests/device_holds.rs pinned_tap_inte
 
 E395 L1 USB · App/Tests/FleetUSBTests.swift, TetherCore/DeviceRegistry and TetherRemoteHost/DeviceSessions+Registry. Run xcodebuild test for the macOS Tether scheme with -only-testing:TetherTests/FleetUSBTests. Verify independent unshare and unplug paths, a fresh session and denial of stale grants.
 
+E396 AUTH-MEMBER · H/src/accounts.rs, H/src/history.rs migration 11, H/src/http/library.rs, H/src/library.rs and H/tests/library.rs. From Core run cargo test --locked -p tether-hub --lib --test library contributor. Follow docs/fleet.md for backup and restore. Compare pin #1327 and CHANGELOG L45, including images and deletion rights.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
