@@ -274,6 +274,8 @@ E319 L1 / L3 / P0-04 · dfe2d475, 15d2c7ae, DeviceSessions+Starts.swift, hub_lin
 E320 L1 / P0-04 / P1-02 · 9ae70497, interruptQueuedBoot in Scripts/test-flow-fleet.mjs, fleet-devices.yml and docs/fleet-cli.md.
 E321 P0-02 / P1-02 · Hosted 49750119508 at 228a88fa and 1580a6a7 Scripts/fixtures/live-report.mjs and tests.
 E322 L1 / MEDIA · 95699dfb, local Scripts/test-flow-fleet.mjs and separate APFS volume video checks.
+E323 P0-04 / L6 · 27a4d88a Core/crates/tether-fleet/src/doctor/worker.rs and tests/cli.rs, SessionShutdownStore.swift, docs/fleet-cli.md.
+E324 P0-04 / P1-02 · 832a270e Scripts/fixtures/fleet-shutdown.mjs, Scripts/test-flow-fleet.mjs, local iOS and Android interruption drills.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
