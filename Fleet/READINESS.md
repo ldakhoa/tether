@@ -61,6 +61,32 @@ evidence, unresolved differences and next checks. A running job is unverified.
    measurement protocol and release report. Review each increment and push
    only to fleet. Never merge into main without explicit user approval.
 
+### Closed beta decision
+
+**Hold invitations.** The last assessed remote Fleet revision is `202de47e`.
+A developer can demonstrate the local flow with disposable virtual devices,
+synthetic accounts and test data. Avoid exposing the demo to the Internet or
+connecting it to a team's repositories, real credentials or shared devices.
+
+The proposed first beta audience is one invited team
+using self-hosted virtual devices for browser sessions, agents and CI. The
+decision below covers that scope only. Full production approval still requires
+the whole checklist. No release or invitation is authorized by this assessment.
+
+| Gate and source | Required observations on one candidate | Implementation, status and evidence | Remaining proof |
+| --- | --- | --- | --- |
+| Build and guests · CI, CI-FRAME, U4 | A clean installation serves both clients. A real iOS simulator and Android emulator each complete owner handoff, frame, tap, text verification, CI run and teardown locally and in CI. | Blocked · fleet-frame, fleet-android-agent, fleet-devices and Core workflows. E402–403, E405. | Repeat after both failures are resolved. Android agent-only coverage omits the hub, Mac provider and CI lease. Keep the self-hosted runner's trust restrictions. |
+| Exclusive control · L1–4, AUTH, U2 | Race a person, MCP and a CI job on the same device. One owner wins. Another device progresses. Revoke the winner mid-session. Reconnect never restores stale rights or repeats a command. | Partial · Hub lease and queue, Mac DeviceSessions, HubLink, member and token enforcement. E384, E396–397, E399, E402–403. | Two independent Macs, active viewer, role loss, withheld reply and queue pressure on the candidate. |
+| Recovery · L5–6, SAFE, U2 U4 | Interrupt boot, input and cleanup. Lose the hub or Mac. A fresh CI lease sees no previous login, clipboard, permissions or network state. Shared developer state survives. | Partial · FleetWorkerPool, DeviceSessions, worker journals and guest fixtures. E361–364, E389, E392, E403. | Exercise both guest types under real contention, full disk and reboot. Confirm quarantined devices stay unavailable until reconciled. |
+| Bounded sessions · SAFE-WS, PERF, U4 | Stall and cancel a reader during a transfer. Neighboring control stays responsive. Memory stabilizes, connections end and all leases return. | Blocked · hub circuits and RemoteChannel. E367, E370, E388, E405. | Resolve the stalled reader. Publish sustained CPU, memory, latency and cleanup measurements for the offered concurrency. |
+| Team setup and exit · SET, OPS, UX1–3, U3 U4 | A new operator installs the candidate and invites a teammate over trusted HTTPS. On desktop and phone they join, use Web Remote, end a session and find its result. Restore the previous build with its matching state and reconcile revoked access before reconnecting. | Partial · Fleet setup, doctor, proxy, Team, Sessions and Web Remote. E142, E366, E386, E397. | Clean host, real certificate and WSS, remote mobile browser, support contact, documented limits and a rollback rehearsal using the actual version pair. |
+
+Pause a trial on unexpected control, action replay, residual private data,
+unbounded growth or lost cleanup. Stop new admissions, isolate affected workers,
+preserve redacted evidence and follow the [rollback procedure](../docs/fleet.md).
+Record candidate SHA, package and image identities, operator, observed failures
+and the decision before inviting anyone.
+
 ### Active release blockers after the Sessions check
 
 The goal above still applies after a handoff. Start with the first unverified P0
@@ -2164,6 +2190,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 - E403 · L1 / L3 / AUTH / CI-FRAME · The [hosted Core run](https://github.com/ldakhoa/tether/actions/runs/49813581759) on 202de47e passed both Linux jobs and Mac format and Clippy. The Mac test for the first connection callback saw Disconnected first. A watch receiver retains only the latest value. Deliver the initial state and every transition in order through HostActions outside the watch lock. Preserve snapshots for status displays. The Swift regression on d7bc140f also reproduced pending checks becoming valid after the first welcome and after an identical reconnect. Rotate connection identity at welcome. Explicit stop before welcome reports Connecting and Stopped once. A reconnect to the same Mac name and ID drops all three pending operations. The hosted link gate now requires the new reconnect and inventory checks. Local Rust format, strict Clippy, 367 tests (one manual benchmark excluded), 27 Agent tests, 10 verifier cases and both builds passed. Repeated both Mac FFI status tests 100 times and both connector tests 20 times each with zero failures. Seven required Mac link cases passed under the exact CI filter. Local Chrome and demo run passed 49 of 52 including simultaneous human, MCP and CI claims, hub loss, permissions and per-Mac isolation. Six demo clients each received eight grants, waiting through five grants at most including their own. The three disk-reserve skips passed on a disposable 2 GiB APFS volume. A separate full 128 MiB journal image refused a cold boot before any step and recovered after restart. Another 97 JavaScript fixtures and five simulator guard tests passed. Hosted [hub image](https://github.com/ldakhoa/tether/actions/runs/49813581701), [Android agent](https://github.com/ldakhoa/tether/actions/runs/49813581910) and [dashboard](https://github.com/ldakhoa/tether/actions/runs/49813581532) passed on 202de47e. Its [iOS handoff step](https://github.com/ldakhoa/tether/actions/runs/49813581417/job/153476835006) failed. These hosted runs precede E401–403. Independent Macs and hosted verification of this fix remain open.
 
 - E404 · CONTRACT / L2 / L7 · Added [operation-by-operation checks](AGENT-OPERATIONS.md) to 8dd54c3c. The pinned vocabulary and iOS provider list have 16 entries each. The Android provider declares 14, excluding launch environment and keyboard language reset. Thirteen rows have partial evidence and three are open. None is closed. Tether drops unknown device names and stages build bytes over an authorized circuit. The pin forwards unknown capability names and includes an installer ticket with a legacy path. Record differences separately from platform tests. The index checker also verifies the SHA-256 of four pinned source files and compares declarations without importing code. Require valid local evidence IDs. No additional guest, CI or compatibility result follows from this index.
+
+- E405 · BETA / CI / SAFE · 16 Dec, assessment of the pushed build 202de47e and local fixes through b92a7481. The [dashboard](https://github.com/ldakhoa/tether/actions/runs/49813581532), [image](https://github.com/ldakhoa/tether/actions/runs/49813581701) and [Android agent](https://github.com/ldakhoa/tether/actions/runs/49813581910) completed successfully. Core failed on Mac status ordering. The [iOS job](https://github.com/ldakhoa/tether/actions/runs/49813581417/job/153476835006) failed the interactive step, passed cold boot, pool and clipboard steps and was still running at review. A local reader regression against b92a7481 drained all 24 MiB sent to an unconsumed Swift sequence and cancellation left the connection open on both TCP and WebSocket. Test-only guest demos remain possible. No beta approved.
 
 ## Measurement and release protocol
 

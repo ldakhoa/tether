@@ -427,6 +427,8 @@ E403 L1 L3 AUTH CI-FRAME · Core/crates/tether-hub-link/src/connector.rs HostAct
 
 E404 CONTRACT L2 L7 · AGENT-OPERATIONS.md links to the three pinned declaration files and the relay. Verify Fleet/Tests/check_reference.py both offline and with a local copy of the pinned tree. Run python3 -I -B -m unittest discover -s Fleet/Tests -p test_check_reference.py for missing, duplicated and renamed operations, wrong platforms, incomplete evidence and source drift.
 
+E405 BETA · User question on 16 Dec about launch readiness. See the proposed invitation criteria in READINESS.md, the five GitHub Actions links at E403 and E405, docs/fleet.md for isolated backup and restore, and fleet-devices.yml for the restricted self-hosted path. Collect all results against the same candidate before a go decision.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

@@ -1,5 +1,6 @@
 # Fleet dashboard
 
+See the [closed beta decision](READINESS.md#closed-beta-decision) before inviting a team.
 See the [production readiness checklist](READINESS.md) for scope, evidence and remaining work.
 The [behavior checks](BEHAVIORS.md) track the pinned roadmap and release history.
 The [source register](SOURCES.md) covers documentation, CLI, API and linked work.
