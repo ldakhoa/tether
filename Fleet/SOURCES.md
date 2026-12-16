@@ -198,6 +198,7 @@ E243 Local #202 headless portrait video checks at 42b1dbe6 using 9c09cca3 debug 
 E244 Hosted 41e0e9a1 [iOS](https://github.com/ldakhoa/tether/actions/runs/49684561220) and local retirement diagnostics / Swift sampling checks.
 E245 Local two-member Watch regression for E244 at 47ad38bb.
 E246 Local provider deadline and replacement checks at 58a13242 and f26499c5, with shutdown races on both virtual platforms.
+E247 Local multi-process contention at 1d5cca1b using 58a13242 debug binaries.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
