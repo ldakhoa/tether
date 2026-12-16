@@ -622,6 +622,85 @@ struct SessionCleanupTests {
         await worker.endAll()
     }
 
+    @Test(arguments: [false, true])
+    func pressureOnlyRetiresAnArmedIdlePrivateGuest(emulator: Bool) async throws {
+        let ends = Shared(0)
+        let clock = DelayedClock()
+        let stop: @Sendable () -> Void = { ends.withLock { $0 += 1 } }
+        let sessions = DeviceSessions(clock: clock, fleetAgentsOnly: true, afterSingleUse: stop) { _ in
+            Issue.record("The provider owns guest retirement")
+        }
+        let warm = SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false, isEmulator: emulator)
+        let other = SessionDevice(id: "other", name: "Other", isRunning: true, isReal: false)
+        await sessions.update(devices: [warm])
+        #expect(await !sessions.retireIdleWorker("one") { true })
+        await sessions.expireUnusedWorker(after: 10)
+        for ineligible in [
+            [], [other], [warm, other],
+            [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: true)],
+            [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)],
+            [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false, isStarting: true)],
+        ] {
+            // update(devices:) merges partial observations. Give each inventory
+            // its own worker so omitted devices are actually absent.
+            let candidate = DeviceSessions(clock: clock, fleetAgentsOnly: true, afterSingleUse: stop) { _ in }
+            await candidate.update(devices: ineligible)
+            await candidate.expireUnusedWorker(after: 10)
+            #expect(await !candidate.retireIdleWorker("one") { true })
+            await candidate.endAll()
+        }
+        #expect(await !sessions.retireIdleWorker("one") { false })
+        #expect(await !sessions.fleetInventory().retiring)
+        #expect(ends.withLock { $0 } == 0)
+        #expect(await sessions.retireIdleWorker("one") { true })
+        #expect(await sessions.fleetInventory().retiring)
+        #expect(await !sessions.workerClaimed)
+        #expect(await !sessions.retireIdleWorker("one") { true })
+        #expect(await sessions.claimAgent("one", owner: "late") != .granted)
+        clock.advance(11)
+        await sessions.tick()
+        await sessions.endAll()
+        #expect(ends.withLock { $0 } == 1)
+        for shared in [DeviceSessions(clock: clock) { _ in }, DeviceSessions(clock: clock, fleetAgentsOnly: true) { _ in }] {
+            await shared.update(devices: [warm])
+            await shared.expireUnusedWorker(after: 10)
+            #expect(await !shared.retireIdleWorker("one") { true })
+            #expect(await shared.claimAgent("one", owner: "allowed") == .granted)
+            await shared.endAll()
+        }
+    }
+
+    @Test func pressureAndFirstClaimAreMutuallyExclusive() async throws {
+        for turn in 0..<32 {
+            let ends = Shared(0)
+            let sessions = DeviceSessions(fleetAgentsOnly: true, afterSingleUse: { ends.withLock { $0 += 1 } }) { _ in }
+            await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+            await sessions.expireUnusedWorker(after: 60)
+            let won: Bool
+            let retired: Bool
+            if turn == 0 {
+                won = await sessions.claimAgent("one", owner: "ci") == .granted
+                try #require(won)
+                retired = await sessions.retireIdleWorker("one") { true }
+            } else {
+                async let claim = sessions.claimAgent("one", owner: "ci")
+                async let reclaim = sessions.retireIdleWorker("one") { true }
+                (won, retired) = await (claim == .granted, reclaim)
+            }
+            try #require(won != retired)
+            #expect(await sessions.workerClaimed == won)
+            #expect(await sessions.fleetInventory().retiring == retired)
+            if won {
+                #expect(ends.withLock { $0 } == 0)
+                #expect(await sessions.renewAgent("one", owner: "ci") == nil)
+                #expect(await sessions.agentDone("one", agent: .agent(name: "ci")))
+            }
+            #expect(await !sessions.retireIdleWorker("one") { true })
+            await sessions.endAll()
+            #expect(ends.withLock { $0 } == 1)
+        }
+    }
+
     @Test func unusedWorkerExpiresOnceEvenWhenTheTimerAndFirstClaimRace() async {
         let clock = ManualSessionClock()
         let ends = Shared(0)

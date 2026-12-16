@@ -633,7 +633,28 @@ public actor DeviceSessions {
 
     private func checkUnusedWorker(at now: Date) {
         guard let unusedDeadline, now >= unusedDeadline else { return }
-        self.unusedDeadline = nil
+        retireUnusedWorker()
+    }
+
+    /// A private worker can give back its unused warm device under memory
+    /// pressure. Race the first claim on this actor and seal before notifying
+    /// the daemon. Only the provider may retire the device and release its slot.
+    public func retireIdleWorker(
+        _ deviceID: String, underPressure: @Sendable () -> Bool
+    ) -> Bool {
+        guard fleetAgentsOnly, fleetSingleUse, unusedDeadline != nil, !workerClaimed, !spent,
+              holds.isEmpty, connections.isEmpty, activeStarts.isEmpty, waitingStarts.isEmpty,
+              devices.count == 1, let device = devices[deviceID],
+              !device.isReal, device.isRunning, !device.isStarting,
+              cleanupRefusal(deviceID) == nil, !Task.isCancelled,
+              underPressure(), !Task.isCancelled, acceptsDevice(deviceID) else { return false }
+        retireUnusedWorker()
+        schedule()
+        return true
+    }
+
+    private func retireUnusedWorker() {
+        unusedDeadline = nil
         spent = true
         afterSingleUse?()
     }
