@@ -397,6 +397,40 @@ mod tests {
     }
 
     #[test]
+    fn late_ready_proofs_cannot_authorize_dispatch() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let stop = CancellationToken::new();
+        let late = wait(
+            &runtime,
+            &stop,
+            Duration::from_millis(5),
+            PROOF_TIMEOUT,
+            async {
+                // Model the thread being descheduled mid-poll and resuming
+                // with the reply already buffered.
+                std::thread::sleep(Duration::from_millis(20));
+                Ok::<_, ()>("proof")
+            },
+        );
+        assert_eq!(late, Err(PROOF_TIMEOUT));
+        let mut polled = false;
+        let expired = wait(&runtime, &stop, Duration::ZERO, PROOF_TIMEOUT, async {
+            polled = true;
+            Ok::<_, ()>("proof")
+        });
+        assert!(!polled);
+        assert_eq!(expired, Err(PROOF_TIMEOUT));
+        let cancelled = wait(&runtime, &stop, PROOF_WAIT, PROOF_TIMEOUT, async {
+            stop.cancel();
+            Ok::<_, ()>("proof")
+        });
+        assert_eq!(cancelled, Err(super::super::CANCELLED));
+    }
+
+    #[test]
     fn proof_timeout_is_distinct_from_transport_loss_and_cancellation() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()

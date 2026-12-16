@@ -37,13 +37,27 @@ fn wait<Output>(
     timeout_message: &'static str,
     operation: impl Future<Output = Result<Output, impl Sized>>,
 ) -> Result<Output, &'static str> {
-    runtime.block_on(async {
+    let deadline = Instant::now() + limit;
+    let result = runtime.block_on(async {
+        if Instant::now() >= deadline {
+            return Err(timeout_message);
+        }
         tokio::select! {
             biased;
             _ = stop.cancelled() => Err(CANCELLED),
-            result = tokio::time::timeout(limit, operation) => result.map_err(|_| timeout_message)?.map_err(|_| LOST),
+            _ = sleep_until(deadline) => Err(timeout_message),
+            result = operation => result.map_err(|_| LOST),
         }
-    })
+    });
+    // A poll can span the deadline or cancellation. A buffered reply
+    // must not authorize the next operation after a scheduling stall.
+    if stop.is_cancelled() {
+        Err(CANCELLED)
+    } else if Instant::now() >= deadline {
+        Err(timeout_message)
+    } else {
+        result
+    }
 }
 
 fn request(tool: &str, arguments: Value) -> Request {
