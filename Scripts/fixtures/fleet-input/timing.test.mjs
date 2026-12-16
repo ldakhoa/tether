@@ -167,6 +167,54 @@ test('stops on timeout or late success without leaking paths or replaying iOS in
     }
 })
 
+test('an iOS keyboard trial needs responsive guest preferences after launch, inside setup time', () => {
+    // Simulate a stalled read between two fast ones on a fresh runtime.
+    const calls = []
+    const durations = [300, 82000, 300, 300]
+    let elapsed = 0
+    const decode = prepare('/', 'ios', name, { ...env, TETHER_TEST_FLEET_KEYBOARD: '1' }, (tool, args, options) => {
+        if (tool === 'bash') return
+        const stage = args[1]
+        calls.push(stage)
+        if (stage !== 'spawn') return inventory(iosTarget)
+        assert.equal(calls.at(-2), 'list')
+        assert.deepEqual(args, ['simctl', 'spawn', iosTarget.udid, 'defaults', 'domains'])
+        assert.equal(options.stdio, 'pipe')
+        assert.ok(options.timeout <= 120000)
+        elapsed += durations.shift()
+        return 'private domains'
+    }, () => elapsed)
+    assert.deepEqual(calls, ['list', 'install', 'list', 'launch', 'list', 'spawn', 'list', 'spawn',
+        'list', 'spawn', 'list', 'spawn'])
+    assert.deepEqual(decode.preferenceTimes, [300, 82000, 300, 300])
+})
+
+test('late, failed or unpinned preference checks cannot launch twice or disclose guest data', () => {
+    for (const fault of ['identity', 'late', 'error', 'empty', 'busy']) {
+        let elapsed = 0
+        const calls = []
+        const run = (tool, args, options) => {
+            if (tool === 'bash') return
+            const stage = args[1]
+            if (stage === 'list' && calls.includes('launch') && fault === 'identity') return inventory()
+            calls.push(stage)
+            if (stage !== 'spawn') return inventory(iosTarget)
+            if (fault === 'late') elapsed += options.timeout
+            if (fault === 'error') throw new Error('private error')
+            if (fault === 'busy') elapsed += 50000
+            return fault === 'empty' ? '  ' : 'private domains'
+        }
+        assert.throws(() => prepare('/', 'ios', name, { ...env, TETHER_TEST_FLEET_KEYBOARD: '1' }, run, () => elapsed),
+            error => {
+                assert.match(error.message, /Pulse iOS/)
+                assert.doesNotMatch(error.message, /private/)
+                return true
+            })
+        assert.deepEqual(calls.filter(stage => ['install', 'launch'].includes(stage)), ['install', 'launch'])
+        assert.equal(calls.filter(stage => stage === 'spawn').length, fault === 'identity' ? 0 : fault === 'busy' ? 7 : 1)
+    }
+})
+
 function fake() {
     let ms = 0
     const advance = step => { ms += step }

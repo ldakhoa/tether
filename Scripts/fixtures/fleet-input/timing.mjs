@@ -99,6 +99,23 @@ export function prepare(directory, platform, name, env = process.env, run = exec
         verify()
         sim('launch', 180_000, id, 'dev.tether.pulse',
             ...(env.TETHER_TEST_FLEET_KEYBOARD === '1' ? ['--check-keyboard'] : []))
+        if (env.TETHER_TEST_FLEET_KEYBOARD === '1') {
+            // bootstatus and a successful launch can precede a responsive
+            // preferences service. A first tree can run four guest commands.
+            // Require two consecutive reads at a pace that fits four in 10 s.
+            // Only read the pinned guest. Discard the names, keep durations.
+            decode.preferenceTimes = []
+            let ready = 0
+            while (ready < 2) {
+                verify()
+                const start = now()
+                const domains = sim('spawn', 120_000, id, 'defaults', 'domains')
+                const elapsed = now() - start
+                assert.ok(domains.trim(), 'Pulse iOS preferences unavailable')
+                decode.preferenceTimes.push(Math.round(elapsed))
+                ready = elapsed < 2500 ? ready + 1 : 0
+            }
+        }
     }
     return decode
 }

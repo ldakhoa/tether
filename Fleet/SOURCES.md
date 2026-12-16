@@ -453,6 +453,8 @@ E416 CI-FRAME P0-03 L6 · SimulatorBackend.reportBootStage, SimulatorControlsTes
 
 E417 CI-FRAME L4-PROOF SAFE-RENEW · .github/workflows/fleet-frame.yml. [Xcode 26.4 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-26_4-release-notes) describe slowdowns during runtime scans and shared cache generation. On GitHub-hosted macOS use `xcrun simctl runtime dyld_shared_cache update --all` once, without force, and report time and free space. This changes preparation only. No private simulator is prebooted.
 
+E418 CI-FRAME U4 · Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/test-flow-fleet.mjs. Run ios-frame with TETHER_TEST_FLEET_RACE, TETHER_TEST_FLEET_INPUT and TETHER_TEST_FLEET_KEYBOARD set to 1. No guest setting changes or extra install, launch or input. No changes to production service readiness, authorization, renewal or timeout behavior.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

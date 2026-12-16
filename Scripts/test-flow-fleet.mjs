@@ -1945,7 +1945,11 @@ if (process.env.TETHER_LIVE_FRAME) {
         let input
         if (testInput) {
             const start = performance.now()
-            input = probe(prepare(directory, platform, liveName))
+            const decode = prepare(directory, platform, liveName)
+            input = probe(decode)
+            if (decode.preferenceTimes) {
+                context.diagnostic('Pulse iOS preferences ms ' + JSON.stringify(decode.preferenceTimes))
+            }
             if (iosFrame) {
                 prepared = performance.now() - start
                 assert.ok(prepared < preparation, 'Pulse iOS preparation deadline')
