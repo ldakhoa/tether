@@ -434,10 +434,13 @@ public final class SimulatorBackend: DeviceBackend {
             }
         } catch {
             guard !slimmed || SimulatorSlimBoot.restore(udid: udid) else { throw restoreError }
+            try Task.checkCancellation()
+            let failure = DeviceError.from(error, operation: "booting")
+            if case .timedOut = failure { throw failure }
             // Someone else booted it meanwhile: carry on and wait for it.
             let state = SimulatorMapping.state(raw: device.info().state)
             if state != .booting && state != .booted {
-                throw DeviceError.from(error, operation: "booting")
+                throw failure
             }
             return false
         }
@@ -446,45 +449,35 @@ public final class SimulatorBackend: DeviceBackend {
     }
 
     private func waitForState(of device: TSBDevice, timeout: Duration, until accept: (DeviceState) -> Bool) async throws {
-        let deadline = ContinuousClock.now + timeout
-        while true {
+        var lastState = "unknown"
+        try await waitForSimulator(timeout: timeout, operation: "the simulator to change state (still \(lastState))") { _ in
             let state = SimulatorMapping.state(raw: try await runBlocking { device.info().state })
-            if accept(state) { return }
-            guard ContinuousClock.now < deadline else {
-                throw DeviceError.timedOut("\(device.info().name) to change state (still \(state.rawValue))")
-            }
-            try await Task.sleep(for: .milliseconds(250))
+            lastState = state.rawValue
+            return accept(state)
         }
     }
 
     private func waitForDisplay(of device: TSBDevice) async throws {
-        let deadline = ContinuousClock.now + .seconds(30)
-        while ContinuousClock.now < deadline {
-            let ready = try await runBlocking { (try? TSBDisplay.mainDisplay(of: device))?.framebufferSurface != nil }
-            if ready { return }
-            try await Task.sleep(for: .milliseconds(250))
+        try await waitForSimulator(timeout: .seconds(30), operation: "the simulator's display") { _ in
+            try await runBlocking { (try? TSBDisplay.mainDisplay(of: device))?.framebufferSurface != nil }
         }
-        throw DeviceError.timedOut("the simulator's display")
     }
 
     private func waitForUserInterface(of device: TSBDevice) async throws {
-        let deadline = ContinuousClock.now + .seconds(120)
-        while ContinuousClock.now < deadline {
+        try await waitForSimulator(timeout: .seconds(120), interval: .milliseconds(500), operation: "the simulator's home screen") { remaining in
             do {
-                let pid: Int32 = try await awaitBridge(timeout: .seconds(4), operation: "the frontmost application") { resume in
+                let pid: Int32 = try await awaitBridge(timeout: min(remaining, .seconds(4)), operation: "the frontmost application") { resume in
                     TSBAccessibility.frontmostApplicationPID(of: device, displayID: 0, timeout: 2, sampleSize: .zero) { pid, _, error in
                         resume(pid > 0 ? .success(pid) : .failure(error ?? DeviceError.operationFailed("No frontmost application.")))
                     }
                 }
-                if pid > 0 { return }
+                return pid > 0
             } catch let error as NSError where error.domain == TSBErrorDomain && error.code == TSBError.Code.apiMismatch.rawValue {
-                return  // Accessibility is unusable with this Xcode; the boot itself succeeded.
+                return true  // Accessibility is unusable with this Xcode; the boot itself succeeded.
             } catch {
-                // Not up yet.
+                return false  // Not up yet.
             }
-            try await Task.sleep(for: .milliseconds(500))
         }
-        throw DeviceError.timedOut("the simulator's home screen")
     }
 
     private func openDisplay(of device: TSBDevice, scale: Double) async throws -> SimulatorDisplay {
@@ -510,5 +503,25 @@ extension SimulatorBackend {
     /// The Mac's audio devices a simulator can be routed to with `.audioOutput` / `.audioInput`.
     public static func hostAudioDevices(input: Bool) -> [(uid: String, name: String)] {
         HostAudio.devices(input: input).map { ($0.uid, $0.name) }
+    }
+}
+
+/// Shared polling loop for simulator state, framebuffer and SpringBoard.
+func waitForSimulator(
+    timeout: Duration, interval: Duration = .milliseconds(250),
+    operation: @autoclosure () -> String, probe: (Duration) async throws -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while true {
+        try Task.checkCancellation()
+        let remaining = deadline - ContinuousClock.now
+        guard remaining > .zero else { throw DeviceError.timedOut(operation()) }
+        // XPC reads can finish after the deadline or ignore cancellation.
+        let ready = try await probe(remaining)
+        try Task.checkCancellation()
+        let now = ContinuousClock.now
+        guard now < deadline else { throw DeviceError.timedOut(operation()) }
+        if ready { return }
+        try await Task.sleep(until: min(deadline, now + interval), clock: .continuous)
     }
 }

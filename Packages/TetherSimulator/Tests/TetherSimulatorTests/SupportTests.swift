@@ -198,3 +198,47 @@ struct XcodeLocatorTests {
         #expect(!XcodeLocator.hasSimulatorKit(missing))
     }
 }
+
+struct SimulatorReadinessTests {
+    @Test func lateReadinessIsRejected() async {
+        await #expect(throws: DeviceError.timedOut("display")) {
+            try await waitForSimulator(timeout: .milliseconds(30), operation: "display") { remaining in
+                try await Task.sleep(for: remaining + .milliseconds(5))
+                return true
+            }
+        }
+    }
+
+    @Test func cancelledReadinessIsRejected() async {
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                try await waitForSimulator(timeout: .seconds(1), operation: "interface") { _ in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return true
+                }
+            }.value
+        }
+    }
+
+    @Test func cancelledCallerSkipsProbe() async {
+        await #expect(throws: CancellationError.self) {
+            try await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await waitForSimulator(timeout: .seconds(1), operation: "state") { _ in
+                    Issue.record("Probed after cancellation")
+                    return true
+                }
+            }.value
+        }
+    }
+
+    @Test func retriesWhileBudgetRemains() async throws {
+        var attempts = 0
+        try await waitForSimulator(timeout: .seconds(1), interval: .milliseconds(1), operation: "state") { remaining in
+            #expect(remaining > .zero && remaining <= .seconds(1))
+            attempts += 1
+            return attempts == 2
+        }
+        #expect(attempts == 2)
+    }
+}
