@@ -217,6 +217,7 @@ E262 P0-04 / P1-02 · 6a217842 local Chrome QA boot interruption on iOS 26.3 and
 E263 P0-04 / P1-01 · 8332a61e local admission regression fixed. Hosted 79dafc81 shared suite passed, private boot lost its connection.
 E264 L6 / P1-02 · 2033071b and 5e7f52c3 local APFS ENOSPC boot refusal and recovery, Android 15 storage pressure. Hosted coverage pending.
 E265 P1-02 / L6 · d771de33 and e4dad21b separate renewal timeout, owner refusal and peer loss. Local iOS shared circuit verified. Hosted attribution pending.
+E266 AUTH / L1 / L3 · 0bb5447b blocks late grants following token revocation during Mac preparation. Local loopback and demo coverage.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
