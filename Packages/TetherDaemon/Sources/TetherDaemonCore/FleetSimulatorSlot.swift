@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TetherCore
 import TetherSimulator
 
@@ -11,7 +12,10 @@ actor FleetSimulatorSlot: DeviceBackend {
     nonisolated let created: DeviceDescriptor
     private let deviceSet: FleetDeviceSet?
     private let syncs: @Sendable () -> Bool
-    private var retired = false
+    // DeviceSessions checks admission synchronously outside this actor.
+    // Only retire writes this flag, including when it must wait for work.
+    private let retirementStarted = Mutex(false)
+    private nonisolated var retired: Bool { retirementStarted.withLock { $0 } }
     private var deleting = false
     private enum Deletion { case pending, dispatched, acknowledged, confirmed }
     private var deletion = Deletion.pending
@@ -91,15 +95,11 @@ actor FleetSimulatorSlot: DeviceBackend {
         }
     }
 
-    private func perform<T: Sendable>(
-        _ target: DeviceID, _ action: @Sendable (any DeviceBackend) async throws -> T
-    ) async throws -> T {
+    private func begin(_ target: DeviceID) async throws {
         guard target == created.id, !retired, try await devices().count == 1, !retired else {
             throw DeviceError.deviceNotFound(target.rawValue)
         }
         operations += 1
-        defer { operations -= 1 }
-        return try await action(source)
     }
 
     // The worker may have waited hours since daemon startup. Re-read
@@ -108,6 +108,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     nonisolated func verifyForClaim(warm _: Bool) throws {
         try deviceSet?.verifyForAccess(deviceID: created.id.rawValue)
         try checkPasteboard()
+        guard !retired else { throw DeviceError.deviceNotFound(created.id.rawValue) }
     }
 
     private nonisolated func checkPasteboard() throws {
@@ -121,21 +122,36 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     func boot(_ target: DeviceID, options: BootOptions) async throws {
-        try await perform(target) {
-            try self.verifyForClaim(warm: false)
-            if let deviceSet = self.deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
-            try await $0.boot(target, options: options)
-        }
+        try await begin(target)
+        defer { operations -= 1 }
+        try Task.checkCancellation()
+        try verifyForClaim(warm: false)
+        if let deviceSet { try FleetWorkerCapacity.check(at: deviceSet.directory) }
+        try await source.boot(target, options: options)
+        try Task.checkCancellation()
+        try verifyForClaim(warm: false)
     }
 
     func shutdown(_ target: DeviceID) async throws {
-        try await perform(target) { try await $0.shutdown(target) }
+        try await begin(target)
+        defer { operations -= 1 }
+        try await source.shutdown(target)
     }
 
     func openSession(for target: DeviceID) async throws -> any DeviceSession {
-        try await perform(target) {
-            try self.verifyForClaim(warm: false)
-            return try await $0.openSession(for: target)
+        try await begin(target)
+        defer { operations -= 1 }
+        try Task.checkCancellation()
+        try verifyForClaim(warm: false)
+        let session = try await source.openSession(for: target)
+        do {
+            try Task.checkCancellation()
+            try verifyForClaim(warm: false)
+            return session
+        } catch {
+            // Keep retirement fenced until the late provider session closes.
+            await session.invalidate()
+            throw error
         }
     }
 
@@ -146,7 +162,7 @@ actor FleetSimulatorSlot: DeviceBackend {
     }
 
     func retire(removalTimeout: Duration) async throws {
-        retired = true
+        retirementStarted.withLock { $0 = true }
         guard deletion != .confirmed else { return }
         guard operations == 0, !deleting else {
             throw DeviceError.operationFailed("The Fleet simulator still has work in progress.")

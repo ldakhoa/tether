@@ -35,6 +35,67 @@ struct FleetSimulatorSlotTests {
         #expect(try await source.devices().allSatisfy { $0.id != id })
     }
 
+    @Test func lateSessionCannotSurviveRetirement() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", syncs: { false }
+        )
+        let id = provider.created.id
+        try await provider.boot(id)
+        await source.beforeReturningSession { session in
+            await #expect(throws: DeviceError.self) { try await provider.retire() }
+            #expect(await source.deletions == 0)
+            #expect(throws: DeviceError.self) { try provider.verifyForClaim(warm: false) }
+            #expect(!session.isInvalidated)
+        }
+        await #expect(throws: DeviceError.self) { try await provider.openSession(for: id) }
+        let opened = try #require(await source.opened)
+        #expect(opened.isInvalidated)
+        try await provider.retire()
+        #expect(await source.deletions == 1)
+        #expect(throws: DeviceError.self) { try provider.verifyForClaim(warm: true) }
+    }
+
+    @Test func lateSessionRechecksPrivacyAndCancellation() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let syncs = Mutex(false)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3",
+            syncs: { syncs.withLock { $0 } }
+        )
+        let id = provider.created.id
+        try await provider.boot(id)
+        await source.beforeReturningSession { _ in syncs.withLock { $0 = true } }
+        await #expect(throws: DeviceError.self) { try await provider.openSession(for: id) }
+        let denied = try #require(await source.opened)
+        #expect(denied.isInvalidated)
+
+        syncs.withLock { $0 = false }
+        await source.beforeReturningSession { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let opening = Task { try await provider.openSession(for: id) }
+        await #expect(throws: CancellationError.self) { try await opening.value }
+        let cancelled = try #require(await source.opened)
+        #expect(cancelled !== denied)
+        #expect(cancelled.isInvalidated)
+        try await provider.retire()
+        #expect(await source.deletions == 1)
+    }
+
+    @Test func lateBootCannotPublishAfterRetirement() async throws {
+        let source = DelayedInventory(loseReply: false)
+        let provider = try await FleetSimulatorSlot.create(
+            on: source, templateID: "fake.iphone-17", runtimeID: "fake.ios-26-3", syncs: { false }
+        )
+        await source.beforeReturningBoot {
+            await #expect(throws: DeviceError.self) { try await provider.retire() }
+            #expect(await source.deletions == 0)
+        }
+        await #expect(throws: DeviceError.self) { try await provider.boot(provider.created.id) }
+        #expect(try await provider.devices().isEmpty)
+        try await provider.retire()
+        #expect(await source.deletions == 1)
+    }
+
     @Test func unrelatedDevicesRemainHiddenAndUntouched() async throws {
         let source = FakeBackend()
         let original = try await source.devices()
@@ -573,7 +634,33 @@ private actor DelayedInventory: DeviceBackend {
     }
 
     nonisolated func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { backend.deviceChanges() }
-    func boot(_ id: DeviceID) async throws { try await backend.boot(id) }
+    private var interruptBoot: (@Sendable () async -> Void)?
+
+    func beforeReturningBoot(_ body: @escaping @Sendable () async -> Void) {
+        interruptBoot = body
+    }
+
+    func boot(_ id: DeviceID) async throws {
+        try await backend.boot(id)
+        let callback = interruptBoot
+        interruptBoot = nil
+        await callback?()
+    }
+
     func shutdown(_ id: DeviceID) async throws { try await backend.shutdown(id) }
-    func openSession(for id: DeviceID) async throws -> any DeviceSession { try await backend.openSession(for: id) }
+    private(set) var opened: FakeSession?
+    private var interrupt: (@Sendable (FakeSession) async -> Void)?
+
+    func beforeReturningSession(_ body: @escaping @Sendable (FakeSession) async -> Void) {
+        interrupt = body
+    }
+
+    func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        let session = try #require(try await backend.openSession(for: id) as? FakeSession)
+        opened = session
+        let callback = interrupt
+        interrupt = nil
+        await callback?(session)
+        return session
+    }
 }
