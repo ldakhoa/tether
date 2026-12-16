@@ -429,8 +429,19 @@ impl<T> Drop for ControlWait<'_, T> {
 struct PendingCircuit {
     host: String,
     connection: u64,
+    cancelled: CancellationToken,
     claim_by: tokio::time::Instant,
     deliver: oneshot::Sender<Circuit>,
+}
+
+impl PendingCircuit {
+    // A takeover or identity change cancels the lease under the host lock.
+    // The request task might not have resumed to drop its CircuitWait yet.
+    fn current(&self, connection: u64) -> bool {
+        self.connection == connection
+            && !self.cancelled.is_cancelled()
+            && tokio::time::Instant::now() < self.claim_by
+    }
 }
 
 struct CircuitWait<'a> {
@@ -1324,6 +1335,11 @@ impl Shared {
             return false;
         };
         let budget = match message {
+            HubMessage::OpenCircuit { circuit } | HubMessage::OpenAgentCircuit { circuit, .. } => {
+                return lock(&self.circuits)
+                    .get(circuit)
+                    .is_some_and(|pending| pending.host == id && pending.current(connection));
+            }
             HubMessage::StartPairing { request, .. } => {
                 host.pairings.get(request).map(|reply| &reply.budget)
             }
@@ -1638,6 +1654,9 @@ impl Shared {
                 PendingCircuit {
                     host: id.to_owned(),
                     connection: host.connection,
+                    cancelled: agent
+                        .map_or(&host.cancel, |lease| &lease.disconnected)
+                        .clone(),
                     claim_by,
                     deliver,
                 },
@@ -1672,10 +1691,8 @@ impl Shared {
         if pending.host != id {
             return Err(CircuitError::WrongHost);
         }
-        let current = connection == Some(pending.connection);
-        let expired = tokio::time::Instant::now() >= pending.claim_by;
         let pending = circuits.remove(circuit).ok_or(CircuitError::Unknown)?;
-        if !current || expired {
+        if !connection.is_some_and(|number| pending.current(number)) {
             return Err(CircuitError::Unknown);
         }
         Ok(pending.deliver)

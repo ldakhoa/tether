@@ -1713,3 +1713,114 @@ async fn contradictory_virtual_platform_revokes_the_lease_and_cannot_be_reselect
     ));
     assert!(receiver.try_recv().is_err());
 }
+
+#[tokio::test(start_paused = true)]
+async fn pending_circuit_rejects_changed_device_or_new_owner_before_the_waiter_resumes() {
+    use futures_util::FutureExt;
+    for replaced in [true, false] {
+        let (_folder, shared) = agent_hub();
+        let (mut first, one) = agent_host(&shared, "one");
+        let (mut second, two) = agent_host(&shared, "two");
+        let choices = [
+            ("one", "a", one["a"].as_str()),
+            ("two", "a", two["a"].as_str()),
+        ];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (index, lease) = shared
+            .wait_any(choices.into_iter(), "qa", deadline)
+            .await
+            .unwrap();
+        let connection = lease.connection;
+        let mut open =
+            Box::pin(
+                lease.open_selected(index, choices.into_iter(), true, Some(deadline), |_| None),
+            );
+        assert!(open.as_mut().now_or_never().is_none());
+        let message = first.try_recv().unwrap();
+        let HubMessage::OpenAgentCircuit { circuit, .. } = &message else {
+            panic!("missing agent circuit");
+        };
+        assert!(shared.control_current("one", connection, &message));
+        let mut rows = lock(&shared.hosts)["one"].devices.clone();
+        if replaced {
+            rows[0].model = Some("replacement".into());
+        } else {
+            rows[0].session = Some(tether_hub_link::protocol::SessionSummary {
+                id: Some("new".into()),
+                holder: HOLDER_MEMBER.into(),
+                state: "held".into(),
+                member: None,
+                since: now(),
+                until: None,
+                installation: None,
+            });
+        }
+        shared.set_devices("one", connection, rows.clone());
+        // Neither the writer nor a Mac that already saw the open should
+        // depend on the suspended request polling its cancellation.
+        let current = shared.control_current("one", connection, &message);
+        let claim = shared.claim_circuit(circuit, "one");
+        assert_eq!((current, claim.err()), (false, Some(CircuitError::Unknown)));
+        assert!(matches!(open.await, Err(CircuitError::NotConnected)));
+        assert!(first.try_recv().is_err() && second.try_recv().is_err());
+        assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
+
+        rows[0].session = None;
+        shared.set_devices("one", connection, rows);
+        let revision = lock(&shared.hosts)["one"].agent_revisions["a"].clone();
+        let next = shared.reserve_agent("one", "a", &revision).unwrap();
+        let fresh = next.dispatch(None).unwrap();
+        assert!(!shared.control_current("one", connection, &message));
+        assert!(shared.control_current("one", connection, &first.try_recv().unwrap()));
+        assert!(shared.claim_circuit(&fresh.circuit, "one").is_ok());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_circuit_skips_abandoned_opens_and_stops_at_each_deadline() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, revisions) = agent_host(&shared, "one");
+    let mut lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let current = |message: &HubMessage| shared.control_current("one", lease.connection, message);
+    let expired = shared.dispatch_circuit("one", None, None).unwrap();
+    let browser = receiver.try_recv().unwrap();
+    assert!(matches!(browser, HubMessage::OpenCircuit { .. }));
+    assert!(current(&browser));
+    assert!(matches!(
+        shared.claim_circuit(&expired.circuit, "other"),
+        Err(CircuitError::WrongHost)
+    ));
+    assert!(current(&browser));
+
+    lease.expires_at = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+    let capped = lease.dispatch(None).unwrap();
+    let agent = receiver.try_recv().unwrap();
+    assert!(current(&agent));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!current(&agent));
+    assert!(current(&browser));
+    tokio::time::advance(CIRCUIT_CLAIM_TIMEOUT - Duration::from_secs(1)).await;
+    assert!(!current(&browser));
+    for wait in [capped, expired] {
+        assert!(matches!(
+            shared.claim_circuit(&wait.circuit, "one"),
+            Err(CircuitError::Unknown)
+        ));
+        assert!(matches!(wait.receive().await, Err(CircuitError::TimedOut)));
+    }
+    let abandoned = shared.dispatch_circuit("one", None, None).unwrap();
+    drop(abandoned);
+    assert!(!current(&receiver.try_recv().unwrap()));
+    let active = shared.dispatch_circuit("one", None, None).unwrap();
+    let message = receiver.try_recv().unwrap();
+    assert!(current(&message));
+    assert!(shared.claim_circuit(&active.circuit, "one").is_ok());
+    assert!(!current(&message));
+    let stopped = shared.dispatch_circuit("one", None, None).unwrap();
+    lock(&shared.hosts)["one"].cancel.cancel();
+    assert!(!current(&receiver.try_recv().unwrap()));
+    assert!(matches!(
+        shared.claim_circuit(&stopped.circuit, "one"),
+        Err(CircuitError::Unknown)
+    ));
+}
