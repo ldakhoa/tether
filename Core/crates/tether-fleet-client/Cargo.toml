@@ -38,6 +38,7 @@ unicode-normalization.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tether-reach.workspace = true
 
 [lints]

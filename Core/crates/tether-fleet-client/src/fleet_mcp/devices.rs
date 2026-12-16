@@ -7,7 +7,9 @@ use rmcp::ErrorData as McpError;
 use rmcp::model::{CallToolResult, ContentBlock, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 use tether_core::tools::{Tool as LocalTool, call::ParsedCall};
-use tether_hub_link::agent::{ClaimError, MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send};
+use tether_hub_link::agent::{
+    ClaimError, MAX_REPLY, MAX_REQUEST, Reply, Request, receive, send, with_deadline,
+};
 use tether_hub_link::dial::{DialError, Dialer, HubStream};
 use tether_hub_link::{HubAddress, WsByteStream};
 use tokio::sync::Mutex;
@@ -550,9 +552,15 @@ impl Devices {
         };
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => Err("Cancelled. Check the device state before continuing."),
-            result = timeout(Duration::from_secs(wait), self.exchange(&mut state, id, request, capture)) => result.unwrap_or(Err(LOST)),
+            _ = cancel.cancelled() => Ok(Err("Cancelled. Check the device state before continuing.")),
+            result = with_deadline(Duration::from_secs(wait), self.exchange(&mut state, id, request, capture)) => result,
         };
+        let result = result.unwrap_or_else(|_| {
+            // A poll spanning the deadline may already have put a granted
+            // connection back. Its outcome cannot authorize another action.
+            state.current = None;
+            Err(LOST)
+        });
         state.update_expiry(&self.state);
         Ok(result.unwrap_or_else(failure))
     }
@@ -966,7 +974,7 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
     });
     tokio::select! {
         _ = parent.cancelled() => failure("Flow cancelled. Reconnect before continuing."),
-        result = timeout(Duration::from_secs(600), work) => match result {
+        result = with_deadline(Duration::from_secs(600), work) => match result {
             Ok(Ok((connection, capture, result))) => {
                 state.current = connection;
                 if capture.is_some() { state.capture = capture; }
@@ -990,6 +998,48 @@ mod tests {
             installs: false,
             share_live: false,
             share_verified_flows: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn late_grant_and_boot_reply_do_not_restore_the_connection() {
+        for boot in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let devices = Devices::new(&origin, "test", false, keyboard_access()).unwrap();
+            let cancel = CancellationToken::new();
+            let args = json!({"sessionId":"a".repeat(43)})
+                .as_object()
+                .unwrap()
+                .clone();
+            let mut grant = std::pin::pin!(devices.call("connect_device", args.clone(), &cancel));
+            let mut stream = tokio::select! {
+                _ = &mut grant => panic!("grant before handshake"),
+                ws = async {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    tokio_tungstenite::accept_async(socket).await.unwrap()
+                } => WsByteStream::new(ws),
+            };
+            send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+            let mut action = std::pin::pin!(devices.call("boot_device", args, &cancel));
+            if boot {
+                assert_ne!((&mut grant).await.unwrap().is_error, Some(true));
+                let request: Request = tokio::select! {
+                    _ = &mut action => panic!("finished before boot reply"),
+                    received = receive(&mut stream, MAX_REQUEST) => received.unwrap(),
+                };
+                assert_eq!(request.tool, "boot_device");
+                send(&mut stream, &Reply::delivered(None), MAX_REPLY)
+                    .await
+                    .unwrap();
+            }
+            // Keep the response unread while the task is descheduled.
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(if boot { 401 } else { 26 })).await;
+            tokio::time::resume();
+            let result = if boot { action.await } else { grant.await };
+            assert_eq!(result.unwrap().is_error, Some(true), "boot={boot}");
+            assert!(devices.state.lock().await.current.is_none());
         }
     }
 
