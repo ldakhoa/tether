@@ -123,7 +123,11 @@ public enum Daemon {
             guard !SimulatorPasteboardSync.isOn() else {
                 throw DaemonOptionError(message: SimulatorPasteboardSync.turnOff + " before starting a dedicated simulator.")
             }
-            let isolated = try FleetDeviceSet(state: state)
+            let isolated = try FleetDeviceSet(state: state) { stage in
+                if options.json {
+                    output.emit("simulator_boot", "Dedicated simulator boot progress.", fields: ["stage": stage.rawValue])
+                }
+            }
             privateSet = isolated
             let source = SimulatorBackend(
                 networkRouteDirectory: state.appending(path: "NetworkRouting"), dedicatedSet: isolated

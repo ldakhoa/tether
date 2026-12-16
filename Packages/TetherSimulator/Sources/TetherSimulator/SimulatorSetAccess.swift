@@ -6,6 +6,15 @@ import Foundation
 public protocol DedicatedSimulatorSet: AnyObject, Sendable {
     var directory: URL { get }
     func verifyDirectory() throws
+    func bootStage(_ stage: SimulatorBootStage)
+}
+
+public enum SimulatorBootStage: String, Sendable {
+    case starting, state, bootstatus, display, interface, ready
+}
+
+public extension DedicatedSimulatorSet {
+    func bootStage(_ stage: SimulatorBootStage) {}
 }
 
 /// Coordinate custom device sets with Fleet workers across processes.

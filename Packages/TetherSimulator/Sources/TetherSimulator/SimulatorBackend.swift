@@ -116,6 +116,7 @@ public final class SimulatorBackend: DeviceBackend {
     /// slim only when the simulator's launchd confirms it, so every Tether process reports
     /// `isSlim` until the device shuts down. A device that is already booted is left as it is.
     public func boot(_ id: DeviceID, options: BootOptions) async throws {
+        dedicatedSet?.bootStage(.starting)
         let (connection, device) = try await bridgeDevice(id)
         let info = device.info()
         let platform = SimulatorMapping.platform(
@@ -134,6 +135,7 @@ public final class SimulatorBackend: DeviceBackend {
         default:
             startedSlim = try await startBoot(device, services: services, required: tier != nil)
         }
+        dedicatedSet?.bootStage(.state)
         try await waitForState(of: device, timeout: .seconds(300)) { $0 == .booted }
         if startedSlim {
             // launchd_sim writes the boot time as it starts, so it is there once booted.
@@ -154,11 +156,15 @@ public final class SimulatorBackend: DeviceBackend {
             }
         }
         // CoreSimulator says "booted" before SpringBoard is up; bootstatus waits for that.
+        dedicatedSet?.bootStage(.bootstatus)
         try await connection.simctl.check(["bootstatus", id.rawValue], timeout: .seconds(300), operation: "waiting for \(info.name) to finish booting")
+        dedicatedSet?.bootStage(.display)
         try await waitForDisplay(of: device)
         // bootstatus also ends on terminal failures such as DataMigrationFailed while the boot
         // logo is still up; SpringBoard answering accessibility means the UI can take input.
+        dedicatedSet?.bootStage(.interface)
         try await waitForUserInterface(of: device)
+        dedicatedSet?.bootStage(.ready)
         scheduleSnapshot(connection.deviceSet)
     }
 

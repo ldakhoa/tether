@@ -46,7 +46,12 @@ final class FleetDeviceSet: DedicatedSimulatorSet {
 
     private let deviceHandle = Mutex<BoundDevice?>(nil)
 
-    init(state: URL) throws {
+    private let reportStage: @Sendable (SimulatorBootStage) -> Void
+
+    func bootStage(_ stage: SimulatorBootStage) { reportStage(stage) }
+
+    init(state: URL, reportStage: @escaping @Sendable (SimulatorBootStage) -> Void = { _ in }) throws {
+        self.reportStage = reportStage
         directory = state.appending(path: "FleetDevices", directoryHint: .isDirectory)
         if mkdir(directory.path, 0o700) != 0 && errno != EEXIST {
             throw DaemonOptionError(message: "Cannot create the dedicated simulator directory.")
