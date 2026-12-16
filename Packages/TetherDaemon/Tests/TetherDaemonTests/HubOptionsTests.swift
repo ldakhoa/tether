@@ -14,6 +14,22 @@ private func tokenFile(_ contents: String, mode: Int) throws -> URL {
 }
 
 @Suite struct HubOptionsTests {
+    @Test func avdIdleExitRequiresExplicitAutomationHost() throws {
+        let hub = ["--hub", "https://fleet.example.com", "--fleet-agent-access"]
+        let host = hub + ["--fleet-agents-only", "--android-only"]
+        let env = ["TETHER_HUB_TOKEN": "thub_host_test"]
+        let flag = ["--fleet-avd-idle-exit"]
+        #expect(try !DaemonOptions.parse(host, environment: env).fleetAVDIdleExit)
+        #expect(try DaemonOptions.parse(host + flag, environment: env).fleetAVDIdleExit)
+        for args in [hub + ["--android-only"], hub + ["--fleet-agents-only"], host + ["--demo"],
+                     host + ["--boot-avd", "Phone"], host + ["--fleet-emulator", "phone@runtime"]] {
+            #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(args + flag, environment: env) }
+        }
+        var adb = env
+        adb["TETHER_ANDROID_EMULATOR_TRANSPORT"] = "adb"
+        #expect(throws: DaemonOptionError.self) { try DaemonOptions.parse(host + flag, environment: adb) }
+    }
+
     @Test func idleExpiryOnlyAppliesToDisposableWorkers() throws {
         let host = ["--hub", "https://fleet.example.com", "--fleet-agent-access", "--fleet-agents-only"]
         let env = ["TETHER_HUB_TOKEN": "thub_host_test"]

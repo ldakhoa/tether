@@ -95,10 +95,17 @@ public final class DedicatedEmulator: Sendable {
         // The SDK can stop an abandoned guest even if SIGKILL prevents
         // daemon cleanup. Native suites and warm workers may legitimately
         // use no gRPC at all. Refresh only our verified child's deadline.
-        heartbeat = Task.detached(priority: .utility) { [owner] in
+        heartbeat = Self.startHeartbeat(owner, idleSeconds: idleSeconds)
+    }
+
+    static func startHeartbeat(
+        _ owner: OwnedEmulator, idleSeconds: Int, active: @Sendable @escaping () -> Bool = { true }
+    ) -> Task<Void, Never> {
+        Task.detached(priority: .utility) {
             while owner.process.isRunning {
                 do {
                     try await Task.sleep(for: .seconds(idleSeconds / 4))
+                    guard active() else { return }
                     guard let row = try Self.announcement(owner) else { continue }
                     try owner.verify(row)
                     try Task.checkCancellation()

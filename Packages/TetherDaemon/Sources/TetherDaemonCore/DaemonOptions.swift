@@ -38,6 +38,7 @@ public struct DaemonOptions: Sendable {
     public private(set) var hub: String?
     public private(set) var hubToken: HubToken?
     public private(set) var fleetAgentAccess = false
+    public private(set) var fleetAVDIdleExit = false
     public private(set) var fleetAgentsOnly = false
     public private(set) var fleetWorkerPool: URL?
     public private(set) var fleetWorkerLimit: Int?
@@ -102,6 +103,8 @@ public struct DaemonOptions: Sendable {
                                at the Mac approving; tool approvals still come here or from --allow
           --fleet-agent-access Let device tokens read screens, control virtual devices and request library installs.
                                Needs --hub and cannot be combined with --real-devices.
+          --fleet-avd-idle-exit  Set a 120s SDK gRPC idle timer on new AVD launches.
+                                 Requires --fleet-agents-only --android-only. Exit may take longer.
           --fleet-agents-only  With --fleet-agent-access, disable pairing and the local MCP socket.
                                Reusing a virtual device retains its previous data.
           --fleet-simulator <device-type-id>@<runtime-id>
@@ -252,6 +255,7 @@ public struct DaemonOptions: Sendable {
                 }
             case "--hub-token-file": hubTokenFile = path(try value())
             case "--fleet-agent-access": options.fleetAgentAccess = true
+            case "--fleet-avd-idle-exit": options.fleetAVDIdleExit = true
             case "--fleet-agents-only": options.fleetAgentsOnly = true
             case "--fleet-simulator", "--fleet-emulator":
                 guard options.fleetSimulator == nil, options.fleetEmulator == nil else {
@@ -362,6 +366,13 @@ public struct DaemonOptions: Sendable {
         }
         if options.fleetWorkerIdle != nil, options.fleetSimulator == nil, options.fleetEmulator == nil {
             throw DaemonOptionError(message: "--fleet-worker-idle requires --fleet-simulator or --fleet-emulator.")
+        }
+        if options.fleetAVDIdleExit {
+            guard options.fleetAgentsOnly, options.androidOnly, !options.demo, options.bootAVDs.isEmpty,
+                  options.fleetEmulator == nil, options.fleetSimulator == nil,
+                  environment["TETHER_ANDROID_EMULATOR_TRANSPORT"] != "adb" else {
+                throw DaemonOptionError(message: "--fleet-avd-idle-exit requires --fleet-agents-only --android-only and gRPC. Omit --boot-avd and private workers.")
+            }
         }
         if options.fleetEmulator != nil {
             guard options.fleetAgentsOnly, !options.demo, options.bootAVDs.isEmpty, options.deviceSet == nil,

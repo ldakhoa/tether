@@ -40,6 +40,7 @@ public final class AndroidBackend: DeviceBackend {
     }
 
     private let sdkOverride: AndroidSDK?
+    private let idleExit: Bool
     private let consolePorts: [Int]
     private let state = Mutex(State())
     private let changes = Broadcaster<[DeviceDescriptor]>(delivery: .latestOnly, replaysLatest: true)
@@ -48,7 +49,12 @@ public final class AndroidBackend: DeviceBackend {
     ///   - sdk: The SDK to use; found from the environment by default.
     ///   - consolePorts: Console ports `boot` may start an emulator on (the adb port is one
     ///     higher). By default the range adb scans, 5554–5584, so other adb tools see it too.
-    public init(sdk: AndroidSDK? = nil, consolePorts: [Int] = Array(stride(from: 5554, through: 5584, by: 2))) {
+    ///   - idleExit: Ask the SDK to expire newly launched automation guests if this backend disappears.
+    public init(
+        sdk: AndroidSDK? = nil, consolePorts: [Int] = Array(stride(from: 5554, through: 5584, by: 2)),
+        idleExit: Bool = false
+    ) {
+        self.idleExit = idleExit
         self.sdkOverride = sdk
         self.consolePorts = consolePorts
     }
@@ -235,7 +241,21 @@ public final class AndroidBackend: DeviceBackend {
         defer { state.withLock { $0.booting[avd.name] = nil } }
 
         let port = ports.console
-        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: EmulatorTransport.selected() == .adb ? nil : ports.grpc, coldBoot: coldBoot)
+        let grpc = EmulatorTransport.selected() == .adb ? nil : ports.grpc
+        guard !idleExit || grpc != nil else {
+            throw DeviceError.operationFailed("Emulator idle exit requires gRPC.")
+        }
+        let idleSeconds = idleExit ? 120 : nil
+        let process = try launchEmulator(sdk: sdk, avd: avd, consolePort: port, grpcPort: grpc,
+                                         coldBoot: coldBoot, idleSeconds: idleSeconds)
+        // Never adopt an existing guest. After a successful boot the task ends
+        // with the child or backend. Failed starts must also be able to expire.
+        let owner = OwnedEmulator(name: avd.name, process: process, ports: ports)
+        let heartbeat = idleSeconds.map { seconds in
+            DedicatedEmulator.startHeartbeat(owner, idleSeconds: seconds) { [weak self] in self != nil }
+        }
+        var ready = false
+        defer { if !ready { heartbeat?.cancel() } }
         let deadline = ContinuousClock.now + timeout
         // Wait for the emulator to announce itself, then for Android.
         var running: RunningEmulator?
@@ -248,6 +268,8 @@ public final class AndroidBackend: DeviceBackend {
             if running == nil { try await Task.sleep(for: .milliseconds(500)) }
         }
         try await waitUntilBooted(running!, name: avd.displayName, timeout: deadline - ContinuousClock.now)
+        if idleExit { try owner.verify(running!) }
+        ready = true
     }
 
     struct LaunchPorts: Sendable, Equatable {
@@ -293,11 +315,12 @@ public final class AndroidBackend: DeviceBackend {
         return arguments
     }
 
-    private func launchEmulator(sdk: AndroidSDK, avd: AVD, consolePort: Int, grpcPort: Int?, coldBoot: Bool) throws -> Process {
+    private func launchEmulator(sdk: AndroidSDK, avd: AVD, consolePort: Int, grpcPort: Int?, coldBoot: Bool, idleSeconds: Int?) throws -> Process {
         let process = Process()
         process.executableURL = sdk.emulatorURL
         process.arguments = Self.emulatorArguments(
             avdName: avd.name, consolePort: consolePort, grpcPort: grpcPort, coldBoot: coldBoot)
+        if let idleSeconds { process.arguments?.append(contentsOf: ["-idle-grpc-timeout", String(idleSeconds)]) }
         var environment = ProcessInfo.processInfo.environment
         environment["ANDROID_AVD_HOME"] = sdk.avdHome.path
         environment["ANDROID_SDK_ROOT"] = sdk.root.path

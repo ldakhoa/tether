@@ -480,7 +480,7 @@ public enum Daemon {
             }
             return [FakeBackend(devices: served(FakeBackend.sampleDevices()))]
         }
-        let android: [any DeviceBackend] = [AndroidBackend()] + (options.realDevices ? [AndroidPhysicalBackend()] : [])
+        let android: [any DeviceBackend] = [AndroidBackend(idleExit: options.fleetAVDIdleExit)] + (options.realDevices ? [AndroidPhysicalBackend()] : [])
         if options.androidOnly { return android }
         // Simulators listed as real devices for a test would clash with their simulator rows.
         if !options.physicalSimulators.isEmpty, let physical { return [physical.backend] }
