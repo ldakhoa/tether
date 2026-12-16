@@ -12,7 +12,9 @@ function fixture(platform, initial, failure) {
         if (name === 'query_ui_tree') {
             const state = visible ? 'visible' : 'hidden'
             const tree = { label: 'Pulse input', value, status: 'Pulse keyboard ' + state }
-            if (platform === 'android') tree.readout = 'Pulse value [' + value + ']'
+            tree.readout = 'Pulse value [' + value + ']'
+            if (platform === 'ios' && actions.length && failure !== 'unfocused') tree.readout += ' focused'
+            if (failure === 'suggestion') tree.suggestion = '827146'
             if (pending) {
                 visible = initial
                 pending = false
@@ -24,7 +26,7 @@ function fixture(platform, initial, failure) {
         actions.push(name)
         if (name === 'tap') {
             assert.deepEqual(args, { label: 'Pulse input' })
-            if (platform === 'ios') visible = initial
+            if (platform === 'ios' && failure !== 'delayed') visible = initial
             else pending = true
         } else if (name === 'toggle_keyboard') {
             if (failure === 'lost') throw new Error('lost')
@@ -34,7 +36,8 @@ function fixture(platform, initial, failure) {
             if (failure === 'cleared') value = ''
         } else if (name === 'type_text') {
             assert.ok(visible)
-            if (failure !== 'missing') value = args.text
+            if (!['missing', 'suggestion'].includes(failure)) value = args.text
+            if (failure === 'extra') value += '1'
         } else assert.fail('unexpected action')
     }
     return { actions, run: () => checkKeyboard(platform, call, check, ms => { time += ms }, () => time) }
@@ -56,12 +59,20 @@ test('reads text and both keyboard states through the original lease', async () 
 
 test('does not replay an action after a lost reply, Watch loss or unconfirmed change', async () => {
     for (const [failure, expected] of [
-        ['lost', ['tap', 'toggle_keyboard']], ['closed', ['tap']], ['late', []], ['conflict', []],
+        ['unfocused', ['tap']], ['lost', ['tap', 'toggle_keyboard']], ['closed', ['tap']], ['late', []], ['conflict', []],
         ['unchanged', ['tap', 'toggle_keyboard']], ['missing', ['tap', 'type_text']],
         ['cleared', ['tap', 'type_text', 'hide_keyboard']],
+        ['extra', ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text']],
+        ['suggestion', ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text']],
     ]) {
         const { actions, run } = fixture(['missing', 'cleared'].includes(failure) ? 'android' : 'ios', true, failure)
         await assert.rejects(run(), /lost|closed|Pulse did not confirm|Conflicting/)
         assert.deepEqual(actions, expected)
     }
+})
+
+test('first focus can precede the first iOS keyboard animation', async () => {
+    const { run, actions } = fixture('ios', true, 'delayed')
+    await run()
+    assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text'])
 })

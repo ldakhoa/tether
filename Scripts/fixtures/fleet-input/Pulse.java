@@ -33,6 +33,10 @@ public final class Pulse extends Activity implements android.text.TextWatcher {
             surface.setFocusableInTouchMode(true);
             getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
             float dp = getResources().getDisplayMetrics().density;
+            // Watch should change only for a touch near (120, 240) display points.
+            // Consume other gestures, including a stray hit on the background.
+            target.setOnTouchListener((view, event) ->
+                Math.abs(event.getRawX() / dp - 120) > 12 || Math.abs(event.getRawY() / dp - 240) > 12);
             EditText field = new EditText(this);
             field.setContentDescription("Pulse input");
             field.setSingleLine(true);

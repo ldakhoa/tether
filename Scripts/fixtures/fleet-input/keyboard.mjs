@@ -15,7 +15,7 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
     }
     async function observe(stage, visible, typed) {
         const deadline = now() + 10000
-        let snapshot
+        let snapshot, previous, since
         do {
             const tree = await send('query_ui_tree')
             const value = typeof tree === 'string' ? tree : JSON.stringify(tree)
@@ -25,10 +25,21 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
             assert.ok(!(shown && hidden), 'Conflicting keyboard states')
             if (now() >= deadline) break
             const field = value.includes('Pulse input')
-            const matched = platform === 'android' ? value.includes('Pulse value [' + (typed ? text : '') + ']')
-                : value.includes(text) === typed
-            snapshot = { field, shown, hidden, matched, empty: value.includes('Pulse value []'), digits: value.includes(text) }
-            if ((shown || hidden) && field && (visible === undefined || visible === shown) && matched) return shown
+            // The app echoes the full edited value, excluding suggestions,
+            // partial matches and a successful delivery to the wrong control.
+            const matched = value.includes('Pulse value [' + (typed ? text : '') + ']')
+            const focused = value.includes('Pulse value [] focused')
+            snapshot = { field, shown, hidden, matched, focused, empty: value.includes('Pulse value []'), digits: value.includes(text) }
+            if ((shown || hidden) && field && matched) {
+                if (visible === shown) return shown
+                if (visible === undefined && focused) {
+                    // First focus can precede the software keyboard animation by
+                    // several reads. A hidden keyboard needs time to initialize.
+                    if (previous !== shown) since = now()
+                    else if (now() - since >= (shown ? 400 : 2500)) return shown
+                    previous = shown
+                } else previous = undefined
+            } else previous = undefined
             await sleep(200)
         } while (now() < deadline)
         throw new Error('Pulse did not confirm ' + stage + ' ' + JSON.stringify(snapshot))
@@ -38,7 +49,6 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
     if (platform === 'ios') {
         // Simulator may have a hardware keyboard attached. Make a round trip
         // from the observed state so both toggle directions are exercised.
-        await sleep(900)
         const visible = await observe('focus state', undefined, false)
         if (visible) {
             await send('toggle_keyboard')
