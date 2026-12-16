@@ -13,6 +13,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::{Message, protocol::Role};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
@@ -27,12 +28,21 @@ type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 pub(crate) struct Watches(Mutex<HashMap<Uuid, Feed>>);
 
 struct Feed {
+    ended: CancellationToken,
     run: Option<String>,
     source: Source,
     slot: u8,
     viewers: Arc<Semaphore>,
     frame: watch::Sender<Option<Bytes>>,
     activity: broadcast::Sender<Message>,
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        // Closing watch/broadcast alone would let viewers drain buffered
+        // frames and actions after the source was removed.
+        self.ended.cancel();
+    }
 }
 
 enum Source {
@@ -45,6 +55,7 @@ enum Source {
 }
 
 struct Subscription {
+    ended: CancellationToken,
     _permit: OwnedSemaphorePermit,
     live: Message,
     frames: watch::Receiver<Option<Bytes>>,
@@ -68,7 +79,12 @@ impl Watches {
         });
     }
 
-    fn register(&self, run: Option<&str>, slot: u8, source: Source) -> Result<Uuid> {
+    fn register(
+        &self,
+        run: Option<&str>,
+        slot: u8,
+        source: Source,
+    ) -> Result<(Uuid, CancellationToken)> {
         let mut feeds = self.feeds();
         if feeds.len() >= 32
             || (run.is_some()
@@ -82,9 +98,11 @@ impl Watches {
             ));
         }
         let id = Uuid::new_v4();
+        let ended = CancellationToken::new();
         feeds.insert(
             id,
             Feed {
+                ended: ended.clone(),
                 run: run.map(str::to_owned),
                 source,
                 slot,
@@ -93,7 +111,7 @@ impl Watches {
                 activity: broadcast::channel(100).0,
             },
         );
-        Ok(id)
+        Ok((id, ended))
     }
 
     pub(super) fn link_device(
@@ -147,6 +165,7 @@ impl Watches {
         let feeds = self.feeds();
         let feed = feeds.get(&id).ok_or("ended")?;
         Ok(Subscription {
+            ended: feed.ended.clone(),
             live: watch_state("live", feed.run.as_deref()),
             _permit: feed
                 .viewers
@@ -207,7 +226,7 @@ pub(super) struct Publication {
 
 impl Publication {
     pub(super) fn device(shared: &Arc<Shared>, hash: &str, session: &str) -> Option<Self> {
-        let id = shared
+        let (id, _) = shared
             .watches
             .register(
                 None,
@@ -295,7 +314,7 @@ pub(super) fn publish(
         return error(&shared, StatusCode::BAD_REQUEST, "Invalid device slot.");
     };
     let headers = request.headers().clone();
-    let id = match authorized(&shared, &headers, run).and_then(|_| {
+    let (id, ended) = match authorized(&shared, &headers, run).and_then(|_| {
         let token = super::bearer(&headers).ok_or_else(denied)?;
         shared
             .watches
@@ -316,7 +335,14 @@ pub(super) fn publish(
             "id": id.to_string(), "maxLongEdge": EDGE,
             "origin": shared.policy.public().map(|origin| origin.serialized()),
         });
-        if !send(&mut socket, Message::text(ready.to_string())).await {
+        if !send_live(
+            &mut socket,
+            Message::text(ready.to_string()),
+            &ended,
+            &shared.shutdown,
+        )
+        .await
+        {
             return;
         }
         let waiting = tokio::time::sleep(Duration::from_secs(120));
@@ -325,6 +351,7 @@ pub(super) fn publish(
         loop {
             let message = tokio::select! {
                 _ = shared.shutdown.cancelled() => return,
+                _ = ended.cancelled() => return,
                 _ = &mut waiting, if !started => return,
                 message = timeout(Duration::from_secs(35), socket.next()) => message,
             };
@@ -355,7 +382,23 @@ pub(super) fn publish(
     switching(accept)
 }
 
-async fn send(socket: &mut Socket, message: Message) -> bool {
+// If a write has stalled, discard the connection on revocation. Sending
+// another message on that socket could flush a partially buffered frame.
+async fn send_live(
+    socket: &mut (impl futures_util::Sink<Message> + Unpin),
+    message: Message,
+    ended: &CancellationToken,
+    session: &CancellationToken,
+) -> bool {
+    tokio::select! {
+        biased;
+        _ = ended.cancelled() => false,
+        _ = session.cancelled() => false,
+        result = send(socket, message) => result,
+    }
+}
+
+async fn send(socket: &mut (impl futures_util::Sink<Message> + Unpin), message: Message) -> bool {
     matches!(
         timeout(Duration::from_secs(4), socket.send(message)).await,
         Ok(Ok(()))
@@ -417,7 +460,11 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         let mut check = tokio::time::interval(Duration::from_secs(10));
         let mut actions_open = true;
         let mut last_reply = tokio::time::Instant::now();
-        if !send(&mut socket, viewer.live).await {
+        if viewer.ended.is_cancelled() || user.cancel.is_cancelled() {
+            send(&mut socket, state("ended")).await;
+            return;
+        }
+        if !send_live(&mut socket, viewer.live, &viewer.ended, &user.cancel).await {
             return;
         }
         loop {
@@ -425,6 +472,7 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
                 biased;
                 _ = shared.shutdown.cancelled() => return,
                 _ = user.cancel.cancelled() => break,
+                _ = viewer.ended.cancelled() => break,
                 incoming = socket.next() => match incoming {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
                         last_reply = tokio::time::Instant::now();
@@ -453,7 +501,7 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
                     Message::Binary(frame)
                 },
             };
-            if !send(&mut socket, message).await {
+            if !send_live(&mut socket, message, &viewer.ended, &user.cancel).await {
                 return;
             }
         }
@@ -465,6 +513,43 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn retiring_a_feed_or_viewer_interrupts_blocked_writes_without_draining_backlog() {
+        use futures_util::FutureExt;
+        for retire_feed in [false, true] {
+            let watches = Watches::default();
+            let (id, _) = watches
+                .register(Some("run"), 0, Source::Publisher("source".into()))
+                .unwrap();
+            let viewer = watches.subscribe(id).unwrap();
+            let neighbor = watches.subscribe(id).unwrap();
+            let session = CancellationToken::new();
+            let (writer, _stalled_reader) = tokio::io::duplex(1);
+            let mut socket = WebSocketStream::from_raw_socket(writer, Role::Server, None).await;
+            let start = tokio::time::Instant::now();
+            let write = send_live(
+                &mut socket,
+                Message::Binary(Bytes::from_static(b"frame")),
+                &viewer.ended,
+                &session,
+            );
+            tokio::pin!(write);
+            assert!(write.as_mut().now_or_never().is_none());
+            if retire_feed {
+                watches.finish("run");
+            } else {
+                session.cancel();
+            }
+            assert_eq!(write.as_mut().now_or_never(), Some(false));
+            assert_eq!(neighbor.ended.is_cancelled(), retire_feed);
+            // A subsequent, immediately writable event must also lose to cancellation.
+            let (writer, _reader) = tokio::io::duplex(1024);
+            let mut fresh = WebSocketStream::from_raw_socket(writer, Role::Server, None).await;
+            assert!(!send_live(&mut fresh, state("live"), &viewer.ended, &session).await);
+            assert_eq!(tokio::time::Instant::now(), start);
+        }
+    }
 
     #[test]
     fn expiring_a_report_drops_its_viewers_and_preserves_independent_feeds() {
@@ -478,6 +563,7 @@ mod tests {
             watches
                 .register(run, 0, Source::Publisher("writer".into()))
                 .unwrap()
+                .0
         };
         let due = open(Some("due"));
         let active = open(Some("alive"));

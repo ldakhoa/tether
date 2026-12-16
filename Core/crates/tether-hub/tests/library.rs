@@ -1740,3 +1740,65 @@ async fn deferred_cases_expand_once_after_start_and_roll_back_invalid_lists() {
     assert_eq!(report["flows"][0]["suiteRecording"], true);
     assert!(report["flows"][1]["suiteRecording"].is_null());
 }
+
+#[tokio::test]
+async fn idle_watch_ends_on_publisher_expiry_without_another_message_or_account_change() {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let mut fleet = Fleet::start("watch-expiry").await;
+    let cookie = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Short replay","write":true,"host":false}),
+    )
+    .await);
+    // Shorten the test credential's lifetime before opening either socket.
+    // Changing the registry while subscribed would trigger explicit enforcement.
+    fleet.stop().await;
+    let file = fleet.state_dir.join("hub.json");
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let entry = &mut state["team"]["people"][0]["tokens"][0];
+    assert_eq!(entry["name"], "Short replay");
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    };
+    let expires = now() + 4;
+    entry["expires"] = json!(expires);
+    std::fs::write(file, state.to_string()).unwrap();
+    fleet.restart().await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut publisher = dial
+        .open("/api/v1/watch", token["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    let ready: Value =
+        serde_json::from_str(publisher.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let path = format!("/api/watch/{}", ready["id"].as_str().unwrap());
+    let mut viewer = fleet.socket(&path, Some(&cookie), None).await.unwrap();
+    assert_eq!(
+        watch_message(&mut viewer).await,
+        Message::text(r#"{"state":"live"}"#)
+    );
+    publisher.send(Message::Binary(png().into())).await.unwrap();
+    assert_eq!(
+        watch_message(&mut viewer).await,
+        Message::Binary(png().into())
+    );
+    tokio::time::sleep(Duration::from_secs(expires.saturating_sub(now()))).await;
+    assert_eq!(
+        watch_message(&mut viewer).await,
+        Message::text(r#"{"state":"ended"}"#)
+    );
+    let closed = tokio::time::timeout(Duration::from_secs(2), publisher.next())
+        .await
+        .unwrap();
+    assert!(matches!(
+        closed,
+        None | Some(Err(_) | Ok(Message::Close(_)))
+    ));
+}

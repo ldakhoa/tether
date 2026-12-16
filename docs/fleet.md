@@ -1119,6 +1119,12 @@ A loopback address only works on the computer running the CLI. The dashboard doe
 these links. Any signed-in teammate with the link, including a Viewer, can watch. Up to four
 tabs can watch at once. The page has no sound or controls.
 
+The hub checks Watch credentials every second, even while a publisher is idle.
+Revoking a device token or the linked run's writer token ends its Watch for all
+viewers. Signing out closes only that browser session's view. A stalled connection
+may close before the page receives the end notice. Ending a feed cannot recall
+data already delivered to a viewer.
+
 The **screen is not redacted**, including notifications and typed text. Unlike
 `--allow-screenshots`, `--share-live` does not give the model an image tool. The hub requests
 reduced [Watch frames](flows.md#sharing-a-live-run) from the Mac only while someone is watching, up to five times per second

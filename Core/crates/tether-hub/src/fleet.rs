@@ -1541,6 +1541,9 @@ impl Shared {
     pub fn sweep(&self) {
         {
             let registry = lock(&self.registry);
+            // Token expiry does not change hub.json. An idle publisher or a
+            // linked run writer may never send another authenticated request.
+            self.watches.enforce(&registry.fleet.team);
             for host in lock(&self.hosts).values() {
                 if !registry.fleet.team.host_allowed(&host.token_hash) {
                     *lock(&host.close) = Some((
