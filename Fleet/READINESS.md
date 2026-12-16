@@ -15,6 +15,9 @@ tools, remote control, explicit approvals, scoped credentials and privacy defaul
 Keep Fleet's React/shadcn dashboard, Tether identity and existing Web Remote canvas.
 Use Linear's approach to hierarchy, keyboard use and progressive disclosure. Reopen
 completed UI only for an observed problem. Defer commercial providers and billing.
+Defer standalone native iOS and Android Fleet apps (E415). Mobile journeys
+use the browser dashboard and Web Remote. Keep simulator and emulator
+support and verify both locally and in CI with existing test fixtures.
 Work in small reviewed commits on `fleet`. Merging into main requires user approval.
 The approved integration for [PR #2](https://github.com/ldakhoa/tether/pull/2)
 is a single squash commit after CI passes on the exact PR head. Keep the
@@ -2213,6 +2216,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 - E413 · SAFE-WS / L1 / VID · Local 0da91dca with new opt-in probe. One fresh Pixel 5 Android 15 and one iPhone 17 iOS 26.3. Chrome recorded whole binary messages and first canvas draws on separate initial and resumed documents. The QA hold kept the same ID. A competing MCP request failed as busy. Release allowed ten Watch taps and exact text from MCP. The simulator was removed. See WATCH-MEASUREMENTS for times, sizes and limits. All 106 Node and 29 Python fixtures passed. The demo, emulator and simulator checks use loopback. Check high motion, a throttled viewer, long sessions, physical mobile browsers and hosted runners.
 
 - E414 · CI-FRAME / P0-03 / L6 · [Hosted 40c17729](https://github.com/ldakhoa/tether/actions/runs/49827533855/job/153526444424) failed three steps on iOS 26.5. After ten verified taps the first query_ui_tree timed out at 12037 ms and disconnect was refused. Shared boot returned refusal or failure. The private interruption case timed out checking ownership before the intended loss. The latter two tests saw 12.45 and 14.84 s runner sampling gaps on three cores at 99.3% and 99.6% busy. These are correlations. Two different private accounts passed login isolation and retirement. The other six PR jobs passed. Keep PR #2 on hold. Local iOS 26.3 on dded0e20 with the new test required an additional first observation of an empty field and hidden keyboard within the native 60 s tool budget. It took 4965 ms. The original 10 s keyboard checks, 180 s frame budget, ten taps, ownership race, release and guest removal all passed. A separate shared cold run booted in 25859 ms, verified login, permissions, Watch, JUnit and removal. 108 Node and 29 Python tests passed. Check all three failed paths again in CI. No production deadline changed.
+
+- E415 · U3 / U4 · Scope clarification, 16 December. Defer standalone native Fleet clients for iOS and Android. Desktop and mobile acceptance still covers the browser dashboard and Web Remote. Device provisioning, input, streaming and cleanup still require real simulator and emulator evidence. This is a scope decision only. No release gate changed to passed.
 
 ## Measurement and release protocol
 

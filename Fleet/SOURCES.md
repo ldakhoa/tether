@@ -447,6 +447,8 @@ E413 SAFE-WS L1 VID · CHANGELOG L1260. Scripts/fixtures/fleet-browser.mjs, flee
 
 E414 CI-FRAME P0-03 L6 · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, Scripts/test-flow-fleet.mjs. Run ios-frame with TETHER_TEST_FLEET_RACE, TETHER_TEST_FLEET_INPUT, TETHER_TEST_FLEET_KEYBOARD and TETHER_TEST_FLEET_WIRE set to 1 on an isolated guest. Repeat ios-suite separately with TETHER_TEST_IOS_LOGIN=1. SimulatorSession.prepareAccessibility can initialize guest preferences before the first read. Test rejected a late or wrong tree, closed Watch and missing reply without retry.
 
+E415 U3 U4 · User clarification on 16 Dec 2026 defers standalone iOS and Android Fleet apps. Keep browser journeys, device support and the existing verification fixtures in scope. No new client application is required for this phase.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
