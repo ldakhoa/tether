@@ -127,13 +127,13 @@ struct HostSessionsTests {
         try await eventually("Ana to hold the phone") { benSees.holder(of: "FAKE-IPHONE") == .person(name: "Ana's Browser") }
 
         // Present: Ana keeps it.
-        let present = await Self.failure { try await ben.takeOver("FAKE-IPHONE") }
-        #expect(present?.code == .busy)
+        #expect(ben.takeoverOffer(for: "FAKE-IPHONE") == nil)
 
         ana.close()
         try await eventually("the session to wait") { benSees.session(of: "FAKE-IPHONE")?.waitingMsLeft == 300_000 }
         fleet.clock.advance(by: 60)
-        try await ben.takeOver("FAKE-IPHONE")
+        let offer = try #require(ben.takeoverOffer(for: "FAKE-IPHONE"))
+        try await ben.takeOver(offer)
         try await eventually("Ben to hold it") { benSees.holder(of: "FAKE-IPHONE") == .you }
 
         let back = try await fleet.reconnect(anaCredentials)
@@ -145,6 +145,57 @@ struct HostSessionsTests {
         #expect(notice.deviceName == "Fake iPhone")
         #expect(notice.reason == .takenOver(by: "Ben's Browser"))
         #expect(notice.atMs == UInt64(fleet.clock.now.timeIntervalSince1970 * 1000))
+    }
+
+    @Test(arguments: ["free", "replaced", "legacy", "resumeID"])
+    func staleTakeoverCannotClaimTheGuest(change: String) async throws {
+        let fleet = try await Fleet()
+        let (ana, _) = try await fleet.pair("Ana")
+        defer { ana.close() }
+        let id = "FAKE-IPHONE"
+        #expect(await fleet.sessions.agentCall(id) == nil)
+        try await eventually("an agent takeover offer") { ana.takeoverOffer(for: id) != nil }
+        let first = try #require(ana.takeoverOffer(for: id))
+        #expect(await fleet.sessions.agentDone(id))
+        if change != "free" {
+            // Same device, anonymous holder and timestamp on the manual clock.
+            #expect(await fleet.sessions.agentCall(id) == nil)
+        }
+        let next = await fleet.sessions.state(of: id)
+        switch change {
+        case "legacy":
+            let result = try await ana.core.request { .takeOver(requestId: $0, deviceId: id) }
+            guard case .failed(let error) = result else { throw TestFailure("Accepted device-only takeover") }
+            #expect(error.code == .unsupported)
+        case "resumeID":
+            let resume = try #require(next?.sessionID.uuidString)
+            let result = try await ana.core.request { .takeOverExact(requestId: $0, deviceId: id, takeoverId: resume) }
+            guard case .failed(let error) = result else { throw TestFailure("Accepted a resume ID as an offer") }
+            #expect(error.code == .busy)
+        default:
+            #expect(await Self.failure { try await ana.takeOver(first) }?.code == .busy)
+        }
+        #expect(await fleet.sessions.state(of: id) == next)
+    }
+
+    @Test func returningAndLeavingAgainInvalidatesTheFirstOffer() async throws {
+        let fleet = try await Fleet()
+        let (ana, _) = try await fleet.pair("Ana")
+        let (ben, _) = try await fleet.pair("Ben")
+        defer { ana.close(); ben.close() }
+        let id = "FAKE-IPHONE"
+        ana.show([id])
+        try await Self.eventuallyAsync("Ana to hold the device") { await fleet.sessions.state(of: id) != nil }
+        ana.show([])
+        try await eventually("the first offer") { ben.takeoverOffer(for: id) != nil }
+        let first = try #require(ben.takeoverOffer(for: id))
+        ana.show([id])
+        try await eventually("withdrawal") { ben.takeoverOffer(for: id) == nil }
+        ana.show([])
+        try await eventually("the second offer") { ben.takeoverOffer(for: id) != nil }
+        let second = try #require(ben.takeoverOffer(for: id))
+        #expect(await Self.failure { try await ben.takeOver(first) }?.code == .busy)
+        try await ben.takeOver(second)
     }
 
     @Test func anAgentDrivenDeviceCanBeWatchedAndTakenOver() async throws {
@@ -161,7 +212,8 @@ struct HostSessionsTests {
         try await eventually("the press to be refused") { !anaSees.refusals.withLock { $0.isEmpty } }
         #expect(anaSees.refusals.withLock { $0.first?.message } == "An agent is driving Fake iPhone. You can watch it, or choose Take Control to use it yourself.")
 
-        try await ana.takeOver("FAKE-IPHONE")
+        let offer = try #require(ana.takeoverOffer(for: "FAKE-IPHONE"))
+        try await ana.takeOver(offer)
         try await eventually("Ana to hold it") { anaSees.holder(of: "FAKE-IPHONE") == .you }
         #expect(await fleet.sessions.agentCall("FAKE-IPHONE") != nil)
         ana.press(.home, on: "FAKE-IPHONE")
@@ -245,6 +297,9 @@ struct HostSessionsTests {
         let fake = try loop.session()
         try await eventually("both presses") { fake.events.contains(.button(.home)) && fake.events.contains(.button(.lock)) }
         #expect(secondSees.latest.withLock { $0 } == nil)
-        #expect(await Self.failure { try await second.takeOver("FAKE-IPHONE") }?.code == .unsupported)
+        #expect(second.takeoverOffer(for: "FAKE-IPHONE") == nil)
+        let result = try await second.core.request { .takeOverExact(requestId: $0, deviceId: "FAKE-IPHONE", takeoverId: "missing") }
+        guard case .failed(let error) = result else { throw TestFailure("Unexpected takeover without sessions") }
+        #expect(error.code == .unsupported)
     }
 }

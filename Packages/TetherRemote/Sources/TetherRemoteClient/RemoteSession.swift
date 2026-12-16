@@ -55,6 +55,12 @@ public struct RemoteScreenshot: Sendable {
     public let orientation: RemoteOrientation
 }
 
+/// A paired spectator can confirm only the specific session they saw.
+public struct RemoteTakeoverOffer: Sendable {
+    public let session: RemoteDeviceSession
+    fileprivate let id: String
+}
+
 /// An encrypted, authenticated session with one Mac.
 ///
 /// Open one with `pair(code:at:credentials:)` the first time and `connect(to:at:credentials:)`
@@ -178,9 +184,25 @@ public final class RemoteSession: Sendable {
         try expectDone(await core.request { .endSession(requestId: $0, deviceId: deviceID) })
     }
 
-    /// Takes over a device whose session waits, or one an agent drives (version 10).
+    /// Capture the offer before displaying a confirmation. Older hosts provide no offers.
+    public func takeoverOffer(for deviceID: String) -> RemoteTakeoverOffer? {
+        core.takeoverOffers.withLock { $0[deviceID] }
+    }
+
+    /// A device ID alone cannot identify the offer displayed for confirmation.
+    @available(*, deprecated, message: "Capture takeoverOffer(for:) before asking for confirmation, then pass that offer to takeOver(_:).")
     public func takeOver(_ deviceID: String) async throws {
-        try expectDone(await core.request { .takeOver(requestId: $0, deviceId: deviceID) })
+        throw RemoteSessionError.failed(RemoteError(code: .unsupported, message: "Confirm the current session to take control."))
+    }
+
+    /// The Mac refuses this offer if the holder or waiting period has changed.
+    public func takeOver(_ offer: RemoteTakeoverOffer) async throws {
+        guard protocolVersion >= 14 else {
+            throw RemoteSessionError.failed(RemoteError(code: .unsupported, message: "Update the Mac to take control."))
+        }
+        try expectDone(await core.request {
+            .takeOverExact(requestId: $0, deviceId: offer.session.deviceId, takeoverId: offer.id)
+        })
     }
 
     /// The round trip to the Mac, once measured.
@@ -359,6 +381,7 @@ final class SessionCore: Sendable {
     let agents = Fanout<RemoteAgents>(buffering: .unbounded)
     let inputRefusals = Fanout<InputRefusal>(buffering: .unbounded, replaysLatest: false)
     let deviceSessions = Fanout<[RemoteDeviceSession]>()
+    let takeoverOffers = Mutex<[String: RemoteTakeoverOffer]>([:])
     let sessionNotices = Fanout<RemoteSessionEnded>(buffering: .unbounded)
     let deviceSound = Fanout<DeviceSoundStatus>(buffering: .unbounded)
     let soundPackets = Fanout<SoundPacket>(buffering: .unbounded, replaysLatest: false)
@@ -560,8 +583,15 @@ final class SessionCore: Sendable {
         case .inputRefused(let deviceID, let message):
             inputRefusals.send(InputRefusal(deviceID: deviceID, message: message))
         case .deviceSessions(let sessions):
-            // The app has no screens for sessions yet: a device someone else holds refuses its
-            // stream and its input with a sentence, which it shows as it shows any refusal.
+            takeoverOffers.withLock { $0.removeAll() }
+            deviceSessions.send(sessions)
+        case .deviceSessionsExact(let sessions, let ids):
+            var offers: [String: RemoteTakeoverOffer] = [:]
+            for row in sessions {
+                guard let id = ids[row.deviceId], !id.isEmpty else { continue }
+                offers[row.deviceId] = RemoteTakeoverOffer(session: row, id: id)
+            }
+            takeoverOffers.withLock { $0 = offers }
             deviceSessions.send(sessions)
         case .sessionEnded(let notice):
             sessionNotices.send(notice)

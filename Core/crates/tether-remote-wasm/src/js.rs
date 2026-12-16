@@ -371,7 +371,7 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
     },
-    /// Takes a waiting or agent-driven device over; needs version 10.
+    /// Legacy device-only request. Never use as a fallback for TakeOverExact.
     TakeOver {
         request_id: u32,
         device_id: String,
@@ -394,6 +394,12 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
         session_id: String,
+    },
+    /// Confirm takeover of the hold displayed to the user (version 14).
+    TakeOverExact {
+        request_id: u32,
+        device_id: String,
+        takeover_id: String,
     },
 }
 
@@ -572,6 +578,15 @@ impl From<ClientMessage> for remote::ClientMessage {
             } => R::TakeOver {
                 request_id,
                 device_id,
+            },
+            ClientMessage::TakeOverExact {
+                request_id,
+                device_id,
+                takeover_id,
+            } => R::TakeOverExact {
+                request_id,
+                device_id,
+                takeover_id,
             },
             ClientMessage::Listen { device_id } => R::Listen { device_id },
             ClientMessage::Microphone {
@@ -779,6 +794,15 @@ impl From<remote::ClientMessage> for ClientMessage {
             } => ClientMessage::TakeOver {
                 request_id,
                 device_id,
+            },
+            R::TakeOverExact {
+                request_id,
+                device_id,
+                takeover_id,
+            } => ClientMessage::TakeOverExact {
+                request_id,
+                device_id,
+                takeover_id,
             },
             R::Listen { device_id } => ClientMessage::Listen { device_id },
             R::Microphone {
@@ -1154,7 +1178,7 @@ impl From<remote::RemoteSessionHolder> for SessionHolder {
     }
 }
 
-/// One device's session: `{ deviceId, holder, sinceMs, waitingMsLeft? }`.
+/// One device's session: `{ deviceId, holder, sinceMs, waitingMsLeft?, takeoverId? }`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSession {
@@ -1165,6 +1189,8 @@ pub struct DeviceSession {
     /// While it waits for its person: milliseconds left when the host sent it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_ms_left: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub takeover_id: Option<String>,
 }
 
 impl From<remote::RemoteDeviceSession> for DeviceSession {
@@ -1174,6 +1200,7 @@ impl From<remote::RemoteDeviceSession> for DeviceSession {
             holder: session.holder.into(),
             since_ms: session.since_ms as f64,
             waiting_ms_left: session.waiting_ms_left.map(|ms| ms as f64),
+            takeover_id: None,
         }
     }
 }
@@ -1562,6 +1589,21 @@ impl From<remote::HostMessage> for Event {
             R::DeviceSessions { sessions } => Event::DeviceSessions {
                 sessions: sessions.into_iter().map(Into::into).collect(),
             },
+            R::DeviceSessionsExact {
+                sessions,
+                mut takeover_ids,
+            } => Event::DeviceSessions {
+                sessions: sessions
+                    .into_iter()
+                    .map(|session| {
+                        let mut row = DeviceSession::from(session);
+                        row.takeover_id = takeover_ids
+                            .remove(&row.device_id)
+                            .filter(|id| !id.is_empty());
+                        row
+                    })
+                    .collect(),
+            },
             R::SessionEnded(ended) => Event::SessionEnded {
                 device_id: ended.device_id,
                 device_name: ended.device_name,
@@ -1843,6 +1885,11 @@ mod tests {
                 request_id: 10,
                 device_id: "A".into(),
             },
+            remote::ClientMessage::TakeOverExact {
+                request_id: 18,
+                device_id: "A".into(),
+                takeover_id: "marker".into(),
+            },
             remote::ClientMessage::Listen {
                 device_id: Some("A".into()),
             },
@@ -2102,6 +2149,47 @@ mod tests {
         assert_eq!(
             serde_json::to_value(event).unwrap(),
             json!({ "type": "inputRefused", "deviceId": "A", "message": "Touch input needs set-up." })
+        );
+    }
+
+    #[test]
+    fn a_takeover_marker_stays_with_its_device_and_requires_an_exact_request() {
+        let session = |id: &str| remote::RemoteDeviceSession {
+            device_id: id.into(),
+            holder: remote::RemoteSessionHolder::Agent { name: None },
+            since_ms: 1,
+            waiting_ms_left: None,
+        };
+        let event = Event::from(remote::ClientEvent::Message(
+            remote::HostMessage::DeviceSessionsExact {
+                sessions: vec![session("B"), session("A"), session("C")],
+                takeover_ids: [
+                    ("A".into(), "marker".into()),
+                    ("B".into(), String::new()),
+                    ("D".into(), "unrelated".into()),
+                ]
+                .into(),
+            },
+        ));
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({ "type": "deviceSessions", "sessions": [
+                { "deviceId": "B", "holder": { "kind": "agent" }, "sinceMs": 1.0 },
+                { "deviceId": "A", "holder": { "kind": "agent" }, "sinceMs": 1.0, "takeoverId": "marker" },
+                { "deviceId": "C", "holder": { "kind": "agent" }, "sinceMs": 1.0 },
+            ] })
+        );
+        let mut page = json!({ "type": "takeOverExact", "requestId": 3, "deviceId": "A" });
+        assert!(serde_json::from_value::<ClientMessage>(page.clone()).is_err());
+        page["takeoverId"] = json!("marker");
+        let request: ClientMessage = serde_json::from_value(page).unwrap();
+        assert_eq!(
+            remote::ClientMessage::from(request),
+            remote::ClientMessage::TakeOverExact {
+                request_id: 3,
+                device_id: "A".into(),
+                takeover_id: "marker".into(),
+            }
         );
     }
 

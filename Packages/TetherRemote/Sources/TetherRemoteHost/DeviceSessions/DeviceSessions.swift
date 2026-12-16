@@ -76,6 +76,11 @@ public actor DeviceSessions {
 
     struct Hold {
         var sessionID = UUID()
+        // Public to paired spectators, never usable as a member resume link.
+        var takeoverID = UUID()
+        var offer: UUID? {
+            holder.isAgent || (waitingUntil != nil && !awaitingHandoff) ? takeoverID : nil
+        }
         var awaitingHandoff = false
         var confirmed = false
         var confirmationDeadline: Date?
@@ -110,7 +115,7 @@ public actor DeviceSessions {
         }
 
         func state(for deviceID: String) -> DeviceSessionState {
-            DeviceSessionState(sessionID: sessionID, installation: installation, deviceID: deviceID,
+            DeviceSessionState(sessionID: sessionID, takeoverID: offer, installation: installation, deviceID: deviceID,
                                holder: holder, since: since, waitingUntil: waitingUntil)
         }
     }
@@ -521,12 +526,22 @@ public actor DeviceSessions {
     /// Takes a device over: from a person whose session waits, or from an agent. A person who is
     /// connected and shows the device keeps it.
     public func takeOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
-        guard !fleetAgentsOnly, acceptsDevice(deviceID) else { return .notHeld }
+        await takeOver(connection, deviceID, matching: nil)
+    }
+
+    /// A remote confirmation must still target the same agent or period of absence.
+    /// Only an immediate, in-process request can omit the offer.
+    func takeOver(_ connection: UUID, _ deviceID: String, matching offer: String?) async -> SessionRefusal? {
+        guard !fleetAgentsOnly, acceptsDevice(deviceID), !Task.isCancelled else { return .notHeld }
         guard var entry = activeConnection(connection) else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
         if let refusal = cleanupRefusal(deviceID) { return refusal }
         let me = SessionHolder.person(entry.person)
         let now = clock.now
+        if let offer {
+            guard let hold = holds[deviceID], hold.holder.key != me.key, !hold.isExpired(at: now),
+                  hold.offer?.uuidString == offer else { return .notHeld }
+        }
         var displaced: [Connection] = []
         switch holds[deviceID] {
         case nil:
@@ -1031,6 +1046,8 @@ public actor DeviceSessions {
                 hold.accessGrant.revoke()
                 hold.accessGrant = accessGrant(for: person, on: deviceID)
                 let interval = person.memberID == nil ? grace : disconnectGrace ?? grace
+                // Even the same holder leaving twice needs two confirmations.
+                hold.takeoverID = UUID()
                 hold.waitingUntil = now.addingTimeInterval(interval)
             } else if pending == hold.confirmationDeadline {
                 continue

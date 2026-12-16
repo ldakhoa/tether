@@ -53,6 +53,7 @@ public enum SessionHolder: Hashable, Sendable {
 /// One device's session as everyone may see it. A device with none is free.
 public struct DeviceSessionState: Hashable, Sendable {
     public let sessionID: UUID
+    let takeoverID: UUID?
     public let installation: String?
     public let deviceID: String
     public let holder: SessionHolder

@@ -1648,12 +1648,14 @@ mod tests {
         }
     }
 
-    /// A page on version 10 and a host on 9 (an older Mac), and the other way round: neither side
-    /// sends the session messages the other could not decode.
     #[test]
-    fn session_messages_are_only_sent_on_version_ten() {
+    fn session_messages_respect_the_negotiated_version() {
         let (host_key, client_key, paired, trusted) = paired_once();
-        for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)] {
+        for (host_max, client_max) in [(9, 10), (10, 9), (10, 10)]
+            .into_iter()
+            .chain((10..14).flat_map(|old| [(old, 14), (14, old)]))
+            .chain([(14, 14)])
+        {
             let mut host_config = host_config(&host_key);
             host_config.versions.max = host_max;
             let mut client_config = client_config(&client_key);
@@ -1679,7 +1681,44 @@ mod tests {
                 request_id: 1,
                 device_id: "A".into(),
             };
-            let sessions = HostMessage::DeviceSessions { sessions: vec![] };
+            let rows = vec![crate::RemoteDeviceSession {
+                device_id: "A".into(),
+                holder: crate::RemoteSessionHolder::Agent { name: None },
+                since_ms: 1,
+                waiting_ms_left: None,
+            }];
+            let exact = HostMessage::DeviceSessionsExact {
+                sessions: rows.clone(),
+                takeover_ids: [("A".into(), "marker".into())].into(),
+            };
+            let confirm = ClientMessage::TakeOverExact {
+                request_id: 2,
+                device_id: "A".into(),
+                takeover_id: "marker".into(),
+            };
+            if version < 14 {
+                let refused = Err(ProtocolError::NeedsVersion {
+                    needed: 14,
+                    session: version,
+                });
+                assert_eq!(pair.client.send(&confirm), refused);
+                assert_eq!(pair.host.send(exact), refused);
+                assert!(pair.client.take_outgoing().is_empty());
+                assert!(pair.host.take_outgoing().is_empty());
+            } else {
+                assert_eq!(postcard::to_allocvec(&confirm).unwrap()[0], 32);
+                assert_eq!(postcard::to_allocvec(&exact).unwrap()[0], 20);
+                pair.host.send(exact.clone()).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(
+                    pair.client_events.last(),
+                    Some(&ClientEvent::Message(exact))
+                );
+                pair.client.send(&confirm).unwrap();
+                pair.pump().unwrap();
+                assert_eq!(pair.host_events.last(), Some(&HostEvent::Message(confirm)));
+            }
+            let sessions = HostMessage::DeviceSessions { sessions: rows };
             if version < 10 {
                 let refused = Err(ProtocolError::NeedsVersion {
                     needed: 10,

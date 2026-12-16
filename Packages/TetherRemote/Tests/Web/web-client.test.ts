@@ -65,7 +65,7 @@ check('makes identities with fresh 32-byte keys', () => {
 check('reads typed pairing codes', () => {
   assert.equal(protocol.normalizeCode(' 123 456 '), '123456');
   assert.equal(protocol.normalizeCode('123-456'), '123456');
-  assert.equal(protocol.protocolVersion(), 13);
+  assert.equal(protocol.protocolVersion(), 14);
 });
 
 /**
@@ -80,7 +80,7 @@ function assertClientHello(bytes) {
   const body = bytes.subarray(5);
   assert.deepEqual([...body.subarray(0, 4)], [...Buffer.from('TTHR')]);
   // Big-endian minimum and maximum versions: older hosts still pair without newer features.
-  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 13]);
+  assert.deepEqual([...body.subarray(4, 8)], [0, 1, 0, 14]);
 }
 
 check('a pairing client opens with the Tether hello', () => {
@@ -152,6 +152,7 @@ check('accepts every message the page sends, and refuses malformed ones', () => 
     { type: 'appUploadChunk', requestId: 11, deviceId, fileName: 'Sample.apk', offset: 0,
       totalBytes: 3, data: new Uint8Array([80, 75, 3]) },
     { type: 'cancelAppUpload', deviceId },
+    { type: 'takeOverExact', requestId: 12, deviceId, takeoverId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' },
     { type: 'resumeSession', requestId: 0, deviceId, sessionId: 'D49108EF-FEA6-4373-B131-ACC54B45E469' },
     { type: 'callTool', requestId: 6, deviceId, tool: 'describe_ui', argumentsJson: '{"format":"json"}' },
     { type: 'setPosture', requestId: 7, deviceId, target: { type: 'posture', posture: 'halfOpen' } },
@@ -183,6 +184,7 @@ check('accepts every message the page sends, and refuses malformed ones', () => 
   }
   for (const malformed of [
     { type: 'tap' },
+    { type: 'takeOverExact', requestId: 12, deviceId },
     { type: 'mediaUploadChunk', requestId: 10, deviceId, fileExtension: 'png', offset: 0,
       totalBytes: 3, data: { bytes: [1, 2, 3] } },
     { type: 'appUploadChunk', requestId: 11, deviceId, offset: 0, totalBytes: 3, data: new Uint8Array([80]) },

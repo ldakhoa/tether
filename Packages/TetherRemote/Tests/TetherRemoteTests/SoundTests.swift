@@ -440,7 +440,9 @@ struct HostSoundTests {
         try await HostSessionsTests.eventuallyAsync("the device to wait") {
             await fleet.sessions.state(of: "FAKE-IPHONE")?.isWaiting == true
         }
-        try await second.takeOver("FAKE-IPHONE")
+        try await eventually("the takeover offer") { second.takeoverOffer(for: "FAKE-IPHONE") != nil }
+        let offer = try #require(second.takeoverOffer(for: "FAKE-IPHONE"))
+        try await second.takeOver(offer)
         capture.play(FakeSoundCapture.tone(frequency: 400, seconds: 0.1))
         second.core.send(.listen(deviceId: "FAKE-IPHONE"))
         try await eventually("only the new holder to hear it") {

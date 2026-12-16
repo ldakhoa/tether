@@ -703,9 +703,8 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
     },
-    /// Takes a device over (version 10): from a person whose session waits for them, or from an
-    /// agent. Replied to with `Done`, or `Failed` when the person is back or the device is free of
-    /// sessions altogether. The page asks its person to confirm first.
+    /// Legacy request (version 10). Current hosts must refuse this because it identifies
+    /// only a device. Never downgrade a `TakeOverExact` request to this variant.
     TakeOver {
         request_id: u32,
         device_id: String,
@@ -730,6 +729,12 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
         session_id: String,
+    },
+    /// Confirm takeover of the hold displayed to the user (version 14).
+    TakeOverExact {
+        request_id: u32,
+        device_id: String,
+        takeover_id: String,
     },
 }
 
@@ -814,6 +819,12 @@ pub enum HostMessage {
     SessionLinks {
         links: std::collections::HashMap<String, String>,
     },
+    /// One snapshot pairs each eligible device with its opaque hold marker (version 14).
+    /// These markers grant no access and are independent of the holder's resume links.
+    DeviceSessionsExact {
+        sessions: Vec<RemoteDeviceSession>,
+        takeover_ids: std::collections::HashMap<String, String>,
+    },
 }
 
 impl ClientMessage {
@@ -825,6 +836,7 @@ impl ClientMessage {
             {
                 5
             }
+            ClientMessage::TakeOverExact { .. } => 14,
             ClientMessage::ResumeSession { .. } => 13,
             ClientMessage::Microphone { .. } | ClientMessage::MicrophonePacket { .. } => 12,
             ClientMessage::Listen { .. } => 11,
@@ -847,6 +859,7 @@ impl HostMessage {
     /// The first protocol version that has this message.
     pub fn min_version(&self) -> u16 {
         match self {
+            HostMessage::DeviceSessionsExact { .. } => 14,
             HostMessage::SessionLinks { .. } => 13,
             HostMessage::MicrophoneAvailable { .. } | HostMessage::MicrophoneState { .. } => 12,
             HostMessage::DeviceSound { .. } | HostMessage::SoundPacket(_) => 11,

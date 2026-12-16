@@ -551,7 +551,7 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
     },
-    /// Takes a waiting or agent-driven device over (version 10).
+    /// Legacy device-only takeover (version 10). Current hosts must refuse it.
     TakeOver {
         request_id: u32,
         device_id: String,
@@ -573,6 +573,12 @@ pub enum ClientMessage {
         request_id: u32,
         device_id: String,
         session_id: String,
+    },
+    /// Confirm takeover of the hold displayed to the user (version 14).
+    TakeOverExact {
+        request_id: u32,
+        device_id: String,
+        takeover_id: String,
     },
 }
 
@@ -646,6 +652,12 @@ pub enum HostMessage {
     },
     SessionLinks {
         links: std::collections::HashMap<String, String>,
+    },
+    /// One snapshot pairs each eligible device with its opaque hold marker (version 14).
+    /// These markers grant no access and are independent of the holder's resume links.
+    DeviceSessionsExact {
+        sessions: Vec<RemoteDeviceSession>,
+        takeover_ids: std::collections::HashMap<String, String>,
     },
 }
 

@@ -5,7 +5,7 @@ import Foundation
 /// is shown: a person by the name everyone sees, an agent never by name.
 public enum SessionWording {
     /// Why `refusal` keeps the asker from a device called `deviceName`. `canTakeOver` is for a
-    /// client that offers Take Over and Take Control (protocol version 10).
+    /// client that offers Take Over and Take Control (protocol version 14).
     public static func refusal(_ refusal: SessionRefusal, deviceName: String, canTakeOver: Bool, now: Date) -> String {
         switch refusal {
         case .held(let state), .holderPresent(let state):

@@ -35,7 +35,11 @@ use serde::{Deserialize, Serialize};
 ///   host says what it may hear of each device (`DeviceSound`) and sends Opus packets
 ///   (`SoundPacket`). A host sends neither to a client that has not listened, so older clients
 ///   and ones that never ask get no sound.
-pub const PROTOCOL_VERSION: u16 = 13;
+/// - 12: adds optional browser microphone input.
+/// - 13: adds session links for the holder and exact resume requests.
+/// - 14: binds takeover confirmation to one specific hold. Older peers can still display
+///   sessions, but a device ID alone cannot identify the confirmed hold.
+pub const PROTOCOL_VERSION: u16 = 14;
 /// The oldest version this build still speaks.
 pub const MIN_PROTOCOL_VERSION: u16 = 1;
 

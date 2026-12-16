@@ -3,7 +3,7 @@ import Foundation
 import TetherRemoteKit
 
 /// One person per device, for one connection: joining the Mac's `DeviceSessions` once the client
-/// is known, checking each message against them, and the session messages of protocol version 10.
+/// is known, checking each message against them, and session messages from protocol version 10 onward.
 /// Without sessions (`RemoteControlServer.deviceSessions` is nil) nothing here changes what a
 /// client sees.
 extension HostClientSession {
@@ -19,7 +19,16 @@ extension HostClientSession {
             changed: { states in
                 guard version >= 10 else { return }
                 let now = clock.now
-                link.send(.deviceSessions(sessions: states.map { RemoteDeviceSession($0, for: person, now: now) }))
+                let rows = states.map { RemoteDeviceSession($0, for: person, now: now) }
+                if version >= 14 {
+                    var offers: [String: String] = [:]
+                    for state in states where state.holder.key != person.key {
+                        offers[state.deviceID] = state.takeoverID?.uuidString
+                    }
+                    link.send(.deviceSessionsExact(sessions: rows, takeoverIds: offers))
+                } else {
+                    link.send(.deviceSessions(sessions: rows))
+                }
                 if version >= 13, person.memberID != nil {
                     let own = states.filter { $0.holder.key == person.key && !$0.isWaiting }
                     link.send(.sessionLinks(links: Dictionary(uniqueKeysWithValues: own.map { ($0.deviceID, $0.sessionID.uuidString) })))
@@ -72,7 +81,7 @@ extension HostClientSession {
         let decision = await sessions.admit(id, target.deviceID, for: target.access)
         guard let refusal = decision.refusal else { return .allowed(decision.grant) }
         let sentence = SessionWording.refusal(
-            refusal, deviceName: await sessions.deviceName(target.deviceID), canTakeOver: version >= 10, now: sessions.clock.now
+            refusal, deviceName: await sessions.deviceName(target.deviceID), canTakeOver: version >= 14, now: sessions.clock.now
         )
         if let requestID = target.requestID {
             link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .busy, message: sentence))))
@@ -82,12 +91,13 @@ extension HostClientSession {
         return .denied
     }
 
-    /// `ShowDevices`, `EndSession` and `TakeOver` (protocol version 10). A host that keeps no
+    /// Showing devices and ending, resuming or taking over a session. A host that keeps no
     /// sessions ignores what a client shows and refuses the rest.
     func handleSessionMessage(_ message: ClientMessage) async {
         guard let sessions = server.deviceSessions else {
             switch message {
-            case .endSession(let requestID, _), .takeOver(let requestID, _), .resumeSession(let requestID, _, _):
+            case .endSession(let requestID, _), .takeOver(let requestID, _),
+                 .takeOverExact(let requestID, _, _), .resumeSession(let requestID, _, _):
                 link.send(.reply(requestId: requestID, result: .failed(RemoteError(
                     code: .unsupported, message: "This Mac does not keep one person per device."
                 ))))
@@ -103,8 +113,19 @@ extension HostClientSession {
             await reply(requestID, deviceID, await sessions.resume(id, deviceID, sessionID: sessionID), sessions)
         case .endSession(let requestID, let deviceID):
             await reply(requestID, deviceID, await sessions.endSession(id, deviceID), sessions)
-        case .takeOver(let requestID, let deviceID):
-            await reply(requestID, deviceID, await sessions.takeOver(id, deviceID), sessions)
+        case .takeOverExact(let requestID, let deviceID, let offer) where version >= 14:
+            let refusal = await sessions.takeOver(id, deviceID, matching: offer)
+            if case .notHeld = refusal {
+                link.send(.reply(requestId: requestID, result: .failed(RemoteError(
+                    code: .busy, message: "The session changed. Check who has the device before taking control."
+                ))))
+            } else {
+                await reply(requestID, deviceID, refusal, sessions)
+            }
+        case .takeOver(let requestID, _), .takeOverExact(let requestID, _, _):
+            link.send(.reply(requestId: requestID, result: .failed(RemoteError(
+                code: .unsupported, message: "Update Web Remote and the Mac to take control of a session."
+            ))))
         default:
             break
         }
@@ -116,7 +137,7 @@ extension HostClientSession {
             return
         }
         let sentence = SessionWording.refusal(
-            refusal, deviceName: await sessions.deviceName(deviceID), canTakeOver: true, now: sessions.clock.now
+            refusal, deviceName: await sessions.deviceName(deviceID), canTakeOver: version >= 14, now: sessions.clock.now
         )
         link.send(.reply(requestId: requestID, result: .failed(RemoteError(code: .busy, message: sentence))))
     }
