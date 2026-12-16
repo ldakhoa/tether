@@ -106,6 +106,8 @@ LEASES = {
         "anotherClaimCannotInvalidateALongFleetBoot()",
         "bootMarkerFollowsColdHoldButClearsAfterWarmRestart(alreadyRunning:)",
         "browserReleaseDuringBootPreservesTheBarrier(alreadyRunning:)",
+        "cancelledRenewalCannotExtendTheCurrentLease()",
+        "cancelledResourceProbeCannotCommitAdmission(starting:)",
         "changedShutdownJournalBlocksAdmissionAndRemoval(change:)",
         "conflictingMarkerAfterClaimPreventsBootAndSurvivesRelease()",
         "delayedShutdownExcludesNewClaims()",

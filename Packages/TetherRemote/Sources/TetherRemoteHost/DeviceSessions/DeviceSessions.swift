@@ -575,6 +575,8 @@ public actor DeviceSessions {
         // A late timer must not let a claim through after the deadline.
         if unusedDeadline != nil { checkUnusedWorker(at: clock.now) }
         if expireDueAgent(deviceID) == agent { return .notHeld }
+        // An abandoned callback can reach this actor after waiting behind cleanup.
+        guard !Task.isCancelled else { return .notHeld }
         if afterSingleUse != nil, !holds.isEmpty, holds[deviceID] == nil { return .notHeld }
         if fleetAgentsOnly {
             guard case .agent(let owner?) = agent, !owner.isEmpty, let device = devices[deviceID], !device.isReal else {
@@ -586,6 +588,7 @@ public actor DeviceSessions {
         switch holds[deviceID] {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
+            guard !Task.isCancelled else { return .notHeld }
             if fleetSingleUse {
                 // A warm worker can sit idle for hours after the boot check.
                 // A refused claim leaves the original expiry in effect.

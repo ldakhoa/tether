@@ -90,6 +90,51 @@ struct SessionCleanupTests {
         await sessions.finishShutdowns()
     }
 
+    @Test func cancelledRenewalCannotExtendTheCurrentLease() async throws {
+        let clock = DelayedClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        clock.advance(9)
+        let renewal = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await sessions.renewAgent("one", owner: "first")
+        }
+        #expect(await renewal.value != nil)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "first"))
+        clock.advance(1)
+        await sessions.tick()
+        #expect(await sessions.state(of: "one") == nil)
+        await sessions.endAll()
+    }
+
+    @Test(arguments: [true, false])
+    func cancelledResourceProbeCannotCommitAdmission(starting: Bool) async throws {
+        let cancel = Shared(false)
+        let admission = SessionAdmission(readings: {
+            if cancel.withLock({ $0 }) { withUnsafeCurrentTask { $0?.cancel() } }
+            return nil
+        })
+        let sessions = DeviceSessions(grace: 60, clock: DelayedClock(), admission: admission) { _ in
+            Issue.record("Unexpected shutdown")
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        if starting { try #require(await sessions.claimAgent("one", owner: "first") == .granted) }
+        cancel.withLock { $0 = true }
+        let operation = Task {
+            if starting { return await sessions.beginFlowStart("one", owner: "first") }
+            return await sessions.claimAgent("one", owner: "first")
+        }
+        let result = await operation.value
+        #expect(operation.isCancelled)
+        #expect(result != .granted)
+        #expect(await sessions.activeStarts.isEmpty)
+        #expect(await sessions.state(of: "one")?.holder == (starting ? .agent(name: "first") : nil))
+        cancel.withLock { $0 = false }
+        if starting, result == .granted { await sessions.endStart("one", owner: "first") }
+        await sessions.endAll()
+    }
+
     @Test func expiredDuringResourceProbeCannotStart() async throws {
         let clock = DelayedClock()
         let slow = Shared(false)
