@@ -18,6 +18,7 @@ public actor DeviceRegistry {
     }
     private var presence: [DeviceID: Presence] = [:]
     private var conflicts: Set<String> = []
+    private var maintenance: Set<String> = []
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
     private var closing: [DeviceID: Task<Void, Never>] = [:]
     private var observers: [Task<Void, Never>] = []
@@ -145,8 +146,14 @@ public actor DeviceRegistry {
 
     // Closing can suspend while an open finishes. Never redirect maintenance
     // to a replacement provider or operate over a newly opened session.
-    private func prepareForMaintenance(_ id: DeviceID) async throws -> any DeviceBackend {
+    private func performMaintenance(
+        _ id: DeviceID, operation: @Sendable (any DeviceBackend) async throws -> Void
+    ) async throws {
         let owner = try await backend(owning: id)
+        let key = id.rawValue.lowercased()
+        try checkMaintenance(id)
+        maintenance.insert(key)
+        defer { maintenance.remove(key) }
         guard let original = presence[id], original.backendID == owner.id else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }
@@ -158,13 +165,18 @@ public actor DeviceRegistry {
         guard sessions[id] == nil, closing[id] == nil else {
             throw DeviceError.operationFailed("The device session changed while closing.")
         }
-        return owner
+        try await operation(owner)
+        await refresh()
+    }
+
+    private func checkMaintenance(_ id: DeviceID) throws {
+        if maintenance.contains(id.rawValue.lowercased()) {
+            throw DeviceError.operationFailed("Device maintenance is in progress. Wait for it to finish.")
+        }
     }
 
     public func shutdown(_ id: DeviceID) async throws {
-        let backend = try await prepareForMaintenance(id)
-        try await backend.shutdown(id)
-        await refresh()
+        try await performMaintenance(id) { try await $0.shutdown(id) }
     }
 
     // MARK: Creating and removing devices
@@ -235,22 +247,16 @@ public actor DeviceRegistry {
     }
 
     public func eraseSimulator(_ id: DeviceID) async throws {
-        let backend = try await prepareForMaintenance(id)
-        try await backend.eraseSimulator(id)
-        await refresh()
+        try await performMaintenance(id) { try await $0.eraseSimulator(id) }
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {
-        let backend = try await prepareForMaintenance(id)
-        try await backend.deleteDevice(id)
-        await refresh()
+        try await performMaintenance(id) { try await $0.deleteDevice(id) }
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
     public func wipeDeviceData(_ id: DeviceID) async throws {
-        let backend = try await prepareForMaintenance(id)
-        try await backend.wipeDeviceData(id)
-        await refresh()
+        try await performMaintenance(id) { try await $0.wipeDeviceData(id) }
     }
 
     /// The settings Edit… shows for a stopped Android emulator.
@@ -282,19 +288,19 @@ public actor DeviceRegistry {
     /// Closes the device's session, then asks its backend to unpair it, so nothing is using the
     /// device when it stops trusting this Mac.
     public func unpairDevice(_ id: DeviceID) async throws {
-        let backend = try await prepareForMaintenance(id)
-        try await backend.unpairDevice(id)
-        await refresh()
+        try await performMaintenance(id) { try await $0.unpairDevice(id) }
     }
 
     /// The shared session for a booted device, opened on first use.
     public func session(for id: DeviceID) async throws -> any DeviceSession {
+        try checkMaintenance(id)
         if let previous = closing[id] {
             try checkIdentity(id.rawValue)
             guard let original = presence[id] else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
             await previous.value
+            try checkMaintenance(id)
             guard presence[id] === original else {
                 throw DeviceError.deviceNotFound(id.rawValue)
             }
@@ -363,6 +369,7 @@ public actor DeviceRegistry {
             device = await refresh().first { $0.id == id }
             try checkIdentity(id.rawValue)
         }
+        try checkMaintenance(id)
         guard let device, let backend = backends.first(where: { $0.id == device.backendID }) else {
             throw DeviceError.deviceNotFound(id.rawValue)
         }

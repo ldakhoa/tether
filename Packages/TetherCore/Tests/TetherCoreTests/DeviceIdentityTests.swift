@@ -67,7 +67,26 @@ private final class PendingBackend: DeviceBackend, DeviceLifecycleObserver {
     func devices() async throws -> [DeviceDescriptor] { try await source.devices() }
     func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { source.deviceChanges() }
     func boot(_ id: DeviceID) async throws { try await source.boot(id) }
-    func shutdown(_ id: DeviceID) async throws { try await source.shutdown(id) }
+    final class ShutdownGate: Sendable {
+        let started = AsyncStream<Void>.makeStream()
+        let finish = AsyncStream<Void>.makeStream()
+        let fails: Bool
+        init(fails: Bool) { self.fails = fails }
+    }
+
+    let gate: ShutdownGate?
+    init(gate: ShutdownGate? = nil) { self.gate = gate }
+
+    func shutdown(_ id: DeviceID) async throws {
+        if let gate {
+            gate.started.continuation.finish()
+            for await _ in gate.finish.stream {}
+            if gate.fails { throw DeviceError.operationFailed("Shutdown failed") }
+        }
+        try await source.shutdown(id)
+    }
+
+    func deleteDevice(_ id: DeviceID) async throws { try await source.deleteDevice(id) }
 
     func openSession(for id: DeviceID) async throws -> any DeviceSession {
         let session = try await source.openSession(for: id)
@@ -123,5 +142,39 @@ extension DeviceIdentityTests {
         }
         await #expect(throws: DeviceError.self) { try await shutdown.value }
         #expect(try await registry.resolve("FAKE-IPHONE").isBooted)
+    }
+}
+
+extension DeviceIdentityTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func shutdownExcludesOtherWorkUntilTheBackendReturns(fails: Bool) async throws {
+        let gate = PendingBackend.ShutdownGate(fails: fails)
+        let backend = PendingBackend(gate: gate)
+        backend.resume.continuation.finish()
+        let registry = DeviceRegistry(backends: [backend])
+        let id: DeviceID = "FAKE-IPHONE"
+        await registry.refresh()
+        let old = try #require(try await registry.session(for: id) as? FakeSession)
+        let shutdown = Task { try await registry.shutdown(id) }
+        for await _ in gate.started.stream {}
+        defer { gate.finish.continuation.finish() }
+        #expect(old.isInvalidated)
+        try await registry.boot("FAKE-IPAD")
+        _ = try await registry.session(for: "FAKE-IPAD")
+        await #expect(throws: DeviceError.self) { try await registry.session(for: id) }
+        await #expect(throws: DeviceError.self) { try await registry.boot(id) }
+        await #expect(throws: DeviceError.self) { try await registry.deleteDevice(id) }
+        gate.finish.continuation.finish()
+        if fails {
+            await #expect(throws: DeviceError.self) { try await shutdown.value }
+            #expect(try await registry.resolve(id.rawValue).isBooted)
+        } else {
+            try await shutdown.value
+            #expect(try await registry.resolve(id.rawValue).state == .shutdown)
+            try await registry.boot(id)
+        }
+        _ = try await registry.session(for: id)
+        await registry.closeSession(for: id)
+        await registry.closeSession(for: "FAKE-IPAD")
     }
 }
