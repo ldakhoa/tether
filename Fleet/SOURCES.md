@@ -238,6 +238,7 @@ E283 P0-04 / L1 · 57a50268 excludes teardown and duplicate boot while the Mac r
 E284 P0-02 / P1-02 · 557608fd bounds the Fleet harness pre-test bootstatus wait. Local iOS 26.3 boot timing and verified removal.
 E285 P0-04 / L1 · c5ba481f and 352a8061 pin delayed shutdown to a registration and retire replaced holds. Two fake race variants plus live local loopback checks.
 E286 P0-04 / L1 · 8601914d invalidates device grants before registry updates arrive. Frozen-consumer regression and local Swift suites.
+E287 L1 / P0-04 · Debug 60c7d771 passed local iOS 26.3 and Android 15 pinned contention after synchronous registration invalidation.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

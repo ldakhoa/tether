@@ -1805,6 +1805,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E286 · P0-04 / L1 · With the inventory relay frozen at 352a8061, a fake device disappearing and returning under the same ID left a viewer grant valid, allowed view admission and agent renewal, and allowed a fresh claim against the stale snapshot. 8601914d invalidates the registration synchronously before publishing changes. Browser control and observer grants check this in addition to existing membership checks. Admission and queued starts also check registration. SessionCleanupTests.registrationLossClosesAccessBeforeInventoryDelivery now denies the stale owner and observer, agent restart, renewal and new claim. Local warnings-as-errors suites passed 417 Remote and 251 Core tests, including 40/40 required cleanup and 7/7 identity methods. Ten Python evidence tests passed. The frozen relay was injected with fakes only. A registration cannot detect changes the registry never observes, and this does not undo already dispatched operations.
 
+- E287 · L1 / P0-04 · Rebuilt make standalone-cli fleet-cli DEBUG=1 JOBS=4 at 60c7d771 including 8601914d. Ran Scripts/test-flow-live.sh ios-frame then android-frame with TETHER_TEST_FLEET_RACE=1. Both passed pinned contention, owner loss, Watch retirement and successor release. M5 Pro loopback Watch single request-to-grant and grant-to-PNG samples were 14.99 and 258.50 ms on iOS 26.3 (bootstatus 34.032 s, removal verified), 2.70 and 212.48 ms on Android API 35. These live checks did not deliberately replace hardware or pause inventory delivery. No hosted or latency distribution claim.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
