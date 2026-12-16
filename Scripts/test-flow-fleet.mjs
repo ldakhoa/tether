@@ -2411,6 +2411,44 @@ test('demotion ends QA control and restoring the role cannot revive its old toke
     await next.call(sessionId, 'disconnect_device')
 })
 
+test('QA demotion invalidates queued alternatives even after immediate role restoration', async context => {
+    const { qaAccess, devices, addDemoMac, captureAgent, watchFrame } = await fleet(context)
+    const left = (await devices()).find(row => row.state === 'booted')
+    const right = await addDemoMac()
+    const qa = await qaAccess()
+    const [first, second, ...waiters] = await Promise.all(Array.from({ length: 11 }, (_, index) =>
+        captureAgent({ uploadBuild: false, credential: index < 2 ? undefined : qa.credential })))
+    await first.call(left.sessionId, 'connect_device', { revision: left.revision })
+    const independent = await second.call(right.sessionId, 'connect_device', { revision: right.revision })
+    const claims = waiters.map(client => client.call(left.sessionId, 'connect_device', {
+        revision: left.revision, waitSeconds: 9,
+        alternatives: [{ sessionId: right.sessionId, revision: right.revision }],
+    }, true))
+    const drained = Promise.allSettled(claims)
+    // Nine requests exceed even eight split tickets across two Macs.
+    // One full response establishes four live tickets per Mac. Restore
+    // the role before releasing either host or waiting for the next poll.
+    assert.match(await Promise.race(claims), /queue is full/)
+    await qa.role('viewer')
+    await qa.role('qa')
+    await first.call(left.sessionId, 'disconnect_device')
+    await qa.denied()
+    const replies = await drained
+    assert.ok(replies.every(reply => reply.status === 'fulfilled' && !reply.value.includes('queue wait expired')))
+    const full = replies.filter(reply => reply.value.includes('queue is full')).length
+    assert.ok(full >= 1 && full <= 5)
+    assert.ok(await watchFrame(independent.watchUrl))
+    const fresh = await captureAgent({ uploadBuild: false, credential: await qa.replace() })
+    const grant = await fresh.call(left.sessionId, 'connect_device', { revision: left.revision, waitSeconds: 3 })
+    assert.equal(grant.sessionId, left.sessionId)
+    await fresh.call(left.sessionId, 'disconnect_device')
+    await second.call(right.sessionId, 'disconnect_device')
+    await until('demoted account tickets drained on both Macs', async () => {
+        const rows = await devices()
+        return [left, right].every(target => rows.some(row => row.sessionId === target.sessionId && !row.busy))
+    })
+})
+
 test('MCP queue limits an account across tokens and recovers after expiry', async context => {
     const { devices, captureAgent } = await fleet(context)
     const { sessionId, revision } = (await devices()).find(row => row.state === 'booted')
