@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
@@ -590,6 +591,10 @@ impl Link {
             )))),
             _ => None,
         };
+        // Keep end and transfer callbacks concurrent but owned by this exact
+        // control connection. On any exit even an unpolled callback is dropped
+        // before the next handshake. Never replay a request or its reply.
+        let mut changes = FuturesUnordered::new();
         let mut heartbeat = tokio::time::interval(HEARTBEAT_INTERVAL);
         heartbeat.reset();
         let mut heard = Instant::now();
@@ -599,6 +604,7 @@ impl Link {
                     let _ = sink.send(Message::Close(None)).await;
                     return Ended::Stopped;
                 }
+                Some(()) = changes.next() => {}
                 Some(message) = queue.recv() => {
                     let text = serde_json::to_string(&message).expect("messages serialize");
                     if let Err(error) = sink.send(Message::text(text)).await {
@@ -687,44 +693,10 @@ impl Link {
                                     }
                                 }
                             }
-                            Ok(HubMessage::TransferSession { request, administrator, device, session, replacement })
-                                if self.sessions && self.actions.supports_transfer() => {
-                                let actions = self.actions.clone();
-                                let outgoing = outgoing.clone();
-                                tokio::spawn(async move {
-                                    let result = timeout(ACTION_TIMEOUT, actions.transfer_session(administrator, device, session, replacement))
-                                        .await.unwrap_or_else(|_| Err("The Mac did not confirm the transfer in time.".into()));
-                                    let _ = outgoing.send(HostMessage::SessionEndAnswer {
-                                        request, ended: result.is_ok(), reason: result.err(),
-                                    }).await;
-                                });
-                            }
-                            Ok(HubMessage::TransferSession { .. }) => {}
-                            Ok(HubMessage::EndSession { request, member, device, target }) => {
-                                let actions = self.actions.clone();
-                                let outgoing = outgoing.clone();
-                                let sessions = self.sessions;
-                                tokio::spawn(async move {
-                                    let result = if sessions {
-                                        timeout(ACTION_TIMEOUT, async {
-                                            match target {
-                                                Some(target) => actions.end_reported_session(&member, &device, target).await,
-                                                None => actions.end_session(&member, &device).await,
-                                            }
-                                        })
-                                            .await
-                                            .unwrap_or_else(|_| Err("The Mac did not end the session in time.".into()))
-                                    } else {
-                                        Err("This Mac does not keep one person per device.".into())
-                                    };
-                                    let (ended, reason) = match result {
-                                        Ok(()) => (true, None),
-                                        Err(reason) => (false, Some(reason)),
-                                    };
-                                    let _ = outgoing
-                                        .send(HostMessage::SessionEndAnswer { request, ended, reason })
-                                        .await;
-                                });
+                            Ok(change @ (HubMessage::TransferSession { .. } | HubMessage::EndSession { .. })) => {
+                                changes.push(answer_session_change(
+                                    self.actions.as_ref(), self.sessions, change, &outgoing, &session,
+                                ));
                             }
                             Ok(HubMessage::ConfirmedSessions { sessions }) => {
                                 if confirm {
@@ -799,6 +771,61 @@ impl Link {
             }
         });
     }
+}
+
+async fn answer_session_change(
+    actions: &dyn HostActions,
+    sessions: bool,
+    change: HubMessage,
+    outgoing: &mpsc::Sender<HostMessage>,
+    session: &CancellationToken,
+) {
+    // Stop can be observed in the same select turn as a pending first poll.
+    if session.is_cancelled() {
+        return;
+    }
+    let (request, result) = match change {
+        HubMessage::TransferSession {
+            request,
+            administrator,
+            device,
+            session,
+            replacement,
+        } if sessions && actions.supports_transfer() => {
+            let transfer = actions.transfer_session(administrator, device, session, replacement);
+            let result = timeout(ACTION_TIMEOUT, transfer)
+                .await
+                .unwrap_or_else(|_| Err("The Mac did not confirm the transfer in time.".into()));
+            (request, result)
+        }
+        HubMessage::EndSession {
+            request,
+            member,
+            device,
+            target,
+        } => {
+            let result = if sessions {
+                let end = match target {
+                    Some(target) => actions.end_reported_session(&member, &device, target),
+                    None => actions.end_session(&member, &device),
+                };
+                timeout(ACTION_TIMEOUT, end)
+                    .await
+                    .unwrap_or_else(|_| Err("The Mac did not end the session in time.".into()))
+            } else {
+                Err("This Mac does not keep one person per device.".into())
+            };
+            (request, result)
+        }
+        _ => return,
+    };
+    let _ = outgoing
+        .send(HostMessage::SessionEndAnswer {
+            request,
+            ended: result.is_ok(),
+            reason: result.err(),
+        })
+        .await;
 }
 
 async fn splice(dialer: Dialer, token: String, page: SocketAddr, id: String) {
@@ -1768,6 +1795,145 @@ mod tests {
             "type": "end_session", "request": request, "member": member,
             "device": "00000000-0000-0000-0000-00000000A001",
         })
+    }
+
+    #[tokio::test]
+    async fn session_changes_are_dropped_with_their_control_connection() {
+        use tokio::sync::oneshot;
+
+        // Each sender lets the test finish one callback or tell that its future was dropped.
+        struct Suspended(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>);
+
+        impl Suspended {
+            async fn hold(&self, id: &str) -> Result<(), String> {
+                let (finish, pending) = oneshot::channel();
+                self.0.send((id.to_owned(), finish)).unwrap();
+                pending.await.unwrap();
+                Ok(())
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl HostActions for Suspended {
+            async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
+                unreachable!()
+            }
+            async fn devices(&self) -> Vec<DeviceSummary> {
+                vec![]
+            }
+            fn supports_transfer(&self) -> bool {
+                true
+            }
+            async fn end_session(&self, member: &str, _: &str) -> Result<(), String> {
+                self.hold(member).await
+            }
+            async fn end_reported_session(
+                &self,
+                _: &str,
+                _: &str,
+                target: crate::protocol::SessionTarget,
+            ) -> Result<(), String> {
+                self.hold(&target.id).await
+            }
+            async fn transfer_session(
+                &self,
+                _: MemberRef,
+                _: String,
+                session: String,
+                _: String,
+            ) -> Result<(), String> {
+                self.hold(&session).await
+            }
+        }
+
+        let exercise = async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut config = ConnectorConfig::new(
+                format!("http://{}", listener.local_addr().unwrap()),
+                "token",
+                "127.0.0.1:48632".parse().unwrap(),
+            );
+            config.sessions = true;
+            config.load_source = None;
+            let (started, mut calls) = mpsc::unbounded_channel();
+            let actions = Arc::new(Suspended(started));
+            let connector = Connector::start(config, actions.clone()).unwrap();
+            let welcome = async || {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let hello = socket.next().await.unwrap().unwrap();
+                assert!(matches!(
+                    serde_json::from_str(hello.to_text().unwrap()),
+                    Ok(HostMessage::Hello { .. })
+                ));
+                let greeting = serde_json::json!({
+                    "type": "welcome", "protocol": PROTOCOL_VERSION, "features": ["sessions"],
+                    "host_id": "studio", "host_name": "Studio"
+                });
+                socket
+                    .send(Message::text(greeting.to_string()))
+                    .await
+                    .unwrap();
+                socket
+            };
+            let mut socket = welcome().await;
+            let mut exact = end_session(2, "member");
+            exact["target"] = serde_json::json!({"id":"exact","administrator":false});
+            let transfer = serde_json::json!({
+                "type":"transfer_session", "request":3, "administrator":{"id":"admin","name":"Owner"},
+                "device":"tablet","session":"transfer","replacement":"new"
+            });
+            let requests = [end_session(1, "legacy"), exact, transfer];
+            for request in &requests {
+                // A stop can win before the connector first polls a queued callback.
+                let cancelled = CancellationToken::new();
+                let (outgoing, mut answers) = mpsc::channel(1);
+                let queued = answer_session_change(
+                    actions.as_ref(),
+                    true,
+                    serde_json::from_value(request.clone()).unwrap(),
+                    &outgoing,
+                    &cancelled,
+                );
+                cancelled.cancel();
+                queued.await;
+                assert!(calls.try_recv().is_err());
+                assert!(answers.try_recv().is_err());
+            }
+            for request in requests {
+                socket
+                    .send(Message::text(request.to_string()))
+                    .await
+                    .unwrap();
+            }
+            let mut pending = std::collections::BTreeMap::new();
+            for _ in 0..3 {
+                let (id, finish) = calls.recv().await.unwrap();
+                assert!(pending.insert(id, finish).is_none());
+            }
+            assert_eq!(
+                pending.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["exact", "legacy", "transfer"]
+            );
+            socket.close(None).await.unwrap();
+
+            // Reuse the same connector. No work from the first session may run here.
+            let mut next = welcome().await;
+            for (id, finish) in pending {
+                assert!(finish.is_closed(), "{id} callback survived reconnect");
+            }
+            next.send(Message::text(end_session(1, "fresh").to_string()))
+                .await
+                .unwrap();
+            let (id, finish) = calls.recv().await.unwrap();
+            assert_eq!(id, "fresh");
+            connector.stop().await;
+            assert!(finish.is_closed());
+            assert!(calls.try_recv().is_err());
+        };
+        timeout(Duration::from_secs(5), exercise)
+            .await
+            .expect("control connection replaced in time");
     }
 
     #[test]
