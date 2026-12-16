@@ -96,7 +96,7 @@ jobs:
           reports="$(mktemp -d)"
           trap 'rm -rf "$reports"' EXIT
           Scripts/heavy.sh swift test --package-path Packages/TetherSimulator -j "$JOBS" \
-            --filter 'SimulatorClipboardTests/|AwaitBridgeTests/|SubprocessTests/' --xunit-output "$reports/simulator.xml"
+            --filter 'SimulatorClipboardTests/|AwaitBridgeTests/|SubprocessTests/|SimulatorReadinessTests/' --xunit-output "$reports/simulator.xml"
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --simulator "$reports"/simulator*.xml
       - name: Verify login isolation across two single-use iOS leases
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}

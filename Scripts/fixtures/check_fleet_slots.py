@@ -16,6 +16,12 @@ CLIPBOARD = {
 
 SIMULATOR = {
     **CLIPBOARD,
+    "TetherSimulatorTests.SimulatorReadinessTests": (
+        "cancelledCallerSkipsProbe()",
+        "cancelledReadinessIsRejected()",
+        "lateReadinessIsRejected()",
+        "retriesWhileBudgetRemains()",
+    ),
     "TetherSimulatorTests.AwaitBridgeTests": (
         "aLateCallbackAfterTheTimeoutIsIgnored()",
         "cancelledCallerNeverInvokesTheBridge()",
