@@ -1361,6 +1361,7 @@ mod tests {
                 platform: "iOS".into(),
                 os_version: None,
                 service_tier: None,
+                capabilities: Default::default(),
                 state: "booting".into(),
                 session: None,
                 start: None,
@@ -1566,6 +1567,7 @@ mod tests {
                 platform: "iOS".into(),
                 os_version: None,
                 service_tier: None,
+                capabilities: Default::default(),
                 state: "booted".into(),
                 session: Some(crate::protocol::SessionSummary {
                     installation: None,

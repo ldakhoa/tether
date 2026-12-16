@@ -20,6 +20,8 @@ use super::{add, admin, apk, ok, send, watch_message};
 #[derive(Clone, Default)]
 struct TestMac {
     dedicated: bool,
+    twins: bool,
+    withdraw_logs: Arc<AtomicBool>,
     replaced: Arc<AtomicBool>,
     stall_claim: Arc<AtomicBool>,
     resume_claim: Arc<tokio::sync::Notify>,
@@ -58,6 +60,22 @@ impl HostActions for TestMac {
         } else {
             "Phone + Pro".into()
         });
+        if !self.withdraw_logs.load(Ordering::SeqCst) {
+            devices[0].capabilities = vec![
+                "logs".into(),
+                "ui_tree".into(),
+                "agents_only".into(),
+                "private-tag".into(),
+            ]
+            .into();
+        }
+        if self.twins {
+            let mut sibling = devices[0].clone();
+            sibling.id = "twin".into();
+            sibling.capabilities = vec!["ui_tree".into()].into();
+            devices.push(sibling);
+            return devices;
+        }
         android.id = "test-emulator".into();
         android.kind = "emulator".into();
         android.platform = "Android".into();
@@ -199,6 +217,67 @@ impl DeviceAgent for TestMac {
             text: "Installed".into(),
         }
     }
+}
+
+#[tokio::test]
+async fn device_capabilities_are_specific_to_the_provider_row_and_require_a_current_revision() {
+    let mut fleet = Fleet::start("matching-twins").await;
+    let cookie = admin(&fleet).await;
+    let token = ok(send(
+        &fleet,
+        &cookie,
+        "POST",
+        "/api/account",
+        json!({"action":"token","name":"Matcher","host":false,"write":false,"devices":true}),
+    )
+    .await);
+    let key = token["token"].as_str().unwrap();
+    let bearer = format!("Bearer {key}");
+    let page = PageServer::start("mac").await;
+    let actions = Arc::new(TestMac {
+        twins: true,
+        ..Default::default()
+    });
+    let mac = fleet
+        .connect_actions(&fleet.add_mac("Mac"), &page, actions.clone(), true)
+        .await;
+    let list = async |names: &str| {
+        let path = format!(
+            "/api/v1/devices?platform=ios&model=Phone+%2B+Pro&minOs=26&maxOs=26.0&capabilities={names}"
+        );
+        ok(fleet
+            .send("GET", &path, &[("authorization", &bearer)], "")
+            .await)["items"]
+            .clone()
+    };
+    eventually("identical devices", async || {
+        list("ui_tree").await.as_array().unwrap().len() == 2
+    })
+    .await;
+    let both = list("ui_tree").await;
+    assert!(!both.to_string().contains("private-tag"));
+    assert_eq!(list("agents_only").await, json!([]));
+    let selected = list("ui_tree,logs").await;
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    let only = &selected[0];
+    assert_eq!(list("logs,ui_tree").await, selected);
+    actions.withdraw_logs.store(true, Ordering::SeqCst);
+    mac.devices_changed();
+    eventually("withdrawn logs", async || list("logs").await == json!([])).await;
+    let remaining = list("ui_tree").await;
+    assert_eq!(remaining.as_array().unwrap().len(), 1);
+    assert_ne!(remaining[0]["sessionId"], only["sessionId"]);
+    assert!(both.as_array().unwrap().contains(&remaining[0]));
+    let path = format!(
+        "/api/v1/devices/{}?revision={}",
+        only["sessionId"].as_str().unwrap(),
+        only["revision"].as_str().unwrap()
+    );
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    assert!(dial.open(&path, key).await.is_err());
+    assert!(!actions.held.load(Ordering::SeqCst));
+    mac.stop().await;
+    fleet.stop().await;
 }
 
 #[tokio::test]
@@ -1761,8 +1840,14 @@ async fn revoked_device_token_cannot_receive_a_late_pinned_grant() {
     invalidate_pending_claim(ClaimChange::RevokePinned).await;
 }
 
+#[tokio::test]
+async fn capability_withdrawal_during_claim_cannot_grant_or_replay() {
+    invalidate_pending_claim(ClaimChange::Withdraw).await;
+}
+
 enum ClaimChange {
     Replace,
+    Withdraw,
     RevokeAutomatic,
     RevokePinned,
 }
@@ -1770,6 +1855,7 @@ enum ClaimChange {
 async fn invalidate_pending_claim(change: ClaimChange) {
     let mut fleet = Fleet::start(match change {
         ClaimChange::Replace => "queue-dispatched",
+        ClaimChange::Withdraw => "queue-feature-withdrawal",
         ClaimChange::RevokeAutomatic => "queue-revoked",
         ClaimChange::RevokePinned => "pinned-revoked",
     })
@@ -1856,7 +1942,10 @@ async fn invalidate_pending_claim(change: ClaimChange) {
         actions.held.load(Ordering::SeqCst)
     })
     .await;
-    if !matches!(change, ClaimChange::Replace) {
+    if matches!(change, ClaimChange::Withdraw) {
+        actions.withdraw_logs.store(true, Ordering::SeqCst);
+        mac.devices_changed();
+    } else if !matches!(change, ClaimChange::Replace) {
         let settings = ok(fleet.get("/api/account", &cookie).await);
         let id = settings["tokens"]
             .as_array()

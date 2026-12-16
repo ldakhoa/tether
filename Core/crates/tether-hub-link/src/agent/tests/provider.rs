@@ -49,6 +49,7 @@ impl HostActions for Provider {
             start: None,
             unavailable_reason: None,
             service_tier: None,
+            capabilities: Default::default(),
         }]
     }
 

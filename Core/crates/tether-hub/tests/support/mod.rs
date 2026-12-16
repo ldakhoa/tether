@@ -372,6 +372,7 @@ impl StandIn {
                 platform: "iOS".into(),
                 os_version: Some("26.0".into()),
                 service_tier: None,
+                capabilities: Default::default(),
                 state: "booted".into(),
                 session: None,
                 start: None,

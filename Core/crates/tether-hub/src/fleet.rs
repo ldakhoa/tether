@@ -304,7 +304,8 @@ impl LiveHost {
     }
 
     /// An opaque precondition for discovery followed by a later claim. Renew
-    /// on reconnect, removal or identity changes, including a reused AVD name.
+    /// on reconnect, removal, changed device capabilities or identity changes,
+    /// including a reused AVD name.
     /// Ordinary load, session and boot reports must not invalidate a waiting client.
     fn refresh_agent_revisions(&mut self, devices: &[DeviceSummary]) {
         if !self.device_agent {
@@ -341,6 +342,7 @@ impl LiveHost {
                     && previous.os_version == row.os_version
                     && previous.model == row.model
                     && previous.name == row.name
+                    && previous.capabilities == row.capabilities
             });
             let revision = prior
                 .and_then(|_| self.agent_revisions.remove(&row.id))
@@ -975,6 +977,11 @@ impl Shared {
             && host.connection == connection
         {
             for device in &mut devices {
+                // A browser-only host or a shared USB device cannot advertise
+                // virtual automation features.
+                if !host.device_agent || !matches!(device.kind.as_str(), "simulator" | "emulator") {
+                    device.capabilities = Default::default();
+                }
                 if !host.sessions {
                     device.session = None;
                 } else if device

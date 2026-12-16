@@ -97,6 +97,7 @@ fn device(number: u32, name: &str, session: Option<SessionSummary>) -> DeviceSum
         platform: "iOS".into(),
         os_version: None,
         service_tier: None,
+        capabilities: Default::default(),
         state: "booted".into(),
         session,
         start: None,

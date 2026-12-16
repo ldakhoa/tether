@@ -411,6 +411,8 @@ E397 AUTH-MEMBER UX · Scripts/fixtures/fleet-team.mjs and Scripts/test-flow-fle
 
 E398 CI-FRAME · .github/workflows/core.yml, fleet-frame.yml and fleet-android-agent.yml. Reproduce the guide check from Core with cargo test --locked -p tether-cli --test cli skill::. See WATCH-MEASUREMENTS for the direct hosted DEX test and E391 for its local counterpart.
 
+E399 L2 L1 L3 L4 · tether-hub-link/src/device_filter.rs and protocol.rs, H/src/fleet.rs and http/devices.rs, H/tests/library/devices.rs, H/src/fleet/circuit_tests.rs, tether-cli/tests/flow/fleet.rs, C/src/flow/fleet.rs and fleet_mcp/devices.rs. From Core run cargo test --locked -p tether-hub -p tether-hub-link -p tether-fleet-client -p tether-ffi -p tether-cli --no-fail-fast. Compare pinned CHANGELOG L429 and packages/agent-core/src/types.ts L94. See PROVIDERS.md and docs/fleet-cli.md for selection and authority.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

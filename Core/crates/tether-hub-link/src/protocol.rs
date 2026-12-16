@@ -388,6 +388,12 @@ pub struct DeviceSummary {
     pub os_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Confirmed device features. Absence is an empty set on older Macs.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::device_filter::DeviceCapabilities::is_empty"
+    )]
+    pub capabilities: crate::device_filter::DeviceCapabilities,
     pub state: String,
     /// Who holds the device, from a Mac that keeps one person per device, sent only to a hub
     /// that lists [`FEATURE_SESSIONS`]. None is a free device, or a Mac that does not say.
@@ -628,6 +634,7 @@ mod tests {
             platform: "iOS".into(),
             os_version: None,
             service_tier: None,
+            capabilities: Default::default(),
             state: "booted".into(),
             session: Some(SessionSummary {
                 installation: None,
@@ -699,6 +706,7 @@ mod tests {
             platform: "iOS".into(),
             os_version: Some("26.0".into()),
             service_tier: None,
+            capabilities: Default::default(),
             state: "shutdown".into(),
             session: None,
             start: Some(StartSummary {
@@ -732,6 +740,28 @@ mod tests {
     }
 
     #[test]
+    fn device_capabilities_round_trip_across_older_peers() {
+        let legacy =
+            r#"{"id":"A","name":"Test","kind":"emulator","platform":"Android","state":"shutdown"}"#;
+        let mut device: DeviceSummary = serde_json::from_str(legacy).unwrap();
+        assert!(device.capabilities.is_empty());
+        assert_eq!(serde_json::to_string(&device).unwrap(), legacy);
+        device.capabilities = vec!["logs".into(), "rotation".into()].into();
+        let text = serde_json::to_string(&device).unwrap();
+        assert_eq!(
+            serde_json::from_str::<DeviceSummary>(&text).unwrap(),
+            device
+        );
+        #[derive(Deserialize)]
+        struct OldDevice {
+            id: String,
+            state: String,
+        }
+        let old: OldDevice = serde_json::from_str(&text).unwrap();
+        assert_eq!((old.id.as_str(), old.state.as_str()), ("A", "shutdown"));
+    }
+
+    #[test]
     fn a_devices_model_and_reason_are_optional_on_both_sides() {
         // A new Mac sends both; an old hub reads the device as before.
         let unavailable = DeviceSummary {
@@ -741,6 +771,7 @@ mod tests {
             platform: "iOS".into(),
             os_version: None,
             service_tier: None,
+            capabilities: Default::default(),
             state: "unavailable".into(),
             session: None,
             start: None,

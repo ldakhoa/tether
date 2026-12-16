@@ -987,6 +987,60 @@ fn never_takes_over_or_guesses_a_target() {
 }
 
 #[test]
+fn device_capabilities_require_all_features_and_a_revision_without_moving_a_pin() {
+    let world = allow();
+    file(&world, "run.yml", "steps: [back]");
+    let hub = || {
+        let devices = ["A", "B", "C", "D"].map(|letter| {
+            let mut device = row(letter);
+            device["model"] = json!("Example Phone");
+            if letter != "C" {
+                device["revision"] = json!(letter.repeat(43));
+            }
+            if letter != "A" {
+                device["capabilities"] = if letter == "B" {
+                    json!(["end_session", "ui_tree"])
+                } else {
+                    json!(["end_session", "logs", "ui_tree"])
+                };
+            }
+            device
+        });
+        Hub {
+            devices: devices.into(),
+            ..Hub::default()
+        }
+    };
+    let flags = [
+        "run.yml",
+        "--platform",
+        "ios",
+        "--model",
+        "Example Phone",
+        "--min-os",
+        "18.4",
+        "--max-os",
+        "18.5",
+        "--capabilities",
+        "ui_tree,end_session,logs",
+    ];
+    let (ran, trace) = hub().run(&world, &[&flags[..], &["--parallel", "1"]].concat(), &[]);
+    assert_eq!(ran.code, 0, "{} {trace:?}", ran.stderr);
+    assert_eq!(trace.actions()[0], "D:hold");
+    for letter in ["A", "B", "C"] {
+        let session = letter.repeat(43);
+        for arg in [
+            ["--session", session.as_str()],
+            ["--device", &format!("Test {letter}")],
+        ] {
+            let (ran, trace) = hub().run(&world, &[&flags[..], &arg].concat(), &[]);
+            assert_eq!(ran.code, 2);
+            assert!(trace.actions().is_empty());
+        }
+    }
+}
+
+#[test]
 fn disposable_jobs_exclude_shared_reusable_and_unversioned_targets() {
     let world = allow();
     file(&world, "run.yml", "steps: [back]");

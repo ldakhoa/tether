@@ -36,7 +36,11 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
             "model":{"type":"string","description":"Exact reported model, not the display name."},
             "minOs":{"type":"string","description":"Inclusive numeric OS version, e.g. 18.5."},
             "maxOs":{"type":"string","description":"Inclusive numeric OS version. 18 means 18.0.0."},
-            "capabilities":{"type":"string","description":"Comma-separated required Mac features: agents_only, single_use, manage_devices, end_session, transfer_session, disconnect_grace. These do not grant permission."}
+            "capabilities":{"type":"string","description":format!(
+                "Require all listed capabilities, comma-separated. Mac features: {}. Device features: {}. Use the returned revision when connecting. These do not grant permission.",
+                tether_hub_link::device_filter::HOST_CAPABILITIES.iter().map(|(_, name)| *name).collect::<Vec<_>>().join(", "),
+                tether_hub_link::device_filter::DEVICE_CAPABILITIES.join(", "),
+            )}
         }),
         &[],
     )];

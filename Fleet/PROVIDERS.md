@@ -44,6 +44,36 @@ only the paths exercised. Add separate probes for adapter-specific secrets,
 encoded values, external logs and provider failures. Keep real credentials
 out of the test environment.
 
+## Device features
+
+The optional `DeviceSummary.capabilities` field is an array of device features.
+Use `DeviceCapabilities::from(Vec<String>)` from
+[device_filter.rs](../Core/crates/tether-hub-link/src/device_filter.rs).
+The same module exports `DEVICE_CAPABILITIES` and `HOST_CAPABILITIES` for
+validation, documentation and client-side filtering.
+
+| Device feature | Property the provider can report |
+|---|---|
+| `display`, `touch`, `keyboard`, `hardware_buttons` | Screen, touch, text or hardware button input |
+| `ui_tree`, `apps`, `open_url` | UI inspection, app operations or URL opening |
+| `multi_touch`, `system_actions` | Multiple touch points or system gestures |
+| `app_data`, `diagnostic_reports`, `logs` | App containers, diagnostic reports or device logs |
+| `rotation`, `settings`, `location` | Orientation control, appearance or simulated location |
+| `foldable` | Foldable device with multiple display states. Query the current posture before changing it. |
+| `digital_crown`, `action_button`, `emulator_events` | Watch crown, Watch Action button or Android emulator events |
+
+Announce only properties you can establish without opening a session. Report
+changes in the next complete snapshot. Missing features stay unknown. Repeated
+and reordered names describe the same set. The hub discards unknown names and
+rejects unknown or repeated requirements. A device cannot claim Mac flags such
+as `single_use`. Only the authenticated host handshake establishes those flags.
+
+A changed device feature set invalidates its revision and outstanding claims.
+A change of power state alone has no such effect. Keep the same feature set
+through a normal boot. Do not send speculative values or temporary transport
+readiness as features. Use the Mac's access, admission and session checks before
+any operation, even when the device advertises support.
+
 ## One owner per circuit
 
 Implement [DeviceAgent](../Core/crates/tether-hub-link/src/agent.rs) with a

@@ -113,6 +113,7 @@ fn agent_host(shared: &Shared, id: &str) -> (mpsc::Receiver<HubMessage>, HashMap
         platform: "iOS".into(),
         os_version: None,
         service_tier: None,
+        capabilities: Default::default(),
         state: "booted".into(),
         session: None,
         start: None,
@@ -368,6 +369,75 @@ async fn saturated_transport_redirects_flexible_requests_and_wakes_pins() {
         assert_eq!(lease.unwrap().host, "one");
         assert!(receiver.try_recv().is_err());
     }
+}
+
+#[tokio::test]
+async fn capability_withdrawal_invalidates_pre_dispatch_pins_and_leaves_siblings_available() {
+    let (_folder, shared) = agent_hub();
+    let (mut receiver, _) = agent_host(&shared, "one");
+    let (connection, mut rows) = {
+        let hosts = lock(&shared.hosts);
+        (hosts["one"].connection, hosts["one"].devices.clone())
+    };
+    let report = |rows: &[DeviceSummary]| {
+        shared.set_devices("one", connection, rows.to_owned());
+        lock(&shared.hosts)["one"].agent_revisions.clone()
+    };
+    rows[0].capabilities = vec!["logs".into(), "ui_tree".into()].into();
+    let original = report(&rows);
+    let lease = shared.reserve_agent("one", "a", &original["a"]).unwrap();
+    rows[0].capabilities = vec![
+        "ui_tree".into(),
+        "logs".into(),
+        "logs".into(),
+        "unknown".into(),
+    ]
+    .into();
+    assert_eq!(report(&rows), original);
+    assert!(!lease.disconnected.is_cancelled());
+
+    rows[0].capabilities = vec!["ui_tree".into()].into();
+    let withdrawn = report(&rows);
+    assert_ne!(withdrawn["a"], original["a"]);
+    assert_eq!(withdrawn["b"], original["b"]);
+    assert!(lease.disconnected.is_cancelled());
+    assert!(matches!(
+        lease.open().await,
+        Err(CircuitError::NotConnected)
+    ));
+    assert!(receiver.try_recv().is_err());
+    assert!(matches!(
+        shared.reserve_agent("one", "a", &withdrawn["a"]),
+        Err(CircuitError::Busy)
+    ));
+    drop(lease);
+    assert!(shared.reserve_agent("one", "a", &original["a"]).is_err());
+    assert!(
+        shared
+            .reserve_inspection("one", "a", &original["a"])
+            .is_err()
+    );
+    let (index, alternative) = shared
+        .wait_any(
+            [
+                ("one", "a", original["a"].as_str()),
+                ("one", "b", original["b"].as_str()),
+            ]
+            .into_iter(),
+            "qa",
+            tokio::time::Instant::now() + Duration::from_secs(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(index, 1);
+    assert_eq!(alternative.device, "b");
+    assert!(receiver.try_recv().is_err());
+    drop(alternative);
+    rows[0].capabilities = vec!["logs".into(), "ui_tree".into()].into();
+    let restored = report(&rows);
+    assert_ne!(restored["a"], original["a"]);
+    assert_ne!(restored["a"], withdrawn["a"]);
+    assert!(shared.reserve_agent("one", "a", &restored["a"]).is_ok());
 }
 
 #[tokio::test]

@@ -296,6 +296,7 @@ To narrow the device list, combine any of these constraints.
 ```sh
 tether-fleet devices list --platform ios --kind simulator --model 'iPhone 17' --min-os 26 --max-os 26.3.1 --json
 tether-fleet devices list --platform android --capabilities end_session,disconnect_grace
+tether-fleet devices list --platform android --capabilities ui_tree,logs,foldable --json
 ```
 
 The hub only issues agent revisions for simulators reporting iOS, iPadOS,
@@ -312,6 +313,13 @@ at most `18.0.0`. A device missing required data is excluded. The supported
 Mac features are `agents_only`, `single_use`, `manage_devices`, `end_session`, `transfer_session` and
 `disconnect_grace`. Every requested feature must be present. A capability
 does not grant permission to use it. Use `--json` to see model and capabilities.
+
+Device features apply to a single simulator or emulator. Combine them with
+Mac features in the same comma-separated list. For instance, `single_use,ui_tree`
+requires a disposable worker whose device reports accessibility tree support.
+A device with missing features or no revision cannot satisfy a device feature
+filter. Older Macs report no device features. A device may support more after
+boot than the provider can confirm at discovery. See the [provider vocabulary](../Fleet/PROVIDERS.md#device-features).
 
 Use `--capabilities agents_only` to restrict a job to automation hosts that
 disable browser pairing and local MCP. These hosts can keep device state.
@@ -334,7 +342,7 @@ Both `tether-fleet flow run` and `tether-fleet run` accept `--kind`, `--model`,
 initial selection. Other selection rules still apply. A mismatched `--session`
 fails even if another device qualifies. On hubs that report a device
 `revision`, both runners send it on each claim attempt. A change to the
-reported device name, kind, model, platform or OS, a reported removal, or
+reported name, kind, model, platform, OS or device features, a reported removal, or
 a Mac reconnect invalidates the selection. A power-state change alone does
 not. Older hubs lack this check. The hub can only detect changes it observes.
 

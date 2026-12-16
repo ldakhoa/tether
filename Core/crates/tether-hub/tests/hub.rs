@@ -1295,6 +1295,7 @@ fn device(name: &str, kind: &str, state: &str) -> tether_hub_link::DeviceSummary
         platform: "iOS".into(),
         os_version: Some("26.0".into()),
         service_tier: None,
+        capabilities: Default::default(),
         state: state.into(),
         session: None,
         start: None,

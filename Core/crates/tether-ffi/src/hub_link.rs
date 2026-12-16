@@ -448,6 +448,7 @@ impl HostActions for Actions {
                     platform: device.platform,
                     os_version: device.os_version,
                     service_tier: device.service_tier,
+                    capabilities: Default::default(),
                     state: device.state,
                     session: device.session.map(SessionSummary::from),
                     start: device.start.map(|start| StartSummary {

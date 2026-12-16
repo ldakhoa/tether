@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
 use tether_hub_link::agent::{self, MAX_REQUEST, Reply, receive, send};
-use tether_hub_link::device_filter::DeviceFilter;
+use tether_hub_link::device_filter::{DeviceFilter, HOST_CAPABILITIES};
 use tether_hub_link::dial::{
     AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
     QUEUE_REMAINING_HEADER, QueueMode,
@@ -63,17 +63,10 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
     let mut targets = Vec::new();
     for host in hosts.iter().filter(|host| host["device_agent"] == true) {
         let id = host["id"].as_str()?;
-        let capabilities: Vec<_> = [
-            ("agents_only", "agents_only"),
-            ("single_use", "single_use"),
-            ("manages_devices", "manage_devices"),
-            ("ends_sessions", "end_session"),
-            ("transfers_sessions", "transfer_session"),
-            ("disconnect_grace", "disconnect_grace"),
-        ]
-        .into_iter()
-        .filter_map(|(flag, name)| (host[flag] == true).then_some(name))
-        .collect();
+        let host_capabilities: Vec<_> = HOST_CAPABILITIES
+            .iter()
+            .filter_map(|&(flag, name)| (host[flag] == true).then_some(name))
+            .collect();
         for entry in host["devices"].as_array()? {
             let device = entry["id"].as_str()?;
             let Some(revision) = entry["revision"].as_str() else {
@@ -86,6 +79,10 @@ fn targets(shared: &Shared, hash: &str) -> Option<Vec<Target>> {
                 || device.chars().any(char::is_control)
             {
                 continue;
+            }
+            let mut capabilities = host_capabilities.clone();
+            if let Some(confirmed) = entry["capabilities"].as_array() {
+                capabilities.extend(confirmed.iter().filter_map(Value::as_str));
             }
             let mut summary = json!({
                 "sessionId": secrets::hash(&format!("fleet-device:{id}/{device}")),

@@ -450,7 +450,7 @@ impl Fleet {
             }
             // Resolve pins and duplicate names against the full inventory first.
             // A filter may reject a pin but must never redirect it to another target.
-            if (self.queue_seconds.is_some() || self.constraints.requires_worker_revision())
+            if (self.queue_seconds.is_some() || self.constraints.requires_revision())
                 && entry.revision.is_none()
             {
                 continue;
