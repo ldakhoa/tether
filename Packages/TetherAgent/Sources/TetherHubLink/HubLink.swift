@@ -335,7 +335,7 @@ extension FfiHubLinkError {
 
 /// What the core's connector calls on this Mac. Holds its `HubLink` weakly: the link holds the
 /// connector, which holds this.
-private final class LinkHost: FfiHubLinkHost {
+final class LinkHost: FfiHubLinkHost {
     private weak let owner: HubLink?
     private let generation: Int
     private let desk: PairingDesk

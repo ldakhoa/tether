@@ -9,13 +9,13 @@ import TetherRemoteHost
 /// A remote control server with browser endpoints on a free loopback port and no built page, as
 /// a Mac joined to a fleet hub runs it.
 private func makeServer(
-    registry: DeviceRegistry = DeviceRegistry(backends: [FakeBackend()])
+    registry: DeviceRegistry = DeviceRegistry(backends: [FakeBackend()]), sessions: DeviceSessions? = nil
 ) async throws -> RemoteControlServer {
     await registry.start()
     _ = await registry.refresh()
     let server = try RemoteControlServer(
         registry: registry, store: MemorySecureStore(), hostName: "Studio Mac", advertises: false,
-        browserPort: NWEndpoint.Port(rawValue: 0), webAPIOnly: true
+        browserPort: NWEndpoint.Port(rawValue: 0), webAPIOnly: true, deviceSessions: sessions
     )
     try await server.start()
     return server
@@ -106,6 +106,59 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         server.stop()
         try await Task.sleep(for: .milliseconds(100))
         #expect(link.status == .stopped)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func replacingTheLinkDuringAdmissionPreservesTheUnusedWorker() async throws {
+        let fixture = Fixture()
+        let probe = Shared<(@Sendable () -> Void)?>(nil)
+        var admission = SessionAdmission()
+        admission.workerReady = {
+            let action = probe.withLock { value in
+                defer { value = nil }
+                return value
+            }
+            action?()
+            return true
+        }
+        let sessions = DeviceSessions(fleetAgentsOnly: true, afterSingleUse: {}, admission: admission) { _ in }
+        let server = try await makeServer(registry: fixture.registry, sessions: sessions)
+        defer { server.stop() }
+        let desk = PairingDesk(server: server)
+        let device = try #require(await desk.devices().first { $0.kind == .simulator })
+        let id = device.id.rawValue
+        await sessions.update(devices: [SessionDevice(id: id, name: "Phone", isRunning: true, isReal: false)])
+        let port = try #require(closedLoopbackPort())
+        let link = try HubLink(
+            server: server, hub: "http://127.0.0.1:\(port)", token: "thub_host_test", agents: fixture.server
+        )
+        link.setAllowsAgents(true)
+        let statuses = link.statusUpdates()
+        link.start()
+        _ = try await next(statuses) { if case .disconnected = $0 { true } else { false } }
+        // The initial join is generation one. Each change replaces its Rust connector.
+        func host(_ generation: Int) -> LinkHost {
+            LinkHost(owner: link, generation: generation, desk: desk, sessions: sessions, registry: fixture.registry)
+        }
+        let original = host(1)
+        probe.withLock { value in
+            value = {
+                link.setAllowsAgents(false)
+                link.setAllowsAgents(true)
+            }
+        }
+        #expect(await original.agentAccess(device: id, owner: "old", request: .claim) != .granted)
+        #expect(probe.withLock { $0 == nil })
+        #expect(await !sessions.workerClaimed)
+        #expect(await !sessions.fleetInventory().retiring)
+        #expect(await original.agentAccess(device: id, owner: "old", request: .claim) != .granted)
+        let replacement = host(3)
+        #expect(await replacement.agentAccess(device: id, owner: "new", request: .claim) == .granted)
+        await original.releaseAgent(device: id, owner: "old")
+        #expect(await replacement.agentAccess(device: id, owner: "new", request: .renew) == .granted)
+        await replacement.releaseAgent(device: id, owner: "new")
+        #expect(await sessions.fleetInventory().retiring)
+        await link.stop()
+        await sessions.endAll()
     }
 
     @Test func aTokenTheLinkCannotSendFailsWithoutRetrying() async throws {
