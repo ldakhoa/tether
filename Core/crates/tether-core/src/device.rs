@@ -1263,22 +1263,32 @@ impl DeviceRegistry {
     }
 
     async fn backend_owning(&self, id: &str) -> DeviceResult<Arc<dyn DeviceBackend>> {
-        let mut owner = self
-            .devices_by_backend(false)
-            .await
-            .into_iter()
-            .find(|(_, d)| d.id == id);
-        if owner.is_none() {
-            owner = self
-                .devices_by_backend(true)
+        // Lookup and dispatch can see different inventories. Recheck uniqueness
+        // on the snapshot used for dispatch, including a refresh on a cache miss.
+        let key = id.to_lowercase();
+        for refresh in [false, true] {
+            let mut owners = self
+                .devices_by_backend(refresh)
                 .await
                 .into_iter()
-                .find(|(_, d)| d.id == id);
+                .filter(|(_, device)| device.id.to_lowercase() == key);
+            if let Some((index, device)) = owners.next() {
+                if owners.next().is_some() {
+                    return Err(conflicting_id());
+                }
+                if device.id == id {
+                    return Ok(self.backends[index].clone());
+                }
+            }
         }
-        owner
-            .map(|(index, _)| self.backends[index].clone())
-            .ok_or_else(|| DeviceError::DeviceNotFound(id.to_owned()))
+        Err(DeviceError::DeviceNotFound(id.to_owned()))
     }
+}
+
+fn conflicting_id() -> DeviceError {
+    DeviceError::OperationFailed(
+        "More than one device reports this ID. Resolve the conflict before continuing.".into(),
+    )
 }
 
 /// The resolution rule on a fixed list (see [`DeviceRegistry::resolve`]).
@@ -1294,7 +1304,11 @@ pub fn resolve_in(all: &[DeviceDescriptor], query: Option<&str>) -> DeviceResult
         };
     };
     let lowered = query.to_lowercase();
-    if let Some(by_id) = all.iter().find(|d| d.id.to_lowercase() == lowered) {
+    let mut ids = all.iter().filter(|d| d.id.to_lowercase() == lowered);
+    if let Some(by_id) = ids.next() {
+        if ids.next().is_some() {
+            return Err(conflicting_id());
+        }
         return Ok(by_id.clone());
     }
     let by_name: Vec<&DeviceDescriptor> = all
@@ -1494,6 +1508,36 @@ mod tests {
             backend_id: "fake".into(),
             unavailability_reason: None,
         }
+    }
+
+    #[tokio::test]
+    async fn conflicting_device_ids_block_selection_and_dispatch() {
+        struct Source(&'static str);
+        #[async_trait]
+        impl DeviceBackend for Source {
+            async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+                Ok(vec![device(self.0, "Tablet", DeviceState::Shutdown)])
+            }
+
+            async fn boot(&self, _: &str) -> DeviceResult<()> {
+                Ok(())
+            }
+
+            async fn open_session(&self, _: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+                unreachable!()
+            }
+        }
+
+        for also in ["ID", "id"] {
+            let registry =
+                DeviceRegistry::new(vec![Arc::new(Source("ID")), Arc::new(Source(also))]);
+            assert!(registry.exact_virtual_device("ID").await.is_none());
+            assert!(registry.boot("ID").await.is_err());
+            assert!(registry.resolve(Some("ID")).await.is_err());
+        }
+        let registry = DeviceRegistry::new(vec![Arc::new(Source("ID")), Arc::new(Source("other"))]);
+        assert_eq!(registry.resolve(Some("id")).await.unwrap().id, "ID");
+        registry.boot("ID").await.unwrap();
     }
 
     #[test]
