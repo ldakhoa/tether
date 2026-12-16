@@ -98,6 +98,25 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         await until('expired link refusal', () => qa.evaluate('document.body.innerText.includes("This session has ended or is not yours")'))
         await until('no new hold', async () => (await busy()) === false)
 
+        // A link from Sessions can outlive the device it named. Neither a saved
+        // selection nor a saved canvas may silently acquire a different phone.
+        const missing = new URL(path, origin)
+        for (const canvas of [false, true]) {
+            missing.search = '?device=removed-device' + (canvas ? '&build=12' : '')
+            qa.evaluate('localStorage.setItem("tether.remote.canvasActive", "' + canvas + '"), true')
+            qa.run(['open', missing.href])
+            await until('inventory after missing device link', () => qa.evaluate('document.body.innerText.includes("Fake iPhone")'))
+            assert.ok(qa.evaluate('document.body.innerText.includes("Device Unavailable")'), 'missing device did not stay pinned')
+            assert.equal(qa.evaluate('localStorage.getItem("tether.remote.canvasActive")'), String(canvas))
+            assert.equal(picture(), false)
+            assert.equal(await busy(), false)
+            assert.equal(qa.evaluate('location.search'), missing.search)
+            qa.run(['reload'])
+            await until('missing target after reload', () => qa.evaluate('document.body.innerText.includes("Device Unavailable")'))
+            assert.equal(await busy(), false)
+        }
+        qa.evaluate('localStorage.removeItem("tether.remote.canvasActive"), true')
+
         await claim()
         qa.run(['open', origin])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])

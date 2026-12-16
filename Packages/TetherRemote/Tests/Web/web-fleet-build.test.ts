@@ -32,7 +32,11 @@ test('a verified review survives reload without disturbing pairing or following 
   assert.equal(address, `${base}&device=Test+%26+Phone&build=17`);
   assert.equal(linkedBuild(new URL(address!)), 17);
   assert.equal(reviewWindowURL(address!, 'Test & Phone', 17), null);
-  assert.equal(reviewWindowURL(address!, 'Test & Phone', null), base);
+  const pinned = deviceWindowURL(base, 'Test & Phone');
+  assert.equal(reviewWindowURL(address!, 'Test & Phone', null), pinned);
+  assert.equal(reviewWindowURL(pinned, 'Test & Phone', null), null);
+  const session = '&session=D49108EF-FEA6-4373-B131-ACC54B45E469';
+  assert.equal(reviewWindowURL(address! + session, 'Test & Phone', null), pinned + session);
   assert.equal(deviceWindowURL(address!, 'Other'), `${base}&device=Other`);
   assert.equal(reviewWindowURL(page, 'Test', 17), null);
   assert.equal(reviewWindowURL('https://example.com/', 'Test', 17), null);

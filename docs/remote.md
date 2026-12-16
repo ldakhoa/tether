@@ -443,6 +443,9 @@ person at a time. Without either, nothing here shows and every browser can use e
   session in its address. Reloading asks the Mac to verify your membership and the exact
   device and session before showing it. An expired or replaced session cannot start a
   new one. Older Macs without session IDs only support manual device selection.
+  A Fleet device link opens the single-device view without changing your saved canvas.
+  If the Mac no longer lists that device, Web Remote shows **Device Unavailable**.
+  Wait for it to return, open Sessions or choose a different device yourself.
   **End…** disconnects your browsers from the device. On Macs reporting individual session
   IDs, admins can also end another fleet member's connected or waiting session. The Mac
   checks the session ID again, notifies connected browsers, and shuts down only devices

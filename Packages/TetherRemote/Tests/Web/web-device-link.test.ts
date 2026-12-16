@@ -42,6 +42,15 @@ test('fleet session addresses survive refresh and never follow another device or
   }
 });
 
+test('ambiguous Fleet device links fail closed even without a session ID', () => {
+  const base = 'https://hub.test/h/studio/';
+  assert.equal(linkedSession(new URL(base)), null);
+  assert.equal(linkedSession(new URL(base + '?device=A')), null);
+  for (const query of ['device=', 'device=%20A', 'device=A&device=B', 'device=' + 'a'.repeat(257)]) {
+    assert.equal(linkedSession(new URL(base + '?' + query)), 'invalid');
+  }
+});
+
 test('a device link names the device in the query and never carries a pairing code', () => {
   const link = deviceWindowURL('https://example.com:8443/?codec=h264#pair=123456', '00000000-0000-0000-0000-00000000A001');
   const url = new URL(link);

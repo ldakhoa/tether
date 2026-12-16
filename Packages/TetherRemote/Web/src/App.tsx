@@ -68,7 +68,7 @@ import {
   volumeFrom,
 } from './lib/deviceActions.ts';
 import type { EraseKind, RowAction, SystemActionName } from './lib/deviceActions.ts';
-import { deviceWindowURL, fleetRoute, linkedBuild, linkedSession, reviewWindowURL, sessionWindowURL, takeLinkedDevice, windowFeatures } from './lib/deviceLink.ts';
+import { deviceWindowURL, fleetRoute, linkedBuild, linkedSession, reviewWindowURL, sessionWindowURL, takeLinkedDevice, windowFeatures, withoutDeviceLink } from './lib/deviceLink.ts';
 import { appInstallRefusal } from './lib/appUpload.ts';
 import { buildMatches, buildRefusal } from './lib/fleetBuild.ts';
 import { FleetBuildBar, useFleetBuild } from './components/FleetBuild.tsx';
@@ -399,7 +399,7 @@ function RemoteApp() {
   const [toolsTabRequest, setToolsTabRequest] = useState<{ id: string } | null>(null);
   const [showsFrame, setShowsFrame] = useState(() => readShowFrame());
   const [sessionLinks, setSessionLinks] = useState<ReadonlyMap<string, string> | null>(null);
-  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame, linkedBuildId !== null || initialSession !== null);
+  const canvas = useCanvasModel(hostId, devices, devicesReady, showsFrame, linkedDevice !== null || initialSession !== null);
   const canvasActive = canvas.active && !gridActive;
   // Shown when the page opens, as it was left.
   if (canvasActive && !canvasActiveRef.current && !gridActiveRef.current) canvasActiveRef.current = true;
@@ -1001,7 +1001,8 @@ function RemoteApp() {
           let chosen = selectedIdRef.current;
           if (!devicesArrived) {
             devicesArrived = true;
-            if (!((linkedBuildId || initialSession) && chosen === linkedDevice) && !list.some((d) => d.id === chosen)) {
+            // A saved preference may fall back. A device link must never open a sibling.
+            if (!linkedDevice && !initialSession && !list.some((d) => d.id === chosen)) {
               chosen = list.find((d) => d.state === 'booted')?.id ?? null;
               selectId(chosen);
             }
@@ -1109,11 +1110,11 @@ function RemoteApp() {
   useEffect(() => {
     pageSessions.show(shownDevices({
       view: gridActive ? 'grid' : canvasActive ? 'canvas' : 'single',
-      selectedId,
+      selectedId: selectedDevice?.id ?? null,
       canvasIds: canvas.members.map((member) => member.id),
       gridIds: devices.map((device) => device.id),
     }, sessionsSnapshot));
-  }, [gridActive, canvasActive, selectedId, canvas.members, devices, sessionsSnapshot]);
+  }, [gridActive, canvasActive, selectedDevice, canvas.members, devices, sessionsSnapshot]);
 
   const canShakeSelected = Boolean(selectedDevice && canShake(selectedDevice)) && toolNameSet.has('system_action');
   const canTouchFingerprintSelected =
@@ -1154,7 +1155,11 @@ function RemoteApp() {
     const connection = connectionRef.current;
     if (!fleet || !connected || !devicesReady || !connection) return;
     let address = location.href;
-    if (linkedDevice && linkedBuildId) address = reviewWindowURL(address, linkedDevice, reviewEnded ? null : sharedBuild) ?? address;
+    if (linkedDevice && (selectedId !== linkedDevice || gridActive || canvasActive)) {
+      address = withoutDeviceLink(address) ?? address;
+    } else if (linkedDevice && linkedBuildId && (reviewEnded || build || buildDetails.error)) {
+      address = reviewWindowURL(address, linkedDevice, reviewEnded ? null : sharedBuild) ?? address;
+    }
     if (sessionLinks && !gridActive && !canvasActive && selectedId) {
       const previous = connection.resumeTarget;
       const sessionId = sessionLinks.get(selectedId);
@@ -1169,7 +1174,7 @@ function RemoteApp() {
     if (address !== location.href) {
       try { history.replaceState(history.state, '', address); } catch {}
     }
-  }, [fleet, connected, devicesReady, sharedBuild, reviewEnded, sessionLinks, gridActive, canvasActive, selectedId]);
+  }, [fleet, connected, devicesReady, build, buildDetails.error, sharedBuild, reviewEnded, sessionLinks, gridActive, canvasActive, selectedId]);
   const installRefusal = build && selectedDevice ? buildRefusal(build, selectedDevice) ?? selectedHeld
     ?? appInstallRefusal(connectionRef.current?.protocolVersion ?? 0, toolNameSet) : null;
   const fleetTarget = build && !installRefusal ? liveDevice : null;
@@ -1630,6 +1635,10 @@ function RemoteApp() {
       if (connectionState.name === 'failed' && connectionRef.current?.resumeTarget) {
         button = { label: 'Open Sessions', action: () => location.assign('/#sessions') };
       }
+    } else if (devicesReady && linkedDevice && selectedId === linkedDevice && !selectedDevice) {
+      title = 'Device Unavailable';
+      text = 'The linked device is no longer listed on this Mac. Choose another device in the sidebar or wait for it to return.';
+      if (fleet) button = { label: 'Open Sessions', action: () => location.assign('/#sessions') };
     } else if (showsConnectDevice(devices.length, Boolean(selectedDevice))) {
       title = CONNECT_DEVICE.title;
       text = CONNECT_DEVICE.text;
@@ -1692,7 +1701,7 @@ function RemoteApp() {
     }
     return { visible: Boolean(title || text || button), title, text, button, device, style };
   }, [
-    fatalError, connected, selectedDevice, mirrorView.status, mirrorView.reason,
+    fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, mirrorView.status, mirrorView.reason,
     connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
     sessionsSnapshot, sessionNow,
   ]);

@@ -1,8 +1,8 @@
 // A link to the page with one device chosen, for a row's Open in New Window: the page's own
 // address with `?device=<id>`. The new window opens with that device selected and, when it is
-// running, mirrored, as a Mac window opened from the sidebar does. The parameter is read once and
-// taken out of the address, so a reload goes back to the device the window last showed and
-// selecting another device leaves no stale link behind. Pairing is untouched: it uses the hash
+// running, mirrored, as a Mac window opened from the sidebar does. Fleet keeps the target through
+// reload until the user changes selection or view. A standalone page consumes the parameter once.
+// Pairing is untouched: it uses the hash
 // (`#pair=`), which a device link never carries, and the new window is already paired because
 // it is the same page on the same origin.
 
@@ -30,11 +30,15 @@ export function linkedManagement({ pathname, search }: Pick<Location, 'pathname'
 
 export function linkedSession({ pathname, search }: Pick<Location, 'pathname' | 'search'>): SessionTarget | 'invalid' | null {
   const params = new URLSearchParams(search);
-  if (!fleetRoute(pathname) || !params.has('session')) return null;
+  if (!fleetRoute(pathname)) return null;
   const deviceId = linkedDevice(search);
+  // Even without an exact session, an ambiguous Fleet link must not fall back
+  // to a stored device or the first running guest.
+  if (params.has(DEVICE_PARAMETER) && (!deviceId || params.getAll(DEVICE_PARAMETER).length !== 1
+    || deviceId !== params.get(DEVICE_PARAMETER))) return 'invalid';
+  if (!params.has('session')) return null;
   const sessions = params.getAll('session');
-  if (!deviceId || params.getAll(DEVICE_PARAMETER).length !== 1 || deviceId !== params.get(DEVICE_PARAMETER)
-    || sessions.length !== 1 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessions[0])) return 'invalid';
+  if (!deviceId || sessions.length !== 1 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(sessions[0])) return 'invalid';
   return { deviceId, sessionId: sessions[0] };
 }
 
@@ -90,18 +94,22 @@ export function withoutDeviceLink(pageAddress: string): string | null {
 export function reviewWindowURL(pageAddress: string, deviceId: string, buildId: number | null): string | null {
   const url = new URL(pageAddress);
   if (!fleetRoute(url.pathname) || url.hash) return null;
-  if (buildId === null) return withoutDeviceLink(pageAddress);
+  if (buildId === null) {
+    if (!url.searchParams.has('build')) return null;
+    url.searchParams.delete('build');
+    return url.href;
+  }
   url.searchParams.set(DEVICE_PARAMETER, deviceId);
   url.searchParams.set('build', String(buildId));
   if (linkedBuild(url) !== buildId || linkedDevice(url.search) !== deviceId) return null;
   return url.href === pageAddress ? null : url.href;
 }
 
-/** Reads the device this window was opened for and takes it out of the address bar. */
+/** Keep a Fleet pin across reload even if the Mac has yet to report the device. */
 export function takeLinkedDevice(): string | null {
   if (typeof location !== 'object') return null;
   const id = linkedDevice(location.search);
-  if (linkedSession(location)) return id;
+  if (fleetRoute(location.pathname)) return id;
   const cleaned = withoutDeviceLink(location.href);
   if (cleaned !== null) {
     try {
