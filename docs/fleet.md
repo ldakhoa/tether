@@ -1253,7 +1253,11 @@ restart a shared virtual device, the joined Mac creates an empty directory in
 start. For a device taken cold, this marker stays in place through the
 session and any handoff until shutdown completes. For a device already
 running when taken, the matching restart callback clears it without
-powering off the device. An expired start remains quarantined.
+powering off the device. A named Fleet agent's boot callback has a
+360-second window from admission. Other starts keep their 180-second
+window. These limits do not extend the lease. Releasing during boot leaves
+only the remaining time for the matching callback. An expired start remains
+quarantined.
 
 Anonymous local agent sessions record a marker at
 shutdown. A process crash earlier in those sessions can leave a running

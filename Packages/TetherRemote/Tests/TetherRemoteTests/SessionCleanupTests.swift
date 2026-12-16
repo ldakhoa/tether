@@ -109,6 +109,29 @@ struct SessionCleanupTests {
         #expect(await sessions.claimAgent("one", owner: "next") == .granted)
     }
 
+    @Test func anotherClaimCannotInvalidateALongFleetBoot() async throws {
+        let clock = ManualSessionClock()
+        let stops = Shared(0)
+        let sessions = DeviceSessions(clock: clock) { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: ["one", "two"].map {
+            SessionDevice(id: $0, name: $0, isRunning: false, isReal: false)
+        })
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        clock.advance(by: 181)
+        try #require(await sessions.claimAgent("two", owner: "second") == .granted)
+        try #require(await sessions.beginFlowStart("two", owner: "second") == .anotherStarting)
+        #expect(await sessions.renewAgent("one", owner: "first") == nil)
+        try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+        clock.advance(by: 120)
+        #expect(await sessions.agentCall("one") == .shuttingDown)
+        await sessions.endStart("one", owner: "first")
+        await sessions.finishShutdowns()
+        #expect(stops.withLock { $0 } == 1)
+        #expect(await sessions.claimAgent("one", owner: "next") == .granted)
+        await sessions.endAll()
+    }
+
     @Test func releasedFleetStartWithoutCompletionIsQuarantined() async throws {
         let clock = ManualSessionClock()
         let sessions = DeviceSessions(clock: clock) { _ in Issue.record("Shutdown raced a missing boot callback") }
@@ -116,7 +139,7 @@ struct SessionCleanupTests {
         try #require(await sessions.claimAgent("one", owner: "first") == .granted)
         try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
         try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
-        clock.advance(by: SessionAdmission.startLapsesAfter)
+        clock.advance(by: SessionAdmission.fleetBootLapsesAfter)
         await sessions.finishShutdowns()
         await sessions.endStart("one", owner: "first")
         #expect(await sessions.agentCall("one") == .shutdownFailed)
@@ -142,7 +165,7 @@ struct SessionCleanupTests {
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
         try #require(await sessions.claimAgent("one", owner: "first") == .granted)
         try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
-        clock.advance(by: SessionAdmission.startLapsesAfter)
+        clock.advance(by: SessionAdmission.fleetBootLapsesAfter)
         #expect(await sessions.beginFlowStart("one", owner: "first") != .granted)
         #expect(await sessions.renewAgent("one", owner: "first") != nil)
         let browser = UUID()
@@ -524,14 +547,14 @@ struct SessionCleanupTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let clock = ManualSessionClock()
-        let sessions = DeviceSessions(clock: clock, shutdownStore: try SessionShutdownStore(state: root)) { _ in
+        let sessions = DeviceSessions(grace: 600, clock: clock, shutdownStore: try SessionShutdownStore(state: root)) { _ in
             Issue.record("Unexpected shutdown after a missing callback")
         }
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
         try #require(await sessions.claimAgent("one", owner: "first") == .granted)
         try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
         if released { try #require(await sessions.agentDone("one", agent: .agent(name: "first"))) }
-        clock.advance(by: SessionAdmission.startLapsesAfter)
+        clock.advance(by: SessionAdmission.fleetBootLapsesAfter)
         if released {
             await sessions.finishShutdowns()
         } else {

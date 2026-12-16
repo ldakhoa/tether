@@ -31,7 +31,7 @@ public enum StartAnswer: Sendable, Hashable {
 
 struct ActiveStart {
     let requiresCleanup: Bool
-    let since: Date
+    let deadline: Date
     let owner: String?
 }
 
@@ -236,7 +236,7 @@ extension DeviceSessions {
     /// Forgets starts nobody said were over.
     private func lapseStarts() {
         let now = clock.now
-        let lapsed = activeStarts.filter { now.timeIntervalSince($0.value.since) >= SessionAdmission.startLapsesAfter }
+        let lapsed = activeStarts.filter { $0.value.deadline <= now }
         for (deviceID, start) in lapsed {
             if start.requiresCleanup {
                 expireFleetStart(deviceID)

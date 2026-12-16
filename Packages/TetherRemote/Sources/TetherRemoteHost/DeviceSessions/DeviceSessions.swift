@@ -800,7 +800,10 @@ public actor DeviceSessions {
                 }
             }
         }
-        activeStarts[deviceID] = ActiveStart(requiresCleanup: persist || owner != nil, since: clock.now, owner: owner)
+        let limit = owner == nil ? SessionAdmission.startLapsesAfter : SessionAdmission.fleetBootLapsesAfter
+        activeStarts[deviceID] = ActiveStart(
+            requiresCleanup: persist || owner != nil, deadline: clock.now.addingTimeInterval(limit), owner: owner
+        )
         return true
     }
 
@@ -834,7 +837,7 @@ public actor DeviceSessions {
             return
         }
         if let start = active, start.requiresCleanup {
-            let deadline = start.since.addingTimeInterval(SessionAdmission.startLapsesAfter)
+            let deadline = start.deadline
             releasedStarts[deviceID] = (hold.offWhenTaken, marker)
             shutdowns[deviceID] = Task {
                 try? await clock.sleep(until: deadline)

@@ -27,6 +27,9 @@ public struct SessionAdmission: Sendable {
     public static let agentStartWait: TimeInterval = 30
     /// A start nobody said was over stops counting after this long.
     public static let startLapsesAfter: TimeInterval = 180
+    /// Match tether-hub-link Request.operation_limit for boot_device.
+    /// This bounds the callback, independently of the agent renewal deadline.
+    static let fleetBootLapsesAfter: TimeInterval = 360
     /// An agents' device unused for longer than this may be shut down to make room for another.
     public static let agentIdleBeforeFreeing: TimeInterval = 60
 
