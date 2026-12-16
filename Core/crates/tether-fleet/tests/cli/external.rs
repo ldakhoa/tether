@@ -725,7 +725,12 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
             );
             assert_eq!(finish["status"], "aborted");
             assert_eq!(finish["exitCode"], expected);
+            assert_eq!(finish["errorMessage"], result["failureMessage"]);
+            let message = result["failureMessage"].as_str().unwrap();
+            assert!(!message.contains("private-response"));
+            assert_eq!(message.contains("release was not confirmed"), stall);
             if stall {
+                assert!(message.starts_with("Device ownership check timed out."));
                 assert_eq!(actions.last().unwrap(), local::CHECK);
             } else {
                 assert_eq!(actions.last().unwrap(), "disconnect_device");

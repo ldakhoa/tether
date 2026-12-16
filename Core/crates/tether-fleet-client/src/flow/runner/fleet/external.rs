@@ -401,7 +401,12 @@ pub fn external(
         if let Err(message) = release {
             diagnostic!("{message}");
         }
-        let interruption = interruption.or(release.err());
+        // Preserve both the reason for stopping and the uncertainty about
+        // ownership. Only fixed, client-safe diagnostics enter the report.
+        let interruption = match (interruption, release.err()) {
+            (Some(reason), Some(_)) => Some(format!("{reason} Device release was not confirmed.")),
+            (reason, release) => reason.or(release).map(str::to_owned),
+        };
         let code = signals.code().unwrap_or_else(|| match status {
             Ok(0) if interruption.is_some() => 2,
             Ok(code) => code,

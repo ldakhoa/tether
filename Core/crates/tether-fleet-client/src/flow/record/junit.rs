@@ -298,7 +298,7 @@ pub(in crate::flow) struct CommandResult<'a> {
     pub row: &'a Row,
     pub code: i32,
     pub duration: u64,
-    pub interruption: Option<&'static str>,
+    pub interruption: Option<String>,
     pub video: Option<Clip>,
 }
 
@@ -319,7 +319,7 @@ pub(in crate::flow) fn publish_command(
             }
             Err(message) => {
                 diagnostic!("Cannot publish test cases: {message}");
-                command.interruption = Some("External suite report unavailable.");
+                command.interruption = Some("External suite report unavailable.".into());
                 None
             }
         }
@@ -335,7 +335,7 @@ pub(in crate::flow) fn publish_command(
             } else {
                 "product"
             });
-            result["failureMessage"] = json!(if let Some(reason) = command.interruption {
+            result["failureMessage"] = json!(if let Some(reason) = &command.interruption {
                 reason.to_owned()
             } else {
                 format!("Command exited with status {}.", command.code)
@@ -412,7 +412,11 @@ fn publish(
     } else {
         ("passed", 0)
     };
-    run.post("finish", json!({"status":status,"exitCode":exit}))
+    let mut finish = json!({"status":status,"exitCode":exit});
+    if let Some(reason) = command.as_ref().and_then(|cmd| cmd.interruption.as_ref()) {
+        finish["errorMessage"] = json!(reason);
+    }
+    run.post("finish", finish)
         .map_err(|error| format!("Could not finish run {}: {error}", run.id))?;
     Ok(json!({"id":run.id,"status":status,"total":tests.len(),"failed":failed,"skipped":skipped}))
 }
