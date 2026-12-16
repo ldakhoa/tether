@@ -1019,8 +1019,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.deepEqual(preparing.watchSessionIds, [])
         // Give the guest time to start. Refuse to report boot coverage
         // if this host has already moved past the requested phase.
+        let interruptedGuest
         if (worker) {
+            // Keep the delayed interruption that exposed the shutdown race,
+            // but require proof the exact guest actually launched by then.
             await delay(3000)
+            const guest = await import('./fixtures/fleet-host-loss.mjs')
+            const pid = await until('private guest launch', () => guest.guestPID(daemon.pid, target.name, { launching: true }))
+            interruptedGuest = { guest, pid }
             assert.ok((await devices()).some(row => row.sessionId === target.sessionId
                 && row.state === 'booting' && row.busy), 'lost boot interruption window')
         }
@@ -1046,7 +1052,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('interrupted admission', () => child.exitCode !== null, 600)
         await child.done
         assert.equal(child.exitCode, fault === 'cancel' ? 130 : 2)
-        if (worker) await confirmRetirement()
+        if (worker) {
+            await confirmRetirement()
+            confirmNativeShutdown(interruptedGuest)
+            progress('Interrupted Android worker guest exit confirmed')
+        }
         assert.ok(!existsSync(marker))
         assert.ok(child.errors.includes('The command did not start. Device cleanup is unconfirmed.'))
         // The hub can still be offline when the runner sends its final
@@ -1170,7 +1180,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('competing runner refusal', () => contender.exitCode !== null)
         assert.equal(contender.exitCode, 2)
         assert.ok(!existsSync(join(directory, 'conflict')))
-        const guest = android && !worker ? await import('./fixtures/fleet-host-loss.mjs') : undefined
+        const guest = android ? await import('./fixtures/fleet-host-loss.mjs') : undefined
         let pid = guest?.guestPID(daemon.pid, target.name)
         const challenger = shutdownRace ? await captureAgent({ newToken: true }) : undefined
         writeFileSync(join(directory, 'finish'), '')
@@ -1217,6 +1227,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             if (privateIOS) assert.ok(ios.emptySet(privateSet))
         } else {
             await until('suite hold release', async () => (await held())?.busy === false)
+        }
+        if (worker) {
+            // Inventory removal and an empty AVD home alone do not prove
+            // that the native process left before the next generation.
+            confirmNativeShutdown({ guest, pid })
+            progress('Retired Android worker guest exit confirmed')
         }
         assert.equal(completed.watchSessionIds, undefined)
         const retired = new WebSocket(`ws://${address}/api/watch/${active.watchSessionIds[0]}`, { headers: { origin, cookie } })
