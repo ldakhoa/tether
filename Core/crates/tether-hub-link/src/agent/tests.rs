@@ -7,6 +7,28 @@ use tokio::time::advance;
 use super::*;
 
 #[test]
+fn keyboard_controls_accept_no_arguments_on_the_mac() {
+    for tool in ["hide_keyboard", "toggle_keyboard"] {
+        let mut request = Request {
+            tool: tool.into(),
+            arguments: Map::new(),
+        };
+        assert_eq!(request.operation(), Some((tool, Map::new())));
+        for key in [
+            "device",
+            "sessionId",
+            "key",
+            "submit",
+            "capture",
+            "approval",
+        ] {
+            request.arguments = Map::from_iter([(key.into(), json!("unexpected"))]);
+            assert!(request.operation().is_none());
+        }
+    }
+}
+
+#[test]
 fn rotation_allows_only_a_bounded_integer_timeout_without_device_override() {
     for (options, valid) in [
         (json!({}), true),

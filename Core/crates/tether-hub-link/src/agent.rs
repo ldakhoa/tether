@@ -145,6 +145,8 @@ impl Request {
                 args.insert("setting".into(), json!("posture"));
                 return Some(("set_device_setting", args));
             }
+            "hide_keyboard" => ("hide_keyboard", &[]),
+            "toggle_keyboard" => ("toggle_keyboard", &[]),
             "press_key" => ("press_key", &["key"]),
             "press_button" => ("press_button", &["button"]),
             "type_text" => {

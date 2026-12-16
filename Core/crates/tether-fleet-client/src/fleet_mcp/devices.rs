@@ -172,6 +172,18 @@ fn tools(screenshots: bool, access: FleetDeviceAccess) -> Vec<Tool> {
         &["text"],
     );
     add(
+        "hide_keyboard",
+        "Try to dismiss the on-screen keyboard on the held device. Check the screen afterward. This action is omitted from flow capture.",
+        json!({}),
+        &[],
+    );
+    add(
+        "toggle_keyboard",
+        "Show or hide the software keyboard on the held iPhone or iPad simulator. Focus a text field first. Check the screen before repeating a toggle. This action is omitted from flow capture.",
+        json!({}),
+        &[],
+    );
+    add(
         "press_key",
         "Press a keyboard key, such as return. Use ime_action for the field's own action (may submit).",
         json!({"key":string}),
@@ -968,6 +980,105 @@ async fn play(state: &mut State, job: Job, parent: &CancellationToken) -> CallTo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keyboard_access() -> FleetDeviceAccess {
+        FleetDeviceAccess {
+            recordings: false,
+            flow_files: false,
+            save_flows: false,
+            clear_state: false,
+            installs: false,
+            share_live: false,
+            share_verified_flows: false,
+        }
+    }
+
+    #[test]
+    fn keyboard_controls_require_device_access_and_only_a_session_id() {
+        let catalog = tools(false, keyboard_access());
+        for name in ["hide_keyboard", "toggle_keyboard"] {
+            assert!(
+                !super::super::tools(false)
+                    .iter()
+                    .any(|tool| tool.name == name)
+            );
+            let tool = catalog.iter().find(|tool| tool.name == name).unwrap();
+            let schema = &tool.input_schema;
+            assert_eq!(schema["required"], json!(["sessionId"]));
+            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(schema["properties"].as_object().unwrap().len(), 1);
+            let annotations = &json!(tool)["annotations"];
+            assert_eq!(annotations["readOnlyHint"], false);
+            assert_eq!(annotations["idempotentHint"], false);
+            assert_eq!(annotations["destructiveHint"], true);
+            assert!(!Capture::records(name));
+        }
+    }
+
+    #[tokio::test]
+    async fn keyboard_controls_stay_on_the_hold_and_never_repeat_a_lost_toggle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let devices = Devices::new(&origin, "test", false, keyboard_access()).unwrap();
+        let cancel = CancellationToken::new();
+        let id = "a".repeat(43);
+        let args = json!({"sessionId":id});
+        let call = async |name: &str, args: Value| {
+            devices
+                .call(name, args.as_object().unwrap().clone(), &cancel)
+                .await
+        };
+        let hub = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            let mut stream = WsByteStream::new(ws);
+            send(&mut stream, &Reply::Ready, MAX_REPLY).await.unwrap();
+            for tool in ["hide_keyboard", "toggle_keyboard"] {
+                let request: Request = receive(&mut stream, MAX_REQUEST).await.unwrap();
+                assert_eq!(request.tool, tool);
+                assert!(request.arguments.is_empty());
+                if tool == "hide_keyboard" {
+                    send(&mut stream, &Reply::delivered(None), MAX_REPLY)
+                        .await
+                        .unwrap();
+                }
+            }
+            // Drop the connection after receiving the toggle, before its reply.
+        };
+        let client = async {
+            let connected = call("connect_device", json!({"sessionId":id, "capture":true}))
+                .await
+                .unwrap();
+            assert_ne!(connected.is_error, Some(true));
+            for name in ["hide_keyboard", "toggle_keyboard"] {
+                assert!(
+                    call(name, json!({"sessionId":id, "device":"other"}))
+                        .await
+                        .is_err()
+                );
+                let wrong = call(name, json!({"sessionId":"b".repeat(43)}))
+                    .await
+                    .unwrap();
+                assert_eq!(wrong.is_error, Some(true));
+            }
+            let hidden = call("hide_keyboard", args.clone()).await.unwrap();
+            assert_ne!(hidden.is_error, Some(true));
+            let lost = call("toggle_keyboard", args.clone()).await.unwrap();
+            assert_eq!(lost.is_error, Some(true));
+            assert!(devices.state.lock().await.current.is_none());
+            let stale = call("toggle_keyboard", args.clone()).await.unwrap();
+            assert_eq!(stale.is_error, Some(true));
+            let list = call("list_captured_steps", args).await.unwrap();
+            let capture: Value =
+                serde_json::from_str(json!(list)["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(capture["count"], 0);
+        };
+        timeout(Duration::from_secs(5), async {
+            tokio::join!(hub, client);
+        })
+        .await
+        .unwrap();
+    }
 
     #[test]
     fn revision_is_optional_and_must_be_one_opaque_value() {

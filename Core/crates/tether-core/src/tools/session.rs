@@ -503,6 +503,8 @@ impl ToolSession {
                             | Tool::GoBack
                             | Tool::Rotate
                             | Tool::TypeText
+                            | Tool::HideKeyboard
+                            | Tool::ToggleKeyboard
                             | Tool::PressKey
                             | Tool::PressButton
                             | Tool::LaunchApp

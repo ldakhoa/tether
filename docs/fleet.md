@@ -1062,8 +1062,12 @@ Boot a stopped device with
 `boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
 Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a
 `label`, `identifier`, `ref` or `x` and `y` in points; add `holdMs` for a long press. Other
-actions are `swipe`, `type_text`, `press_key`, `press_button` and `shutdown_device`. When
-enabled, `screenshot` returns a PNG or, with `format: "jpeg"`, a JPEG (up to 8 MiB).
+actions are `swipe`, `type_text`, `press_key`, `press_button` and `shutdown_device`.
+Use `hide_keyboard` to request dismissal. On an iPhone or iPad simulator you can also focus
+a text field and use `toggle_keyboard` to switch the software keyboard on or off. Both tools
+take only the held `sessionId` and are omitted from flow capture. Check the keyboard state
+after delivery. Repeating a toggle can undo the first action.
+When enabled, `screenshot` returns a PNG or, with `format: "jpeg"`, a JPEG (up to 8 MiB).
 Check each result on the device. Use `run_flow` to [replay a reviewed flow](flows.md#replaying-on-a-fleet-device)
 on the held device. Inline YAML is supported by default; reading files on the agent's machine
 requires `--allow-flow-files`. The CLI offers [build installation](#installing-from-an-agent)

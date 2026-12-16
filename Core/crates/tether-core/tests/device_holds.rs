@@ -92,6 +92,49 @@ fn pinned(
     .pin_virtual_device(id.to_owned(), holds.clone())
 }
 
+#[tokio::test(start_paused = true)]
+async fn pinned_keyboard_controls_obey_the_hold_and_native_platform_limits() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let mut devices = sample_devices("fake");
+    devices[1].state = DeviceState::Booted;
+    let mut emulator = devices[0].clone();
+    emulator.id = "FAKE-ANDROID".into();
+    emulator.platform = DevicePlatform::Android;
+    emulator.kind = DeviceKind::Emulator;
+    devices.push(emulator);
+    host.backend.set_devices(devices);
+
+    for id in ["FAKE-IPHONE", "FAKE-IPAD", "FAKE-ANDROID"] {
+        let session = pinned(&host, &holds, id);
+        let device = host.backend.fake_session(id).unwrap();
+        let args = json!({"device":id});
+        let args = args.as_object().unwrap();
+        let other = json!({"device":"FAKE-PHONE"});
+        for tool in ["hide_keyboard", "toggle_keyboard"] {
+            assert!(matches!(
+                session.call(tool, other.as_object().unwrap()).await,
+                Err(ToolFailure::Denied(_))
+            ));
+        }
+        device.set_keyboard_up(true);
+        session.call("hide_keyboard", args).await.unwrap();
+        let toggle = session.call("toggle_keyboard", args).await;
+        let event = if id == "FAKE-ANDROID" {
+            assert!(toggle.is_err());
+            FakeEvent::HideKeyboard
+        } else {
+            toggle.unwrap();
+            FakeEvent::ToggleKeyboard
+        };
+        holds.hold_for_person(id);
+        assert!(session.call("toggle_keyboard", args).await.is_err());
+        assert!(session.call("hide_keyboard", args).await.is_err());
+        assert_eq!(device.events(), [event]);
+    }
+    assert!(holds.starts.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn only_the_exact_held_running_emulator_can_be_brought_online() {
     use tether_core::device::with_cancellation;
