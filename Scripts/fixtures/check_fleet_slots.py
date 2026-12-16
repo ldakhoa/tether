@@ -145,6 +145,8 @@ LEASES = {
         "localAgentReleaseWaitsForBootOnJoinedMac(alreadyRunning:)",
         "processDeathDuringLocalBootOnJoinedMacFencesOnlyTheStartingDevice()",
         "processDeathDuringShutdownLeavesTheDeviceUnavailable()",
+        "localStartCannotBorrowAReplacementFleetHold()",
+        "queuedAgentCannotStartAfterAccessChanges(replace:)",
         "queuedNamedStartUsesTheSamePersistentBarrier()",
         "releaseDuringFleetBootWaitsForOriginalOwnerBeforeStopping()",
         "releasedFleetStartWithoutCompletionIsQuarantined()",

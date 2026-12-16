@@ -450,6 +450,22 @@ final class LinkHost: FfiHubLinkHost {
         }
     }
 
+    func beginAgentStart(device: String, owner: String) async -> FfiStartAnswer {
+        guard let sessions else { return .refused(sentence: "Device sessions are unavailable.") }
+        let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
+            !Task.isCancelled && link?.permitsAgent(generation: generation) == true
+        }
+        switch await sessions.beginStart(device, by: .agent, owner: owner, current: current) {
+        case .refused(let sentence): return .refused(sentence: sentence)
+        case .go(let note):
+            guard current() else {
+                await sessions.endStart(device, owner: owner)
+                return .refused(sentence: "Fleet agent access ended.")
+            }
+            return .go(note: note)
+        }
+    }
+
     func endAgentStart(device: String, owner: String) async {
         await sessions?.endStart(device, owner: owner)
     }

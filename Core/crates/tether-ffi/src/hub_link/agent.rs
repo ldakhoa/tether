@@ -23,6 +23,8 @@ use tether_hub_link::agent::{
 use tether_hub_link::watch::{FRAME_LIMIT, FrameSize};
 use tokio_util::sync::CancellationToken;
 
+use crate::device_holds::FfiStartAnswer;
+
 use super::{
     FfiAgentAccess, FfiAgentRequest, FfiFlowVideoRequest, FfiFlowVideoResult, FfiHubLinkHost,
 };
@@ -38,7 +40,6 @@ struct FlowStart {
 
 struct Lease {
     host: Arc<dyn FfiHubLinkHost>,
-    admission: Arc<dyn DeviceHolds>,
     device: String,
     owner: String,
 }
@@ -78,7 +79,14 @@ impl DeviceHolds for Lease {
     async fn begin_start(&self, device_id: &str) -> Result<Option<String>, String> {
         self.agent_call(device_id).await?;
         let Ok(restart) = FLOW_START.try_with(|start| start.restart) else {
-            return self.admission.begin_start(device_id).await;
+            return match self
+                .host
+                .begin_agent_start(self.device.clone(), self.owner.clone())
+                .await
+            {
+                FfiStartAnswer::Go { note } => Ok(note),
+                FfiStartAnswer::Refused { sentence } => Err(sentence),
+            };
         };
         let request = if restart {
             FfiAgentRequest::BeginFlowRestart
@@ -138,10 +146,11 @@ pub(super) fn open(
     device: String,
     watch_size: FrameSize,
 ) -> Option<Arc<dyn DeviceAgent>> {
+    // Fleet requires a Mac configured to manage device holds.
+    tools.holds.as_ref()?;
     let client = AgentClient::new("Fleet agent");
     let lease = Arc::new(Lease {
         host,
-        admission: tools.holds.clone()?,
         device: device.clone(),
         owner: client.id.clone(),
     });

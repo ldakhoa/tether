@@ -311,6 +311,13 @@ pub trait FfiHubLinkHost: Send + Sync {
         request: FfiAgentRequest,
     ) -> FfiAgentAccess;
 
+    /// A queued MCP start must retain the same owner as its preceding renewal.
+    async fn begin_agent_start(
+        &self,
+        device: String,
+        owner: String,
+    ) -> crate::device_holds::FfiStartAnswer;
+
     async fn end_agent_start(&self, device: String, owner: String);
 
     async fn release_agent(&self, device: String, owner: String);
@@ -679,6 +686,16 @@ mod tests {
         async fn agent_access(&self, _: String, _: String, _: FfiAgentRequest) -> FfiAgentAccess {
             FfiAgentAccess::Refused {
                 message: "Not enabled.".into(),
+            }
+        }
+
+        async fn begin_agent_start(
+            &self,
+            _: String,
+            _: String,
+        ) -> crate::device_holds::FfiStartAnswer {
+            crate::device_holds::FfiStartAnswer::Refused {
+                sentence: "Not enabled.".into(),
             }
         }
 

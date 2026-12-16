@@ -75,7 +75,7 @@ struct DeviceSessionsAdmissionTests {
         }
 
         /// Waits until `count` tasks sleep on the clock: every waiting start has looked again and
-        /// gone back to sleep. (The start tests make no agent session, whose timer would sleep too.)
+        /// gone back to sleep. Agent tests also count the session expiry timer.
         func untilSleeping(_ count: Int) async throws {
             for _ in 0..<5000 {
                 if clock.sleeperCount == count { return }
@@ -236,9 +236,10 @@ struct DeviceSessionsAdmissionTests {
         let f = Fixture()
         await f.devices()
         #expect(await f.sessions.beginStart(Self.tablet, by: .person) == .go(note: nil))
+        try #require(await f.sessions.agentCall(Self.watch) == nil)
         let agent = f.start(Self.watch, by: .agent)
-        try await f.untilSleeping(1)
-        for _ in 0..<14 { try await f.advance(2, waiting: 1) }
+        try await f.untilSleeping(2)
+        for _ in 0..<14 { try await f.advance(2, waiting: 2) }
         f.clock.advance(by: 2)
         #expect(await agent.value == .refused(
             "Another device is still starting on this Mac, and only one starts at a time. Nothing was started. Try again in about 30 seconds."
@@ -250,10 +251,11 @@ struct DeviceSessionsAdmissionTests {
         let f = Fixture()
         await f.devices()
         #expect(await f.sessions.beginStart(Self.tablet, by: .person) == .go(note: nil))
+        try #require(await f.sessions.agentCall(Self.watch) == nil)
         let agent = f.start(Self.watch, by: .agent)
-        try await f.untilSleeping(1)
-        try await f.advance(2, waiting: 1)
-        try await f.advance(2, waiting: 1)
+        try await f.untilSleeping(2)
+        try await f.advance(2, waiting: 2)
+        try await f.advance(2, waiting: 2)
         await f.sessions.endStart(Self.tablet)
         f.clock.advance(by: 2)
         #expect(await agent.value == .go(note: "It waited 6 seconds for another device on this Mac to start first."))
@@ -263,14 +265,15 @@ struct DeviceSessionsAdmissionTests {
         let f = Fixture()
         await f.devices()
         #expect(await f.sessions.beginStart(Self.phone, by: .person) == .go(note: nil))
+        try #require(await f.sessions.agentCall(Self.watch) == nil)
         let agent = f.start(Self.watch, by: .agent)
-        try await f.untilSleeping(1)
-        let person = f.start(Self.tablet, by: .person)
         try await f.untilSleeping(2)
+        let person = f.start(Self.tablet, by: .person)
+        try await f.untilSleeping(3)
         await f.sessions.endStart(Self.phone)
         f.clock.advance(by: 2)
         #expect(await person.value == .go(note: nil))
-        try await f.untilSleeping(1)
+        try await f.untilSleeping(2)
         // The agent's start still waits: the person's now holds the turn.
         #expect(await f.wait(of: Self.watch) == .anotherStarting)
         await f.sessions.endStart(Self.tablet)
@@ -305,9 +308,10 @@ struct DeviceSessionsAdmissionTests {
 
         // Memory that stays short: an agent's start gives up after half a minute...
         f.reading(cpu: 10, memory: 97)
+        try #require(await f.sessions.agentCall(Self.pixel) == nil)
         let agent = f.start(Self.pixel, by: .agent)
-        try await f.untilSleeping(1)
-        for _ in 0..<14 { try await f.advance(2, waiting: 1) }
+        try await f.untilSleeping(2)
+        for _ in 0..<14 { try await f.advance(2, waiting: 2) }
         f.clock.advance(by: 2)
         #expect(await agent.value == .refused(
             "This Mac is critically short of memory, so it starts no device now. Nothing was started. Try again in about 30 seconds, or use another Mac."
@@ -540,12 +544,14 @@ struct DeviceSessionsAdmissionTests {
         // may not. The emulator needs both places, so freeing the tablet would not do: still
         // refused, and the tablet is left alone.
         f.clock.advance(by: 21)
+        try #require(await f.sessions.agentCall(Self.pixel) == nil)
         #expect(await f.sessions.beginStart(Self.pixel, by: .agent) != .go(note: nil))
         await f.sessions.finishShutdowns()
         #expect(f.shutDowns.withLock { $0 }.isEmpty)
         #expect(await f.sessions.state(of: Self.tablet)?.holder == .anAgent)
 
         // The iPhone needs one place: the tablet is freed and shut down to make it.
+        try #require(await f.sessions.agentCall(Self.phone) == nil)
         #expect(await f.sessions.beginStart(Self.phone, by: .agent) == .go(note: nil))
         await f.sessions.endStart(Self.phone)
         await f.sessions.finishShutdowns()

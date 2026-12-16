@@ -701,6 +701,59 @@ struct SessionCleanupTests {
         #expect(stops.withLock { $0 } == (alreadyRunning ? 0 : 1))
     }
 
+    @Test func localStartCannotBorrowAReplacementFleetHold() async throws {
+        let sessions = DeviceSessions { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.agentCall("one") == nil)
+        try #require(await sessions.agentDone("one"))
+        if case .go = await sessions.beginStart("one", by: .agent) {
+            Issue.record("Local request admitted without a hold")
+            await sessions.endStart("one")
+        }
+        try #require(await sessions.claimAgent("one", owner: "replacement") == .granted)
+        let stale = await sessions.beginStart("one", by: .agent)
+        if case .go = stale {
+            Issue.record("Local request admitted under the replacement Fleet owner")
+            await sessions.endStart("one", owner: "replacement")
+        }
+        #expect(await sessions.renewAgent("one", owner: "replacement") == nil)
+        await sessions.endAll()
+    }
+
+    @Test(arguments: [false, true])
+    func queuedAgentCannotStartAfterAccessChanges(replace: Bool) async throws {
+        let clock = ManualSessionClock()
+        let allowed = Shared(true)
+        let sessions = DeviceSessions(clock: clock) { _ in Issue.record("Unexpected shutdown") }
+        let cold = SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)
+        await sessions.update(devices: [cold, SessionDevice(
+            id: "two", name: "Tablet", isRunning: true, isReal: false, isStarting: true
+        )])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        let waiting = Task {
+            await sessions.beginStart("one", by: .agent, owner: "first", current: { allowed.withLock { $0 } })
+        }
+        defer { waiting.cancel() }
+        for _ in 0..<1000 where clock.sleeperCount < 2 { try await Task.sleep(for: .milliseconds(1)) }
+        try #require(await sessions.startWaits()["one"]?.reason == .anotherStarting)
+        if replace {
+            try #require(await sessions.agentDone("one", agent: .agent(name: "first")))
+            try #require(await sessions.claimAgent("one", owner: "next") == .granted)
+        } else {
+            allowed.withLock { $0 = false }
+        }
+        await sessions.update(devices: [cold])
+        clock.advance(by: DeviceSessions.startRecheck)
+        if case .go = await waiting.value {
+            Issue.record("Stale queued start admitted")
+            await sessions.endStart("one", owner: "first")
+        }
+        #expect(await sessions.startWaits().isEmpty)
+        #expect(await sessions.activeStarts.isEmpty)
+        if replace { #expect(await sessions.renewAgent("one", owner: "next") == nil) }
+        await sessions.endAll()
+    }
+
     @Test func queuedNamedStartUsesTheSamePersistentBarrier() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -709,7 +762,11 @@ struct SessionCleanupTests {
         let sessions = DeviceSessions(shutdownStore: store) { _ in }
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
         try #require(await sessions.claimAgent("one", owner: "first") == .granted)
-        try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
+        if case .go = await sessions.beginStart("one", by: .agent, owner: "stale") {
+            Issue.record("Stale owner admitted")
+        }
+        #expect(!store.pending("one"))
+        try #require(await sessions.beginStart("one", by: .agent, owner: "first") == .go(note: nil))
         #expect(store.pending("one"))
         await sessions.endStart("one", owner: "first")
         try #require(await sessions.agentDone("one", agent: .agent(name: "first")))

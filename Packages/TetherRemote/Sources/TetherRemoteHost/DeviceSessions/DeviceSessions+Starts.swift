@@ -103,10 +103,21 @@ extension DeviceSessions {
 
     /// Waits for the Mac's turn to start `deviceID`. Every `.go` must be followed by
     /// `endStart(_:)` once the device has started or failed to.
-    public func beginStart(_ deviceID: String, by requester: StartRequester) async -> StartAnswer {
-        let sessionID = holds[deviceID]?.sessionID
+    public func beginStart(
+        _ deviceID: String, by requester: StartRequester, owner: String? = nil,
+        current: @Sendable () -> Bool = { true }
+    ) async -> StartAnswer {
         if fleetAgentsOnly { return .refused("This Mac is reserved for Fleet automation.") }
-        let answer = await turnToStart(deviceID, by: requester)
+        // A local call has no Fleet owner. Never infer one from whoever took
+        // the device between the caller's access check and this actor turn.
+        let hold = holds[deviceID]
+        if requester == .agent {
+            guard hold?.holder == .agent(name: owner), current() else {
+                return .refused("The agent session changed before the start.")
+            }
+        }
+        let sessionID = hold?.sessionID
+        let answer = await turnToStart(deviceID, by: requester, owner: owner, current: current)
         if requester == .agent, case .refused = answer, sessionID == holds[deviceID]?.sessionID {
             freeAfterRefusedStart(deviceID)
         }
@@ -121,17 +132,12 @@ extension DeviceSessions {
     }
 
     private func turnToStart(
-        _ deviceID: String, by requester: StartRequester, browser: (connection: UUID, grant: SessionAccessGrant)? = nil
+        _ deviceID: String, by requester: StartRequester, owner: String? = nil,
+        current: @Sendable () -> Bool = { true }, browser: (connection: UUID, grant: SessionAccessGrant)? = nil
     ) async -> StartAnswer {
         let sessionID = holds[deviceID]?.sessionID
         if let refusal = cleanupRefusal(deviceID) {
             return .refused(SessionWording.refusal(refusal, deviceName: name(of: deviceID), canTakeOver: false, now: clock.now))
-        }
-        let owner: String?
-        if requester == .agent, case .agent(let name) = holds[deviceID]?.holder {
-            owner = name
-        } else {
-            owner = nil
         }
         if requester == .agent, case .refused(let refusal) = agentCapacity(starting: deviceID) {
             return .refused(refusal)
@@ -143,6 +149,11 @@ extension DeviceSessions {
         waitingStarts[id] = WaitingStart(deviceID: deviceID, by: requester, order: startSequence, until: since.addingTimeInterval(longest))
         var waitedFor: StartWaitReason?
         while let waiting = waitingStarts[id] {
+            guard current(), !Task.isCancelled, holds[deviceID]?.sessionID == sessionID else {
+                waitingStarts[id] = nil
+                publishWaits()
+                return .refused("The start was cancelled.")
+            }
             lapseStarts()
             let now = clock.now
             guard let reason = blocker(for: id) else { break }
@@ -185,6 +196,10 @@ extension DeviceSessions {
             return .refused(reason)
         case .available(let devices):
             freeing = devices
+        }
+        guard current(), !Task.isCancelled, requester != .agent || expireDueAgent(deviceID) == nil else {
+            publishWaits()
+            return .refused("The session changed while waiting to start this device.")
         }
         guard recordStart(deviceID, owner: owner, browser: browser?.connection) else {
             publishWaits()
