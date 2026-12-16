@@ -24,7 +24,7 @@ enum FleetWorkerCapacity {
     /// The daemon retains this guard through provider cleanup and marker
     /// removal. A standalone worker manages only its own private device.
     struct Retirement: Sendable {
-        let poolLock: FileHandle?
+        let poolLock: FleetWorkerPool.PressureLock?
     }
 
     static func monitorWarmWorker(
@@ -49,7 +49,7 @@ enum FleetWorkerCapacity {
         verify: @Sendable () throws -> Void, pressure: @Sendable () -> Int32? = memoryPressure
     ) async -> Retirement? {
         guard !Task.isCancelled, pressure() == 4 else { return nil }
-        let lock: FileHandle?
+        let lock: FleetWorkerPool.PressureLock?
         if let pool {
             guard let acquired = try? pool.tryPressureLock() else { return nil }
             lock = acquired

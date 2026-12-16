@@ -57,6 +57,31 @@ struct FleetWorkerPoolTests {
         for other in winners.dropFirst() { try other.release() }
     }
 
+    @Test func pressureUnlockDoesNotWaitForInheritedDescriptors() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        func directory() throws -> FileHandle {
+            let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            try #require(descriptor >= 0)
+            return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        }
+        for explicit in [false, true] {
+            let original = try directory()
+            let inherited = fcntl(original.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+            try #require(inherited >= 0)
+            defer { close(inherited) }
+            var first = try FleetWorkerPool.PressureLock(acquiring: original)
+            try #require(first != nil)
+            #expect(try FleetWorkerPool.PressureLock(acquiring: directory()) == nil)
+            if explicit { try first?.close() } else { first = nil }
+            let next = try #require(try FleetWorkerPool.PressureLock(acquiring: directory()))
+            try first?.close()
+            first = nil
+            #expect(try FleetWorkerPool.PressureLock(acquiring: directory()) == nil)
+            try next.close()
+        }
+    }
+
     @Test func pressureLockSerializesGenerationsWithoutBlockingReservations() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }

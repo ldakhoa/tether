@@ -89,6 +89,7 @@ SLOTS = {
         "processLossBetweenReservationAndProviderSetupKeepsCapacityClosed()",
         "pressureLockRequiresTheOriginalPoolAndSlot()",
         "pressureLockSerializesGenerationsWithoutBlockingReservations()",
+        "pressureUnlockDoesNotWaitForInheritedDescriptors()",
         "refusesPublicDirectoriesAndSymlinks()",
         "replacedStateAndMissingOrAlteredRecordBlockRelease()",
         "unconfirmedExitAndUnexpectedContentBlockReuse()",

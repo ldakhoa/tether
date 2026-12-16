@@ -391,6 +391,8 @@ E387 CONTRACT · Fleet/Tests/check_reference.py. The offline source index covers
 
 E388 SAFE-WS · tether-hub-link/src/byte_stream.rs, H/src/http/devices.rs relay, Scripts/fixtures/fleet-diagnostics{,.test}.mjs and Scripts/test-flow-fleet.mjs. TETHER_TEST_FLEET_WIRE=1 is limited to debug interactive input plus keyboard. Raw local samples and commands in WATCH-MEASUREMENTS.md. Does not measure the hub control channel.
 
+E389 L5 L6 · TetherDaemonCore FleetWorkerPool.PressureLock and FleetWorkerCapacity.Retirement, FleetWorkerPoolTests.pressureUnlockDoesNotWaitForInheritedDescriptors, Scripts/fixtures/check_fleet_slots.py --slots. Use fleet-frame.yml stopped provisioning step with FLOW_IOS=26-3 locally. Hosted run 49792695424 predates this fix.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

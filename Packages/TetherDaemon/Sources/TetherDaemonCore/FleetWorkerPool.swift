@@ -168,17 +168,42 @@ final class FleetWorkerPool: Sendable {
         try checkRecord()
     }
 
-    /// Only one worker at a time may reclaim capacity under pressure. Open a
-    /// fresh descriptor relative to the pinned pool so closing the returned
-    /// handle releases just this lock, independently of slot retirement.
-    func tryPressureLock() throws -> FileHandle? {
-        try released.withLockIfAvailable { done -> FileHandle? in
-            guard !done else { throw DaemonOptionError(message: "Fleet worker slot was already released.") }
-            let pool = try Self.openDirectory(originalPool.fileDescriptor, ".")
-            let acquired = flock(pool.fileDescriptor, LOCK_EX | LOCK_NB) == 0
-            guard acquired || errno == EWOULDBLOCK else {
+    /// A child can inherit a duplicate between fork and exec. Explicitly
+    /// unlock the open file description on release, including failed checks
+    /// and cancellation, without waiting for the child's last close.
+    final class PressureLock: Sendable {
+        private let held: Mutex<FileHandle?>
+
+        init?(acquiring handle: FileHandle) throws {
+            guard flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0 else {
+                if errno == EWOULDBLOCK { return nil }
                 throw DaemonOptionError(message: "Cannot lock the Fleet worker pool for pressure cleanup.")
             }
+            held = Mutex(handle)
+        }
+
+        func close() throws {
+            try held.withLock { handle in
+                guard let current = handle else { return }
+                handle = nil
+                let unlocked = flock(current.fileDescriptor, LOCK_UN) == 0
+                try current.close()
+                guard unlocked else {
+                    throw DaemonOptionError(message: "Cannot unlock the Fleet worker pool after pressure cleanup.")
+                }
+            }
+        }
+
+        deinit { try? close() }
+    }
+
+    /// Only one worker at a time may reclaim capacity under pressure.
+    /// Take a fresh descriptor independent of the slot reservation.
+    func tryPressureLock() throws -> PressureLock? {
+        try released.withLockIfAvailable { done -> PressureLock? in
+            guard !done else { throw DaemonOptionError(message: "Fleet worker slot was already released.") }
+            let pool = try Self.openDirectory(originalPool.fileDescriptor, ".")
+            let lock = try PressureLock(acquiring: pool)
             // A moved slot can still have every original inode in its record.
             // Verify this descriptor's slot and check the pool's name as well.
             try verify(in: pool)
@@ -186,7 +211,7 @@ final class FleetWorkerPool: Sendable {
             guard try Self.identity(current) == Self.identity(pool) else {
                 throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.")
             }
-            return acquired ? pool : nil
+            return lock
         } ?? nil
     }
 
