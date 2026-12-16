@@ -1864,6 +1864,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E316 · P1-02 / P0-04 · 6c43edae closes the local link reconfiguration check from E314. Switching agent permission off and back on during a capacity probe must leave the worker unused, reject the old generation, admit the replacement and preserve its renewal across a late release from the old owner. Passed 12 repeat runs and all 15 HubLink tests locally. Real HubLink reconfiguration with a fake backend, closed loopback endpoint and direct LinkHost calls. No authenticated hub transport in this test. 4a40a461 adds the hosted step. Local workflow command verified 1/1 XML case and all ten evidence checker tests passed. Hosted result pending.
 
+- E317 · P0-03 · 13cebdca. The iOS probe now requires undecided camera, microphone and location authorization on first launch, then camera granted, microphone denied and location authorized only while in use after resume and reinstall. Rejects old receipts and stops on any ambiguous privacy operation. Local debug TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite passed in 46.84 s with confirmed device removal. All 45 iOS fixture and diagnostic tests passed. No sensor data collected. Private two-account proof with these extra checks is pending on hosted CI. Local clipboard sync was enabled and was left unchanged.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

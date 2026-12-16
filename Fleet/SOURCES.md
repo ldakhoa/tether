@@ -268,6 +268,7 @@ E313 P1-02 / P0-04 · 3dd70a0c, SessionCleanupTests.startRechecksAfterRegistrati
 E314 P1-02 / P0-04 · 96d815e4, SessionCleanupTests, HubLinkTests, check_fleet_slots.py --leases and eight targeted test-flow-fleet.mjs demo cases.
 E315 P1-02 / L6 · 96d815e4, Scripts/test-flow-live.sh shared boot loss, local iOS 26.3 and Android 15.
 E316 P1-02 / P0-04 · 6c43edae HubLinkTests.replacingTheLinkDuringAdmissionPreservesTheUnusedWorker, 4a40a461 fleet-frame.yml and check_fleet_slots.py --link.
+E317 P0-03 · 13cebdca, Scripts/fixtures/ios-session/SessionProbe.m, probe.mjs and the shared iOS 26.3 login suite.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
