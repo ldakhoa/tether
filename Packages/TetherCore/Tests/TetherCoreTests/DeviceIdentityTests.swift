@@ -66,23 +66,36 @@ private final class PendingBackend: DeviceBackend, DeviceLifecycleObserver {
     func availability() async -> BackendAvailability { .available }
     func devices() async throws -> [DeviceDescriptor] { try await source.devices() }
     func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { source.deviceChanges() }
-    func boot(_ id: DeviceID) async throws { try await source.boot(id) }
-    final class ShutdownGate: Sendable {
+    actor OperationGate {
+        private var entered = false
         let started = AsyncStream<Void>.makeStream()
         let finish = AsyncStream<Void>.makeStream()
         let fails: Bool
         init(fails: Bool) { self.fails = fails }
+
+        func wait() async throws {
+            guard !entered else { return }
+            entered = true
+            started.continuation.finish()
+            for await _ in finish.stream {}
+            if fails { throw DeviceError.operationFailed("Backend operation failed") }
+        }
     }
 
-    let gate: ShutdownGate?
-    init(gate: ShutdownGate? = nil) { self.gate = gate }
+    let shutdownGate: OperationGate?
+    let bootGate: OperationGate?
+    init(shutdownGate: OperationGate? = nil, bootGate: OperationGate? = nil) {
+        self.shutdownGate = shutdownGate
+        self.bootGate = bootGate
+    }
+
+    func boot(_ id: DeviceID) async throws {
+        try await bootGate?.wait()
+        try await source.boot(id)
+    }
 
     func shutdown(_ id: DeviceID) async throws {
-        if let gate {
-            gate.started.continuation.finish()
-            for await _ in gate.finish.stream {}
-            if gate.fails { throw DeviceError.operationFailed("Shutdown failed") }
-        }
+        try await shutdownGate?.wait()
         try await source.shutdown(id)
     }
 
@@ -148,8 +161,8 @@ extension DeviceIdentityTests {
 extension DeviceIdentityTests {
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func shutdownExcludesOtherWorkUntilTheBackendReturns(fails: Bool) async throws {
-        let gate = PendingBackend.ShutdownGate(fails: fails)
-        let backend = PendingBackend(gate: gate)
+        let gate = PendingBackend.OperationGate(fails: fails)
+        let backend = PendingBackend(shutdownGate: gate)
         backend.resume.continuation.finish()
         let registry = DeviceRegistry(backends: [backend])
         let id: DeviceID = "FAKE-IPHONE"
@@ -176,5 +189,30 @@ extension DeviceIdentityTests {
         _ = try await registry.session(for: id)
         await registry.closeSession(for: id)
         await registry.closeSession(for: "FAKE-IPAD")
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func bootExcludesMaintenanceUntilTheBackendReturns(fails: Bool) async throws {
+        let gate = PendingBackend.OperationGate(fails: fails)
+        let backend = PendingBackend(bootGate: gate)
+        let registry = DeviceRegistry(backends: [backend])
+        let id: DeviceID = "FAKE-IPAD"
+        await registry.refresh()
+        let boot = Task { try await registry.boot(id) }
+        for await _ in gate.started.stream {}
+        defer { gate.finish.continuation.finish() }
+        try await registry.shutdown("FAKE-IPHONE")
+        await #expect(throws: DeviceError.self) { try await registry.boot(id) }
+        await #expect(throws: DeviceError.self) { try await registry.shutdown(id) }
+        await #expect(throws: DeviceError.self) { try await registry.deleteDevice(id) }
+        gate.finish.continuation.finish()
+        if fails {
+            await #expect(throws: DeviceError.self) { try await boot.value }
+        } else {
+            try await boot.value
+            #expect(try await registry.resolve(id.rawValue).isBooted)
+        }
+        try await registry.shutdown(id)
+        #expect(try await registry.resolve(id.rawValue).state == .shutdown)
     }
 }

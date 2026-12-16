@@ -18,6 +18,7 @@ public actor DeviceRegistry {
     }
     private var presence: [DeviceID: Presence] = [:]
     private var conflicts: Set<String> = []
+    private var starting: Set<String> = []
     private var maintenance: Set<String> = []
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
     private var closing: [DeviceID: Task<Void, Never>] = [:]
@@ -140,8 +141,21 @@ public actor DeviceRegistry {
     }
 
     public func boot(_ id: DeviceID, options: BootOptions = BootOptions()) async throws {
-        try await backend(owning: id).boot(id, options: options)
+        let owner = try await backend(owning: id)
+        let key = id.rawValue.lowercased()
+        try checkNotStarting(key)
+        starting.insert(key)
+        defer { starting.remove(key) }
+        try await owner.boot(id, options: options)
         await refresh()
+    }
+
+    // A backend may publish a streamable device before boot returns. Permit
+    // sessions, but keep another start or teardown from racing that boot.
+    private func checkNotStarting(_ key: String) throws {
+        if starting.contains(key) {
+            throw DeviceError.operationFailed("The device is still starting. Wait for it to finish.")
+        }
     }
 
     // Closing can suspend while an open finishes. Never redirect maintenance
@@ -151,7 +165,7 @@ public actor DeviceRegistry {
     ) async throws {
         let owner = try await backend(owning: id)
         let key = id.rawValue.lowercased()
-        try checkMaintenance(id)
+        try checkNotStarting(key)
         maintenance.insert(key)
         defer { maintenance.remove(key) }
         guard let original = presence[id], original.backendID == owner.id else {

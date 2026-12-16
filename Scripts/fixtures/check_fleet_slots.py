@@ -103,6 +103,7 @@ EMULATOR = {
 
 IDENTITY = {
     "TetherCoreTests.DeviceIdentityTests": (
+        "bootExcludesMaintenanceUntilTheBackendReturns(fails:)",
         "caseCollisionCannotFallBackToAnUnrelatedName()",
         "collisionAfterOpenCannotReturnTheOldSession()",
         "duplicateIDsDoNotChooseTheFirstBackend()",
