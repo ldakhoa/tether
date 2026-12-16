@@ -412,7 +412,13 @@ private final class LinkHost: FfiHubLinkHost {
             return .refused(message: "Device sessions are unavailable.")
         }
         if request == .renew {
-            if let refusal = await sessions.renewAgent(device, owner: owner) { return .refused(message: refusal) }
+            let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
+                !Task.isCancelled && link?.permitsAgent(generation: generation) == true
+            }
+            if let refusal = await sessions.renewAgent(device, owner: owner, current: current) {
+                return .refused(message: refusal)
+            }
+            guard current() else { return .refused(message: "Fleet agent access ended.") }
             return .granted
         }
         guard await desk.devices().contains(where: {

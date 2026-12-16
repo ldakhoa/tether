@@ -90,6 +90,24 @@ struct SessionCleanupTests {
         await sessions.finishShutdowns()
     }
 
+    @Test func staleRenewalPreservesTheOriginalDeadline() async throws {
+        let clock = DelayedClock()
+        let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        clock.advance(9)
+        let current = Shared(true)
+        try #require(await sessions.renewAgent("one", owner: "first", current: { current.withLock { $0 } }) == nil)
+        clock.advance(9)
+        current.withLock { $0 = false }
+        #expect(await sessions.renewAgent("one", owner: "first", current: { current.withLock { $0 } }) != nil)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "first"))
+        clock.advance(1)
+        await sessions.tick()
+        #expect(await sessions.state(of: "one") == nil)
+        await sessions.endAll()
+    }
+
     @Test func cancelledRenewalCannotExtendTheCurrentLease() async throws {
         let clock = DelayedClock()
         let sessions = DeviceSessions(grace: 10, clock: clock) { _ in Issue.record("Unexpected shutdown") }

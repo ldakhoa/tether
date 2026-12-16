@@ -16,7 +16,9 @@ extension DeviceSessions {
         return .refused(SessionWording.refusal(refusal, deviceName: deviceName(deviceID), canTakeOver: false, now: clock.now))
     }
 
-    public func renewAgent(_ deviceID: String, owner: String) -> String? {
+    /// A link may lose agent permission while waiting for this actor.
+    public func renewAgent(_ deviceID: String, owner: String, current: @Sendable () -> Bool = { true }) -> String? {
+        guard current() else { return "Fleet agent access ended." }
         let agent = SessionHolder.agent(name: owner)
         guard holds[deviceID]?.holder == agent else { return "This agent no longer holds the device." }
         return agentRefusal(deviceID, agent: agent)
