@@ -232,6 +232,7 @@ E277 L1 / L2 / L7 · 4a726956 and aa6dd08b reject duplicate device IDs in Swift 
 E278 L1 / L2 / L7 · 4c8946ba requires complete direct provider lookup for pinned actions. Local iOS and Android MCP contention and recovery.
 E279 L1 / P0-04 · 11f2974b pins maintenance across Mac teardown. Local suspended-open provider replacement regression.
 E280 L1 / P0-04 · e8ab1970 rejects teardown spanning observed ID disappearance or temporary collision. Four fake inventory transitions tested locally.
+E281 P0-04 / L1 · 515525ba excludes new registry work while Mac maintenance is in flight. Successful and failed shutdown exercised locally.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
