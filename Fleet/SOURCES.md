@@ -211,6 +211,7 @@ E256 Hosted 512242e0 iOS 26.5 Xcode 26.6 [job](https://github.com/ldakhoa/tether
 E257 Local joined-Mac agent boot persistence efda6cd0, deadline guard 835aeff4 and CLI crash drills 869bea3c on iOS 26.3 and Android 15.
 E258 8c184c82 shared start journal substitution checks, local iOS 26.3 and Android 15 CLI interruption reruns.
 E259 Hosted 3da32c6b [iOS](https://github.com/ldakhoa/tether/actions/runs/49706502328) private proof timed out after local send. Core macOS retried after runner allocation failure.
+E260 P1-03 · 340d9688 syncs main 0.6.0 and fixes PR workspace lock drift. Local locked metadata and notices passed.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
