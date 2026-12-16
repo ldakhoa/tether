@@ -521,11 +521,7 @@ async fn relay(
     mut client: Circuit,
     mut host: Circuit,
 ) -> io::Result<()> {
-    let platform = if target.summary["kind"] == "simulator" {
-        Platform::Ios
-    } else {
-        Platform::Android
-    };
+    let platform = build_platform(&target.summary);
     // A claim can be in progress on the Mac. Propagate an abandoned
     // client immediately, before accepting any input or publishing Ready.
     let hello: Reply = tokio::select! {
@@ -623,6 +619,16 @@ async fn relay(
     }
 }
 
+// Other Apple simulators can still use Watch and device controls.
+// An iOS build is not evidence of compatibility with those runtimes.
+fn build_platform(summary: &Value) -> Option<Platform> {
+    match (summary["kind"].as_str()?, summary["platform"].as_str()?) {
+        ("simulator", "iOS" | "iPadOS") => Some(Platform::Ios),
+        ("emulator", "android" | "Android") => Some(Platform::Android),
+        _ => None,
+    }
+}
+
 enum Answer {
     Host(u32),
     Local(Reply),
@@ -630,7 +636,7 @@ enum Answer {
 
 async fn ask_device(
     shared: &Arc<Shared>,
-    platform: Platform,
+    platform: Option<Platform>,
     mut request: agent::Request,
     host: &mut Circuit,
     timer: &agent::local::ProofTimer,
@@ -655,6 +661,9 @@ async fn ask_device(
         if !request.arguments.is_empty() || app.as_ref().is_some_and(|value| !value.is_string()) {
             return Ok(refusal());
         }
+        let Some(platform) = platform else {
+            return Ok(refusal());
+        };
         let Ok(item) = library_file(shared, id, platform).await else {
             return Ok(refusal());
         };
@@ -671,13 +680,24 @@ async fn ask_device(
             });
         }
     }
+    let unsupported = || {
+        Answer::Local(Reply::Failed {
+            message: "No Fleet builds are supported on this platform.".into(),
+        })
+    };
     if request.tool == "install_app" {
+        let Some(platform) = platform else {
+            return Ok(unsupported());
+        };
         let result = transfer_build(shared, platform, &request, host, permitted);
         if let Some(reply) = timeout(Duration::from_secs(120), result).await?? {
             return Ok(Answer::Local(reply));
         }
     } else {
         if let Some(id) = request.build_id() {
+            let Some(platform) = platform else {
+                return Ok(unsupported());
+            };
             let bundle = match library_file(shared, id, platform).await {
                 Ok(item) => item.bundle,
                 Err(reason) => {
@@ -961,4 +981,22 @@ fn idle_probes_require_both_opt_ins_and_preserve_legacy_slot_limits() {
     headers.remove(QUEUE_IDLE_HEADER);
     assert_eq!(slots(&headers, 4), Some(0));
     assert_eq!(slots(&headers, 1), Some(3));
+}
+
+#[test]
+fn library_builds_require_a_matching_mobile_platform_and_kind() {
+    let platform = |kind: &str, os: &str| build_platform(&json!({"kind":kind, "platform":os}));
+    for os in ["iOS", "iPadOS"] {
+        assert!(matches!(platform("simulator", os), Some(Platform::Ios)));
+        assert!(platform("emulator", os).is_none());
+    }
+    for os in ["android", "Android"] {
+        assert!(matches!(platform("emulator", os), Some(Platform::Android)));
+        assert!(platform("simulator", os).is_none());
+    }
+    for os in ["watchOS", "tvOS", "visionOS", "other", ""] {
+        assert!(platform("simulator", os).is_none());
+    }
+    assert!(platform("physical", "iOS").is_none());
+    assert!(build_platform(&json!({"kind":"simulator"})).is_none());
 }

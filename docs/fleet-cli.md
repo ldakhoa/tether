@@ -301,6 +301,9 @@ tether-fleet devices list --platform android --capabilities end_session,disconne
 The hub only issues agent revisions for simulators reporting iOS, iPadOS,
 watchOS, tvOS or visionOS and emulators reporting Android. An unknown or
 contradictory platform prevents a claim, even with a pinned ID.
+Fleet agents can resolve, install and launch library builds by ID on iOS
+and iPadOS simulators or Android emulators. A watchOS, tvOS or visionOS
+simulator does not qualify for an iOS build by simulator kind alone.
 
 `ios` includes iPadOS. `--model` matches the exact reported model, including case.
 OS versions compare numerically with inclusive bounds and zero-filled missing
