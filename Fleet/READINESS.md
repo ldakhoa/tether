@@ -1791,6 +1791,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E279 · L1 / P0-04 · At 6ca38063, DeviceIdentityTests.shutdownCannotFollowAnIDToAnotherBackendDuringClose suspended a fake session open, initiated shutdown and moved the same ID to another backend before allowing close to finish. The stale open failed correctly but shutdown succeeded and stopped the replacement. In 11f2974b shutdown, erase, delete, wipe and unpair retain the original provider and check for conflicts, provider changes and reopened sessions after close. Regression now rejects shutdown and leaves the replacement booted. Local warnings-as-errors runs passed 248 TetherCore and 415 TetherRemote tests. Only shutdown exercised this exact race. Same-provider ID reuse, changes after dispatch and physical hotplug remain unverified.
 
+- E280 · L1 / P0-04 · At ff7da715, delayed shutdown still stopped a fake target after its ID disappeared and returned on the same provider or a competing provider briefly advertised the same ID. In e8ab1970 the registry tracks uninterrupted visibility per ID and provider across close waits for maintenance and session acquisition. DeviceIdentityTests.shutdownRequiresContinuousOwnershipDuringClose passed all four cases. Provider replacement, reappearance and temporary collision leave the target running. Removing an unrelated row permits shutdown. Local warnings-as-errors runs passed 248 Core and 415 Remote tests. Only observed inventory changes invalidate the token. Unobserved replacements between samples, post-dispatch races and physical hotplug remain open.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
