@@ -231,7 +231,7 @@ pub(super) fn noted(text: String, note: Option<&str>) -> String {
 
 /// Runs `work` as a task of its own: a cancelled call stops waiting for it at once, and the task
 /// goes on to the end.
-async fn finish(
+pub(super) async fn finish(
     work: impl Future<Output = Result<ToolOutput, ToolFailure>> + Send + 'static,
 ) -> Result<ToolOutput, ToolFailure> {
     // Dropping the handle leaves the task running.
@@ -245,7 +245,7 @@ fn failed(what: String, error: DeviceError) -> ToolFailure {
 }
 
 /// Element refs read before the device stopped mean nothing on the screen it starts with.
-fn retire_refs(host: &ToolHost, id: &str) {
+pub(super) fn retire_refs(host: &ToolHost, id: &str) {
     if let Some(state) = ax_refs::lock(&host.ax_refs).get_mut(id) {
         state.retire();
     }

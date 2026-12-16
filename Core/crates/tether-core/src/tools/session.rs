@@ -730,15 +730,6 @@ impl ToolSession {
         if current_cancellation().is_some_and(|t| t.is_cancelled()) {
             return Err(ToolFailure::Cancelled);
         }
-        let executor = Executor {
-            host: &self.host,
-            virtual_lease: self
-                .virtual_device
-                .as_ref()
-                .map(|(_, lease)| lease.as_ref()),
-            owner: self.owner,
-            returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
-        };
         // An agent's start of a device waits for the Mac's turn (one device starts at a time),
         // and the Mac may refuse it (the agents keep too many devices started). Taken before the
         // device's own turn, so that waiting never holds up the device's other calls.
@@ -795,9 +786,8 @@ impl ToolSession {
         }
         let waited = start.as_ref().and_then(|start| start.note.clone());
         let output = self
-            .execute_on(&executor, tool, call, device, holds_turn, progress)
+            .execute_on(start, tool, call, device, holds_turn, progress)
             .await;
-        drop(start);
         match (output, waited) {
             (Ok(mut output), Some(waited)) => {
                 if let Some(Content::Text(text)) = output.content.first_mut() {
@@ -812,13 +802,22 @@ impl ToolSession {
     /// Runs `call` with the device's turn when it needs one.
     async fn execute_on(
         &self,
-        executor: &Executor<'_>,
+        start: Option<StartTurn>,
         tool: Tool,
         call: &ToolCall,
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
+        let executor = Executor {
+            host: &self.host,
+            virtual_lease: self
+                .virtual_device
+                .as_ref()
+                .map(|(_, lease)| lease.as_ref()),
+            owner: self.owner,
+            returns_app_files: self.returns_app_files.load(Ordering::Relaxed),
+        };
         match device {
             Some(device)
                 if !holds_turn
@@ -850,6 +849,19 @@ impl ToolSession {
                             .await?
                             .map_err(ToolFailure::Denied)?;
                     }
+                }
+                // Once dispatched, native boot can outlive its caller. A lost hub must
+                // not release either turn and trigger shutdown halfway through boot.
+                if let (ToolCall::BootDevice { cold }, Some(start)) = (call, start) {
+                    let host = self.host.clone();
+                    let device = device.clone();
+                    let cold = *cold;
+                    return super::lifecycle::finish(async move {
+                        let _device_turn = _turn;
+                        let _start = start;
+                        super::exec::boot(&host, &device, cold).await
+                    })
+                    .await;
                 }
                 executor.execute(call, Some(device), true, progress).await
             }

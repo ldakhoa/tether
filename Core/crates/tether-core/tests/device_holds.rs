@@ -788,3 +788,60 @@ async fn every_agent_connection_keeps_to_the_holds_and_is_told_how() {
     assert!(!wire.instructions.contains("release_device"));
     server.stop().await;
 }
+
+#[tokio::test]
+async fn dropped_boot_keeps_the_start_and_device_turns_until_native_completion() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let id = "FAKE-IPAD";
+    let session = pinned(&host, &holds, id);
+    let gate = host.backend.hold_boots();
+    let args = json!({"device": id});
+    {
+        let boot = session.call("boot_device", args.as_object().unwrap());
+        tokio::pin!(boot);
+        tokio::select! {
+            result = &mut boot => panic!("boot ended early: {result:?}"),
+            _ = async {
+                while host.backend.power().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            } => (),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("boot never started"),
+        }
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), host.host.locks.lock(id))
+            .await
+            .is_err()
+    );
+    assert_eq!(holds.starts.lock().unwrap().len(), 1);
+    gate.add_permits(1);
+    assert_eq!(
+        starts(&holds, 2).await,
+        [("begin", id.into()), ("end", id.into())]
+    );
+    assert_eq!(host.backend.power(), ["boot FAKE-IPAD"]);
+}
+
+#[tokio::test]
+async fn dropping_a_queued_boot_never_dispatches_after_the_device_unlocks() {
+    let host = Harness::new(vec![]);
+    let holds = Arc::new(FakeDeviceHolds::default());
+    let id = "FAKE-IPAD";
+    let session = pinned(&host, &holds, id);
+    let lock = host.host.locks.lock(id).await;
+    let args = json!({"device": id});
+    {
+        tokio::select! {
+            result = session.call("boot_device", args.as_object().unwrap()) => panic!("unexpected result: {result:?}"),
+            events = starts(&holds, 1) => assert_eq!(events, [("begin", id.into())]),
+        }
+    }
+    drop(lock);
+    assert_eq!(
+        starts(&holds, 2).await,
+        [("begin", id.into()), ("end", id.into())]
+    );
+    assert!(host.backend.power().is_empty());
+}

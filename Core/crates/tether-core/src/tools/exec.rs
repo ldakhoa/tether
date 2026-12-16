@@ -95,23 +95,8 @@ impl Executor<'_> {
                 }
                 return Ok(ToolOutput::text(schemes.join("\n")));
             }
-            ToolCall::BootDevice { cold: false } => {
-                let device = require(device)?;
-                self.host.registry.boot(&device.id).await?;
-                self.retire_refs(&device.id);
-                return Ok(ToolOutput::text(format!("Booted {}.", device.name))
-                    .with_summary(format!("Boot {}", device.name)));
-            }
-            ToolCall::BootDevice { cold: true } => {
-                let device = require(device)?;
-                check_cold_boot(device)?;
-                self.host.registry.cold_boot(&device.id).await?;
-                self.retire_refs(&device.id);
-                return Ok(ToolOutput::text(format!(
-                    "Booted {} cold, without its saved state.",
-                    device.name
-                ))
-                .with_summary(format!("Cold boot {}", device.name)));
+            ToolCall::BootDevice { cold } => {
+                return boot(self.host, require(device)?, *cold).await;
             }
             ToolCall::ShutdownDevice => {
                 let device = require(device)?;
@@ -2065,6 +2050,29 @@ pub fn log_line(entry: &LogEntry) -> String {
     line.push(' ');
     line.push_str(&entry.message);
     line
+}
+
+pub(super) async fn boot(
+    host: &ToolHost,
+    device: &DeviceDescriptor,
+    cold: bool,
+) -> Result<ToolOutput, ToolFailure> {
+    let (description, summary) = if cold {
+        check_cold_boot(device)?;
+        host.registry.cold_boot(&device.id).await?;
+        (
+            format!("Booted {} cold, without its saved state.", device.name),
+            format!("Cold boot {}", device.name),
+        )
+    } else {
+        host.registry.boot(&device.id).await?;
+        (
+            format!("Booted {}.", device.name),
+            format!("Boot {}", device.name),
+        )
+    };
+    super::lifecycle::retire_refs(host, &device.id);
+    Ok(ToolOutput::text(description).with_summary(summary))
 }
 
 /// A cold boot starts a stopped Android emulator without the state it saved when it last shut
