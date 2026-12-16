@@ -158,7 +158,10 @@ actor FleetSimulatorSlot: DeviceBackend {
     /// The caller closes the registry session first. A failure leaves the slot
     /// unavailable. Only this instance can retry, and every retry checks identity.
     func retire() async throws {
-        try await retire(removalTimeout: .seconds(45))
+        // A hosted CoreSimulator can still have both directories linked
+        // 45 seconds after acknowledging deletion. Keep the slot occupied
+        // while observing the original inodes, without extending service.
+        try await retire(removalTimeout: .seconds(120))
     }
 
     func retire(removalTimeout: Duration) async throws {

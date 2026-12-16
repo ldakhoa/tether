@@ -275,7 +275,10 @@ struct FleetSimulatorSlotTests {
         try #require(try await source.devices().isEmpty)
         try manager.moveItem(at: data, to: moved)
         try manager.removeItem(at: original)
-        try await Task.sleep(for: .seconds(12))
+        // The live slot job also covers the old 45-second deadline. Keep
+        // the ordinary unit suite short while exercising the same guard.
+        let live = ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_RUNTIME"] != nil
+        try await Task.sleep(for: .seconds(live ? 47 : 12))
         #expect(manager.fileExists(atPath: marker.path))
         try manager.removeItem(at: moved)
         try await retirement.value
@@ -596,7 +599,9 @@ struct FleetSimulatorSlotLiveTests {
             let shared = SimulatorBackend(deviceSetPath: path)
             await #expect(throws: DeviceError.self) { try await shared.devices() }
         }
+        let start = ContinuousClock.now
         try await provider.retire()
+        print("Stopped Fleet simulator retirement took \(ContinuousClock.now - start)")
         try await provider.retire()
         try #require(try await source.devices().isEmpty)
         checkDoctor(set, occupied: false)

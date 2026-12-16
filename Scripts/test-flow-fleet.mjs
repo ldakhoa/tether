@@ -141,12 +141,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const videoRoot = suiteVideo && process.env.TETHER_TEST_VIDEO_TMPDIR
     const hubState = videoRoot ? mkdtempSync(join(realpathSync(videoRoot), 'tf-video-')) : join(directory, 'hub')
     const children = []
+    let daemon
     const tokens = new Set()
     context.after(async () => {
         for (const child of children.reverse()) {
             if (child.exitCode === null && child.signalCode === null) {
                 child.kill('SIGTERM')
-                await Promise.race([child.done, delay(worker || privateIOS ? 60000 : 2000, null, { ref: false })])
+                const grace = privateIOS && child === daemon ? 150_000 : worker || privateIOS ? 60_000 : 2000
+                await Promise.race([child.done, delay(grace, null, { ref: false })])
                 if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
             }
             await child.done
@@ -400,7 +402,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         ...(worker ? ['--fleet-worker-idle', '10s', '--fleet-emulator', `phone@system-images/android-${process.env.FLOW_ANDROID_API || '35'}/google_apis/arm64-v8a/`] : []), ...(liveName ? [] : ['--allow', 'boot_device']), ...(android ? ['--android-only'] : []),
         ...(mixed ? ['--boot-avd', 'FAKE-PIXEL'] : []),
     ], { ...probeCredentials, TETHER_TEST_PROOF_TIMING: '1', TETHER_HUB_TOKEN: credential.token, ...deviceEnv, ...videoSettings })
-    let daemon = startDaemon()
+    daemon = startDaemon()
     async function watchFrame(link, sample, duringWatch, receive) {
         const url = new URL(link)
         assert.equal(url.origin, publicOrigin ?? origin)
@@ -481,7 +483,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         if (ids('warmed').length) assert.deepEqual(ids('warmed'), generations)
     }
     async function confirmLocalRetirement() {
-        await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null, 900)
+        await until('worker retirement', () => daemon.exitCode !== null || daemon.signalCode !== null,
+            privateIOS ? 1500 : 900)
         await daemon.done
         assert.equal(daemon.signalCode, null, 'worker terminated by signal during retirement')
         if (daemon.exitCode !== 0) {

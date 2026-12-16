@@ -397,6 +397,8 @@ E390 CI-FRAME · Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/tes
 
 E391 CI-FRAME · Scripts/fixtures/fleet-input/Pulse.java, android-agent-ci/{probe.py,hosted.py,test_probe.py}. Use the direct probe docstring with a new avdmanager Pixel 5 Google APIs 35, TETHER_ISOLATED_TEST_DEVICES and the Mac with-emulator wrapper. E388 interactive command for full Fleet. Previous hosted x86_64 failure in E385.
 
+E392 L5 L6 · FleetSimulatorSlot.retire, FleetSimulatorSlotTests.lateProviderCleanupStillRequiresBothOriginalDirectories, FleetSimulatorSlotLiveTests, Scripts/test-flow-fleet.mjs and docs/fleet.md. Follow the E389 command. Only runs with TETHER_TEST_FLEET_RUNTIME exercise the 47 s delayed filesystem case. Live stopped simulator measurement reported independently.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
