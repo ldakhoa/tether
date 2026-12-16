@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { checkKeyboard } from './keyboard.mjs'
+import { checkKeyboard, firstIOSRead } from './keyboard.mjs'
 
 function fixture(platform, initial, failure) {
     let visible = false, value = '', time = 0, pending = false
@@ -128,4 +128,48 @@ test('first focus can precede the first iOS keyboard animation', async () => {
     const { run, actions } = fixture('ios', true, 'delayed')
     await run()
     assert.deepEqual(actions, ['tap', 'toggle_keyboard', 'toggle_keyboard', 'type_text'])
+})
+
+test('a cold iOS accessibility read must find the unused Pulse field on the same Watch', async () => {
+    const valid = 'Pulse input Pulse keyboard hidden Pulse value [] extra private text'
+    for (const [tree, elapsed, failure] of [
+        [valid, 12345], [{ label: valid }, 59999],
+        [valid, 60000, /deadline/], [valid, 60001, /deadline/],
+        [valid.replace('[]', '[1]'), 1, /Pulse/],
+        [valid.replace('Pulse input', 'other'), 1, /Pulse/],
+        [valid.replace('hidden', 'visible'), 1, /Pulse/],
+        [valid + ' Pulse keyboard visible', 1, /Pulse/],
+    ]) {
+        let now = 4, checks = 0, reads = 0
+        const result = firstIOSRead(async timeout => {
+            assert.equal(timeout, 60000)
+            reads++
+            now += elapsed
+            return tree
+        }, () => checks++, () => now)
+        if (failure) {
+            await assert.rejects(result, error => {
+                assert.match(error.message, failure)
+                assert.doesNotMatch(error.message, /extra|private|Pulse input/)
+                return true
+            })
+        } else assert.equal(await result, elapsed)
+        assert.equal(checks, 2)
+        assert.equal(reads, 1)
+    }
+})
+
+test('a cold iOS read cannot proceed after a missing reply or Watch loss', async () => {
+    for (const stage of ['before', 'after', 'lost']) {
+        let reads = 0
+        const run = firstIOSRead(async () => {
+            reads++
+            if (stage === 'lost') throw new Error('lost')
+            return 'Pulse input Pulse keyboard hidden Pulse value []'
+        }, () => {
+            if (stage === (reads ? 'after' : 'before')) throw new Error('closed')
+        })
+        await assert.rejects(run, stage === 'lost' ? /lost/ : /closed/)
+        assert.equal(reads, stage === 'before' ? 0 : 1)
+    }
 })

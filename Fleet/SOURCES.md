@@ -445,6 +445,8 @@ E412 L2 L3 SES · CHANGELOG L1033. Scripts/test-flow-fleet.mjs and Fleet/README.
 
 E413 SAFE-WS L1 VID · CHANGELOG L1260. Scripts/fixtures/fleet-browser.mjs, fleet-input/web-wire.js and web-wire.test.mjs, live-report, Scripts/test-flow-fleet.mjs. Packages/TetherRemote/Web/src/lib/{bench,connection,mirror}.ts provide the timeline. Use the Web Remote commands in WATCH-MEASUREMENTS. No production interface changes.
 
+E414 CI-FRAME P0-03 L6 · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, Scripts/test-flow-fleet.mjs. Run ios-frame with TETHER_TEST_FLEET_RACE, TETHER_TEST_FLEET_INPUT, TETHER_TEST_FLEET_KEYBOARD and TETHER_TEST_FLEET_WIRE set to 1 on an isolated guest. Repeat ios-suite separately with TETHER_TEST_IOS_LOGIN=1. SimulatorSession.prepareAccessibility can initialize guest preferences before the first read. Test rejected a late or wrong tree, closed Watch and missing reply without retry.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

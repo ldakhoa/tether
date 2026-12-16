@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 
+// SimulatorSession enables guest accessibility on demand. Include this
+// first observation in the frame budget and give it the host's normal
+// RemoteToolLimits.timeout. All subsequent keyboard checks still start
+// with another read and get their own 10 s deadline.
+export async function firstIOSRead(read, check, now = () => performance.now()) {
+    const budget = 60000
+    check()
+    const start = now()
+    const tree = await read(budget)
+    check()
+    const elapsed = now() - start
+    assert.ok(elapsed < budget, 'First iOS accessibility read reached the 60 s deadline')
+    const value = typeof tree === 'string' ? tree : JSON.stringify(tree)
+    assert.ok(value?.includes('Pulse input') && value.includes('Pulse value []') &&
+        value.includes('Pulse keyboard hidden') && !value.includes('Pulse keyboard visible'),
+        'First iOS accessibility read did not confirm the empty Pulse field')
+    return Math.round(elapsed)
+}
+
 // Never repeat a mutation, even after an ambiguous reply. Only observe the tree
 // while waiting for the guest to settle. Keep trees out of diagnostics.
 export async function checkKeyboard(platform, call, check, sleep = delay, now = () => performance.now()) {

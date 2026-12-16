@@ -926,12 +926,12 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             TETHER_HUB_API_TOKEN: credential.token,
         })
         let sequence = 0
-        async function ask(method, params) {
+        async function ask(method, params, timeout = 12000) {
             const id = ++sequence
             agent.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
             // Read on the data event so a 100 ms polling interval cannot
             // dominate short grant times. The output collector runs first.
-            const signal = AbortSignal.timeout(12000)
+            const signal = AbortSignal.timeout(timeout)
             let reply
             while (!reply) {
                 assert.equal(agent.exitCode, null, agent.errors)
@@ -945,9 +945,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'demo', version: '1' } })
         progress('MCP initialized')
         agent.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-        async function call(sessionId, name, fields = {}, failure = false) {
+        async function call(sessionId, name, fields = {}, failure = false, timeout) {
             const started = performance.now()
-            const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } }).catch(error => {
+            const reply = await ask('tools/call', { name, arguments: { sessionId, ...fields } }, timeout).catch(error => {
                 if (!pulseScreenshots) throw error
                 const reason = error?.name === 'AbortError' ? 'reply timeout' : 'missing reply'
                 throw new Error(name + ' ' + reason + ' after ' + Math.round(performance.now() - started) + ' ms')
@@ -2003,7 +2003,12 @@ if (process.env.TETHER_LIVE_FRAME) {
                         throw error
                     }
                     if (keyboard) {
-                        const { checkKeyboard } = await import('./fixtures/fleet-input/keyboard.mjs')
+                        const { checkKeyboard, firstIOSRead } = await import('./fixtures/fleet-input/keyboard.mjs')
+                        if (iosFrame) {
+                            const first = timeout => call(target.sessionId, 'query_ui_tree', {}, false, timeout)
+                            sample.firstTreeMs = await firstIOSRead(first, check)
+                            context.diagnostic('First Pulse iOS accessibility read in ' + sample.firstTreeMs + ' ms')
+                        }
                         const send = (name, fields) => call(target.sessionId, name, fields)
                         Object.assign(sample, await checkKeyboard(platform, send, check))
                         check()
@@ -2043,7 +2048,7 @@ if (process.env.TETHER_LIVE_FRAME) {
                 transport: process.env.TETHER_TEST_FLEET_HTTPS === '1' ? 'loopback MCP + Caddy WSS' : 'loopback MCP + WS',
                 daemonOneWayDelayMs: Number(process.env.TETHER_TEST_LINK_DELAY_MS ?? 0),
                 maxPngBytes: sample.maxPngBytes, screenshotBytes: sample.screenshotBytes,
-                keyboard: sample.keyboard, maxTreeBytes: sample.maxTreeBytes,
+                keyboard: sample.keyboard, firstTreeMs: sample.firstTreeMs, maxTreeBytes: sample.maxTreeBytes,
                 platform, attempt, inputMs: sample.inputMs, width: sample.width, height: sample.height, additionalFrames: sample.additionalFrames,
                 requestToGrantMs: +(granted - start).toFixed(2),
                 grantToPngMs: +(sample.received - granted).toFixed(2),
