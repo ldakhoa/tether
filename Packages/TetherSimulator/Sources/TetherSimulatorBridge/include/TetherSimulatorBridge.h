@@ -293,7 +293,7 @@ NS_SWIFT_SENDABLE
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-/// Hit-test locations for one display, confined to the accessibility read queue.
+/// Hit-test locations for one display. Only the version can be read off the accessibility queue.
 /// The version changes with input or a new picture outside a freshly checked
 /// native button. The high bit marks a version computed outside that button.
 /// Zero means the frame is unknown.
@@ -301,6 +301,8 @@ NS_SWIFT_SENDABLE
 @interface TSBAXSamplingPlan : NSObject
 - (instancetype)init NS_UNAVAILABLE;
 - (instancetype)initWithFrameVersion:(uint64_t (NS_SWIFT_SENDABLE ^)(NSArray<NSValue *> *buttons))frameVersion;
+/// A thread-safe sample for deciding when to start the next accessibility walk.
+@property (nonatomic, readonly) uint64_t currentVersion;
 @end
 
 /// Reads the iOS accessibility tree through AccessibilityPlatformTranslation and CoreSimulator.

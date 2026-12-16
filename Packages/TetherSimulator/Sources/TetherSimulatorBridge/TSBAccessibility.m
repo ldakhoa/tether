@@ -547,7 +547,8 @@ static TSBAXNode *TSBAXWithout(TSBAXNode *node, NSSet<TSBAXNode *> *removed) {
 
 @interface TSBAXSamplingPlan ()
 @property (nonatomic, copy) uint64_t (^frameVersion)(NSArray<NSValue *> *buttons);
-@property (nonatomic, copy) NSArray<NSValue *> *buttons;
+// The display may sample the version while the AX queue replaces these frames.
+@property (atomic, copy) NSArray<NSValue *> *buttons;
 @property (nonatomic) uint64_t version;
 @property (nonatomic) NSTimeInterval expires;
 @property (nonatomic, copy) NSArray *layout;

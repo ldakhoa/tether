@@ -22,6 +22,24 @@ struct TouchResponseTests {
         #expect(response.delay(at: start + .milliseconds(140), for: .screenshot) > .zero)
     }
 
+    @Test func onlyAStableButtonMaskCanStartTheWalkEarly() {
+        let start = ContinuousClock.now
+        let masked = UInt64(1) << 63
+        var outside = TouchResponse.OutsideButton()
+        func quiet(_ version: UInt64, at now: ContinuousClock.Instant) -> Bool {
+            outside.isQuiet(version, at: now)
+        }
+
+        #expect(!quiet(1, at: start))
+        #expect(!quiet(1, at: start + .milliseconds(80)))
+        #expect(!quiet(masked, at: start + .milliseconds(100)))
+        #expect(!quiet(masked, at: start + .milliseconds(150)))
+        #expect(!quiet(masked + 1, at: start + .milliseconds(160)))
+        #expect(!quiet(0, at: start + .milliseconds(190)))
+        #expect(!quiet(masked + 1, at: start + .milliseconds(220)))
+        #expect(quiet(masked + 1, at: start + .milliseconds(280)))
+    }
+
     @Test func aContinuousAnimationCannotHoldAReadIndefinitely() {
         let start = ContinuousClock.now
         var response = TouchResponse(ended: start, lastFrame: start + .milliseconds(245))

@@ -10,6 +10,28 @@ import TetherSimulatorBridge
 struct TouchResponse {
     enum Read { case tree, screenshot, rescan }
     static let timeout = Duration.milliseconds(400)
+    static let treeQuiet = Duration.milliseconds(60)
+
+    /// A native highlight may keep drawing frames after the rest of the display is
+    /// quiet. This changes only when a fresh walk starts, never which regions it scans.
+    struct OutsideButton {
+        private var version: UInt64 = 0
+        private var since: ContinuousClock.Instant?
+
+        mutating func isQuiet(_ sample: UInt64, at now: ContinuousClock.Instant) -> Bool {
+            guard sample >> 63 != 0 else {
+                since = nil
+                return false
+            }
+            guard let since, version == sample else {
+                version = sample
+                self.since = now
+                return false
+            }
+            return now - since >= TouchResponse.treeQuiet
+        }
+    }
+
     // A navigation transition can still be sliding at the screenshot deadline.
     // Reserve the longer bound for a walk interrupted by a display change.
     static let rescanTimeout = Duration.milliseconds(800)
@@ -28,7 +50,7 @@ struct TouchResponse {
         case .screenshot: Self.timeout
         case .rescan: Self.rescanTimeout
         }
-        let quiet: Duration = read == .tree ? .milliseconds(60) : .milliseconds(120)
+        let quiet: Duration = read == .tree ? Self.treeQuiet : .milliseconds(120)
         let deadline = ended + limit
         let ready = lastFrame.map { $0 + quiet } ?? deadline
         return max(.zero, min(ready, deadline) - now)
@@ -193,9 +215,12 @@ public final class SimulatorDisplay: DeviceDisplay {
     func waitForTouchResponse(_ read: TouchResponse.Read = .tree) async throws -> UInt64? {
         guard let ended = state.withLock({ $0.touch?.ended }),
               ContinuousClock.now - ended < TouchResponse.rescanTimeout else { return nil }
+        let plan = read == .tree ? state.withLock { $0.samplingPlan } : nil
+        var outside = TouchResponse.OutsideButton()
         while let touch = state.withLock({ $0.touch }), touch.ended == ended {
             let delay = touch.delay(at: .now, for: read)
             guard delay > .zero else { break }
+            if let plan, touch.lastFrame != nil, outside.isQuiet(plan.currentVersion, at: .now) { break }
             try await Task.sleep(for: min(delay, .milliseconds(20)))
         }
         // If the delay hit its limit the display may still be in motion. A read
