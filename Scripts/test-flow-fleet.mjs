@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { liveTitle } from './fixtures/live-report.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
-import { admissionSample, ownershipSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -191,11 +191,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             join(directory, 'isolation.apk')], { timeout: 15000 })
     }
     let publicOrigin
+    const wire = process.env.TETHER_TEST_FLEET_WIRE === '1'
+    if (wire) assert.ok(liveName && !suite && process.env.TETHER_TEST_FLEET_KEYBOARD === '1'
+        && process.env.TETHER_TEST_FLEET_INPUT === '1', 'wire measurements require the interactive frame fixture')
     const serve = (listen, env) => start('tether', [
         'hub', 'serve', '--listen', listen, '--state-dir', hubState,
         '--load-limit', 'off', '--agent-devices', String(cap),
         ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
-    ], { ...env, TETHER_TEST_PROOF_TIMING: '1' })
+    ], { ...env, TETHER_TEST_PROOF_TIMING: '1', ...(wire && { TETHER_TEST_FLEET_WIRE: '1' }) })
     // A newly booted hosted simulator can delay the first process launch.
     // Bound readiness separately from the subsequent Watch frame deadline.
     const listening = hub => waitForHub(hub, liveName ? 90_000 : 12_000)
@@ -1921,6 +1924,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         }
         for (let attempt = 1; attempt <= count; attempt++) {
             const sample = {}
+            const wireStart = process.env.TETHER_TEST_FLEET_WIRE === '1' ? hub.errors.length : null
             const start = performance.now()
             const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
             const granted = performance.now()
@@ -1960,6 +1964,11 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
             await until('device release', async () => (await devices()).some(device =>
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
+            if (wireStart !== null) {
+                const legs = await until('two complete hub circuit reports within 64 KiB per message',
+                    () => wireSample(hub.errors.slice(wireStart)), 50)
+                context.diagnostic('Fleet wire sample ' + JSON.stringify({ platform, attempt, ...legs }))
+            }
             await checkInspection(false)
             if (measure) await measure('released', attempt)
             context.diagnostic('Fleet Watch ' + JSON.stringify({

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { admissionSample, ownershipSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, wireSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -150,4 +150,20 @@ test('separates the Mac registration lookup and lease renewal from the Rust prov
     for (const invalid of ['renewed 80', 'renewed 92 private', 'received 2', 'unknown 90']) {
         assert.equal(proofStages(start + 'Fleet callback ' + invalid + '\n', 'callback'), undefined)
     }
+})
+
+test('wire samples pair exactly two complete streams without exposing stderr', () => {
+    const mac = 'Fleet wire mac received 40 65536 submitted 8 8192'
+    const mcp = 'Fleet wire mcp received 3 255 submitted 200 47832'
+    const sample = {
+        mac: { received: 40, maxReceivedBytes: 65536, submitted: 8, maxSubmittedBytes: 8192 },
+        mcp: { received: 3, maxReceivedBytes: 255, submitted: 200, maxSubmittedBytes: 47832 },
+    }
+    assert.deepEqual(wireSample(mac + '\n' + mcp + '\n'), sample)
+    assert.deepEqual(wireSample('private\n' + mcp + '\r\nprivate\n' + mac + '\r\n'), sample)
+    for (const other of [mac, '', mcp + '\n' + mcp, mcp + ' token', mcp.replace('mcp', 'other'),
+        mcp.replace('255', '65537'), mcp.replace(' 3 ', ' 0 '), mcp.replace(' 3 ', ' 9007199254740992 ')]) {
+        assert.equal(wireSample(mac + '\n' + other + '\n'), undefined)
+    }
+    assert.equal(wireSample(mac + '\n' + mcp), undefined)
 })

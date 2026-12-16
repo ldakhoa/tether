@@ -664,3 +664,50 @@ exit and forwarding cleanup. This directly exercises the DEX video and
 input path. The full Fleet lease and authenticated Watch tests use a
 Mac host and a separate path. The self-hosted Mac job remains restricted
 to trusted default-branch dispatches. See E375 for runner status.
+
+## Interactive circuit measurements on 16 December 2026
+
+E388. Debug build on the same M5 Pro, 24 GiB, macOS 27.2.1, Xcode 27.2,
+Node 26.8.1, AC and shared load. Fresh Pixel 5 Android 15 ARM64 and
+iPhone 17 iOS 26.3, one run each. Loopback, no added delay. The simulator
+boot status took 34.104 s and boot verification finished after 36.105 s.
+Reproduce in a shell with the SDKs and Java configured.
+
+```sh
+make standalone-cli fleet-cli DEBUG=1 JOBS=4
+export TETHER_TEST_FLEET_RACE=1 TETHER_TEST_FLEET_INPUT=1
+export TETHER_TEST_FLEET_KEYBOARD=1 TETHER_TEST_FLEET_WIRE=1
+FLOW_ANDROID_API=35 JOBS=4 bash Scripts/test-flow-live.sh android-frame
+FLOW_IOS=26-3 JOBS=4 bash Scripts/test-flow-live.sh ios-frame
+```
+
+The hub counts complete nonempty binary WebSocket messages on each leg
+of the interactive MCP lease after the ownership race. Received counts are
+before splitting reads. Submitted counts are after chunking and acceptance
+by the local sink. They cannot establish delivery. Excludes control traffic,
+empty half-closes, headers and the separate Watch socket. Only aggregate
+counts and maxima are emitted by the opt-in debug build at stream teardown.
+
+| Guest | Hub peer | Received | Largest received, B | Submitted | Largest submitted, B |
+|---|---|---:|---:|---:|---:|
+| ios | mac | 127 | 65536 | 136 | 50 |
+| ios | mcp | 130 | 154 | 133 | 65536 |
+| android | mac | 101 | 65536 | 120 | 50 |
+| android | mcp | 110 | 154 | 112 | 23811 |
+
+Successful keyboard transitions, exact typed value and ten targeted taps
+per run. Durations are milliseconds to grant, then to first valid Watch PNG,
+then individual tap requests to arrival of the first matching image.
+PNG, screenshot and accessibility tree sizes are application bytes.
+
+```csv
+platform,grant_ms,first_png_ms,max_png_B,screenshot_B,max_tree_B,tap1_ms,tap2_ms,tap3_ms,tap4_ms,tap5_ms,tap6_ms,tap7_ms,tap8_ms,tap9_ms,tap10_ms
+ios,124.96,560.7,100411,62018,9694,164.85,227.04,98,162.35,96.88,170.05,223.47,86.07,169.21,83.79
+android,3.12,222.24,84337,17822,1946,152.61,234.9,235.81,236.79,238.64,232.35,235.57,230.92,231.71,235.16
+```
+
+These runs used the original Android animation readiness callback. An
+earlier Android attempt failed before the first blue image. It has no
+latency samples. This is a two-guest sizing check with sequential runs.
+It does not bound future workloads, test packet loss or include a
+browser paint. Large screenshots may span several circuit messages.

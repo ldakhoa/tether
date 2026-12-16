@@ -389,6 +389,8 @@ E386 SES · Fleet/Web and R/Web npm test, make standalone-web DEBUG=1 JOBS=4, Sc
 
 E387 CONTRACT · Fleet/Tests/check_reference.py. The offline source index covers all 630 behavior links, documentation paths, API and CLI lines and linked work IDs. The optional content check hashes each relative UTF-8 path, NUL and binary SHA-256 digest, in sorted order, for README.md, VISION.md, ROADMAP.md, CHANGELOG.md and 104 product Markdown files under docs. Repository instructions are excluded. Issue timestamps and PR context remain dated observations. An open source row inherits the named READINESS gate and requires individual evidence for its stated outcome, error behavior and differences.
 
+E388 SAFE-WS · tether-hub-link/src/byte_stream.rs, H/src/http/devices.rs relay, Scripts/fixtures/fleet-diagnostics{,.test}.mjs and Scripts/test-flow-fleet.mjs. TETHER_TEST_FLEET_WIRE=1 is limited to debug interactive input plus keyboard. Raw local samples and commands in WATCH-MEASUREMENTS.md. Does not measure the hub control channel.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

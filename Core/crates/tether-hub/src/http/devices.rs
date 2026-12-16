@@ -529,6 +529,10 @@ async fn relay(
     mut client: Circuit,
     mut host: Circuit,
 ) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TETHER_TEST_FLEET_WIRE").as_deref() == Some("1".as_ref()) {
+        Circuit::trace_agent_pair(&mut client, &mut host);
+    }
     let platform = build_platform(&target.summary);
     // A claim can be in progress on the Mac. Propagate an abandoned
     // client immediately, before accepting any input or publishing Ready.

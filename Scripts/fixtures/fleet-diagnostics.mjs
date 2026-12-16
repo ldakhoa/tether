@@ -182,3 +182,22 @@ export function leaseEndings(stderr) {
     }
     return sample ? [] : records
 }
+
+// One completed, isolated MCP lease has exactly two stream summaries.
+// Data counts are binary WebSocket payloads, excluding empty half-closes.
+// Never copy arbitrary stderr (including tokens or device IDs) to a report.
+export function wireSample(stderr) {
+    const lines = stderr.split(/\r?\n/).slice(0, -1).filter(line => line.startsWith('Fleet wire '))
+    if (lines.length !== 2) return
+    const sample = {}
+    for (const line of lines) {
+        const match = /^Fleet wire (mac|mcp) received ([1-9]\d*) ([1-9]\d*) submitted ([1-9]\d*) ([1-9]\d*)$/.exec(line)
+        if (!match || sample[match[1]]) return
+        const values = match.slice(2).map(Number)
+        if (!values.every(Number.isSafeInteger)) return
+        const [received, maxReceivedBytes, submitted, maxSubmittedBytes] = values
+        if (maxReceivedBytes > 65536 || maxSubmittedBytes > 65536) return
+        sample[match[1]] = { received, maxReceivedBytes, submitted, maxSubmittedBytes }
+    }
+    return sample
+}

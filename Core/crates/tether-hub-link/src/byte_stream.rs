@@ -27,6 +27,55 @@ pub struct WsByteStream<S> {
     pending: Bytes,
     read_ended: bool,
     write_ended: bool,
+    #[cfg(debug_assertions)]
+    wire: Option<WireTrace>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct Payloads {
+    count: u64,
+    max_bytes: usize,
+}
+
+#[cfg(debug_assertions)]
+impl Payloads {
+    fn record(&mut self, bytes: usize) {
+        self.count += 1;
+        self.max_bytes = self.max_bytes.max(bytes);
+    }
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct WireTrace {
+    leg: &'static str,
+    received: Payloads,
+    submitted: Payloads,
+}
+
+#[cfg(debug_assertions)]
+impl WireTrace {
+    fn report(&self, mut out: impl io::Write) -> io::Result<()> {
+        writeln!(
+            out,
+            "Fleet wire {} received {} {} submitted {} {}",
+            self.leg,
+            self.received.count,
+            self.received.max_bytes,
+            self.submitted.count,
+            self.submitted.max_bytes,
+        )
+    }
+}
+
+#[cfg(debug_assertions)]
+impl<S> Drop for WsByteStream<S> {
+    fn drop(&mut self) {
+        if let Some(trace) = &self.wire {
+            let _ = trace.report(io::stderr().lock());
+        }
+    }
 }
 
 impl<S> WsByteStream<S>
@@ -39,7 +88,24 @@ where
             pending: Bytes::new(),
             read_ended: false,
             write_ended: false,
+            #[cfg(debug_assertions)]
+            wire: None,
         }
+    }
+
+    /// Debug fixture only. Count nonempty binary WebSocket messages after
+    /// chunking, before stream reads split them. An accepted submission is
+    /// not an acknowledgement. Emit only fixed labels and sizes at teardown.
+    #[cfg(debug_assertions)]
+    pub fn trace_agent_pair(mcp: &mut Self, mac: &mut Self) {
+        mcp.wire = Some(WireTrace {
+            leg: "mcp",
+            ..WireTrace::default()
+        });
+        mac.wire = Some(WireTrace {
+            leg: "mac",
+            ..WireTrace::default()
+        });
     }
 
     /// Ends the WebSocket with a close frame. Errors are ignored: the circuit is over either way.
@@ -83,6 +149,10 @@ where
                     if data.is_empty() {
                         this.read_ended = true;
                     } else {
+                        #[cfg(debug_assertions)]
+                        if let Some(trace) = &mut this.wire {
+                            trace.received.record(data.len());
+                        }
                         this.pending = data;
                     }
                 }
@@ -128,6 +198,10 @@ where
             .as_mut()
             .start_send(Message::Binary(Bytes::copy_from_slice(&buf[..count])))
             .map_err(io_error)?;
+        #[cfg(debug_assertions)]
+        if let Some(trace) = &mut this.wire {
+            trace.submitted.record(count);
+        }
         // Send it now rather than when the caller flushes: this carries live video and touches.
         // If the socket is busy, the next poll_ready or poll_flush finishes the write.
         if let Poll::Ready(Err(error)) = socket.poll_flush(cx) {
@@ -170,6 +244,39 @@ mod tests {
         let a = WebSocketStream::from_raw_socket(a, Role::Client, config).await;
         let b = WebSocketStream::from_raw_socket(b, Role::Server, config).await;
         (WsByteStream::new(a), WsByteStream::new(b))
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn wire_counts_chunks_once_across_partial_reads_and_half_close() {
+        let (mut mcp, mut mac) = pair().await;
+        assert!(mcp.wire.is_none() && mac.wire.is_none());
+        WsByteStream::trace_agent_pair(&mut mcp, &mut mac);
+        let payload = vec![42; MAX_CIRCUIT_CHUNK + 7];
+        let request = async {
+            mcp.write_all(&payload).await.unwrap();
+            mcp.shutdown().await.unwrap();
+            assert!(mcp.write_all(b"closed").await.is_err());
+            let mut reply = Vec::new();
+            mcp.read_to_end(&mut reply).await.unwrap();
+            assert_eq!(reply, b"ack");
+        };
+        let respond = async {
+            assert_eq!(mac.read_u8().await.unwrap(), 42);
+            let mut rest = Vec::new();
+            mac.read_to_end(&mut rest).await.unwrap();
+            assert_eq!(rest, payload[1..]);
+            mac.write_all(b"ack").await.unwrap();
+            mac.shutdown().await.unwrap();
+        };
+        tokio::join!(request, respond);
+        let mut output = Vec::new();
+        mcp.wire.take().unwrap().report(&mut output).unwrap();
+        mac.wire.take().unwrap().report(&mut output).unwrap();
+        assert_eq!(
+            output,
+            b"Fleet wire mcp received 1 3 submitted 2 65536\nFleet wire mac received 2 65536 submitted 1 3\n"
+        );
     }
 
     #[tokio::test]
