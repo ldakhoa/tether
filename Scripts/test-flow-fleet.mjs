@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { liveTitle } from './fixtures/live-report.mjs'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
 import { admissionSample, ownershipSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
@@ -1780,15 +1781,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
 if (process.env.TETHER_LIVE_FRAME) {
     const suite = ['suite', 'private-suite'].includes(process.env.TETHER_FRAME_MODE)
     const warm = process.env.TETHER_TEST_FLEET_WARM === '1'
-    if (warm) {
-        assert.ok(suite && process.env.TETHER_LIVE_FRAME === 'android')
-        assert.equal(process.env.TETHER_TEST_FLEET_WORKER, '1')
-    }
     const privateIOS = process.env.TETHER_FRAME_MODE === 'private-suite'
-    const title = process.env.TETHER_TEST_PRIVATE_COMMAND_LOSS === '1' ? 'live device sends a watch frame before private iOS daemon loss'
-        : privateIOS ? 'live device sends a watch frame across two private iOS leases'
-        : suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
-        : 'live device sends its first watch frame through the hub'
+    const title = liveTitle(process.env)
     const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
         : process.env.TETHER_TEST_AVD_LONG_IDLE === '1' ? 850_000
         : process.env.TETHER_TEST_AVD_IDLE_EXIT === '1' ? 575_000
