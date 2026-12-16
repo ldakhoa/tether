@@ -334,6 +334,9 @@ pub trait DeviceAgent: Send + Sync + 'static {
     async fn claim(&self) -> Result<(), ClaimError>;
     async fn renew(&self) -> bool;
     async fn frame(&self) -> Option<Vec<u8>>;
+    /// The last nonempty frame was flushed to the Watch circuit. Called
+    /// before the next capture or tool call, never for local video samples.
+    fn frame_sent(&self) {}
     async fn call(&self, request: Request, cancel: CancellationToken) -> Reply;
     async fn install(&self, build: &build::Staged, cancel: CancellationToken) -> Reply;
     /// Relinquish only this circuit's owner. This can follow a refused or
@@ -519,6 +522,9 @@ async fn run_claimed(
                     stream.flush().await
                 })
                 .await??;
+                if !png.is_empty() {
+                    agent.frame_sent();
+                }
                 continue;
             }
             if matches!(request.tool.as_str(), FRAME | SHARE | ACTIVITY) {

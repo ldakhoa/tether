@@ -121,12 +121,19 @@ struct RemoteAgent {
 
 struct Screen {
     token: String,
+    sent: bool,
     size: FrameSize,
     width: f64,
     height: f64,
 }
 
 impl Screen {
+    // Video setup and rotation also capture screen geometry. They must
+    // not suppress a static image that the hub has never received.
+    fn watch_token(&self) -> Option<String> {
+        self.sent.then(|| self.token.clone())
+    }
+
     fn pinch_radii(&self, center: Point, scale: f64) -> [f64; 2] {
         let path = PinchPath::new(center, scale, Some(Size::new(self.width, self.height)));
         [path.start_radius / self.width, path.end_radius / self.width]
@@ -278,7 +285,7 @@ impl DeviceAgent for RemoteAgent {
             return None;
         }
         let (mut size, have) = match self.screen.lock().ok()?.as_ref() {
-            Some(screen) => (screen.size, Some(screen.token.clone())),
+            Some(screen) => (screen.size, screen.watch_token()),
             None => (
                 self.watch_size.for_platform(descriptor.platform.as_str()),
                 None,
@@ -306,6 +313,7 @@ impl DeviceAgent for RemoteAgent {
             break (info, data);
         };
         let screen = Screen {
+            sent: false,
             token: info["frame"].as_str()?.to_owned(),
             size,
             width: info["point_width"].as_f64()?,
@@ -316,6 +324,14 @@ impl DeviceAgent for RemoteAgent {
         }
         *self.screen.lock().ok()? = Some(screen);
         Some(data)
+    }
+
+    fn frame_sent(&self) {
+        if let Ok(mut screen) = self.screen.lock()
+            && let Some(screen) = screen.as_mut()
+        {
+            screen.sent = true;
+        }
     }
 
     async fn release(&self) {
@@ -609,8 +625,23 @@ mod video_tests {
     }
 
     #[test]
+    fn geometry_alone_does_not_suppress_the_first_watch_frame() {
+        let mut screen = Screen {
+            token: "static".into(),
+            sent: false,
+            size: FrameSize::negotiated(None),
+            width: 400.0,
+            height: 800.0,
+        };
+        assert!(screen.watch_token().is_none());
+        screen.sent = true;
+        assert_eq!(screen.watch_token().as_deref(), Some("static"));
+    }
+
+    #[test]
     fn pinch_paths_follow_the_host_screen_and_edge_constraints() {
         let screen = Screen {
+            sent: false,
             token: String::new(),
             size: FrameSize::negotiated(None),
             width: 400.0,

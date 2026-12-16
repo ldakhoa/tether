@@ -198,6 +198,8 @@ struct Mac {
     finish_release: Notify,
     released: Notify,
     capturing: Notify,
+    static_image: AtomicBool,
+    sent_frames: AtomicUsize,
     revoked: AtomicBool,
     delayed: AtomicBool,
     takeover: AtomicBool,
@@ -231,7 +233,20 @@ impl DeviceAgent for Mac {
         if self.takeover.load(Ordering::SeqCst) {
             self.revoked.store(true, Ordering::SeqCst);
         }
+        if self.static_image.load(Ordering::SeqCst) {
+            if self.sent_frames.load(Ordering::SeqCst) != 0 {
+                return None;
+            }
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
+            png.resize(45, 0);
+            png.extend(b"\0\0\0\0IEND\xaeB`\x82");
+            return Some(png);
+        }
         Some(b"not a png".to_vec())
+    }
+
+    fn frame_sent(&self) {
+        self.sent_frames.fetch_add(1, Ordering::SeqCst);
     }
 
     async fn call(&self, request: Request, _: CancellationToken) -> Reply {
@@ -316,6 +331,32 @@ async fn a_watch_cannot_keep_an_idle_hold_alive_but_device_actions_can() {
             .is_err()
     );
     assert_eq!(last_action.elapsed(), IDLE);
+    released(&mac).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_complete_watch_write_can_suppress_the_next_static_frame() {
+    let (mut client, mac) = connect().await;
+    share(&mut client).await;
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0); // malformed
+    mac.static_image.store(true, Ordering::SeqCst);
+    assert!(mac.frame().await.is_some()); // local video geometry
+    mac.delayed.store(true, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0); // timeout
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
+    mac.delayed.store(false, Ordering::SeqCst);
+    request(&mut client, FRAME).await;
+    let size = client.read_u32().await.unwrap();
+    assert_eq!(size, 57);
+    let mut bytes = [0; 57];
+    client.read_exact(&mut bytes).await.unwrap();
+    assert!(crate::watch::valid_frame(&bytes));
+    request(&mut client, FRAME).await;
+    assert_eq!(client.read_u32().await.unwrap(), 0); // unchanged
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 1);
+    drop(client);
     released(&mac).await;
 }
 
@@ -525,6 +566,7 @@ async fn blocked_watch_output_cannot_extend_the_idle_deadline() {
 #[tokio::test(start_paused = true)]
 async fn watch_cannot_resume_a_partial_header_at_idle_expiry() {
     let mac = Arc::new(Mac::default());
+    mac.static_image.store(true, Ordering::SeqCst);
     let (mut client, host) = duplex(1);
     tokio::spawn(serve(host, mac.clone(), false));
     assert!(matches!(reply(&mut client).await, Reply::Ready));
@@ -536,6 +578,7 @@ async fn watch_cannot_resume_a_partial_header_at_idle_expiry() {
     advance(Duration::from_secs(1)).await;
     assert!(client.read_u8().await.is_err(), "continued expired header");
     released(&mac).await;
+    assert_eq!(mac.sent_frames.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(start_paused = true)]

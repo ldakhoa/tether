@@ -2854,3 +2854,24 @@ test('one job yields its start until another releases enough capacity on the sam
     assert.equal(flows[0].status, 'passed')
     assert.equal(flows[0].steps.length, 1)
 })
+
+test('standalone shares a silent recording and a first Watch frame on a static device', async context => {
+    const { directory, recordedFlow, read, watchFrame, origin, finish, cold } = await fleet(context)
+    const settings = await (await read('settings')).json()
+    if (settings.video_effective_cap_bytes < 1024 * 1024) return context.skip('disk reserve')
+    // Wait on an absent label so the recorder starts without changing any pixels.
+    writeFileSync(join(directory, 'static.yml'), 'steps: [{visible: {label: MissingExample, within: 5}}]\n')
+    const child = await recordedFlow('static.yml', '--session', cold.sessionId, '--share-live', '--share-video')
+    const live = await until('recording Watch', async () => {
+        assert.equal(child.exitCode, null)
+        const [run] = (await (await read('runs')).json()).items
+        if (!run) return
+        const detail = await (await read('runs/' + run.id)).json()
+        if (detail.watchSessionIds?.length && detail.flows[0].status === 'running') return detail
+    })
+    assert.ok(await watchFrame(origin + '/watch#' + live.watchSessionIds[0]) > 0)
+    await finish(child, 1)
+    const result = await (await read('runs/' + live.id)).json()
+    assert.equal(result.flows[0].video?.ended, true)
+    assert.equal(result.watchSessionIds, undefined)
+})
