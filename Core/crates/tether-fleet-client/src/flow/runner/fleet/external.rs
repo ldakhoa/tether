@@ -130,6 +130,7 @@ fn supervise(
     mut command: Command,
     stop: &CancellationToken,
     limit: Duration,
+    launched: &mut bool,
     mut verify: impl FnMut(Duration) -> Result<(), &'static str>,
 ) -> Result<i32, &'static str> {
     if stop.is_cancelled() {
@@ -140,6 +141,7 @@ fn supervise(
         .process_group(0)
         .spawn()
         .map_err(|_| "Cannot start the test command.")?;
+    *launched = true;
     let mut guard = Guard(Some(child));
     let mut last = Instant::now();
     loop {
@@ -365,6 +367,9 @@ pub fn external(
         reason = "Fleet did not confirm the run setup.";
         let run = report.begin(row, device.watch_id.as_deref())?;
         let start = Instant::now();
+        // Starting the report is distinct from starting the driver. Ownership
+        // proof and optional video setup can still prevent dispatch.
+        let mut launched = false;
         let status = (|| {
             verify(&mut device, PROOF_WAIT)?;
             if parsed.has("share-video") {
@@ -377,6 +382,7 @@ pub fn external(
                 driver(&parsed.rest, &native, row),
                 &fleet.stop,
                 limit,
+                &mut launched,
                 |remaining| verify(&mut device, remaining),
             )
         })();
@@ -429,7 +435,13 @@ pub fn external(
         let interruption = match (interruption, release.err()) {
             (Some(reason), Some(_)) => Some(format!("{reason} Device release was not confirmed.")),
             (reason, release) => reason.or(release).map(str::to_owned),
-        };
+        }
+        .map(|mut message| {
+            if !launched {
+                message.push_str(" The command did not start.");
+            }
+            message
+        });
         let code = signals.code().unwrap_or_else(|| match status {
             Ok(0) if interruption.is_some() => 2,
             Ok(code) => code,
@@ -563,6 +575,7 @@ mod tests {
                 command,
                 &CancellationToken::new(),
                 Duration::from_millis(100),
+                &mut false,
                 |_| Ok(())
             ),
             Err(DEADLINE)
@@ -575,11 +588,17 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 5"]);
         let limit = Duration::from_millis(1500);
-        let result = supervise(command, &CancellationToken::new(), limit, |remaining| {
-            assert!(remaining <= Duration::from_millis(500));
-            std::thread::sleep(remaining);
-            Err(LOST)
-        });
+        let result = supervise(
+            command,
+            &CancellationToken::new(),
+            limit,
+            &mut false,
+            |remaining| {
+                assert!(remaining <= Duration::from_millis(500));
+                std::thread::sleep(remaining);
+                Err(LOST)
+            },
+        );
         assert_eq!(result, Err(DEADLINE));
     }
 
@@ -596,7 +615,13 @@ mod tests {
                 &code.to_string(),
             ]);
             assert_eq!(
-                supervise(command, &CancellationToken::new(), PROOF_WAIT, |_| Ok(())),
+                supervise(
+                    command,
+                    &CancellationToken::new(),
+                    PROOF_WAIT,
+                    &mut false,
+                    |_| Ok(())
+                ),
                 Ok(code)
             );
         }
@@ -612,7 +637,13 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "kill -TERM $$"]);
         assert_eq!(
-            supervise(command, &CancellationToken::new(), PROOF_WAIT, |_| Ok(())),
+            supervise(
+                command,
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut false,
+                |_| Ok(())
+            ),
             Ok(143)
         );
     }
@@ -622,9 +653,33 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "exit 7"]);
         assert_eq!(
-            supervise(command, &CancellationToken::new(), PROOF_WAIT, |_| Ok(())),
+            supervise(
+                command,
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut false,
+                |_| Ok(())
+            ),
             Ok(7)
         );
+    }
+
+    #[test]
+    fn missing_executable_never_counts_as_launched() {
+        let root = tempfile::tempdir().unwrap();
+        let command = Command::new(root.path().join("missing"));
+        let mut launched = false;
+        assert_eq!(
+            supervise(
+                command,
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut launched,
+                |_| Ok(())
+            ),
+            Err("Cannot start the test command.")
+        );
+        assert!(!launched);
     }
 
     #[test]
@@ -639,14 +694,21 @@ mod tests {
         };
         let stop = CancellationToken::new();
         stop.cancel();
-        assert!(supervise(launch(), &stop, PROOF_WAIT, |_| Ok(())).is_err());
+        let mut launched = false;
+        assert!(supervise(launch(), &stop, PROOF_WAIT, &mut launched, |_| Ok(())).is_err());
+        assert!(!launched);
         assert!(!root.path().join("began").exists());
         assert_eq!(
-            supervise(launch(), &CancellationToken::new(), PROOF_WAIT, |_| Err(
-                LOST
-            )),
+            supervise(
+                launch(),
+                &CancellationToken::new(),
+                PROOF_WAIT,
+                &mut launched,
+                |_| Err(LOST)
+            ),
             Err(LOST)
         );
+        assert!(launched);
         assert!(root.path().join("began").exists());
         std::thread::sleep(Duration::from_millis(1100));
         assert!(!root.path().join("leaked").exists());

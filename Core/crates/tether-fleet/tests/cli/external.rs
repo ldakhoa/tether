@@ -788,6 +788,7 @@ fn revoked_or_stalled_proof_aborts_without_replaying_the_command() {
             assert_eq!(finish["errorMessage"], result["failureMessage"]);
             let message = result["failureMessage"].as_str().unwrap();
             assert!(!message.contains("private-response"));
+            assert!(!message.contains("command did not start"));
             assert_eq!(message.contains("release was not confirmed"), stall);
             if stall {
                 assert!(message.starts_with("Device ownership check timed out."));
@@ -879,6 +880,13 @@ fn ownership_loss_during_video_setup_prevents_native_dispatch() {
         assert!(result.get("videoPending").is_none());
         assert_eq!(finish["status"], "aborted");
         assert_eq!(finish["exitCode"], 2);
+        assert_eq!(finish["errorMessage"], result["failureMessage"]);
+        assert!(
+            finish["errorMessage"]
+                .as_str()
+                .unwrap()
+                .ends_with("The command did not start.")
+        );
         assert_eq!(
             actions,
             [

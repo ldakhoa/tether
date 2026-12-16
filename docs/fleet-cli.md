@@ -446,7 +446,10 @@ releasing the device. Helpers that detach or change privileges may escape
 cleanup. Use a dedicated worker for suites that need isolation.
 With `--share-video`, Fleet verifies ownership again after recording starts and
 before launching the command. If the check fails, the command never starts,
-the CLI skips video collection and the run is interrupted.
+the CLI skips video collection and the run is interrupted. A run can
+enter Running before the driver starts. If ownership verification, video
+setup or process creation fails at that point, the run and case messages
+explicitly say that the command did not start.
 After the command exits, the CLI checks that the same Mac still holds the booted
 device for this run, even for commands shorter than one second. If that check
 fails, Fleet skips video retrieval and JUnit publication, reports an interrupted
