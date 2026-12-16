@@ -58,7 +58,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const sharedHubLoss = process.env.TETHER_TEST_SHARED_HUB_LOSS === '1'
     const commandLoss = process.env.TETHER_TEST_SHARED_COMMAND_LOSS === '1'
-    const idleExit = process.env.TETHER_TEST_AVD_IDLE_EXIT === '1'
+    const longIdle = process.env.TETHER_TEST_AVD_LONG_IDLE === '1'
+    const idleExit = longIdle || process.env.TETHER_TEST_AVD_IDLE_EXIT === '1'
     if (idleExit) assert.ok(android && commandLoss, 'idle exit requires Android command loss')
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
     const localBootLoss = process.env.TETHER_TEST_LOCAL_BOOT_LOSS === '1'
@@ -1358,7 +1359,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : privateIOS ? target.udid : process.env.TETHER_SIM_UDIDS,
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
             ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : []),
-            ...(suiteVideo ? ['--native-size'] : [])], env)
+            ...(longIdle ? ['--long-idle'] : []), ...(suiteVideo ? ['--native-size'] : [])], env)
         let reported = 0
         let bootCount = 0
         await until('suite driver to confirm its native device', async () => {
@@ -1431,6 +1432,24 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 assert.ok(listing.includes('ANDROID_AVD_HOME=' + process.env.ANDROID_AVD_HOME))
                 assert.ok(!listing.includes(host.token), 'emulator inherited host token')
                 inherited = Object.values(probeCredentials).filter(value => listing.includes(value)).length
+            }
+            if (longIdle) {
+                // Let the native command run without a Watch subscriber for
+                // longer than two SDK timer periods, then demand another frame.
+                const startIdle = performance.now()
+                while (performance.now() - startIdle < 250_000) {
+                    await delay(5000)
+                    assert.equal(child.exitCode, null)
+                    assert.equal(child.signalCode, null)
+                    assert.ok(!guest.gone(pid))
+                    const current = await held()
+                    assert.equal(current?.revision, target.revision)
+                    assert.ok(current.busy)
+                }
+                assert.equal(guest.guestPID(daemon.pid, target.name), pid)
+                assert.equal((await report()).status, 'running')
+                assert.ok(await watchFrame(origin + '/watch#' + active.watchSessionIds[0]) > 0)
+                progress('Same managed AVD and active lease delivered another frame after 250 seconds without Watch')
             }
             const interruptedAt = performance.now()
             const { row } = await verifyQuarantine({
@@ -1726,6 +1745,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         : suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
         : 'live device sends its first watch frame through the hub'
     const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
+        : process.env.TETHER_TEST_AVD_LONG_IDLE === '1' ? 850_000
         : process.env.TETHER_TEST_AVD_IDLE_EXIT === '1' ? 575_000
         : process.env.TETHER_TEST_IOS_LOGIN === '1' ? 780_000 : 330_000
     // The bounded Python boot (30s inventory + 360s bootstatus) used to run

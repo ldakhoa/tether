@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const args = process.argv.slice(2)
+const longIdle = args.at(-1) === '--long-idle'
+if (longIdle) args.pop()
 const measure = args.at(-1) === '--native-size'
 if (measure) args.pop()
 const [platform, expected, isolation, loginProbe] = args
@@ -144,6 +146,6 @@ if (platform === 'android') {
     }
 }
 writeFileSync('ready', String(process.pid), { flag: 'wx' })
-for (let attempt = 0; attempt < 600 && !existsSync('finish'); attempt++) await delay(100)
+for (let attempt = 0; attempt < (longIdle ? 3400 : 600) && !existsSync('finish'); attempt++) await delay(100)
 assert.ok(existsSync('finish'), 'runner did not finish checking the live session')
 writeFileSync('suite.xml', '<testsuite><testcase name="Native identity"/><testcase name="Optional check"><skipped/></testcase></testsuite>', { flag: 'wx' })
