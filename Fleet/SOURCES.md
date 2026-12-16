@@ -254,6 +254,7 @@ E299 PERF · Local alternating QA and admin MCP grants, Scripts/test-flow-fleet.
 E300 L7 · Local credential checks in Scripts/test-flow-fleet.mjs and limits in Fleet/PROVIDERS.md at 92bfbe3b.
 E301 P0-02 / P1-02 · Hosted iOS 49735546327 at 1e550418, local priority inheritance and lock checks in 11b5944c.
 E302 UX1–3 · User requested Settings in the sidebar footer and a theme selector in Settings. Local Chrome checks with hub and built Fleet assets at 0b94fab5, f50f6fad and 1bcbf67b.
+E303 P1-02 / L6 · Interrupted native suites on shared iOS and Android at e99d77b8 and 66a46b65. UX3 standalone package verification for E302.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
