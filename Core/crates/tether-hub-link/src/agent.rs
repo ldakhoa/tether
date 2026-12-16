@@ -386,11 +386,27 @@ async fn provider_timeout<T>(limit: Duration, work: impl Future<Output = T>) -> 
     .await?
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SessionEnd {
+    Disconnect,
+    RenewalDenied,
+    RenewalTimeout,
+    PeerDuringCall,
+    PeerDuringFrame,
+    Idle,
+    ReadDenied,
+    FrameUnverified,
+    SessionTimeout,
+    SessionIo,
+}
+
 pub(crate) async fn serve(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     agent: Arc<dyn DeviceAgent>,
     library_transfers: bool,
 ) {
+    // Schedule cleanup before any debug trace output, including on cancellation.
+    let mut trace;
     let mut lease = Lease(Some(agent.clone()));
     // The hub waits for Ready before sending any request. A closed
     // circuit or premature input must cancel provider preparation too.
@@ -411,34 +427,64 @@ pub(crate) async fn serve(
         }
         Err(_) => return,
     }
+    trace = local::LeaseTrace::new();
+    let end = run_claimed(&mut stream, agent.as_ref(), library_transfers, &mut trace).await;
+    trace.end = Some(end);
+    // Stop renewal first. A provider may revoke access immediately and
+    // still need time to close its streams. Never confirm a timed-out release.
+    if end == SessionEnd::Disconnect
+        && let Some(task) = lease.release()
+        && matches!(
+            provider_timeout(Duration::from_secs(5), task).await,
+            Ok(Ok(()))
+        )
+    {
+        let _ = timeout(
+            CONTROL_WRITE,
+            send(&mut stream, &Reply::Released, MAX_REPLY),
+        )
+        .await;
+    }
+}
+
+async fn run_claimed(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    agent: &dyn DeviceAgent,
+    library_transfers: bool,
+    trace: &mut local::LeaseTrace,
+) -> SessionEnd {
     let refresh = async {
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            if !matches!(
-                provider_timeout(Duration::from_secs(4), agent.renew()).await,
-                Ok(true)
-            ) {
-                break;
+            let started = trace.enabled.then(Instant::now);
+            let result = provider_timeout(Duration::from_secs(4), agent.renew()).await;
+            if let Some(started) = started {
+                trace.observe(started.elapsed());
+            }
+            match result {
+                Ok(true) => {}
+                Ok(false) => return SessionEnd::RenewalDenied,
+                Err(_) => return SessionEnd::RenewalTimeout,
             }
         }
     };
     let session = async {
-        timeout(CONTROL_WRITE, send(&mut stream, &Reply::Ready, MAX_REPLY)).await??;
+        timeout(CONTROL_WRITE, send(stream, &Reply::Ready, MAX_REPLY)).await??;
         let mut sharing = false;
         let mut idle = Instant::now() + IDLE;
         loop {
-            let request: Request = timeout_at(idle, receive(&mut stream, MAX_REQUEST)).await??;
+            let request: Request = timeout_at(idle, receive(stream, MAX_REQUEST)).await??;
             let timer = local::ProofTimer::start(&request.tool);
             // timeout_at polls a ready request before its timer. A buffered
             // command must not restart the idle budget at the boundary.
             if Instant::now() >= idle {
-                return Ok(false);
+                return Ok(SessionEnd::Idle);
             }
             if request.tool == SHARE && request.arguments.is_empty() && !sharing {
                 sharing = true;
                 timeout_at(
                     idle.min(Instant::now() + CONTROL_WRITE),
-                    send(&mut stream, &Reply::WatchEnabled, MAX_REPLY),
+                    send(stream, &Reply::WatchEnabled, MAX_REPLY),
                 )
                 .await??;
                 continue;
@@ -456,10 +502,10 @@ pub(crate) async fn serve(
                 };
                 let Some(data) = (tokio::select! {
                     biased;
-                    _ = stream.read_u8() => return Ok(false),
+                    _ = stream.read_u8() => return Ok(SessionEnd::PeerDuringFrame),
                     result = timeout_at(idle, capture) => result?,
                 }) else {
-                    return Ok(false);
+                    return Ok(SessionEnd::FrameUnverified);
                 };
                 let png = data
                     .filter(|bytes| crate::watch::valid_frame(bytes))
@@ -478,13 +524,13 @@ pub(crate) async fn serve(
                 };
                 timeout_at(
                     idle.min(Instant::now() + CONTROL_WRITE),
-                    send(&mut stream, &failed, MAX_REQUEST),
+                    send(stream, &failed, MAX_REQUEST),
                 )
                 .await??;
                 continue;
             }
             if request.disconnect() {
-                return Ok::<bool, io::Error>(true);
+                return Ok::<_, io::Error>(SessionEnd::Disconnect);
             }
             let cancel = CancellationToken::new();
             let _guard = cancel.clone().drop_guard();
@@ -492,10 +538,7 @@ pub(crate) async fn serve(
                 && request.tool == "install_app"
                 && let Some(id) = request.build_id()
             {
-                Some(
-                    provider_timeout(Duration::from_secs(120), build::stage(&mut stream, id))
-                        .await??,
-                )
+                Some(provider_timeout(Duration::from_secs(120), build::stage(stream, id)).await??)
             } else {
                 None
             };
@@ -513,37 +556,26 @@ pub(crate) async fn serve(
             };
             let reply = tokio::select! {
                 biased;
-                _ = stream.read_u8() => return Ok(false),
+                _ = stream.read_u8() => return Ok(SessionEnd::PeerDuringCall),
                 result = provider_timeout(limit, operation) => result?,
             };
             timer.mark("completed");
             if reading && !provider_timeout(Duration::from_secs(4), agent.renew()).await? {
-                return Ok(false);
+                return Ok(SessionEnd::ReadDenied);
             }
-            timeout(REPLY_WRITE, send(&mut stream, &reply, MAX_REPLY)).await??;
+            timeout(REPLY_WRITE, send(stream, &reply, MAX_REPLY)).await??;
             timer.mark("replied");
             idle = Instant::now() + IDLE;
         }
     };
-    let disconnect = tokio::select! {
+    tokio::select! {
         // A failed renewal fences even input already waiting in the stream.
         biased;
-        _ = refresh => false,
-        result = session => matches!(result, Ok(true)),
-    };
-    // Stop renewal first. A provider may revoke access immediately and
-    // still need time to close its streams. Never confirm a timed-out release.
-    if disconnect
-        && let Some(task) = lease.release()
-        && matches!(
-            provider_timeout(Duration::from_secs(5), task).await,
-            Ok(Ok(()))
-        )
-    {
-        let _ = timeout(
-            CONTROL_WRITE,
-            send(&mut stream, &Reply::Released, MAX_REPLY),
-        )
-        .await;
+        end = refresh => end,
+        result = session => match result {
+            Ok(end) => end,
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => SessionEnd::SessionTimeout,
+            Err(_) => SessionEnd::SessionIo,
+        },
     }
 }

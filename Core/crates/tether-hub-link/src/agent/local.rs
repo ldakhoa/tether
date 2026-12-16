@@ -5,15 +5,56 @@ use ring::hmac;
 pub const CHECK: &str = "check_local_device";
 pub const CHECK_SHUTDOWN: &str = "check_local_shutdown_device";
 
+fn timing_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var_os("TETHER_TEST_PROOF_TIMING").as_deref() == Some("1".as_ref())
+}
+
+// One record per claimed circuit, even if the connector drops its future.
+// A requested disconnect does not establish successful provider cleanup.
+#[derive(Default)]
+pub(super) struct LeaseTrace {
+    pub(super) enabled: bool,
+    renewals: u64,
+    peak_us: u128,
+    pub(super) end: Option<super::SessionEnd>,
+}
+
+impl LeaseTrace {
+    pub(super) fn new() -> Self {
+        Self {
+            enabled: timing_enabled(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn observe(&mut self, elapsed: std::time::Duration) {
+        self.renewals += 1;
+        self.peak_us = self.peak_us.max(elapsed.as_micros());
+    }
+}
+
+impl Drop for LeaseTrace {
+    fn drop(&mut self) {
+        if self.enabled {
+            use std::io::Write;
+            let mut log = std::io::stderr().lock();
+            let (count, peak) = (self.renewals, self.peak_us);
+            let _ = match &self.end {
+                Some(end) => writeln!(log, "Fleet lease {end:?} {count} {peak}"),
+                None => writeln!(log, "Fleet lease Interrupted {count} {peak}"),
+            };
+        }
+    }
+}
+
 /// Debug fixture only. Each side times its own work, with no request data or
 /// clock synchronization across processes. Never let a log write error abort a lease.
 pub struct ProofTimer(Option<std::time::Instant>);
 
 impl ProofTimer {
     pub fn start(tool: &str) -> Self {
-        let enabled = cfg!(debug_assertions)
-            && matches!(tool, CHECK | CHECK_SHUTDOWN)
-            && std::env::var_os("TETHER_TEST_PROOF_TIMING").as_deref() == Some("1".as_ref());
+        let enabled = matches!(tool, CHECK | CHECK_SHUTDOWN) && timing_enabled();
         let timer = Self(enabled.then(std::time::Instant::now));
         timer.mark("received");
         timer

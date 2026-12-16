@@ -687,3 +687,38 @@ async fn provider_deadline_checks_both_sides_of_a_poll() {
     });
     assert_eq!(late.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
 }
+
+#[tokio::test(start_paused = true)]
+async fn boot_loss_distinguishes_stalled_renewal_denial_and_peer_exit() {
+    for expected in [
+        SessionEnd::RenewalTimeout,
+        SessionEnd::RenewalDenied,
+        SessionEnd::PeerDuringCall,
+    ] {
+        let (mut client, mut host) = duplex(4096);
+        let mac = Mac::default();
+        mac.slow_renew
+            .store(expected == SessionEnd::RenewalTimeout, Ordering::SeqCst);
+        mac.revoked
+            .store(expected == SessionEnd::RenewalDenied, Ordering::SeqCst);
+        let mut trace = local::LeaseTrace::default();
+        let session = run_claimed(&mut host, &mac, false, &mut trace);
+        let driver = async {
+            assert!(matches!(reply(&mut client).await, Reply::Ready));
+            request(&mut client, "boot_device").await;
+            mac.booting.notified().await;
+            if expected == SessionEnd::PeerDuringCall {
+                client.shutdown().await.unwrap();
+            }
+        };
+        let start = Instant::now();
+        let (end, ()) = tokio::join!(session, driver);
+        assert_eq!(end, expected);
+        let seconds = match expected {
+            SessionEnd::RenewalTimeout => 7,
+            SessionEnd::RenewalDenied => 3,
+            _ => 0,
+        };
+        assert_eq!(start.elapsed(), Duration::from_secs(seconds));
+    }
+}
