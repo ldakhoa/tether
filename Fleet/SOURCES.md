@@ -347,12 +347,36 @@ E365 AUTH · 3e25c4f6 H/tests/accounts.rs, local HTTP and persisted state.
 
 E366 AUTH / OPS · 20f16008 Scripts/fixtures/fleet-restore.mjs, Scripts/test-flow-fleet.mjs offline snapshot and docs/fleet.md.
 
+E367 SAFE · 1a94423c tether-hub-link/src/protocol.rs, connector.rs, H/src/http.rs, http/devices.rs and control/writer_tests.rs.
+
+E368 MCP · 7eaca1fd C/src/fleet_mcp/devices.rs, tether-hub-link/src/agent.rs, tether-core/src/tools/session.rs, docs/fleet.md.
+
+E369 CONTRACT · Dated linked work supplement below and Fleet/BEHAVIORS.md.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
-The 30 pinned changesets also reference #195, #1126, #1218, #1297, #1327,
-#1399, #1402, #1410, #1420 and #1428 without separate issue bodies in the
-dated cache. Related changelog checks are indexed. Review the original linked
-work before closing CONTRACT. Live issue edits do not update this snapshot.
+
+### Dated linked work supplement
+
+E369 covers the ten previously uncached issues named in the 30 pinned
+changesets. Fetched 16 December 2026 via the GitHub issues and comments API.
+All ten were closed. All 17 visible comments and issue bodies had last-update
+timestamps before 16 December UTC. Use the linked changelog row in BEHAVIORS
+for per-case evidence. Each open item still requires the comparison described.
+Live links can change. This cannot reconstruct deleted comments or private work.
+
+| Issue and last update UTC | Gate and pinned row | Status and code to inspect | Observable acceptance and remaining checks |
+|---|---|---|---|
+| [#195](https://github.com/jo-duchan/tapflow/issues/195) · 2026-12-13T17:21:09Z | PERF · [L18](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L18) | Open · R/Web/src/lib/bench.ts | Measure first unsent change through encode and touch return under motion at a fixed frame cap. Require a measured gain without quality loss. |
+| [#1126](https://github.com/jo-duchan/tapflow/issues/1126) · 2026-12-12T16:55:24Z | INPUT · [L20](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L20) | Open · tether-hub-link/src/agent.rs | Use modified Android keys including Shift+Tab below API 33. Deliver the exact chord or report an environment limitation with zero bare keystrokes. Fleet currently takes a single key. |
+| [#1218](https://github.com/jo-duchan/tapflow/issues/1218) · 2026-12-12T05:01:01Z | CAP · [L31](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L31) | Open · R/Web and C/src/fleet_mcp | Compare search and captured swipe directions in physical pixels on portrait and landscape displays. Check a borderline diagonal on both. |
+| [#1297](https://github.com/jo-duchan/tapflow/issues/1297) · 2026-12-11T17:33:45Z | MCP · [L36](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L36) | Open · tether-core/src/tools/accessibility.rs | On iOS 27 capture, verify, reset and reinstall. Recover the current app tree without treating a genuine missing app as stale. |
+| [#1327](https://github.com/jo-duchan/tapflow/issues/1327) · 2026-12-10T10:35:15Z | AUTH · [L45](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L45) | Open · H/src/accounts.rs Action::Remove | Remove a contributor with builds, comments and recordings. Check references and UI errors including role changes (L46). No lost content or silent refusal. |
+| [#1399](https://github.com/jo-duchan/tapflow/issues/1399) · 2026-12-10T17:20:07Z | MCP · [L51](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L51) | Open · C/src/fleet_mcp/devices.rs | Exercise slow first tree reads after launch on iOS 26.5 and 27. Return a useful retryable read error distinct from an unsupported host. Never repeat launch. |
+| [#1402](https://github.com/jo-duchan/tapflow/issues/1402) · 2026-12-10T12:55:05Z | WATCH · [L49](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L49) | Open · H/src/http/watch.rs | Join an already booted device without boot_device and receive a live frame before the viewer deadline. Check stale inventory and every holder type. |
+| [#1410](https://github.com/jo-duchan/tapflow/issues/1410) · 2026-12-11T06:26:27Z | DEV · [L50](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L50) | Open · H/src/fleet.rs | Start and stop externally after registration. Refresh status without a manual reload or implicit boot. Keep active lease ownership intact. |
+| [#1420](https://github.com/jo-duchan/tapflow/issues/1420) · 2026-12-11T15:13:19Z | MCP · [L37](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L37) | Open · tether-core/src/tools/reach.rs | Tap both web link and text references sharing a label and rectangle. Check a button and a partially covered native row too. Reject ambiguity. |
+| [#1428](https://github.com/jo-duchan/tapflow/issues/1428) · 2026-12-12T14:10:24Z | CAP · [L30](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L30) | Open · R/Web and C/src/fleet_mcp | Capture taps and swipes in each iPhone landscape, replay on the opposite side and verify the same targets. Test Android body mode separately. |
 
 ## Product documentation
 

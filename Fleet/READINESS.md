@@ -2044,6 +2044,12 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E366 · AUTH-LINK / OPS · 20f16008, local offline snapshot test with the 9e21daae build. The stopped disposable state contained no literal control or host token, administrator cookie, invite or reset secret. Restoring an older copy made the test token and pending links usable again. After replaying revocations in isolation both links returned 403 without a cookie and the token stayed invalid through restart. Build bytes matched and a fake schema was refused. Operators still need a complete revocation history and must reconcile before reopening. No external storage or automated reconciliation verified.
 
+- E367 · SAFE-WS · 1a94423c. Both control writers refused a valid padded 1 MiB JSON payload because their buffer excluded frame overhead. Allow exactly 10 header bytes on the hub or 14 with client masking. The payload limit is unchanged. Reject agent frames above 64 KiB before reading the body and enforce the same reassembled limit. Three new loopback checks passed, including one byte over and fragmented input. First combined Rust run had a Watch reset after 310 passes and one ignored benchmark. The isolated rerun and 311 combined tests passed with that benchmark still ignored. Strict Clippy and formatting passed. Resolve the intermittent Watch failure separately. Largest real payloads are still unknown.
+
+- E368 · CI-FRAME / MCP · 7eaca1fd. Allow hide_keyboard and iOS simulator toggle_keyboard only on the held Fleet device. No device override or flow recording. Local Rust tests passed for pinned iPhone and iPad, Android refusal of toggle, Android dismissal, stale ownership, invalid arguments and loss after dispatch with no replay. All 644 scoped tests passed across the core, device_holds, small_tools, client and link, plus strict Clippy and formatting. A receipt does not establish the visual outcome. Test on guests and old clients.
+
+- E369 · CONTRACT · Added ten dated issue checks from the pinned changesets. On 16 December, compared the issue and 17 comment update times with the cutoff, joined all ten to individual pinned changelog rows and recorded remaining platform checks. All updates were by 13 December. Independent review of transitive references and deleted or private history is outstanding. A closed upstream issue is not a Fleet pass.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
