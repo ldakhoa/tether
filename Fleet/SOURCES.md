@@ -259,6 +259,7 @@ E304 P0-02 / P1-02 hosted e3d849e6 lease renewal failure, cold simulator removal
 E305 P1-02 / L6 · Agents-only reusable AVD exit policy, SDK heartbeat and pre-teardown death observation on local Android API 35.
 E306 L7 / P1-02 · Joining daemon child credential boundary measured with isolated API, writer and MCP values on a disposable API 35 emulator.
 E307 P1-02 / L6 · Booted private iOS daemon interruption, identity-bound test cleanup and refusal checks at 29e02be3 and e5507330.
+E308 L6 / P1-02 · b8b73650 managed Android active command through two SDK timer periods, fresh Watch connection and post-loss exit.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
