@@ -66,9 +66,11 @@ extension DeviceSessions {
 
     private static let storageFailure = "The Mac could not record this start. Check Fleet storage before retrying."
 
-    public func beginFlowStart(_ deviceID: String, owner: String, restart: Bool = false) -> FleetAgentAccess {
+    public func beginFlowStart(
+        _ deviceID: String, owner: String, restart: Bool = false, current: @Sendable () -> Bool = { true }
+    ) -> FleetAgentAccess {
         expireDueAgent(deviceID)
-        guard !Task.isCancelled, registrationCurrent(deviceID), holds[deviceID]?.holder == .agent(name: owner),
+        guard current(), !Task.isCancelled, registrationCurrent(deviceID), holds[deviceID]?.holder == .agent(name: owner),
               let device = devices[deviceID], !device.isReal else {
             return .refused("The agent needs control of this virtual device.")
         }
@@ -90,7 +92,9 @@ extension DeviceSessions {
         guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
         guard case .available(let freeing) = agentCapacity(starting: deviceID) else { return .capacity }
         // The registry can be locked during maintenance. Revalidate after it returns.
-        guard registrationCurrent(deviceID), !Task.isCancelled else { return .refused("The start was cancelled.") }
+        guard registrationCurrent(deviceID), current(), !Task.isCancelled else {
+            return .refused("The start was cancelled.")
+        }
         guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
         guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
         freeIdleDevices(freeing)

@@ -372,6 +372,74 @@ struct SessionCleanupTests {
         await shared.endAll()
     }
 
+    @Test(arguments: [false, true])
+    func revokedClaimDoesNotConsumeCapacity(singleUse: Bool) async throws {
+        let allowed = Shared(true)
+        var admission = SessionAdmission(readings: {
+            if !singleUse { allowed.withLock { $0 = false } }
+            return nil
+        })
+        admission.workerReady = {
+            allowed.withLock { $0 = false }
+            return true
+        }
+        let retire: @Sendable () -> Void = {}
+        let sessions = DeviceSessions(afterSingleUse: singleUse ? retire : nil, admission: admission) { _ in
+            Issue.record("Unexpected shutdown")
+        }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        let answer = await sessions.claimAgent("one", owner: "first", current: { allowed.withLock { $0 } })
+        #expect(!allowed.withLock { $0 })
+        #expect(answer != .granted)
+        #expect(await !sessions.workerClaimed)
+        #expect(await sessions.fleetInventory().held.isEmpty)
+        #expect(await !sessions.fleetInventory().retiring)
+        #expect(await sessions.claimAgent("one", owner: "next") == .granted)
+        await sessions.endAll()
+    }
+
+    @Test(arguments: [false, true])
+    func revokedStartCannotReserveBoot(restart: Bool) async throws {
+        let allowed = Shared(true)
+        let admission = SessionAdmission(readings: {
+            allowed.withLock { $0 = false }
+            return nil
+        })
+        let sessions = DeviceSessions(admission: admission) { _ in Issue.record("Unexpected shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: restart, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        allowed.withLock { $0 = true }
+        let answer = await sessions.beginFlowStart(
+            "one", owner: "first", restart: restart, current: { allowed.withLock { $0 } }
+        )
+        #expect(!allowed.withLock { $0 })
+        #expect(answer != .granted)
+        #expect(await sessions.activeStarts.isEmpty)
+        if answer == .granted { await sessions.endStart("one", owner: "first") }
+        await sessions.endAll()
+    }
+
+    @Test func finalPermissionLookupCannotReviveAnExpiredWorker() async {
+        let clock = DelayedClock()
+        let ready = Shared(false)
+        var admission = SessionAdmission()
+        admission.workerReady = {
+            ready.withLock { $0 = true }
+            return true
+        }
+        let worker = DeviceSessions(clock: clock, afterSingleUse: {}, admission: admission) { _ in }
+        await worker.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        await worker.expireUnusedWorker(after: 10)
+        let answer = await worker.claimAgent("one", owner: "first", current: {
+            if ready.withLock({ $0 }) { clock.advance(10) }
+            return true
+        })
+        #expect(answer != .granted)
+        #expect(await worker.fleetInventory().retiring)
+        #expect(await !worker.workerClaimed)
+        await worker.endAll()
+    }
+
     @Test func workerThatExpiresDuringTheCapacityCheckCannotBeGranted() async {
         let clock = ManualSessionClock()
         var admission = SessionAdmission()

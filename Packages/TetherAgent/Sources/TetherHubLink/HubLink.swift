@@ -408,13 +408,13 @@ private final class LinkHost: FfiHubLinkHost {
     }
 
     func agentAccess(device: String, owner: String, request: FfiAgentRequest) async -> FfiAgentAccess {
-        guard let sessions, !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
+        let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
+            !Task.isCancelled && link?.permitsAgent(generation: generation) == true
+        }
+        guard let sessions, current() else {
             return .refused(message: "Device sessions are unavailable.")
         }
         if request == .renew {
-            let current: @Sendable () -> Bool = { [weak link = self.owner, generation] in
-                !Task.isCancelled && link?.permitsAgent(generation: generation) == true
-            }
             if let refusal = await sessions.renewAgent(device, owner: owner, current: current) {
                 return .refused(message: refusal)
             }
@@ -423,17 +423,19 @@ private final class LinkHost: FfiHubLinkHost {
         }
         guard await desk.devices().contains(where: {
             $0.id.rawValue == device && ($0.kind == .simulator || $0.kind == .emulator)
-        }), !Task.isCancelled, self.owner?.permitsAgent(generation: generation) == true else {
+        }), current() else {
             return .refused(message: "No such virtual device.")
         }
         let answer: FleetAgentAccess
         let starting = request == .beginFlowStart || request == .beginFlowRestart
         if starting {
-            answer = await sessions.beginFlowStart(device, owner: owner, restart: request == .beginFlowRestart)
+            answer = await sessions.beginFlowStart(
+                device, owner: owner, restart: request == .beginFlowRestart, current: current
+            )
         } else {
-            answer = await sessions.claimAgent(device, owner: owner)
+            answer = await sessions.claimAgent(device, owner: owner, current: current)
         }
-        if Task.isCancelled || self.owner?.permitsAgent(generation: generation) != true {
+        if !current() {
             if starting, answer == .granted { await sessions.endStart(device, owner: owner) }
             await releaseAgent(device: device, owner: owner)
             return .refused(message: "Fleet agent access ended.")

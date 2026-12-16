@@ -629,17 +629,17 @@ public actor DeviceSessions {
         case nil:
             if let refusal = admissionRefusal(for: agent, on: deviceID) { return refusal }
             guard !Task.isCancelled else { return .notHeld }
-            if fleetSingleUse {
-                // A warm worker can sit idle for hours after the boot check.
-                // A refused claim leaves the original expiry in effect.
-                let ready = admission.workerReady()
-                checkUnusedWorker(at: clock.now)
-                guard !spent, !Task.isCancelled else { return .notHeld }
-                guard ready else { return .workerUnavailable }
-                workerClaimed = true
-            }
+            // A warm worker can sit idle for hours after the boot check.
+            // Check permission and expiry after probing capacity, before consuming it.
+            let ready = !fleetSingleUse || admission.workerReady()
+            let permitted = current()
+            let now = clock.now
+            checkUnusedWorker(at: now)
+            guard !spent, permitted, !Task.isCancelled else { return .notHeld }
+            guard ready else { return .workerUnavailable }
+            if fleetSingleUse { workerClaimed = true }
             unusedDeadline = nil
-            holds[deviceID] = newHold(for: agent, on: deviceID)
+            holds[deviceID] = newHold(for: agent, on: deviceID, at: now)
         case var hold? where hold.holder.key == agent.key:
             // Scope lookup can block while the link closes or the lease expires.
             guard current(), !Task.isCancelled else { return .notHeld }
@@ -824,8 +824,8 @@ public actor DeviceSessions {
         }
     }
 
-    private func newHold(for holder: SessionHolder, on deviceID: String) -> Hold {
-        let now = clock.now
+    private func newHold(for holder: SessionHolder, on deviceID: String, at grant: Date? = nil) -> Hold {
+        let now = grant ?? clock.now
         return Hold(
             holder: holder, accessGrant: accessGrant(for: holder.person, on: deviceID), since: now,
             agentDeadline: holder.isAgent ? now.addingTimeInterval(grace) : nil,

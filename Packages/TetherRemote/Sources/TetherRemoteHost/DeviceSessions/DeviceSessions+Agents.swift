@@ -10,8 +10,11 @@ public enum FleetAgentAccess: Sendable, Equatable {
 }
 
 extension DeviceSessions {
-    public func claimAgent(_ deviceID: String, owner: String) -> FleetAgentAccess {
-        guard let refusal = agentCall(deviceID, agent: .agent(name: owner)) else { return .granted }
+    public func claimAgent(
+        _ deviceID: String, owner: String, current: @Sendable () -> Bool = { true }
+    ) -> FleetAgentAccess {
+        guard current() else { return .refused("Fleet agent access ended.") }
+        guard let refusal = agentCall(deviceID, agent: .agent(name: owner), current: current) else { return .granted }
         if case .macBusy = refusal { return .load }
         return .refused(SessionWording.refusal(refusal, deviceName: deviceName(deviceID), canTakeOver: false, now: clock.now))
     }
