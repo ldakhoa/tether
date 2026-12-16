@@ -145,9 +145,10 @@ extension DeviceSessions {
         }
         let since = clock.now
         let longest = requester == .person ? SessionAdmission.personStartWait : SessionAdmission.agentStartWait
+        let deadline = since.addingTimeInterval(longest)
         startSequence += 1
         let id = UUID()
-        waitingStarts[id] = WaitingStart(deviceID: deviceID, by: requester, order: startSequence, until: since.addingTimeInterval(longest))
+        waitingStarts[id] = WaitingStart(deviceID: deviceID, by: requester, order: startSequence, until: deadline)
         var waitedFor: StartWaitReason?
         while let waiting = waitingStarts[id] {
             guard current(), !Task.isCancelled, holds[deviceID]?.sessionID == sessionID else {
@@ -201,6 +202,12 @@ extension DeviceSessions {
         guard current(), !Task.isCancelled, requester != .agent || expireDueAgent(deviceID) == nil else {
             publishWaits()
             return .refused("The session changed while waiting to start this device.")
+        }
+        // The blocker can clear during sleep, or a registration check can
+        // outlast the wait. Refuse before recording a boot or evicting anyone.
+        if requester == .agent, clock.now >= deadline {
+            publishWaits()
+            return .refused("The wait to start this device expired. Nothing was started. Try again.")
         }
         guard recordStart(deviceID, owner: owner, browser: browser?.connection) else {
             publishWaits()

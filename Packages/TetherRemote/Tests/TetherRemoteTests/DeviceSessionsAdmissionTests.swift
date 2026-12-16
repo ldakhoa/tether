@@ -247,6 +247,82 @@ struct DeviceSessionsAdmissionTests {
         #expect(await f.sessions.startWaits().isEmpty)
     }
 
+    @Test(arguments: [29, 30, 31], [false, true])
+    func queuedAgentMustStartBeforeItsDeadline(seconds: Int, named: Bool) async throws {
+        let f = Fixture(loadLimit: nil, agentDevices: 1)
+        let sessions = f.sessions
+        var running: Set<String> = []
+        await f.devices(running: running)
+        try #require(await agentStarts(f, Self.tablet, running: &running) == .go(note: nil))
+        let original = try #require(await sessions.state(of: Self.tablet))
+        f.clock.advance(by: SessionAdmission.agentIdleBeforeFreeing + 1)
+
+        let owner = named ? "fleet" : nil
+        try #require(await sessions.agentCall(Self.phone, agent: .agent(name: owner)) == nil)
+        if named {
+            try #require(await sessions.beginStart(Self.watch, by: .person) == .go(note: nil))
+        } else {
+            f.reading(cpu: 10, memory: 97)
+        }
+        let waiting = Task { await sessions.beginStart(Self.phone, by: .agent, owner: owner) }
+        defer { waiting.cancel() }
+        try await f.untilSleeping(2)
+        try #require(await f.wait(of: Self.phone) == (named ? .anotherStarting : .lowMemory))
+
+        // The blocker clears while the task is asleep. The Mac may resume it late.
+        if named {
+            await sessions.endStart(Self.watch)
+        } else {
+            f.reading(cpu: 10, memory: 50)
+        }
+        f.clock.advance(by: TimeInterval(seconds))
+        let answer = await waiting.value
+        #expect(await sessions.startWaits().isEmpty)
+        if seconds < 30 {
+            #expect(answer == .go(note: SessionWording.startWaited(29, named ? .anotherStarting : .lowMemory)))
+            await sessions.endStart(Self.phone, owner: owner)
+            await sessions.finishShutdowns()
+            #expect(f.shutDowns.withLock { $0 } == [Self.tablet])
+        } else {
+            if case .go = answer {
+                Issue.record("A late wake authorized a boot")
+                await sessions.endStart(Self.phone, owner: owner)
+            }
+            await sessions.finishShutdowns()
+            #expect(f.shutDowns.withLock { $0 }.isEmpty)
+            #expect(await sessions.state(of: Self.tablet)?.sessionID == original.sessionID)
+            #expect(await sessions.state(of: Self.phone) == nil)
+        }
+        await sessions.endAll()
+    }
+
+    @Test func queuedAgentChecksItsDeadlineAfterRegistration() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let clock = ManualSessionClock()
+        let sessions = DeviceSessions(clock: clock, shutdownStore: store) { _ in Issue.record("Unexpected shutdown") }
+        let slow = Shared(false)
+        let device = SessionDevice(id: Self.phone, name: "Phone", isRunning: false, isReal: false)
+        await sessions.updateRegistry([.init(device: device, token: UUID(), current: {
+            if slow.withLock({ $0 }) { clock.advance(by: SessionAdmission.agentStartWait) }
+            return true
+        }, stop: { Issue.record("Unexpected shutdown") })])
+        try #require(await sessions.claimAgent(Self.phone, owner: "fleet") == .granted)
+        slow.withLock { $0 = true }
+        let answer = await sessions.beginStart(Self.phone, by: .agent, owner: "fleet")
+        slow.withLock { $0 = false }
+        #expect(await sessions.activeStarts.isEmpty)
+        #expect(!store.pending(Self.phone))
+        if case .go = answer {
+            Issue.record("Registration outlasted the start deadline")
+            await sessions.endStart(Self.phone, owner: "fleet")
+        }
+        #expect(await sessions.state(of: Self.phone) == nil)
+        await sessions.endAll()
+    }
+
     @Test func anAgentsAnswerSaysHowLongItWaited() async throws {
         let f = Fixture()
         await f.devices()

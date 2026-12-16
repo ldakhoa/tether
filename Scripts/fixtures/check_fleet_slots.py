@@ -130,6 +130,8 @@ LEASES = {
         "agentCapPreservesNamedLeaseDuringDelayedRenewal(local:inventoryPending:)",
         "agentCapSkipsAnOlderNamedLeaseWhenALocalDeviceCanMakeRoom()",
         "idleLocalGuestStaysWhileAnyBrowserIsWatching()",
+        "queuedAgentChecksItsDeadlineAfterRegistration()",
+        "queuedAgentMustStartBeforeItsDeadline(seconds:named:)",
     ),
     "TetherRemoteTests.HostSessionsTests": (
         "returningAndLeavingAgainInvalidatesTheFirstOffer()",
