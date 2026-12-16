@@ -205,6 +205,7 @@ E250 Local simulator helper deadlines and shared iOS 26.3 login at e0617691. Req
 E251 Local iOS 26.3 readiness and shutdown checks 0a3c5526, mandatory hosted readiness checks 0232c254.
 E252 Hosted 1812b4b9 frame, pool, clipboard and cleanup passed. Both live suite ownership checks timed out.
 E253 Local ownership proof timing 78d7784d and bounded CI diagnostics 497d5681. Hosted E252 cause unresolved.
+E254 Private iOS simulator late session and retirement fencing 5bcb5ae6. Provider fake races and stopped iOS 26.3 provisioning only.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

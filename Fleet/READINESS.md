@@ -1739,6 +1739,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E253 · P1-02 / L6 · 78d7784d adds opt-in command proof counts, maximum completed tag duration and last local send, reply and elapsed times after release. 497d5681 accepts only a single numeric sample, rejects malformed or extra fields and requires a final response for successful suites. All 150 Rust Fleet tests and Clippy passed. A stalled loopback proof showed completed send, absent reply, ≥5 s elapsed, unconfirmed release, terminated child and no replay. All 84 demo and fixture cases passed on temporary APFS. Local iOS 26.3 shared login passed 1/1, 15 proofs, maximum 1.348 s, last decoded reply 1.380 ms, grant 5.644 ms, boot 9.916 s and independent shutdown and deletion. Timing data diagnoses progress only. Local send does not confirm Mac receipt. Hosted verification pending.
 
+- E254 · L6 / P0-04 · Before 5bcb5ae6 a fake backend starting retirement during open returned a usable session and the synchronous claim check accepted a retired slot (four failed assertions). Retirement is now terminal for claim checks even when deletion must wait. After boot or session open, recheck cancellation, identity, pasteboard policy and retirement. Invalidate denied sessions while holding the deletion barrier. Three new tests passed including late boot and changed privacy settings. Local Xcode 27.2 daemon suite passed 132 with 7 skipped under warnings as errors. Separate exact slot filter verified 38/38 including stopped iOS 26.3 create and retire, plus nine Python evidence tests. No live race or private boot claimed.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
