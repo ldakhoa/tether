@@ -338,6 +338,7 @@ pub(super) fn publish(
         if !send_live(
             &mut socket,
             Message::text(ready.to_string()),
+            Recipient::Publisher,
             &ended,
             &shared.shutdown,
         )
@@ -382,20 +383,35 @@ pub(super) fn publish(
     switching(accept)
 }
 
-// If a write has stalled, discard the connection on revocation. Sending
-// another message on that socket could flush a partially buffered frame.
+enum Recipient {
+    Publisher,
+    Viewer,
+}
+
 async fn send_live(
     socket: &mut (impl futures_util::Sink<Message> + Unpin),
     message: Message,
+    recipient: Recipient,
     ended: &CancellationToken,
     session: &CancellationToken,
 ) -> bool {
-    tokio::select! {
+    let mut started = false;
+    let sent = tokio::select! {
         biased;
         _ = ended.cancelled() => false,
         _ = session.cancelled() => false,
-        result = send(socket, message) => result,
+        result = async {
+            started = true;
+            send(socket, message).await
+        } => result,
+    };
+    // A viewer can be revoked between selecting an update and polling its
+    // write. Only then is the socket still idle. After a write starts, a
+    // terminal message could flush a partially buffered frame.
+    if !started && matches!(recipient, Recipient::Viewer) {
+        send(socket, state("ended")).await;
     }
+    sent
 }
 
 async fn send(socket: &mut (impl futures_util::Sink<Message> + Unpin), message: Message) -> bool {
@@ -460,11 +476,15 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
         let mut check = tokio::time::interval(Duration::from_secs(10));
         let mut actions_open = true;
         let mut last_reply = tokio::time::Instant::now();
-        if viewer.ended.is_cancelled() || user.cancel.is_cancelled() {
-            send(&mut socket, state("ended")).await;
-            return;
-        }
-        if !send_live(&mut socket, viewer.live, &viewer.ended, &user.cancel).await {
+        if !send_live(
+            &mut socket,
+            viewer.live,
+            Recipient::Viewer,
+            &viewer.ended,
+            &user.cancel,
+        )
+        .await
+        {
             return;
         }
         loop {
@@ -501,7 +521,15 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
                     Message::Binary(frame)
                 },
             };
-            if !send_live(&mut socket, message, &viewer.ended, &user.cancel).await {
+            if !send_live(
+                &mut socket,
+                message,
+                Recipient::Viewer,
+                &viewer.ended,
+                &user.cancel,
+            )
+            .await
+            {
                 return;
             }
         }
@@ -513,6 +541,34 @@ pub(super) fn view(shared: Arc<Shared>, request: Request<Incoming>, id: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_viewer_retired_before_the_first_poll_of_a_ping_receives_only_ended() {
+        for retire_feed in [false, true] {
+            let ended = CancellationToken::new();
+            let session = CancellationToken::new();
+            let (reader, writer) = tokio::io::duplex(1024);
+            let mut socket = WebSocketStream::from_raw_socket(writer, Role::Server, None).await;
+            let mut viewer = WebSocketStream::from_raw_socket(reader, Role::Client, None).await;
+            // The heartbeat was selected, but the run or membership ended
+            // before the task started writing it.
+            let ping = send_live(
+                &mut socket,
+                Message::Ping(Bytes::new()),
+                Recipient::Viewer,
+                &ended,
+                &session,
+            );
+            if retire_feed {
+                ended.cancel();
+            } else {
+                session.cancel();
+            }
+            assert!(!ping.await);
+            drop(socket);
+            assert_eq!(viewer.next().await.unwrap().unwrap(), state("ended"));
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn retiring_a_feed_or_viewer_interrupts_blocked_writes_without_draining_backlog() {
@@ -531,6 +587,7 @@ mod tests {
             let write = send_live(
                 &mut socket,
                 Message::Binary(Bytes::from_static(b"frame")),
+                Recipient::Viewer,
                 &viewer.ended,
                 &session,
             );
@@ -543,10 +600,27 @@ mod tests {
             }
             assert_eq!(write.as_mut().now_or_never(), Some(false));
             assert_eq!(neighbor.ended.is_cancelled(), retire_feed);
-            // A subsequent, immediately writable event must also lose to cancellation.
-            let (writer, _reader) = tokio::io::duplex(1024);
+            // A publisher must receive neither a ready message nor a viewer event.
+            let (writer, mut reader) = tokio::io::duplex(1024);
             let mut fresh = WebSocketStream::from_raw_socket(writer, Role::Server, None).await;
-            assert!(!send_live(&mut fresh, state("live"), &viewer.ended, &session).await);
+            assert!(
+                !send_live(
+                    &mut fresh,
+                    state("ready"),
+                    Recipient::Publisher,
+                    &viewer.ended,
+                    &session
+                )
+                .await
+            );
+            drop(fresh);
+            let mut byte = [0];
+            assert_eq!(
+                tokio::io::AsyncReadExt::read(&mut reader, &mut byte)
+                    .await
+                    .unwrap(),
+                0
+            );
             assert_eq!(tokio::time::Instant::now(), start);
         }
     }

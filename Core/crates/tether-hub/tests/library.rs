@@ -4,6 +4,8 @@ mod support;
 mod devices;
 #[path = "library/videos.rs"]
 mod videos;
+#[path = "library/watch.rs"]
+mod watch;
 
 use std::io::Write;
 
