@@ -984,6 +984,10 @@ still be waiting for the Mac to answer when that budget ends. A different device
 Each Mac accepts up to 32 queued requests, including up to four per account across all its tokens.
 A disconnect cancels the wait. A replacement Mac or changed device requires
 new discovery. The Mac still decides ownership and may refuse a grant.
+If you revoke the device token while the Mac is preparing the session,
+the hub rechecks access when the Mac answers and closes the connection
+without forwarding the grant. The Mac may already have taken a hold.
+Check its release before requesting another session.
 
 When the caller explicitly accepts interchangeable devices, pass up to three
 `alternatives` to MCP `connect_device` alongside the primary `sessionId`,

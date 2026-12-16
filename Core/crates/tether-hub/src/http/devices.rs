@@ -532,6 +532,11 @@ async fn relay(
         _ = client.read_u8() => return Ok(()),
         result = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)) => result??,
     };
+    // The Mac can finish a pending claim between revocation polls. Check
+    // again before publishing a grant or a refusal that could prompt retry.
+    if !shared.allows_device_agent(hash) {
+        return Ok(());
+    }
     let session = target.summary["sessionId"].as_str().unwrap();
     let ready = matches!(hello, Reply::Ready);
     let reply = if let Some(cold) = cold

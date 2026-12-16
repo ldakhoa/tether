@@ -22,6 +22,7 @@ struct TestMac {
     dedicated: bool,
     replaced: Arc<AtomicBool>,
     stall_claim: Arc<AtomicBool>,
+    resume_claim: Arc<tokio::sync::Notify>,
     retire_on_release: Arc<AtomicBool>,
     retired: Arc<AtomicBool>,
     resume_release: Arc<tokio::sync::Notify>,
@@ -104,7 +105,7 @@ impl DeviceAgent for TestMac {
         self.captures.store(0, Ordering::SeqCst);
         self.held.store(true, Ordering::SeqCst);
         if self.stall_claim.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
+            self.resume_claim.notified().await;
         }
         Ok(())
     }
@@ -1717,7 +1718,32 @@ async fn fresh_pressure_prevents_inspection_and_returns_retryable_load_before_ma
 
 #[tokio::test]
 async fn lost_revision_after_dispatch_never_authorizes_automatic_rediscovery() {
-    let mut fleet = Fleet::start("queue-dispatched").await;
+    invalidate_pending_claim(ClaimChange::Replace).await;
+}
+
+#[tokio::test]
+async fn revoked_device_token_cannot_receive_a_late_automatic_grant() {
+    invalidate_pending_claim(ClaimChange::RevokeAutomatic).await;
+}
+
+#[tokio::test]
+async fn revoked_device_token_cannot_receive_a_late_pinned_grant() {
+    invalidate_pending_claim(ClaimChange::RevokePinned).await;
+}
+
+enum ClaimChange {
+    Replace,
+    RevokeAutomatic,
+    RevokePinned,
+}
+
+async fn invalidate_pending_claim(change: ClaimChange) {
+    let mut fleet = Fleet::start(match change {
+        ClaimChange::Replace => "queue-dispatched",
+        ClaimChange::RevokeAutomatic => "queue-revoked",
+        ClaimChange::RevokePinned => "pinned-revoked",
+    })
+    .await;
     let cookie = admin(&fleet).await;
     let token = ok(send(
         &fleet,
@@ -1774,6 +1800,14 @@ async fn lost_revision_after_dispatch_never_authorizes_automatic_rediscovery() {
             .iter()
             .find(|row| row["host"] == name)
             .unwrap();
+        if matches!(change, ClaimChange::RevokePinned) {
+            path = format!(
+                "/api/v1/devices/{}?revision={}&wait=5",
+                row["sessionId"].as_str().unwrap(),
+                row["revision"].as_str().unwrap()
+            );
+            break;
+        }
         path.push_str(&format!(
             "&candidate={}.{}",
             row["sessionId"].as_str().unwrap(),
@@ -1781,28 +1815,52 @@ async fn lost_revision_after_dispatch_never_authorizes_automatic_rediscovery() {
         ));
     }
     let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
-    let mut stream = WsByteStream::new(
+    let mut stream = WsByteStream::new(if matches!(change, ClaimChange::RevokePinned) {
+        dial.open(&path, key).await.unwrap()
+    } else {
         dial.open_automatic_queue(&path, key, Instant::now() + Duration::from_secs(2))
             .await
-            .unwrap(),
-    );
+            .unwrap()
+    });
     eventually("Mac entered claim", async || {
         actions.held.load(Ordering::SeqCst)
     })
     .await;
-    actions.replaced.store(true, Ordering::SeqCst);
-    mac.devices_changed();
-    // Even though another exact match exists, the first outcome is unknown.
-    // A disconnected stream must carry neither a grant nor QueueInvalidated.
-    assert!(
-        timeout(
-            Duration::from_secs(3),
-            agent::receive::<Reply>(&mut stream, MAX_REPLY)
+    if !matches!(change, ClaimChange::Replace) {
+        let settings = ok(fleet.get("/api/account", &cookie).await);
+        let id = settings["tokens"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["devices"] == true)
+            .unwrap()["id"]
+            .clone();
+        ok(send(
+            &fleet,
+            &cookie,
+            "POST",
+            "/api/account",
+            json!({"action":"revoke","id":id}),
         )
-        .await
-        .unwrap()
-        .is_err()
-    );
+        .await);
+        actions.resume_claim.notify_one();
+    } else {
+        actions.replaced.store(true, Ordering::SeqCst);
+        mac.devices_changed();
+    }
+    // The Mac has already seen the claim. Never grant it or retry a sibling.
+    let reply = timeout(
+        Duration::from_secs(3),
+        agent::receive::<Reply>(&mut stream, MAX_REPLY),
+    )
+    .await
+    .unwrap();
+    match reply {
+        Ok(Reply::Ready) => panic!("late pinned grant"),
+        Ok(Reply::Selected { .. }) => panic!("late automatic grant"),
+        Ok(_) => panic!("unexpected reply after claim invalidation"),
+        Err(_) => {}
+    }
     eventually("stalled Mac released", async || {
         !actions.held.load(Ordering::SeqCst)
     })
