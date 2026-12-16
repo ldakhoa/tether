@@ -31,7 +31,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    android|flutter-android|react-native-android|android-frame|android-suite|display|network|android-clipboard|android-idle)
+    android|flutter-android|react-native-android|android-frame|android-suite|display|network|android-clipboard|android-pressure|android-idle)
         platform=android
         suite=AndroidScrollLiveTests
         if [[ $1 == flutter-android || $1 == react-native-android ]]; then
@@ -43,6 +43,9 @@ case "$1" in
         elif [[ $1 == android-clipboard ]]; then
             package=Packages/TetherDaemon
             suite=FleetClipboardLiveTests
+        elif [[ $1 == android-pressure ]]; then
+            package=Packages/TetherDaemon
+            suite=FleetPressureLiveTests
         elif [[ $1 == network ]]; then
             package=Packages/TetherDaemon
             suite=AndroidNetworkReplayLiveTests
@@ -57,7 +60,7 @@ case "$1" in
             exit 64
         fi
         ;;
-    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, android-idle, ios-frame, android-frame, ios-private-suite, ios-suite or android-suite.' >&2; exit 64 ;;
+    *) echo 'Expected ios, services, keyboard, flutter, flutter-android, react-native, react-native-android, android, network, display, android-clipboard, android-pressure, android-idle, ios-frame, android-frame, ios-private-suite, ios-suite or android-suite.' >&2; exit 64 ;;
 esac
 
 export TETHER_REACH_LIVE_CLI="$PWD/Core/build/tether"
@@ -174,6 +177,9 @@ NODE
         Scripts/with-emulator.sh "$name" "${test_command[@]}"
     elif [[ $1 == android-clipboard ]]; then
         TETHER_TEST_FLEET_CLIPBOARD="system-images/android-$version/google_apis/arm64-v8a/" \
+            Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
+    elif [[ $1 == android-pressure ]]; then
+        TETHER_TEST_FLEET_PRESSURE="system-images/android-$version/google_apis/arm64-v8a/" \
             Scripts/with-emulator.sh --no-boot "$name" "${test_command[@]}"
     elif [[ $1 == network ]]; then
         TETHER_NETWORK_LIVE_ANDROID=1 Scripts/with-emulator.sh "$name" "${test_command[@]}"

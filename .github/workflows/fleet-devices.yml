@@ -135,6 +135,8 @@ jobs:
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Check Android worker heartbeat and idle guest exit
         run: bash Scripts/test-flow-live.sh android-idle
+      - name: Retire a spare warm Android worker under simulated memory pressure
+        run: bash Scripts/test-flow-live.sh android-pressure
       - name: Verify clipboard isolation across fresh headless Android workers
         run: bash Scripts/test-flow-live.sh android-clipboard
       - name: Check stopped worker crash quarantine and disposable Android job isolation

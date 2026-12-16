@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TetherCore
+import TetherRemoteHost
 @testable import TetherDaemonCore
 
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_IMAGE"] != nil))
@@ -66,6 +67,60 @@ struct FleetEmulatorSlotTests {
         try await next.retire()
         #expect(try manager.contentsOfDirectory(atPath: state.path) == ["Developer.avd"])
         #expect(try Data(contentsOf: sentinel) == Data([42]))
+    }
+}
+
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_PRESSURE"] != nil))
+struct FleetPressureLiveTests {
+    @Test func unusedWarmEmulatorRetiresBeforePoolReuse() async throws {
+        let env = ProcessInfo.processInfo.environment
+        try #require(env["TETHER_SIM_HELD"] == "1" && env["TETHER_ISOLATED_TEST_DEVICES"] == "1")
+        let image = try #require(env["TETHER_TEST_FLEET_PRESSURE"])
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetPressure-" + UUID().uuidString)
+        let state = root.appending(path: "state")
+        let pool = root.appending(path: "pool")
+        let directory = pool.appending(path: "1")
+        for folder in [root, state, pool, directory] {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
+        let reserved = try FleetWorkerPool(pool, state: state)
+        let slot = try await FleetEmulatorSlot.create(in: state, template: "phone", runtime: image)
+        let registry = DeviceRegistry(backends: [slot])
+        var retirement: FleetWorkerCapacity.Retirement?
+        do {
+            try await slot.warmUp()
+            let devices = await registry.refresh()
+            try #require(devices.count == 1 && devices.first?.state == .booted)
+            let sessions = await DeviceSessions.serving(registry, fleetAgentsOnly: true, afterSingleUse: {})
+            await sessions.expireUnusedWorker(after: 120)
+            let id = slot.created.id.rawValue
+            // Only the pressure reading is synthetic. Never exhaust the host.
+            retirement = await FleetWorkerCapacity.reclaimIfNeeded(sessions, device: id, pool: reserved,
+                verify: { try slot.verifyForClaim(warm: true) }, pressure: { 4 })
+            #expect(retirement?.poolLock != nil)
+            #expect(await sessions.fleetInventory().retiring)
+            #expect(await !sessions.workerClaimed)
+            #expect(await sessions.claimAgent(id, owner: "late") != .granted)
+            #expect(try reserved.tryPressureLock() == nil)
+            #expect(throws: DaemonOptionError.self) { try FleetWorkerPool(pool, state: root) }
+            await sessions.endAll()
+        } catch {
+            try await slot.retire()
+            try reserved.release()
+            throw error
+        }
+        // Keep the state and marker intact if provider cleanup fails.
+        try await slot.retire()
+        try #require(try await slot.devices().isEmpty)
+        try #require(manager.contentsOfDirectory(atPath: state.path).isEmpty)
+        try reserved.release()
+        try retirement?.poolLock?.close()
+        let next = try FleetWorkerPool(pool, state: state)
+        #expect(next.generation != reserved.generation)
+        try next.release()
+        try #require(manager.contentsOfDirectory(atPath: directory.path).isEmpty)
+        try manager.removeItem(at: root)
     }
 }
 
