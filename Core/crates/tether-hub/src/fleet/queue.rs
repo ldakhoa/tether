@@ -142,86 +142,133 @@ impl<'a> AgentLease<'a> {
 
 type Reservation<'a> = Result<(usize, AgentLease<'a>), CircuitError>;
 
+struct Candidate<'a, 'p> {
+    target: (&'a str, &'a str, &'a str),
+    index: usize,
+    state: CandidateState<'a, 'p>,
+}
+
+enum CandidateState<'a, 'p> {
+    Join,
+    Waiting(futures_util::future::BoxFuture<'p, Result<AgentLease<'a>, CircuitError>>),
+    Full(std::pin::Pin<Box<tokio::time::Sleep>>),
+    Probe,
+}
+
 /// One request, one deadline. Appending an authorized alternative must not
 /// cancel earlier tickets or let two independent tasks dispatch to Macs.
 pub(crate) struct WaitGroup<'a, 'p> {
     shared: &'a Shared,
     principal: &'p str,
     deadline: Instant,
-    pending: Vec<futures_util::future::BoxFuture<'p, Reservation<'a>>>,
+    pending: Vec<Candidate<'a, 'p>>,
     count: usize,
-    saturated: bool,
 }
 
 impl<'a: 'p, 'p> WaitGroup<'a, 'p> {
-    pub(crate) fn append(&mut self, (host, device, revision): (&'a str, &'a str, &'a str)) {
-        let index = self.count;
+    pub(crate) fn append(&mut self, target: (&'a str, &'a str, &'a str)) {
+        self.pending.push(Candidate {
+            target,
+            index: self.count,
+            state: CandidateState::Join,
+        });
         self.count += 1;
-        let wait = self
-            .shared
-            .wait_agent(host, device, revision, self.principal, self.deadline);
-        self.pending.push(Box::pin(
-            async move { wait.await.map(|lease| (index, lease)) },
-        ));
     }
 
-    /// Poll after the earlier tickets. A losing probe must never acquire a
-    /// queue position or turn a later invalidation into a saturation error.
-    pub(crate) fn probe_idle(&mut self, (host, device, revision): (&'a str, &'a str, &'a str)) {
-        let index = self.count;
+    /// A losing probe must never acquire a queue position or retry.
+    pub(crate) fn probe_idle(&mut self, target: (&'a str, &'a str, &'a str)) {
+        self.pending.push(Candidate {
+            target,
+            index: self.count,
+            state: CandidateState::Probe,
+        });
         self.count += 1;
-        let shared = self.shared;
-        let deadline = self.deadline;
-        self.pending.push(Box::pin(async move {
-            if Instant::now() >= deadline {
-                return Err(CircuitError::QueueExpired);
-            }
-            shared
-                .reserve_agent(host, device, revision)
-                .map(|lease| (index, lease))
-                .map_err(|_| CircuitError::NotConnected)
-        }));
     }
 }
 
-impl<'a> Future for WaitGroup<'a, '_> {
+impl<'a: 'p, 'p> Future for WaitGroup<'a, 'p> {
     type Output = Reservation<'a>;
 
     fn poll(
-        mut self: std::pin::Pin<&mut Self>,
+        self: std::pin::Pin<&mut Self>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
         use std::task::Poll;
-        // Keep the original priority even when a stale candidate drops out.
+        let group = self.get_mut();
+        let mut waiting = false;
         let mut index = 0;
-        while index < self.pending.len() {
-            let Poll::Ready(result) = self.pending[index].as_mut().poll(cx) else {
-                index += 1;
-                continue;
+        while index < group.pending.len() {
+            if Instant::now() >= group.deadline {
+                group.pending.clear();
+                return Poll::Ready(Err(CircuitError::QueueExpired));
+            }
+            let candidate = &mut group.pending[index];
+            let (host, device, revision) = candidate.target;
+            let result = match &mut candidate.state {
+                CandidateState::Join => {
+                    candidate.state = CandidateState::Waiting(Box::pin(group.shared.wait_agent(
+                        host,
+                        device,
+                        revision,
+                        group.principal,
+                        group.deadline,
+                    )));
+                    continue;
+                }
+                CandidateState::Full(timer) => {
+                    if timer.as_mut().poll(cx).is_ready() {
+                        candidate.state = CandidateState::Join;
+                        continue;
+                    }
+                    index += 1;
+                    continue;
+                }
+                CandidateState::Probe => group
+                    .shared
+                    .reserve_agent(host, device, revision)
+                    .map_err(|_| CircuitError::NotConnected),
+                CandidateState::Waiting(ticket) => match ticket.as_mut().poll(cx) {
+                    Poll::Pending => {
+                        waiting = true;
+                        index += 1;
+                        continue;
+                    }
+                    Poll::Ready(result) => result,
+                },
             };
-            drop(self.pending.remove(index));
-            if Instant::now() >= self.deadline {
-                self.pending.clear();
+            if Instant::now() >= group.deadline {
+                group.pending.clear();
                 return Poll::Ready(Err(CircuitError::QueueExpired));
             }
             match result {
-                Ok(_) | Err(CircuitError::QueueExpired) => {
-                    // Release every losing ticket before the caller can dispatch.
-                    self.pending.clear();
-                    return Poll::Ready(result);
+                Ok(lease) => {
+                    let selected = candidate.index;
+                    group.pending.clear();
+                    return Poll::Ready(Ok((selected, lease)));
                 }
-                Err(CircuitError::Busy) => self.saturated = true,
-                Err(_) => {}
+                Err(CircuitError::Busy) => {
+                    // No ticket here. Only a live sibling can keep this group
+                    // waiting. On retry use normal limits and join at the tail.
+                    candidate.state = CandidateState::Full(Box::pin(tokio::time::sleep(
+                        std::time::Duration::from_secs(1),
+                    )));
+                }
+                Err(CircuitError::QueueExpired) => {
+                    group.pending.clear();
+                    return Poll::Ready(Err(CircuitError::QueueExpired));
+                }
+                Err(_) => {
+                    group.pending.remove(index);
+                }
             }
         }
-        if self.pending.is_empty() {
-            Poll::Ready(Err(if self.saturated {
-                CircuitError::Busy
-            } else {
-                CircuitError::NotConnected
-            }))
-        } else {
+        if waiting {
             Poll::Pending
+        } else if group.pending.is_empty() {
+            Poll::Ready(Err(CircuitError::NotConnected))
+        } else {
+            group.pending.clear();
+            Poll::Ready(Err(CircuitError::Busy))
         }
     }
 }
@@ -239,7 +286,6 @@ impl Shared {
             deadline,
             pending: Vec::new(),
             count: 0,
-            saturated: false,
         };
         for candidate in candidates {
             group.append(candidate);

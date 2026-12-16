@@ -1583,3 +1583,105 @@ async fn silent_host_cannot_keep_an_inspection_open_past_its_cap() {
     assert!(lock(&shared.circuits).is_empty());
     assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn saturated_alternative_recovers_after_cancellation_without_passing_older_tickets() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let (_one, a) = agent_host(&shared, "one");
+    let (_two, b) = agent_host(&shared, "two");
+    let held = shared.reserve_agent("one", "a", &a["a"]).unwrap();
+    let _blocked = shared.reserve_agent("two", "b", &b["b"]).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut earlier = (0..4)
+        .map(|_| {
+            let mut ticket = Box::pin(shared.wait_agent("one", "a", &a["a"], "team", deadline));
+            assert!(ticket.as_mut().now_or_never().is_none());
+            ticket
+        })
+        .collect::<Vec<_>>();
+    let mut group = shared.wait_any(
+        [("one", "a", a["a"].as_str()), ("two", "b", b["b"].as_str())].into_iter(),
+        "team",
+        deadline,
+    );
+    assert!((&mut group).now_or_never().is_none());
+    earlier.truncate(1);
+    drop(held);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(
+        (&mut group).now_or_never().is_none(),
+        "cannot skip the oldest waiter"
+    );
+    drop(earlier);
+    let (selected, lease) = tokio::time::timeout(Duration::from_secs(2), &mut group)
+        .await
+        .expect("idle candidate was forgotten")
+        .unwrap();
+    assert_eq!(selected, 0);
+    assert!(!lock(&shared.hosts)["two"].queue.pending("b"));
+    drop(lease);
+    assert!(shared.reserve_agent("one", "a", &a["a"]).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn saturated_alternative_obeys_budget_connection_and_group_cancellation() {
+    use futures_util::FutureExt;
+    let (_folder, shared) = agent_hub();
+    let (mut first, a) = agent_host(&shared, "one");
+    let (mut second, b) = agent_host(&shared, "two");
+    let held = shared.reserve_agent("one", "a", &a["a"]).unwrap();
+    let blocked = shared.reserve_agent("two", "b", &b["b"]).unwrap();
+    let choices = [("one", "a", a["a"].as_str()), ("two", "b", b["b"].as_str())];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut earlier = (0..4)
+        .map(|_| {
+            let mut ticket = Box::pin(shared.wait_agent("one", "a", &a["a"], "team", deadline));
+            assert!(ticket.as_mut().now_or_never().is_none());
+            ticket
+        })
+        .collect::<Vec<_>>();
+    // A full pin cannot turn itself into an uncounted wait.
+    assert!(matches!(
+        shared
+            .wait_any(choices[..1].iter().copied(), "team", deadline)
+            .now_or_never(),
+        Some(Err(CircuitError::Busy))
+    ));
+    let brief = tokio::time::Instant::now() + Duration::from_millis(500);
+    let mut expired = shared.wait_any(choices.into_iter(), "team", brief);
+    assert!((&mut expired).now_or_never().is_none());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(matches!(expired.await, Err(CircuitError::QueueExpired)));
+    assert!(!lock(&shared.hosts)["two"].queue.pending("b"));
+
+    let mut cancelled = shared.wait_any(choices.into_iter(), "team", deadline);
+    assert!((&mut cancelled).now_or_never().is_none());
+    earlier.clear();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!((&mut cancelled).now_or_never().is_none());
+    assert!(lock(&shared.hosts)["one"].queue.pending("a"));
+    drop(cancelled);
+    assert!(!lock(&shared.hosts)["one"].queue.pending("a"));
+    assert!(!lock(&shared.hosts)["two"].queue.pending("b"));
+
+    // Refill and replace the saturated Mac before its retry. Only the
+    // original, still-connected sibling can win, at its original index.
+    for _ in 0..4 {
+        let mut ticket = Box::pin(shared.wait_agent("one", "a", &a["a"], "team", deadline));
+        assert!(ticket.as_mut().now_or_never().is_none());
+        earlier.push(ticket);
+    }
+    let mut group = shared.wait_any(choices.into_iter(), "team", deadline);
+    assert!((&mut group).now_or_never().is_none());
+    let (mut replacement, revision) = agent_host(&shared, "one");
+    drop(held);
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!((&mut group).now_or_never().is_none());
+    assert!(shared.reserve_agent("one", "a", &revision["a"]).is_ok());
+    drop(blocked);
+    assert_eq!(group.await.unwrap().0, 1);
+    assert!(
+        first.try_recv().is_err() && second.try_recv().is_err() && replacement.try_recv().is_err()
+    );
+}
