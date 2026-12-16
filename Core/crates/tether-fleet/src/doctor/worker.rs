@@ -1,4 +1,4 @@
-//! Snapshot the same on-disk fences used by FleetAVDHome and FleetDeviceSet.
+//! Snapshot the same on-disk fences used by FleetAVDHome, FleetDeviceSet and SessionShutdownStore.
 //! Never take the daemon's lock, open AVD pointers or remove anything.
 use super::{Check, Status};
 use rustix::fs::{AtFlags, Dir, Mode, OFlags, fstat, openat, statat};
@@ -18,6 +18,47 @@ fn private_dir(parent: impl AsFd, path: &Path) -> rustix::io::Result<OwnedFd> {
         return Err(Errno::ACCESS);
     }
     Ok(fd)
+}
+
+fn shared_cleanup(state: &OwnedFd) -> Check {
+    let id = "shared_cleanup";
+    match shutdown_pending(state) {
+        Ok(false) => Check::new(id, Status::Ok, "No shared shutdown markers found."),
+        Ok(true) => Check::new(
+            id,
+            Status::Fail,
+            "Shared device work may be active or unfinished. Verify ownership and shutdown before recovery.",
+        ),
+        Err(_) => Check::new(
+            id,
+            Status::Fail,
+            "Cannot verify FleetShutdown. Check directory ownership and mode 0700.",
+        ),
+    }
+}
+
+fn shutdown_pending(state: &OwnedFd) -> rustix::io::Result<bool> {
+    let path = Path::new("FleetShutdown");
+    let dir = match private_dir(state, path) {
+        Err(Errno::NOENT) => return Ok(false),
+        result => result?,
+    };
+    let opened = fstat(&dir)?;
+    // Even malformed entries require inspection. Never open a marker or print its name.
+    for entry in Dir::read_from(&dir)? {
+        if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
+            return Ok(true);
+        }
+    }
+    let current = statat(state, path, AtFlags::SYMLINK_NOFOLLOW)?;
+    if current.st_dev != opened.st_dev
+        || current.st_ino != opened.st_ino
+        || current.st_uid != opened.st_uid
+        || current.st_mode & 0o777 != 0o700
+    {
+        return Err(Errno::ACCESS);
+    }
+    Ok(false)
 }
 
 fn simulator(state: &OwnedFd) -> Check {
@@ -81,6 +122,9 @@ pub(super) fn checks(path: &Path, slot: Option<&Path>) -> Option<Vec<Check>> {
     };
     if let Some(path) = slot {
         results.push(pool_slot(path, state.as_ref().ok())?);
+    }
+    if let Ok(fd) = &state {
+        results.push(shared_cleanup(fd));
     }
     Some(results)
 }

@@ -15,7 +15,7 @@ const HELP: &str = "Usage: tether-fleet doctor [ios|android|hub] [--listen <addr
        tether-fleet doctor hub --hub <origin> [--json]
        tether-fleet doctor net-filter [--json]
        tether-fleet doctor worker --state-dir <absolute-path> [--pool-slot <absolute-path>] [--json]
-Use worker to inspect local cleanup markers without changing state or contacting the hub.
+Use worker to inspect shared and dedicated cleanup markers without changing state or contacting the hub.
 Check local host tools and the local hub port without booting devices.
 Use hub for the port check alone. --listen overrides TETHER_HUB_LISTEN (default 127.0.0.1:48640).
 On a busy loopback port, check /healthz without credentials. Only --hub contacts an explicit origin.

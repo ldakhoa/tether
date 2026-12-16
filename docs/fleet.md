@@ -1326,6 +1326,12 @@ Omit `--boot-avd`, private worker flags and forced ADB transport.
 Exit preserves AVD data and the recovery marker. Check quarantine even
 after the emulator exits. For clean sessions use disposable workers.
 
+Run [`tether-fleet doctor worker --state-dir "$STATE" --json`](fleet-cli.md#check-a-host-locally)
+as the host account against its original private state folder. A failing
+`shared_cleanup` check can mean an active session, an interrupted shutdown
+or an unsafe directory. It leaves every marker in place. A clear check
+alone does not establish ownership or confirm shutdown.
+
 For manual recovery, stop Fleet access and any daemons using that state.
 Confirm the exact simulator or emulator and that its start and shutdown
 operations have finished. Resolve the failure and confirm the guest is

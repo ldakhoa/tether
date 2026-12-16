@@ -1100,6 +1100,62 @@ fn flow_constraints_cannot_redirect_session_pins_or_select_unreported_features()
 }
 
 #[test]
+fn worker_doctor_checks_shared_shutdown_without_disclosing_or_consuming_markers() {
+    let home = tempdir().unwrap();
+    let state = home.path();
+    fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
+    let journal = state.join("FleetShutdown");
+    let digest = "a".repeat(64);
+    let check = |pending: bool| {
+        let text = invoke(
+            cli(state)
+                .args(["doctor", "worker", "--json", "--state-dir"])
+                .arg(state),
+            i32::from(pending),
+        );
+        assert!(!text.contains(&digest));
+        let result: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(result["ok"], !pending);
+        let shared = result["common"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["id"] == "shared_cleanup")
+            .unwrap();
+        assert_eq!(shared["status"], if pending { "fail" } else { "ok" });
+    };
+    check(false);
+    assert!(!journal.exists());
+    fs::create_dir(&journal).unwrap();
+    fs::set_permissions(&journal, Permissions::from_mode(0o700)).unwrap();
+    check(false);
+    let marker = journal.join(digest.as_str());
+    fs::create_dir(&marker).unwrap();
+    check(true);
+    fs::remove_dir(marker).unwrap();
+    let hidden = journal.join(".private-response");
+    fs::write(&hidden, b"private-response").unwrap();
+    check(true);
+    assert_eq!(fs::read(&hidden).unwrap(), b"private-response");
+    fs::remove_file(&hidden).unwrap();
+    symlink("missing", &hidden).unwrap();
+    check(true);
+    fs::remove_file(hidden).unwrap();
+    for mode in [0o500, 0o750] {
+        fs::set_permissions(&journal, Permissions::from_mode(mode)).unwrap();
+        check(true);
+    }
+    fs::set_permissions(&journal, Permissions::from_mode(0o700)).unwrap();
+    check(false);
+    fs::remove_dir(&journal).unwrap();
+    let other = state.join("private-response");
+    fs::create_dir(&other).unwrap();
+    fs::set_permissions(&other, Permissions::from_mode(0o700)).unwrap();
+    symlink(other, journal).unwrap();
+    check(true);
+}
+
+#[test]
 fn worker_doctor_reports_both_fences_without_opening_device_files() {
     let home = tempdir().unwrap();
     let state = home.path().join("private-response");

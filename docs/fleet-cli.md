@@ -45,15 +45,19 @@ tether-fleet doctor net-filter       # require a working filter, skip the hub po
 platform on a single-platform host: an iOS-only Mac without the Android SDK fails the combined
 check. This is not a prerequisite for remote clients.
 
-For a dedicated worker, run `doctor worker` as its macOS user. Set
+For a shared host or dedicated worker, run `doctor worker` as its macOS user. Set
 `STATE` to the absolute path passed to the daemon's `--state-dir`.
 Use the existing private directory. A missing, linked or non-private
-directory fails. The command reports `worker_state`, `emulator_cleanup`
-and `simulator_cleanup` in the JSON `common` group when the directory
+directory fails. The command reports `worker_state`, `emulator_cleanup`,
+`simulator_cleanup` and `shared_cleanup` in the JSON `common` group when the directory
 can be inspected. It exits 1 if `FleetAVDs` exists, the private
 `FleetDevices` set contains a pending marker or UUID entry, or inspection
-fails. An active worker can have those same markers. Do not remove them
-on the strength of this check.
+fails. The shared check also exits 1 if `FleetShutdown` contains any entry
+or cannot be verified as a directory owned by this user with mode `0700`.
+A missing directory counts as no markers. The check reads directory entries
+without opening markers or reporting device identifiers. Active sessions can
+hold markers. A clear snapshot cannot prove that the guest stopped or that
+you selected the correct state directory.
 
 For a [local capacity pool](fleet.md#limit-simultaneous-disposable-workers),
 match the worker generation in your daemon log to its numbered slot.
