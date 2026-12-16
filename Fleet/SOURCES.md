@@ -270,6 +270,7 @@ E315 P1-02 / L6 · 96d815e4, Scripts/test-flow-live.sh shared boot loss, local i
 E316 P1-02 / P0-04 · 6c43edae HubLinkTests.replacingTheLinkDuringAdmissionPreservesTheUnusedWorker, 4a40a461 fleet-frame.yml and check_fleet_slots.py --link.
 E317 P0-03 · 13cebdca, Scripts/fixtures/ios-session/SessionProbe.m, probe.mjs and the shared iOS 26.3 login suite.
 E318 P0-03 · 54b78ef2, Scripts/fixtures/ios-session/SessionProbe.m, private.test.mjs and docs/fleet-cli.md, local iOS 26.3.
+E319 L1 / L3 / P0-04 · dfe2d475, 15d2c7ae, DeviceSessions+Starts.swift, hub_link/agent.rs and the Fleet MCP cold boot regression.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

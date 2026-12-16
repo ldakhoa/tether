@@ -1021,8 +1021,12 @@ hub never repeats the claim on a different Mac after dispatch. Use the
 **returned** `sessionId` for actions, capture and disconnection. An older
 hub cannot serve this request. List devices again after a revision conflict.
 
-One stdio connection
-holds one device at a time. Hidden devices are still eligible. Boot a stopped device with
+One stdio connection holds one device at a time. Hidden devices are still
+eligible. A queued boot belongs to the agent that requested it. If the lease
+changes while waiting, the Mac refuses the old request. A local command
+cannot use another agent's Fleet lease.
+
+Boot a stopped device with
 `boot_device`, then use `launch_app` with an installed `bundle_id` (Android package name on
 Android). `query_ui_tree` returns accessibility elements and references. Use `tap` with a
 `label`, `identifier`, `ref` or `x` and `y` in points; add `holdMs` for a long press. Other
