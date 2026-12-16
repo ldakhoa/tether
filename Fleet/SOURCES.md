@@ -441,6 +441,8 @@ E410 L1 L6 · CHANGELOG L481, L1181, H/src/fleet.rs AgentLease, H/src/http/devic
 
 E411 CI-FRAME SAFE · Scripts/fixtures/fleet-input/{Pulse.java,timing.mjs,timing.test.mjs}, android-session/build.sh and Scripts/test-flow-fleet.mjs. E388 commands and WATCH-MEASUREMENTS record first-use interference and the bounded keyboard runs. Check `node --test Scripts/fixtures/*.test.mjs Scripts/fixtures/*/*.test.mjs` and the Python suites test_flow_simulator, test_check_fleet_slots and android-agent-ci/test_probe. No raw keys, screen text or device logs in failure diagnostics.
 
+E412 L2 L3 SES · CHANGELOG L1033. Scripts/test-flow-fleet.mjs and Fleet/README.md. Use `TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test --test-name-pattern='^an offline Mac|^reconnecting a Mac|^provider device features|^parallel flow queue respects' Scripts/test-flow-fleet.mjs` with the built CLIs, Web Remote and an isolated Chrome session.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

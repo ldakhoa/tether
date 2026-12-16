@@ -2061,6 +2061,76 @@ if (process.env.TETHER_TEST_FLEET_BROWSER === '1') {
         await checkTeamProxyErrors({ origin, account, until })
     })
 
+    test('an offline Mac stops offering devices to browsers, CLI, MCP and parallel flows', async context => {
+        const { browser } = await import('./fixtures/fleet-browser.mjs')
+        const { origin, account, devices, addDemoMac, stopDemoMac, standalone, captureAgent } = await fleet(context)
+        const left = (await devices()).find(row => row.state === 'booted')
+        const right = await addDemoMac()
+        assert.equal(left.name, 'Fake iPhone')
+        assert.ok(left.model && left.model === right.model && left.name === right.name)
+        const invoke = await standalone()
+        await invoke(['login', origin])
+        const { call } = await captureAgent({ uploadBuild: false })
+        const pins = rows => rows.map(row => [row.sessionId, row.revision]).sort()
+        const listing = async () => {
+            const cli = (await invoke(['devices', 'list'])).items
+            const mcp = (await call(undefined, 'list_devices')).items
+            assert.deepEqual(pins(cli), pins(mcp))
+            return cli
+        }
+        const invitation = await account({ action: 'invite', role: 'qa', email: 'qa@example.com' })
+        const qa = browser()
+        try {
+            qa.login(origin, { action: 'accept', secret: invitation.link.split('#')[1], name: 'QA', password: randomBytes(24).toString('hex') })
+            qa.run(['fill', 'input[aria-label="Find devices"]', left.name])
+            const dashboard = online => qa.evaluate(`(() => {
+                const labels = [...document.querySelectorAll('button[aria-label]')].map(b => b.ariaLabel)
+                return labels.includes('Open Fake iPhone on Neighbor') &&
+                    labels.includes('Open Fake iPhone on Demo') === ${online}
+            })()`)
+            await until('both dashboard devices', () => dashboard(true))
+            const both = await listing()
+            assert.deepEqual(pins(both), pins(await devices()))
+            // Keep the tab, the CLI profile and the MCP session across both transitions.
+            const restart = await stopDemoMac()
+            await until('only the connected device remains on the dashboard', () => dashboard(false))
+            const remaining = both.filter(row => row.host === 'Neighbor')
+            assert.ok(remaining.some(row => row.sessionId === right.sessionId))
+            assert.deepEqual(pins(await listing()), pins(remaining))
+            await call(left.sessionId, 'connect_device', { revision: left.revision }, true)
+            await invoke(['flow', 'run', 'smoke.yml', '--session', left.sessionId], { expected: 2 })
+            const flags = ['--parallel', '1', '--platform', 'ios', '--model', left.model, '--queue-seconds', '5']
+            const pending = await invoke(['flow', 'run', 'hold.yml', ...flags], { background: true })
+            try {
+                await until('automatic flow held only on the live neighbor', async () => {
+                    assert.equal(pending.exitCode, null)
+                    const rows = (await invoke(['devices', 'list'])).items
+                    assert.deepEqual(pins(rows), pins(remaining))
+                    return rows.some(row => row.sessionId === right.sessionId && row.busy)
+                })
+            } finally {
+                if (pending.exitCode === null) pending.kill('SIGINT')
+                await pending.done
+            }
+            assert.equal(pending.exitCode, 130)
+            await until('cleanup after cancellation', async () => (await listing()).every(row => !row.busy))
+            assert.equal((await invoke(['flow', 'run', 'smoke.yml', ...flags])).flows[0].status, 'passed')
+
+            await until('smoke flow cleanup', async () => (await listing()).every(row => !row.busy))
+            const fresh = await restart()
+            assert.equal(fresh.sessionId, left.sessionId)
+            assert.notEqual(fresh.revision, left.revision)
+            await until('both devices return without dashboard reload', () => dashboard(true))
+            assert.deepEqual(pins(await listing()), pins(await devices()))
+            await call(left.sessionId, 'connect_device', { revision: left.revision }, true)
+            assert.ok((await devices()).every(row => !row.busy))
+            await call(fresh.sessionId, 'connect_device', { revision: fresh.revision })
+            await call(fresh.sessionId, 'disconnect_device')
+        } finally {
+            qa.run(['close'])
+        }
+    })
+
     test('browser cold boot retains a marker until the QA session ends', async context => {
         const { checkBrowserBoot } = await import('./fixtures/fleet-browser.mjs')
         const { account, cold, devices, directory, origin } = await fleet(context)

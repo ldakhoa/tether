@@ -54,10 +54,10 @@ executable. Run from the repository root.
 ```sh
 make standalone-cli fleet-cli standalone-web DEBUG=1 JOBS=4
 TETHER_TEST_FLEET_BROWSER=1 Scripts/heavy.sh node --test \
-  --test-name-pattern='^two browser accounts' Scripts/test-flow-fleet.mjs
+  --test-name-pattern='^two browser accounts|^an offline Mac' Scripts/test-flow-fleet.mjs
 ```
 
-The test starts a disposable loopback hub and demo daemon. QA opens and
+The ownership test starts a disposable loopback hub and demo daemon. QA opens and
 resumes a Fake iPhone. A separate admin browser tries the same URL before
 and after pairing. An admin device token checks screenshot refusal while
 QA has the phone and a PNG after release. The ended URL must stay closed.
@@ -65,3 +65,10 @@ QA then watches an MCP agent. The agent can still read the UI tree with
 the takeover dialog open. After QA confirms, the old agent loses access
 and its exit must leave the new browser session intact. This check does
 not exercise native devices or public TLS.
+
+The offline test uses two demo Macs with identically named devices. Keep the
+dashboard open and the CLI and MCP clients connected while the first Mac
+disconnects. Its devices must disappear from every list. Pinned requests
+must fail. Only the neighbor can run an automatic job. Cancel the job and
+check that its hold clears before the next run. On reconnection, the first
+device keeps its ID, gets a new revision and rejects the old one.
