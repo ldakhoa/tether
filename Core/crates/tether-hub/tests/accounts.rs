@@ -764,6 +764,113 @@ async fn legacy_invites_can_be_revoked_and_expired_links_are_not_listed() {
     }
 }
 
+#[tokio::test]
+async fn account_links_survive_the_pre_issuer_upgrade_and_explicit_revocation_is_durable() {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    // Exercise two independent upgrades. Redeeming the same synthetic inputs in
+    // the control proves a later 403 isn't just a malformed historical fixture.
+    for revoke in [false, true] {
+        let mut fleet = Fleet::start("upgrade-links").await;
+        let admin = cookie(action(&fleet, "", setup()).await);
+        let viewer =
+            cookie(action(&fleet, "", accept(&invite(&fleet, &admin, "viewer").await)).await);
+        let target = fleet.get("/api/account", &viewer).await.json()["profile"]["id"].clone();
+        fleet.stop().await;
+
+        // 0c9acf3a stored these records in hub.json's team.links, separately
+        // from shared invites and sessions.json. Pin its encoding independently
+        // of the current writer. Neither kind of link recorded an issuer.
+        let file = fleet.state_dir.join("hub.json");
+        let mut state: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let invite = URL_SAFE_NO_PAD.encode([0xa5; 32]);
+        let reset = URL_SAFE_NO_PAD.encode([0x5a; 32]);
+        let hash = |secret: &str| {
+            URL_SAFE_NO_PAD.encode(ring::digest::digest(
+                &ring::digest::SHA256,
+                secret.as_bytes(),
+            ))
+        };
+        let now = chrono::Utc::now().timestamp();
+        state["team"]["links"] = json!([
+            {"hash":hash(&invite),"email":"new@example.com","role":"qa",
+                "reset":null,"expires":now+7*86400},
+            {"hash":hash(&reset),"email":"tester@example.com","role":"viewer",
+                "reset":target,"expires":now+7200}
+        ]);
+        std::fs::write(&file, state.to_string()).unwrap();
+        fleet.restart().await;
+
+        let before = fleet.get("/api/account", &admin).await.json();
+        // Force the current writer to round-trip both still-pending records.
+        let rename = json!({"action":"workspace","name":"Upgrade"});
+        assert_eq!(action(&fleet, &admin, rename).await.status, StatusCode::OK);
+        fleet.restart().await;
+        let settings = fleet.get("/api/account", &admin).await.json();
+        assert_eq!(settings["workspace"], "Upgrade");
+        let viewer_settings = fleet.get("/api/account", &viewer).await.json();
+        assert_eq!(viewer_settings["profile"]["id"], target);
+        let public = fleet.get("/api/account", "").await.json();
+        let stored = std::fs::read_to_string(&file).unwrap();
+        for (index, key, secret, kind) in [
+            (0, "invitations", &invite, "revoke_invitation"),
+            (1, "password_resets", &reset, "revoke_reset"),
+        ] {
+            let original = &state["team"]["links"][index];
+            let id = settings[key][0]["id"].as_str().unwrap();
+            assert_eq!(settings[key], before[key]);
+            assert_eq!(
+                settings[key],
+                json!([{"id":id, "email":original["email"], "role":original["role"],
+                    "issuer":null, "expires":original["expires"]}])
+            );
+            for view in [&viewer_settings, &public] {
+                assert!(view.get(key).is_none() && !view.to_string().contains(id));
+            }
+            assert!(!stored.contains(secret) && !stored.contains(id));
+            let digest = original["hash"].as_str().unwrap();
+            assert!(stored.contains(digest));
+            for view in [&before, &settings, &viewer_settings, &public] {
+                let body = view.to_string();
+                assert!(!body.contains(secret) && !body.contains(digest));
+            }
+            let request = json!({"action":kind,"id":id});
+            assert_eq!(
+                action(&fleet, &viewer, request.clone()).await.status,
+                StatusCode::FORBIDDEN
+            );
+            if revoke {
+                assert_eq!(action(&fleet, &admin, request).await.status, StatusCode::OK);
+            }
+        }
+
+        fleet.restart().await;
+        for secret in [&invite, &reset] {
+            let request = json!({
+                "action":"accept","secret":secret,"name":"New","password":"changed password"
+            });
+            let answer = action(&fleet, "", request).await;
+            if revoke {
+                assert_eq!(answer.status, StatusCode::FORBIDDEN);
+                assert!(answer.header("set-cookie").is_none());
+            } else {
+                let issued = cookie(answer);
+                let member = fleet.get("/api/account", &issued).await.json();
+                if secret == &reset {
+                    assert_eq!(member["profile"]["id"], target);
+                } else {
+                    assert_eq!(member["profile"]["email"], "new@example.com");
+                    assert_eq!(member["profile"]["role"], "qa");
+                }
+            }
+        }
+        let empty = fleet.get("/api/account", &admin).await.json();
+        assert_eq!(empty["invitations"], json!([]));
+        assert_eq!(empty["password_resets"], json!([]));
+    }
+}
+
 async fn api(fleet: &Fleet, token: &str) -> StatusCode {
     fleet
         .send(
