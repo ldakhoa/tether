@@ -455,6 +455,8 @@ E417 CI-FRAME L4-PROOF SAFE-RENEW · .github/workflows/fleet-frame.yml. [Xcode 2
 
 E418 CI-FRAME U4 · Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/test-flow-fleet.mjs. Run ios-frame with TETHER_TEST_FLEET_RACE, TETHER_TEST_FLEET_INPUT and TETHER_TEST_FLEET_KEYBOARD set to 1. No guest setting changes or extra install, launch or input. No changes to production service readiness, authorization, renewal or timeout behavior.
 
+E419 CI-FRAME L4-PROOF SAFE-RENEW · Scripts/fixtures/fleet-simulator{,.test}.mjs and Scripts/test-flow-fleet.mjs. Use the E418 frame command. Verify one boot, original name, UDID, state and data directory before access, with no repeated inventory on timeout. See the linked GitHub job for the independent cold and private suites.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

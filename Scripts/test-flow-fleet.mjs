@@ -1890,8 +1890,12 @@ if (process.env.TETHER_LIVE_FRAME) {
             if (iosFrame) {
                 assert.equal(process.env.TETHER_HEAVY_HELD, '1')
                 preboot = () => {
-                    assert.ok(performance.now() - started < frameBudget, 'frame setup exceeded budget')
+                    const before = performance.now()
+                    assert.ok(before - started < frameBudget, 'frame setup exceeded budget')
                     const boot = bootFrameSimulator({ id, name: liveName }, deviceSet)
+                    const verified = performance.now()
+                    context.diagnostic('Frame inventory checks took ' + Math.round(verified - before - boot) + ' ms')
+                    assert.ok(verified - started - boot < frameBudget, 'frame inventory exceeded runtime budget')
                     context.after(() => {
                         assert.ok(performance.now() - started - boot - prepared < frameBudget, 'frame exceeded runtime budget')
                     })

@@ -43,7 +43,7 @@ test('frame boot brackets exactly one bounded helper invocation with inventory c
             assert.deepEqual(args.slice(2), ['boot', name, id])
             return
         }
-        assert.equal(options.timeout, 30_000)
+        assert.equal(options.timeout, calls.length === 1 ? 30_000 : 120_000)
         return JSON.stringify(inventory(calls.length === 1 ? row : { ...row, state: 'Booted' }))
     })
     assert.ok(elapsed >= 0)
@@ -71,28 +71,55 @@ test('frame boot stops on substitution, failed boot, or stale post-boot inventor
     }
 })
 
-test('only a post-boot list timeout gets one fresh read without replaying the boot', () => {
-    for (const fault of ['recovered', 'preboot', 'repeated', 'replaced', 'malformed', 'failed']) {
+test('a slow post-boot list can finish without restarting simctl or excluding its time from the frame budget', () => {
+    let ms = 0
+    const calls = []
+    const elapsed = bootFrameSimulator(target, '/tmp/set', (file, args, options) => {
+        if (file === '/usr/bin/python3') {
+            calls.push('boot')
+            ms += 115_000
+            return
+        }
+        assert.deepEqual(args, ['simctl', 'list', 'devices', '-j'])
+        assert.equal(options.killSignal, 'SIGKILL')
+        assert.equal(options.stdio, 'pipe')
+        const before = calls.length === 0
+        calls.push('list')
+        const duration = before ? 200 : 75_000
+        if (duration >= options.timeout) throw Object.assign(new Error(), { code: 'ETIMEDOUT' })
+        ms += duration
+        return JSON.stringify(inventory(before ? row : { ...row, state: 'Booted' }))
+    }, () => ms)
+    assert.deepEqual(calls, ['list', 'boot', 'list'])
+    assert.equal(elapsed, 115_000)
+    assert.equal(ms - elapsed, 75_200)
+})
+
+test('inventory errors and late replies stop before dispatch with no stale fallback, replay or output leak', () => {
+    for (const fault of ['pre-timeout', 'pre-late', 'timeout', 'late', 'replaced', 'malformed', 'failed']) {
         let reads = 0
         let boots = 0
+        let ms = 0
         const run = (file, args, options) => {
             if (file === '/usr/bin/python3') {
                 boots++
                 return
             }
             reads++
-            assert.deepEqual(args, ['simctl', 'list', 'devices', '-j'])
-            assert.equal(options.timeout, 30_000)
-            if (reads === 1 && fault !== 'preboot') return JSON.stringify(inventory(row))
+            if (reads === 1 && !fault.startsWith('pre-')) return JSON.stringify(inventory(row))
             if (fault === 'malformed') return 'private-response'
             if (fault === 'failed') throw new Error('private-response')
-            if (reads < 3 || fault === 'repeated') throw Object.assign(new Error('private-response'), { code: 'ETIMEDOUT' })
-            return JSON.stringify(inventory({ ...row, name: fault === 'replaced' ? 'other' : name, state: 'Booted' }))
+            if (fault.endsWith('timeout')) throw Object.assign(new Error('private-response'), { code: 'ETIMEDOUT' })
+            if (fault.endsWith('late')) ms += options.timeout
+            return JSON.stringify(inventory(reads === 1 ? row :
+                { ...row, name: fault === 'replaced' ? 'private-response' : name, state: 'Booted' }))
         }
-        const boot = () => bootFrameSimulator(target, '/tmp/set', run)
-        if (fault === 'recovered') boot()
-        else assert.throws(boot, error => !error.message.includes('private-response'))
-        assert.equal(boots, fault === 'preboot' ? 0 : 1)
-        assert.equal(reads, fault === 'preboot' ? 1 : ['malformed', 'failed'].includes(fault) ? 2 : 3)
+        assert.throws(() => bootFrameSimulator(target, '/tmp/set', run, () => ms), error => {
+            assert.doesNotMatch(error.message, /private-response/)
+            if (fault.endsWith('timeout') || fault.endsWith('late')) assert.match(error.message, /inventory timed out/)
+            return true
+        })
+        assert.equal(boots, fault.startsWith('pre-') ? 0 : 1)
+        assert.equal(reads, boots + 1)
     }
 })
