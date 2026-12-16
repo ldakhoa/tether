@@ -102,6 +102,11 @@ jobs:
         env:
           TETHER_TEST_SHARED_COMMAND_LOSS: '1'
         run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify managed AVD exit before external cleanup after daemon loss
+        env:
+          TETHER_TEST_SHARED_COMMAND_LOSS: '1'
+          TETHER_TEST_AVD_IDLE_EXIT: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify shared Android boot interruption before command dispatch
         env:
           TETHER_TEST_SHARED_BOOT_LOSS: '1'

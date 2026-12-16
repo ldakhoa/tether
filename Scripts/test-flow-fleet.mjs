@@ -58,6 +58,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const worker = android && suite && process.env.TETHER_TEST_FLEET_WORKER === '1'
     const sharedHubLoss = process.env.TETHER_TEST_SHARED_HUB_LOSS === '1'
     const commandLoss = process.env.TETHER_TEST_SHARED_COMMAND_LOSS === '1'
+    const idleExit = process.env.TETHER_TEST_AVD_IDLE_EXIT === '1'
+    if (idleExit) assert.ok(android && commandLoss, 'idle exit requires Android command loss')
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
     const localBootLoss = process.env.TETHER_TEST_LOCAL_BOOT_LOSS === '1'
     const browserBootLoss = process.env.TETHER_TEST_BROWSER_BOOT_LOSS === '1'
@@ -367,7 +369,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         ...(deviceSet ? ['--device-set', deviceSet] : []), ...(liveName ? ['--json'] : []),
         ...(liveName ? [] : ['--demo']), '--no-real-devices', '--no-device-sound', '--detached', '--web-port', '0',
         '--allow-display-sleep', '--hub', daemonOrigin, '--state-dir', state, '--socket', endpoint,
-        '--fleet-agent-access', ...(dedicated || worker || privateIOS ? ['--fleet-agents-only'] : []),
+        '--fleet-agent-access', ...(dedicated || worker || privateIOS || idleExit ? ['--fleet-agents-only'] : []),
+        ...(idleExit ? ['--fleet-avd-idle-exit'] : []),
         ...(privateIOS ? ['--fleet-worker-idle', '5m', '--fleet-simulator',
             'com.apple.CoreSimulator.SimDeviceType.iPhone-17@com.apple.CoreSimulator.SimRuntime.iOS-' + process.env.FLOW_IOS] : []),
         ...(warm ? ['--fleet-worker-warm'] : []),
@@ -1414,6 +1417,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.ok(Number.isSafeInteger(driverPID) && driverPID > 1)
             process.kill(driverPID, 0)
             assert.equal(child.exitCode, null)
+            const interruptedAt = performance.now()
             const { row } = await verifyQuarantine({
                 daemon, marker, pending: target, challenger, inventoryRows, until, progress,
                 restart: () => { daemon = startDaemon(); return daemon },
@@ -1430,12 +1434,15 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             // The disposable device wrapper verifies process exit after teardown.
             if (guest) {
                 writeFileSync(join(process.env.ANDROID_AVD_HOME, 'command-loss.pid'), String(pid), { flag: 'wx' })
-                for (let i = 0; i < 30 && !guest.gone(pid); i++) {
+                for (let i = 0; i < (idleExit ? 245 : 30) && !guest.gone(pid); i++) {
                     await delay(1000)
                     assert.equal((await row())?.state, 'unavailable')
                     assert.ok(existsSync(marker))
                 }
-                progress(guest.gone(pid) ? 'Shared emulator exited before teardown'
+                if (idleExit) {
+                    assert.ok(guest.gone(pid), 'managed AVD survived its SDK idle deadline')
+                    progress('Managed AVD exited before wrapper cleanup after ' + Math.ceil(performance.now() - interruptedAt) + ' ms')
+                } else progress(guest.gone(pid) ? 'Shared emulator exited before teardown'
                     : 'Shared emulator still running after 30 seconds, external cleanup required')
             }
             assert.equal((await row()).state, 'unavailable')
@@ -1703,6 +1710,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         : suite ? `live device sends a watch frame during a ${warm ? 'warm' : 'cold'} external suite`
         : 'live device sends its first watch frame through the hub'
     const suiteTimeout = privateIOS ? 1_800_000 : process.env.TETHER_TEST_SUITE_TIMEOUT === '1' ? 810_000 : process.env.TETHER_TEST_FLEET_WORKER === '1' ? 720_000
+        : process.env.TETHER_TEST_AVD_IDLE_EXIT === '1' ? 575_000
         : process.env.TETHER_TEST_IOS_LOGIN === '1' ? 780_000 : 330_000
     // The bounded Python boot (30s inventory + 360s bootstatus) used to run
     // outside Node. Keep the original frame budget for everything else.

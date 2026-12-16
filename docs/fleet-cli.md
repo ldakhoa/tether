@@ -581,6 +581,11 @@ TETHER_TEST_SHARED_COMMAND_LOSS=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh i
 TETHER_TEST_SHARED_COMMAND_LOSS=1 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
 ```
 
+To require SDK exit **before** wrapper cleanup on a reusable agents-only
+Android host, add `TETHER_TEST_AVD_IDLE_EXIT=1` to the Android command.
+This enables `--fleet-avd-idle-exit` and polls for the original emulator
+process to disappear while the device stays quarantined.
+
 After the native identity check, a Watch frame and a rejected competing
 runner, the harness kills only its temporary daemon. The driver must exit
 without writing JUnit, Watch must end and the hub must show an aborted run
