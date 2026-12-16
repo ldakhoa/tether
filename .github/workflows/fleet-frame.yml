@@ -73,11 +73,13 @@ jobs:
         run: make standalone-cli fleet-cli
       - name: Receive a simulator frame over an authenticated Fleet watch connection
         env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_FLEET_RACE: '1'
         run: bash Scripts/test-flow-live.sh ios-frame
       - name: Verify a cold iOS suite, native identity, live frame and JUnit results
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
           TETHER_TEST_IOS_LOGIN: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
       - name: Check pool contention and stopped simulator provisioning and retirement
@@ -100,6 +102,8 @@ jobs:
           /usr/bin/python3 -I Scripts/fixtures/check_fleet_slots.py --simulator "$reports"/simulator*.xml
       - name: Verify login isolation across two single-use iOS leases
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          TETHER_HEAVY_INHERIT_PRIORITY: '1'
         run: bash Scripts/test-flow-live.sh ios-private-suite
       - name: Verify Mac lease expiry, interrupted starts and cleanup barriers
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
