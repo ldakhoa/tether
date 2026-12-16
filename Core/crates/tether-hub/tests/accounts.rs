@@ -358,6 +358,116 @@ async fn pending(fleet: &Fleet, admin: &str) -> Vec<Value> {
         .clone()
 }
 
+// Exercise both links over separate HTTP connections, using distinct names
+// and passwords so a second write cannot hide behind a single successful reply.
+async fn redeem_once_across_restarts(
+    fleet: &mut Fleet,
+    admin: &str,
+    link: &Value,
+    list: &str,
+) -> (Value, &'static str) {
+    let before = fleet.get("/api/account", admin).await.json();
+    assert_eq!(before[list].as_array().unwrap().len(), 1);
+    fleet.restart().await;
+    let restored = fleet.get("/api/account", admin).await.json();
+    assert!(restored[list] == before[list]);
+
+    let attempts = [
+        ("Alex", "first test password"),
+        ("Blair", "second test password"),
+    ];
+    let request = |(name, password): (&str, &str)| {
+        let mut body = accept(link);
+        body["name"] = json!(name);
+        body["password"] = json!(password);
+        body
+    };
+    let (left, right) = tokio::join!(
+        action(fleet, "", request(attempts[0])),
+        action(fleet, "", request(attempts[1]))
+    );
+    let (winner, loser, index) = if left.status == StatusCode::OK {
+        (left, right, 0)
+    } else {
+        (right, left, 1)
+    };
+    assert_eq!(winner.status, StatusCode::OK);
+    assert_eq!(loser.status, StatusCode::FORBIDDEN);
+    assert!(loser.header("set-cookie").is_none());
+    let session = cookie(winner);
+    let settings = fleet.get("/api/account", &session).await.json();
+    assert_eq!(settings["other_sessions"], 0);
+    let profile = &settings["profile"];
+    assert_eq!(profile["email"], "tester@example.com");
+    assert!(profile["id"].is_string());
+
+    fleet.restart().await;
+    let replay = action(fleet, "", accept(link)).await;
+    assert_eq!(replay.status, StatusCode::FORBIDDEN);
+    assert!(replay.header("set-cookie").is_none());
+    let team = fleet.get("/api/account", admin).await.json();
+    assert!(team[list].as_array().unwrap().is_empty());
+    let members = team["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(profile) && members.contains(&before["profile"]));
+    let restored = fleet.get("/api/account", &session).await.json();
+    assert!(restored["profile"] == *profile);
+    assert_eq!(restored["other_sessions"], 0);
+
+    let login = |password: &str| json!({"action":"sign_in","email":"tester@example.com","password":password});
+    let denied = action(fleet, "", login(attempts[1 - index].1)).await;
+    assert_eq!(denied.status, StatusCode::UNAUTHORIZED);
+    assert!(denied.header("set-cookie").is_none());
+    let signed_in = cookie(action(fleet, "", login(attempts[index].1)).await);
+    assert!(fleet.get("/api/account", &signed_in).await.json()["profile"] == *profile);
+    (profile.clone(), attempts[index].0)
+}
+
+#[tokio::test]
+async fn account_link_invitation_creates_only_the_winning_member_across_restarts() {
+    let mut fleet = Fleet::start("invitation-race").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let link = invite(&fleet, &admin, "qa").await;
+    let (profile, winner) =
+        redeem_once_across_restarts(&mut fleet, &admin, &link, "invitations").await;
+    assert_eq!(profile["role"], "qa");
+    assert_eq!(profile["name"], winner);
+}
+
+#[tokio::test]
+async fn account_link_reset_keeps_the_same_member_and_only_the_winning_password_across_restarts() {
+    let mut fleet = Fleet::start("reset-race").await;
+    let admin = cookie(action(&fleet, "", setup()).await);
+    let tester = cookie(
+        action(
+            &fleet,
+            "",
+            accept(&invite(&fleet, &admin, "developer").await),
+        )
+        .await,
+    );
+    let original = fleet.get("/api/account", &tester).await.json()["profile"].clone();
+    let create = json!({"action":"token","name":"Runner","days":7,"host":false,"write":true});
+    let issued = action(&fleet, &tester, create).await.json();
+    let token = issued["token"].as_str().unwrap();
+    let reset = json!({"action":"reset","id":original["id"]});
+    let link = action(&fleet, &admin, reset).await.json();
+    assert_eq!(api(&fleet, token).await, StatusCode::OK);
+    let (profile, _) =
+        redeem_once_across_restarts(&mut fleet, &admin, &link, "password_resets").await;
+    assert!(profile == original);
+    assert_eq!(
+        fleet.get("/api/fleet", &tester).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(api(&fleet, token).await, StatusCode::UNAUTHORIZED);
+    let old = json!({"action":"sign_in","email":"tester@example.com","password":"new password"});
+    assert_eq!(
+        action(&fleet, "", old).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
 #[tokio::test]
 async fn pending_invitations_are_private_and_replacements_have_distinct_ids() {
     let mut fleet = Fleet::start("pending-links").await;
