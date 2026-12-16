@@ -597,24 +597,44 @@ fn rank_parallel(devices: &mut Vec<Device>, limit: usize) {
 }
 
 pub(super) fn group_queued(devices: &mut Vec<Selection>, workers: usize) {
-    // Preserve the ranked primaries. Straight round robin can undo host
-    // spreading: A1 B1 A2 B2 leaves each worker waiting on just one Mac.
-    // Fill the shortest lists first, preferring fewer tickets on this Mac.
-    // Start at the original slot so ties keep their round-robin order.
+    // Fix the ranked primaries. Plan only the alternatives (at most three
+    // per worker) so each list can still be emitted in discovery rank order.
     let remaining = devices.split_off(workers);
-    for (index, candidate) in remaining.into_iter().enumerate() {
+    let mut slots = Vec::with_capacity(remaining.len());
+    for (index, candidate) in remaining.iter().enumerate() {
         let start = index % workers;
-        let slot = (start..workers)
-            .chain(0..start)
+        let order = || (start..workers).chain(0..start);
+        let count = |slot: usize, host: &str| {
+            usize::from(devices[slot].host == host)
+                + (0..index)
+                    .filter(|&k| slots[k] == slot && remaining[k].host == host)
+                    .count()
+        };
+        let shortest = order()
             .min_by_key(|&i| {
-                let primary = &devices[i];
-                let same_host = std::iter::once(primary)
-                    .chain(&primary.alternatives)
-                    .filter(|target| target.host == candidate.host)
-                    .count();
-                (primary.alternatives.len(), same_host)
+                let size = slots.iter().filter(|&&slot| slot == i).count();
+                (size, count(i, &candidate.host))
             })
             .expect("an alternative requires a primary");
+
+        // A B C B would put both B tickets on the second worker. If a longer
+        // list has fewer B tickets, move its lowest-ranked surplus alternative
+        // to the shorter list and give it B instead. Never move a primary.
+        let copies = count(shortest, &candidate.host);
+        let slot = if copies > 0
+            && let Some(other) = order().find(|&i| count(i, &candidate.host) < copies)
+            && let Some(k) = (0..index).rev().find(|&k| {
+                let host = &remaining[k].host;
+                slots[k] == other && count(other, host) > count(shortest, host)
+            }) {
+            slots[k] = shortest;
+            other
+        } else {
+            shortest
+        };
+        slots.push(slot);
+    }
+    for (slot, candidate) in slots.into_iter().zip(remaining) {
         devices[slot].alternatives.push(candidate);
     }
 }
@@ -735,11 +755,53 @@ mod scheduling_tests {
     }
 
     #[test]
+    fn queued_workers_share_the_only_mac_with_two_devices() {
+        // Ranking yields A B C B. Giving C to the first worker by default
+        // strands both B tickets on the second worker if only B releases.
+        assert_eq!(
+            queued(2, &["a", "b", "b", "c"], ""),
+            [["a0", "b2"], ["b1", "c3"]]
+        );
+    }
+
+    #[test]
+    fn queued_workers_spread_supply_even_across_a_partial_last_round() {
+        // Moving the last B would duplicate B on the second worker.
+        // Move the earlier D instead, keeping each worker's alternatives ranked.
+        let groups = queued(3, &["a", "b", "b", "b", "c", "c", "c", "d"], "");
+        assert_eq!(
+            groups,
+            [
+                vec!["a0", "b3", "c6"],
+                vec!["b1", "d7", "c5"],
+                vec!["c4", "b2"]
+            ]
+        );
+    }
+
+    #[test]
     fn queued_workers_spread_a_partial_round_without_duplicating_tickets() {
         let groups = queued(2, &["a", "b", "a"], "");
         assert_eq!(groups, [vec!["a0"], vec!["b1", "a2"]]);
         let full = queued(2, &["a", "b", "a", "b", "a", "b", "a", "b", "a"], "");
         assert_eq!(full, [["a0", "b3", "a4", "b7"], ["b1", "a2", "b5", "a6"]]);
+    }
+
+    #[test]
+    fn full_width_plan_keeps_four_distinct_targets_per_worker() {
+        let mut hosts = vec!["a"];
+        hosts.extend(["b"; 16]);
+        hosts.extend(["c"; 16]);
+        hosts.extend(["d"; 32]);
+        let groups = queued(16, &hosts, "d");
+        assert_eq!(groups.len(), 16);
+        assert_eq!(groups.iter().flatten().collect::<HashSet<_>>().len(), 64);
+        for group in groups {
+            assert_eq!(group.len(), 4);
+            for host in ['b', 'c'] {
+                assert_eq!(group.iter().filter(|row| row.starts_with(host)).count(), 1);
+            }
+        }
     }
 
     #[test]
