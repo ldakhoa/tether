@@ -1,6 +1,7 @@
 // Darwin ps reports cumulative process CPU time, rounded to centiseconds,
 // and resident memory in KiB. Capture only verified harness-owned PIDs.
 import assert from 'node:assert/strict'
+import { cpus } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -49,4 +50,62 @@ export async function sampleWindow(processes, check = () => {}) {
         result[name] = { cpuMs, rssKiB }
     }
     return result
+}
+
+// Context for slow hosted boots. The timer is in the Node harness, not the
+// supervised CLI. CPU counters include every process on this runner.
+export function monitorRunner({ now = () => performance.now(), read = cpus, schedule = setInterval } = {}) {
+    const start = now()
+    let previous = start
+    let samples = 0
+    let maxGapMs = 0
+    let maxGapEndMs = 0
+    let gapsOver5s = 0
+    function counters() {
+        try {
+            const cores = read()
+            if (!cores.length) return
+            let active = 0, idle = 0
+            for (const { times } of cores) {
+                active += times.user + times.nice + times.sys + times.irq
+                idle += times.idle
+            }
+            if ([active, idle].every(n => Number.isSafeInteger(n) && n >= 0)) {
+                return { active, idle, cores: cores.length }
+            }
+        } catch {
+            // Diagnostics must not replace the original suite failure.
+        }
+    }
+    const initial = counters()
+    function sample() {
+        const at = now()
+        const gap = at - previous
+        previous = at
+        if (gap > maxGapMs) {
+            maxGapMs = gap
+            maxGapEndMs = Math.round(at - start)
+        }
+        if (gap > 5000) gapsOver5s++
+    }
+    const timer = schedule(() => {
+        samples++
+        sample()
+    }, 1000)
+    timer.unref()
+    return () => {
+        clearInterval(timer)
+        sample()
+        const final = counters()
+        const result = { elapsedMs: Math.round(previous - start), samples, maxGapMs: Math.round(maxGapMs), maxGapEndMs, gapsOver5s }
+        if (initial && final && initial.cores === final.cores) {
+            const busy = final.active - initial.active
+            const idle = final.idle - initial.idle
+            if (busy >= 0 && idle >= 0 && busy + idle > 0) {
+                result.cores = initial.cores
+                result.hostBusyPercent = Math.round(1000 * busy / (busy + idle)) / 10
+            }
+        }
+        return result
+    }
 }

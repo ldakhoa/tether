@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readProcesses } from './fleet-resources.mjs'
+import { monitorRunner, readProcesses } from './fleet-resources.mjs'
 
 const hub = { pid: 21, exitCode: null, signalCode: null }
 
@@ -23,4 +23,42 @@ test('emulator samples must belong to the original worker throughout the window'
     const guest = { pid: 42, expectedParent: 21 }
     assert.deepEqual(readProcesses('42 21 0:00.01 8192', { guest }), { guest: { cpuMs: 10, rssKiB: 8192 } })
     assert.throws(() => readProcesses('42 1 0:00.01 8192', { guest }), /no longer belongs/)
+})
+
+function observe(initial, final) {
+    let tick
+    let time = 0
+    const end = monitorRunner({
+        read: () => time ? final() : initial,
+        now: () => time,
+        schedule: (fn, interval) => {
+            assert.equal(interval, 1000)
+            tick = fn
+            return { unref() {} }
+        },
+    })
+    time = 1000
+    tick()
+    time = 6000
+    tick()
+    time = 11600
+    return end()
+}
+
+test('runner context includes the final stall and aggregate busy CPU across cores', () => {
+    const core = (user, idle) => ({ model: 'private', times: { user, sys: 0, irq: 0, nice: 0, idle } })
+    assert.deepEqual(observe([core(10, 20), core(20, 10)], () => [core(60, 70), core(120, 10)]), {
+        elapsedMs: 11600, samples: 2, maxGapMs: 5600, maxGapEndMs: 11600, gapsOver5s: 1,
+        cores: 2, hostBusyPercent: 75,
+    })
+})
+
+test('missing, reset or changing CPU counters never mask the suite outcome', () => {
+    const core = { times: { user: 100, sys: 0, irq: 0, nice: 0, idle: 20 } }
+    for (const read of [() => [], () => [core], () => [core, core], () => [{}],
+        () => [{ times: { ...core.times, user: 1, idle: 150 } }], () => { throw Error('private') }]) {
+        assert.deepEqual(observe([core], read), {
+            elapsedMs: 11600, samples: 2, maxGapMs: 5600, maxGapEndMs: 11600, gapsOver5s: 1,
+        })
+    }
 })

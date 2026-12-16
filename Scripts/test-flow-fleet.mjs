@@ -1179,9 +1179,11 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const hostProcess = daemon
         const hubOffset = relayProcess.errors.length
         const hostOffset = hostProcess.errors.length
+        const monitor = iosLogin ? (await import('./fixtures/fleet-resources.mjs')).monitorRunner() : null
         try {
             return await runExternalSuite(target, previousRun)
         } finally {
+            if (monitor) context.diagnostic('Suite runner ' + JSON.stringify(monitor()))
             const relay = proofStages(relayProcess.errors.slice(hubOffset), 'hub')
             const hostLog = hostProcess.errors.slice(hostOffset)
             const host = proofStages(hostLog, 'host')
