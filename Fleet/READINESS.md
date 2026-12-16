@@ -1829,6 +1829,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E298 · UX1–3 · 294a4b71 uses Web Remote blues for active navigation and focus (#007aff light, #0a84ff dark), links (#0066d6 and #4da3ff) and darker primary fills (#006ee6, hover #0066d6) for 4.80 and 5.42 to 1 contrast with white. No changes to Web Remote, canvas or status colors. Local make test-fleet-web passed 144/144. Chrome setup at 390 px verified link, focus and button hover. Builds at 320, 390 and 1280 CSS px in both schemes verified computed active icon and Upload Build colors with no horizontal document overflow. Desktop icon and setup hover overrides found and fixed during verification. Viewport emulation only. Physical mobile and hosted verification remain open.
 
+- E299 · PERF / L1 · cef73537, 59414f2e. Local TETHER_HANDOFF_SAMPLES=100 over loopback MCP and Caddy WSS passed 100/100 on iOS 26.3 then 100/100 on Android 15. Each handoff required the pinned target, no grant before release started, a fresh Watch PNG and retirement of the previous URL. Final release returned the same revision to free. Release start to grant p95 17.21 / 4.50 ms and grant to PNG p95 306.12 / 246.51 ms respectively. See WATCH-MEASUREMENTS.md for setup, tails, CPU and RSS. Memory pressure reached warning during iOS. Single Mac, one warm device, no WAN or density inference. Hosted multi-Mac and sustained load remain open.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

@@ -250,6 +250,7 @@ E295 P0-02 / P0-03 / P0-04 / P1-02 · Hosted 6ca38063 passed frame, cold shared 
 E296 L3 / L4 / P1-01 · 062b6aa6 and 7d53ce97 recheck a previously saturated Mac without moving existing tickets or extending their deadline.
 E297 AUTH / L1 / L3 · bf405c21 retires idle Watch feeds and blocked sends. ba6a03cd verifies queued QA tokens stay invalid after immediate role restoration.
 E298 User-reported purple dashboard to blue Web Remote transition. Reference Packages/TetherRemote/Web/src/style.css and local Chrome against an isolated hub.
+E299 PERF · Local alternating QA and admin MCP grants, Scripts/test-flow-fleet.mjs at cef73537. Fleet/WATCH-MEASUREMENTS.md and anonymized handoffs-2026-12-16.jsonl at 59414f2e.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
