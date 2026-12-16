@@ -488,6 +488,18 @@ FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite
 FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-suite
 ```
 
+Set `TETHER_TEST_SUITE_VIDEO=1` on either shared suite command above to
+check recording on macOS. The test downloads the authenticated MP4 after
+shutdown and uses AVFoundation through `xcrun swift` to decode a frame near
+the midpoint. It requires a single H.264 video track, no audio and the
+native portrait dimensions. The driver checks the assigned simulator's
+model against known iPhone display sizes or queries Android's physical
+display size with `wm size`. Only the first JUnit case should own the video.
+If the hub volume is below its free space reserve, set
+`TETHER_TEST_VIDEO_TMPDIR` to an existing writable directory on another
+volume with enough space. The test creates a temporary hub directory
+there and removes it after the test processes exit.
+
 The iOS check uses an installed iPhone 17 runtime. Android uses the Google APIs arm64
 image for the selected API. Each check creates its own virtual device and loopback hub,
 starts the suite with the device shut down, and verifies the driver's UDID or adb serial.

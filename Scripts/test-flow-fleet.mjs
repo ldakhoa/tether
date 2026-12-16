@@ -53,6 +53,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.match(process.env.FLOW_IOS, /^\d{2}-\d+$/)
         assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1')
     }
+    const suiteVideo = process.env.TETHER_TEST_SUITE_VIDEO === '1'
+    if (suiteVideo) assert.ok(liveName && suite && !worker && !privateIOS, 'suite video requires a disposable shared test device')
     const iosLogin = privateIOS || process.env.TETHER_TEST_IOS_LOGIN === '1'
     if (iosLogin) assert.ok(liveName && !android && suite, 'iOS login requires a live iOS suite')
     const loginProbe = process.env.TETHER_TEST_FLEET_LOGIN === '1'
@@ -93,6 +95,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.equal(process.env.TETHER_SIM_HELD, '1')
         assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'a single-use worker cannot serve two jobs')
     }
+    const videoRoot = suiteVideo && process.env.TETHER_TEST_VIDEO_TMPDIR
+    const hubState = videoRoot ? mkdtempSync(join(realpathSync(videoRoot), 'tf-video-')) : join(directory, 'hub')
     const children = []
     context.after(async () => {
         for (const child of children.reverse()) {
@@ -109,6 +113,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         if (privateIOS && existsSync(privateSet) && !ios.emptySet(privateSet)) {
             throw new Error('Unconfirmed simulator retirement. Inspect ' + directory)
         }
+        if (videoRoot) rmSync(hubState, { recursive: true, force: true })
         rmSync(directory, { recursive: true, force: true })
     })
     function start(binary, args, variables = {}) {
@@ -140,7 +145,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     }
     let publicOrigin
     const serve = (listen, env) => start('tether', [
-        'hub', 'serve', '--listen', listen, '--state-dir', 'hub',
+        'hub', 'serve', '--listen', listen, '--state-dir', hubState,
         '--load-limit', 'off', '--agent-devices', String(cap),
         ...(publicOrigin ? ['--public-origin', publicOrigin, '--trusted-proxies', '127.0.0.1'] : []),
     ], env)
@@ -237,7 +242,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         hub.kill('SIGINT')
         await hub.done
         assert.equal(hub.exitCode, 0)
-        writeFileSync(join(directory, 'hub', 'device-pools.json'), JSON.stringify([{
+        writeFileSync(join(hubState, 'device-pools.json'), JSON.stringify([{
             mac, mode: 'shared', tokens: [token], max_lease_seconds: leaseLimit,
         }]), { flag: 'wx' })
         hub = serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })
@@ -678,7 +683,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 await until('hub shutdown', () => hub.exitCode !== null || hub.signalCode !== null)
                 await hub.done
                 assert.equal(hub.exitCode, 0)
-                writeFileSync(join(directory, 'hub', 'device-pools.json'),
+                writeFileSync(join(hubState, 'device-pools.json'),
                     JSON.stringify([{ mac, mode: 'single_use', tokens: [qa], max_lease_seconds }]),
                     { flag: max_lease_seconds ? 'w' : 'wx' })
                 hub = serve(address, { TETHER_HUB_REQUIRE_DEVICE_POOLS: '1' })
@@ -1127,11 +1132,13 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const env = { ...deviceEnv, TETHER_HUB_API_TOKEN: control.token, TETHER_HUB_RUN_TOKEN: writer.token }
         if (worker) env.ANDROID_AVD_HOME = privateAVDs
         if (privateIOS) env.TETHER_SIM_DEVICE_SET = privateSet
+        if (suiteVideo) args.push('--share-video')
         const driver = resolve('Scripts/fixtures/fleet-driver.mjs')
         const child = start('tether-fleet', [...args, '--junit', 'suite.xml', '--share-live', '--',
             process.execPath, driver, android ? 'android' : 'ios', android ? target.name : privateIOS ? target.udid : process.env.TETHER_SIM_UDIDS,
             ...(worker ? [previousRun ? 'verify' : 'seed'] : []), ...(loginProbe ? ['login'] : []),
-            ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : [])], env)
+            ...(privateIOS ? ['ios-private', target.name] : iosLogin ? ['ios-login', liveName] : []),
+            ...(suiteVideo ? ['--native-size'] : [])], env)
         let reported = 0
         let bootCount = 0
         await until('suite driver to confirm its native device', async () => {
@@ -1254,6 +1261,24 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             progress(phase + ' confirmed by ' + (guest ? 'Android guest exit' : 'CoreSimulator') + ' with no pending shutdown markers')
         }
         if (!worker && !privateIOS) await confirmShutdown('first cold device shutdown')
+        if (suiteVideo) {
+            const [first, skipped] = completed.flows
+            assert.equal(first.suiteRecording, true)
+            assert.equal(first.video?.ended, true)
+            assert.equal(first.video.endReason, 'done')
+            assert.ok(!skipped.video && !skipped.suiteRecording)
+            const response = await read(`runs/${run.id}/flows/0/video`)
+            assert.equal(response.status, 200)
+            const bytes = Buffer.from(await response.arrayBuffer())
+            assert.equal(bytes.length, first.video.bytes)
+            const movie = join(directory, 'suite.mp4')
+            writeFileSync(movie, bytes, { flag: 'wx', mode: 0o600 })
+            const dimensions = execFileSync('xcrun', ['swift', 'Scripts/fixtures/check-suite-video.swift', movie],
+                { timeout: 60000, encoding: 'utf8', stdio: 'pipe' }).trim()
+            assert.match(dimensions, /^[1-9]\d*x[1-9]\d*$/)
+            assert.equal(dimensions, readFileSync(join(directory, 'native-size'), 'utf8'))
+            progress('Decoded native silent H.264 suite recording ' + dimensions)
+        }
         if (process.env.TETHER_TEST_SUITE_TIMEOUT === '1') {
             const hung = start('tether-fleet', [...args, '--command-timeout', '1', '--junit', 'partial.xml', '--',
                 '/bin/sh', '-ec', 'echo partial > partial.xml; sleep 30'], env)

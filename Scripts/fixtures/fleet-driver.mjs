@@ -5,7 +5,10 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const [platform, expected, isolation, loginProbe] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const measure = args.at(-1) === '--native-size'
+if (measure) args.pop()
+const [platform, expected, isolation, loginProbe] = args
 const { TETHER_DEVICE_ID: id, ANDROID_SERIAL: serial } = process.env
 assert.equal(process.env.TETHER_PLATFORM, platform)
 for (const key of ['TETHER_HUB_API_TOKEN', 'TETHER_HUB_RUN_TOKEN', 'TETHER_HUB_TOKEN']) {
@@ -17,6 +20,12 @@ if (platform === 'android') {
     const adb = join(process.env.ANDROID_HOME, 'platform-tools/adb')
     const output = execFileSync(adb, ['-s', serial, 'emu', 'avd', 'name'], { timeout: 10000, encoding: 'utf8' })
     assert.deepEqual(output.trim().split(/\r?\n/), [expected, 'OK'])
+    if (measure) {
+        const screen = execFileSync(adb, ['-s', serial, 'shell', 'wm', 'size'], { timeout: 10000, encoding: 'utf8' })
+        const size = /^Physical size: (\d+x\d+)$/m.exec(screen)?.[1]
+        assert.ok(size)
+        writeFileSync('native-size', size, { flag: 'wx' })
+    }
     if (isolation) {
         assert.match(expected, /^Fleet-CI-[0-9a-f-]{36}$/i)
         assert.ok(['seed', 'verify'].includes(isolation))
@@ -115,7 +124,18 @@ if (platform === 'android') {
         ? (await import('./ios-session/private.mjs')).privateCommands(set)
         : execFileSync
     const listing = JSON.parse(execute('xcrun', ['simctl', 'list', 'devices', ...(privateIOS ? [] : ['booted']), '-j'], { timeout: 30000 }))
-    assert.ok(Object.values(listing.devices).flat().some(device => device.udid === id))
+    const device = Object.values(listing.devices).flat().find(device => device.udid === id)
+    assert.ok(device)
+    if (measure) {
+        // Portrait panel dimensions of the two models created by test-flow-live.sh.
+        const sizes = new Map([
+            ['com.apple.CoreSimulator.SimDeviceType.iPhone-17', '1206x2622'],
+            ['com.apple.CoreSimulator.SimDeviceType.iPhone-16', '1179x2556'],
+        ])
+        const size = sizes.get(device.deviceTypeIdentifier)
+        assert.ok(size, 'unknown test simulator display')
+        writeFileSync('native-size', size, { flag: 'wx' })
+    }
     if (privateIOS || isolation === 'ios-login') {
         const { checkLogin } = await import('./ios-session/probe.mjs')
         if (privateIOS) console.error('worker check: ios private identity')
