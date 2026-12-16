@@ -1283,6 +1283,14 @@ confirming ownership and cleanup, use `rmdir` on that exact empty marker
 and restart Fleet. Leave unknown, linked or nonempty entries untouched.
 Never remove the parent folder to reset all devices.
 
+Keep `FleetShutdown` and each marker owned by the account running the
+Mac host with permissions `0700`. A running host checks the directory
+against its open handle. If the directory moves, becomes a link or loses
+its private permissions, new shared virtual device claims are blocked.
+Restarts under an existing hold also require the original marker. A
+replacement process cannot discover markers moved out of its state
+folder. Preserve the original state and investigate before restarting.
+
 A crash before the marker is written, unavailable storage, a changed
 state folder or a device rename can leave cleanup untracked. Check the
 native inventory after an unexpected exit. Fleet does not automatically

@@ -655,6 +655,62 @@ struct SessionCleanupTests {
         #expect(await replacement.agentCall("two") == nil)
     }
 
+    @Test(arguments: ["moved", "linked", "public"])
+    func changedShutdownJournalBlocksAdmissionAndRemoval(change: String) throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let marker = try store.begin("one")
+        let journal = root.appending(path: "FleetShutdown")
+        let saved = root.appending(path: "original")
+        if change == "public" {
+            try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: journal.path)
+        } else {
+            try manager.moveItem(at: journal, to: saved)
+            if change == "linked" {
+                try manager.createSymbolicLink(at: journal, withDestinationURL: saved)
+            } else {
+                try manager.createDirectory(at: journal, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o700])
+            }
+        }
+        #expect(store.pending("other"))
+        #expect(throws: (any Error).self) { try store.begin("other") }
+        #expect(throws: (any Error).self) { try marker.finish() }
+        if change == "public" {
+            try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: journal.path)
+        } else {
+            try manager.removeItem(at: journal)
+            try manager.moveItem(at: saved, to: journal)
+        }
+        #expect(store.pending("one"))
+        #expect(!store.pending("other"))
+        try marker.finish()
+    }
+
+    @Test func repeatedBootRequiresOriginalShutdownMarker() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let sessions = DeviceSessions(shutdownStore: store) { _ in Issue.record("Unowned shutdown") }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
+        await sessions.endStart("one", owner: "first")
+        let journal = root.appending(path: "FleetShutdown")
+        let key = try #require(manager.contentsOfDirectory(atPath: journal.path).first)
+        try manager.moveItem(at: journal.appending(path: key), to: root.appending(path: "original"))
+        let other = try store.begin("one")
+        #expect(await sessions.beginFlowStart("one", owner: "first", restart: true) != .granted)
+        #expect(await sessions.fleetInventory().unavailable["one"] != nil)
+        try other.finish()
+    }
+
     @Test func shutdownMarkersRefuseLinksAndNeverRemoveSubstitutedDirectories() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appending(path: UUID().uuidString)

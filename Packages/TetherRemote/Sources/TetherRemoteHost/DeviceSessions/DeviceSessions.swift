@@ -790,15 +790,17 @@ public actor DeviceSessions {
         if let shutdownStore {
             guard var hold = holds[deviceID], browser != nil ? hold.holder.person != nil : hold.holder == .agent(name: owner),
                   devices[deviceID]?.isReal == false else { return false }
-            if hold.bootMarker == nil {
-                do {
+            do {
+                if let marker = hold.bootMarker {
+                    try marker.verify()
+                } else {
                     hold.bootMarker = try shutdownStore.begin(deviceID)
                     holds[deviceID] = hold
-                } catch {
-                    failedShutdowns.insert(deviceID)
-                    publishCleanup()
-                    return false
                 }
+            } catch {
+                failedShutdowns.insert(deviceID)
+                publishCleanup()
+                return false
             }
         }
         let limit = owner == nil ? SessionAdmission.startLapsesAfter : SessionAdmission.fleetBootLapsesAfter
