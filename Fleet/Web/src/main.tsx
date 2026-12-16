@@ -119,6 +119,7 @@ function JumpTo({ model, onDismiss, showShortcuts, enabled }: {
 
 function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; enabled: boolean; toggle: (value: boolean) => void }) {
   const links = destinations(model);
+  const settings = links.find(link => link.href === '/account');
   const [searching, setSearching] = useState(false);
   const [help, setHelp] = useState(false);
   const showShortcuts = useCallback(() => setHelp(true), []);
@@ -178,11 +179,14 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
       <ShortcutGuide links={links} workspace={model.view !== 'settings'} open={help} show={showShortcuts}
         close={() => setHelp(false)} enabled={enabled} toggle={toggle} />
       <div role="navigation" className="fleet-nav" aria-label={model.view === 'settings' ? 'Settings' : 'Workspace'}>
-        {links.map(link => <NavigationItem key={link.href} {...link} />)}
+        {links.filter(link => link !== settings).map(link => <NavigationItem key={link.href} {...link} />)}
       </div>
       {model.view !== 'settings' && <SessionReminder sessions={model.sessions} />}
-      <div className="mt-auto hidden min-w-0 border-t border-border pt-2 md:flex">
-        {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}
+      <div className="mt-auto hidden min-w-0 flex-col gap-2 md:flex">
+        {settings && <NavigationItem {...settings} />}
+        <div className="flex min-w-0 border-t border-border pt-2">
+          {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}
+        </div>
       </div>
     </div>
   );
