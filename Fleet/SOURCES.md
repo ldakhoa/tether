@@ -353,6 +353,12 @@ E368 MCP · 7eaca1fd C/src/fleet_mcp/devices.rs, tether-hub-link/src/agent.rs, t
 
 E369 CONTRACT · Dated linked work supplement below and Fleet/BEHAVIORS.md.
 
+E370 SAFE / WATCH · d648911a H/src/http/watch.rs, H/tests/library/watch.rs and tests/library.rs.
+
+E371 L4 · 1d357932 DeviceSessions+Starts.swift, DeviceSessionsAdmissionTests.swift and Scripts/fixtures/check_fleet_slots.py --leases.
+
+E372 L4 / MCP · 39d48d4f tether-hub-link/src/agent.rs with_deadline and H/src/http/devices.rs. 0981617b C/src/fleet_mcp/devices.rs late_grant_and_boot_reply_do_not_restore_the_connection.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
