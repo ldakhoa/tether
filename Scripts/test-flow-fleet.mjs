@@ -1737,7 +1737,13 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             headers: { authorization: 'Bearer ' + adminControl.token }, redirect: 'error',
         })
         const { agent, call } = await captureAgent({ uploadBuild: false })
-        const claim = () => call(phone.sessionId, 'connect_device', { revision: phone.revision })
+        const previous = await captureAgent({ uploadBuild: false, newToken: true })
+        const claim = () => previous.call(phone.sessionId, 'connect_device', { revision: phone.revision })
+        async function replaceAgent() {
+            await previous.call(phone.sessionId, 'disconnect_device')
+            await call(phone.sessionId, 'connect_device', { revision: phone.revision, waitSeconds: 5 })
+            previous.agent.stdin.end()
+        }
         const query = (failure = false) => call(phone.sessionId, 'query_ui_tree', {}, failure)
         async function stopAgent() {
             agent.stdin.end()
@@ -1774,7 +1780,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             return { driving, confirmExit }
         }
         await checkMemberTabs({ origin, adminPassword, invite: invitation.link.split('#')[1],
-            busy, inspect, until, claim, query, stopAgent, queueCI })
+            busy, inspect, until, claim, replaceAgent, query, stopAgent, queueCI })
     }
     return { directory, qaAccess, switchToQA, account, tokenID, assertWatchEnded, browserContention, checkExpiry, recoverHub, raceClaims, run, recordedFlow, finish, cold, devices, captureAgent, standalone, origin, read, watchFrame, addDemoMac, stopDemoMac, report: () => checkedText(tokens, 'JUnit', readFileSync(join(directory, 'report.xml'), 'utf8')) }
 }

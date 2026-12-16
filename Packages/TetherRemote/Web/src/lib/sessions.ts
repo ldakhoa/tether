@@ -7,12 +7,15 @@
 // person's, and one of theirs that no browser of theirs shows any more waits for them for the
 // Mac's grace period. Someone else's device is not shown: the page says who has it and since
 // when instead of its picture. A device an agent drives can be watched and taken over; one that
-// waits for its person can be taken over once the asker confirms.
+// waits for its person can be taken over once the asker confirms. Both require a version 14 offer.
 //
 // Everything here is plain data and sentences, so it runs under Node; `components/Sessions.tsx`
 // draws it.
 
 import { LiveStore } from './liveStore.ts';
+
+/** Version 14 binds confirmation to the hold shown when the dialog opened. */
+export const EXACT_TAKEOVER_VERSION = 14;
 
 /** Who holds a device, as the host says it to this person. */
 export type SessionHolder =
@@ -26,6 +29,7 @@ export interface DeviceSessionMessage {
   holder: SessionHolder;
   /** When it started, in milliseconds since 1970 on the host's clock. */
   sinceMs: number;
+  takeoverId?: string;
   /** While it waits for its person: milliseconds left when the host sent it. */
   waitingMsLeft?: number;
 }
@@ -34,6 +38,7 @@ export interface DeviceSessionMessage {
 export interface HeldSession {
   holder: SessionHolder;
   sinceMs: number;
+  takeoverId?: string;
   /** While it waits for its person: when it ends, on this page's clock. */
   waitingUntilMs?: number;
 }
@@ -65,8 +70,8 @@ function sameHolder(a: SessionHolder, b: SessionHolder): boolean {
 }
 
 /** A second's difference in a deadline is the same deadline: the host rounds to milliseconds sent. */
-function sameSession(a: HeldSession, b: HeldSession): boolean {
-  if (!sameHolder(a.holder, b.holder) || a.sinceMs !== b.sinceMs) return false;
+export function sameSession(a: HeldSession, b: HeldSession): boolean {
+  if (!sameHolder(a.holder, b.holder) || a.sinceMs !== b.sinceMs || a.takeoverId !== b.takeoverId) return false;
   if (a.waitingUntilMs === undefined || b.waitingUntilMs === undefined) return a.waitingUntilMs === b.waitingUntilMs;
   return Math.abs(a.waitingUntilMs - b.waitingUntilMs) < 1000;
 }
@@ -87,10 +92,16 @@ export class SessionBook extends LiveStore<SessionsSnapshot> {
   }
 
   /** The host's list, received at `nowMs` on this page's clock. */
-  apply(sessions: readonly DeviceSessionMessage[], nowMs: number): void {
+  apply(sessions: readonly DeviceSessionMessage[], nowMs: number, protocolVersion = 0): void {
     const byDevice = new Map<string, HeldSession>();
     for (const session of sessions) {
+      const { takeoverId } = session;
+      const eligible = session.holder.kind === 'agent' ? session.waitingMsLeft === undefined
+        : session.holder.kind === 'person' && (session.waitingMsLeft ?? 0) > 0;
+      const exact = protocolVersion >= EXACT_TAKEOVER_VERSION && eligible && !byDevice.has(session.deviceId)
+        && typeof takeoverId === 'string' && takeoverId.length > 0 && takeoverId.trim() === takeoverId;
       byDevice.set(session.deviceId, {
+        ...(exact ? { takeoverId } : {}),
         holder: session.holder,
         sinceMs: session.sinceMs,
         ...(session.waitingMsLeft === undefined ? {} : { waitingUntilMs: nowMs + session.waitingMsLeft }),
@@ -140,7 +151,8 @@ export function heldReason(deviceName: string, session: HeldSession | undefined)
     case 'you':
       return null;
     case 'agent':
-      return `An agent is driving ${deviceName}. Take control to use it.`;
+      return session.takeoverId ? `An agent is driving ${deviceName}. Take control to use it.`
+        : `An agent is driving ${deviceName}. You can watch it until the agent finishes.`;
     case 'person':
       return session.waitingUntilMs === undefined
         ? `${session.holder.name} is using ${deviceName}.`
@@ -209,11 +221,12 @@ export function heldCover(
   const since = time(session.sinceMs);
   if (session.waitingUntilMs !== undefined) {
     const left = minutesLeft(session.waitingUntilMs - nowMs);
+    const takeOver = Boolean(session.takeoverId) && nowMs < session.waitingUntilMs;
     return {
       title: `Waiting for ${name}`,
-      text: `${name} has had ${deviceName} since ${since} and is away. It stays theirs for ${left} more, `
-        + 'unless you take it over; they will be told.',
-      takeOver: true,
+      text: `${name} has had ${deviceName} since ${since} and is away. It stays theirs for ${left} more`
+        + (takeOver ? ', unless you take it over. They will be told.' : '.'),
+      takeOver,
     };
   }
   return {
@@ -242,6 +255,7 @@ export function sessionBar(
         action: { kind: 'end', label: 'End Session' },
       };
     case 'agent':
+      if (!session.takeoverId) return { text: `An agent is driving ${deviceName}. You can watch it until the agent finishes.`, action: null };
       return {
         text: `An agent is driving ${deviceName}. You can watch it; to use it yourself, take control.`,
         action: { kind: 'takeControl', label: 'Take Control…' },
@@ -263,6 +277,7 @@ export function takeOverQuestion(
   session: HeldSession,
   nowMs: number,
 ): TakeOverQuestion | null {
+  if (!session.takeoverId || (session.waitingUntilMs !== undefined && session.waitingUntilMs <= nowMs)) return null;
   switch (session.holder.kind) {
     case 'agent':
       return {

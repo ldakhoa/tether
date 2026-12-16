@@ -7,100 +7,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import type { Connection } from '../lib/connection.ts';
-import { LiveStore } from '../lib/liveStore.ts';
-import {
-  SESSIONS_PROTOCOL_VERSION,
-  SessionBook,
-  ShownDevicesSender,
-  sessionBar,
-  sessionEndedNotice,
-  takeOverQuestion,
-  tickInterval,
-} from '../lib/sessions.ts';
-import type { DeviceSessionMessage, SessionEndedMessage, SessionsSnapshot, TakeOverQuestion } from '../lib/sessions.ts';
+import { PageSessions } from '../lib/pageSessions.ts';
+import { sessionBar, sessionEndedNotice, tickInterval } from '../lib/sessions.ts';
+import type { SessionEndedMessage, SessionsSnapshot } from '../lib/sessions.ts';
 import type { Device } from '../types.ts';
-
-interface Question extends TakeOverQuestion {
-  deviceId: string;
-}
-
-/** The page's sessions: one connection, so one copy. */
-class PageSessions {
-  readonly book = new SessionBook();
-  readonly notices = new LiveStore<readonly SessionEndedMessage[]>([]);
-  readonly question = new LiveStore<Question | null>(null);
-  #connection: Connection | null = null;
-  #sender: ShownDevicesSender | null = null;
-  #toast: (message: string) => void = () => {};
-
-  /** Follows the connection's session messages; returns what stops following them. */
-  attach(connection: Connection, toast: (message: string) => void): () => void {
-    this.#connection = connection;
-    this.#toast = toast;
-    const sender = new ShownDevicesSender((message) => connection.send(message), () => connection.protocolVersion);
-    this.#sender = sender;
-    const offs = [
-      connection.on('established', () => {
-        // A host keeps sessions when it says who holds its devices, right after this.
-        this.book.clear();
-        this.question.set(null);
-        sender.established();
-      }),
-      connection.on('deviceSessions', ({ sessions }: { sessions: DeviceSessionMessage[] }) => {
-        this.book.apply(sessions, Date.now());
-      }),
-      connection.on('sessionEnded', (ended: SessionEndedMessage) => {
-        this.notices.set([...this.notices.getSnapshot(), ended]);
-      }),
-    ];
-    return () => {
-      for (const off of offs) off();
-      if (this.#connection === connection) {
-        this.#connection = null;
-        this.#sender = null;
-      }
-    };
-  }
-
-  /** The devices the page shows now (see `shownDevices`). */
-  show(ids: readonly string[]): void {
-    this.#sender?.set(ids);
-  }
-
-  get supported(): boolean {
-    return (this.#connection?.protocolVersion ?? 0) >= SESSIONS_PROTOCOL_VERSION;
-  }
-
-  async endSession(deviceId: string): Promise<void> {
-    await this.#ask((requestId) => ({ type: 'endSession', requestId, deviceId }));
-  }
-
-  /** Asks before taking over `device`; the dialog's confirmation takes it. */
-  askTakeOver(device: Pick<Device, 'id' | 'name'>): void {
-    const session = this.book.session(device.id);
-    const question = session ? takeOverQuestion(device.name, session, Date.now()) : null;
-    if (question) this.question.set({ ...question, deviceId: device.id });
-  }
-
-  async takeOver(deviceId: string): Promise<void> {
-    await this.#ask((requestId) => ({ type: 'takeOver', requestId, deviceId }));
-  }
-
-  dismissNotice(ended: SessionEndedMessage): void {
-    this.notices.set(this.notices.getSnapshot().filter((entry) => entry !== ended));
-  }
-
-  async #ask(build: (requestId: number) => object): Promise<void> {
-    const connection = this.#connection;
-    if (!connection) return;
-    try {
-      const result = await connection.request(build);
-      if (result?.type === 'failed') this.#toast(result.message);
-    } catch (error) {
-      this.#toast(error instanceof Error ? error.message : String(error));
-    }
-  }
-}
 
 export const pageSessions = new PageSessions();
 
@@ -165,7 +75,7 @@ export function SessionBar({ device, onEnd }: { device: Pick<Device, 'id' | 'nam
                 if (bar.action?.kind === 'end') {
                   onEnd();
                   void pageSessions.endSession(device.id);
-                } else pageSessions.askTakeOver(device);
+                } else pageSessions.askTakeOver(device, session);
               }}
             >
               {bar.action.label}
@@ -195,10 +105,18 @@ export function SessionLayer() {
     }
   }, [question]);
 
+  useEffect(() => {
+    const deadline = question?.hold.waitingUntilMs;
+    if (deadline === undefined) return;
+    const timer = window.setTimeout(() => {
+      if (pageSessions.question.getSnapshot() === question) pageSessions.question.set(null);
+    }, Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [question]);
+
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (question) void pageSessions.takeOver(question.deviceId);
-    pageSessions.question.set(null);
+    if (question) void pageSessions.takeOver(question);
   }
 
   return (
@@ -209,7 +127,7 @@ export function SessionLayer() {
         className="dialog"
         aria-labelledby="take-over-title"
         aria-describedby="take-over-message"
-        onClose={() => pageSessions.question.set(null)}
+        onCancel={() => pageSessions.question.set(null)}
       >
         <form className="flex flex-col gap-4" onSubmit={handleSubmit}>
           <div className="min-w-0">

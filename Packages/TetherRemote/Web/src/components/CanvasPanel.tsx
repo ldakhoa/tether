@@ -802,7 +802,8 @@ const CanvasDevice = memo(function CanvasDevice({
 
   // Someone else's device shows who has it instead of its picture.
   const sessions = useSessions();
-  const cover = heldCover(name, sessions.byDevice.get(id), useSessionClock(sessions));
+  const hold = sessions.byDevice.get(id);
+  const cover = heldCover(name, hold, useSessionClock(sessions));
 
   // The picture runs while the device does, unless the person stopped it.
   const streams = device.state === 'booted' && !mirrorStopped && !cover && Boolean(connection?.isConnected);
@@ -835,7 +836,7 @@ const CanvasDevice = memo(function CanvasDevice({
   const message: DeviceMessage | null = cover ? {
     title: cover.title,
     text: cover.text,
-    button: cover.takeOver ? { label: 'Take Over…', action: () => pageSessions.askTakeOver(device) } : undefined,
+    button: cover.takeOver ? { label: 'Take Over…', action: () => pageSessions.askTakeOver(device, hold) } : undefined,
   } : deviceMessage(device, view.status, view.reason, { booting, shuttingDown, mirrorStopped }, {
     boot: () => onBoot(deviceRef.current),
     startMirroring: () => onStartMirroring(deviceRef.current),

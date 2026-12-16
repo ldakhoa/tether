@@ -404,6 +404,11 @@ person at a time. Without either, nothing here shows and every browser can use e
 - **A device an agent drives** shows its live picture with a line above it saying so; it takes no
   input from the page until you choose Take Control… and confirm, after which the agents' calls
   on it are refused until your session ends.
+- **Take Control** and **Take Over** need protocol 14 or later on both ends.
+  The Mac checks the exact agent session or the current period of absence.
+  If the holder changes or returns, review the new state before confirming again.
+  Older peers can still list sessions. Update the Mac and reload Web Remote to
+  take control. The separate administrator transfer in Fleet uses session IDs.
 - **On a device someone else has**, an agent or a person, what acts on it is switched off with
   the reason at the top of the menu: in More Actions, in its row's context menu, and the keyboard
   shortcuts that act (Home, rotating, Open URL, the software keyboard). What only looks, such as

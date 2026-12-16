@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PageSessions } from '../../Web/src/lib/pageSessions.ts';
 import {
   SessionBook,
   ShownDevicesSender,
@@ -26,15 +27,15 @@ const time = (ms: number) => `${new Date(ms).getUTCHours()}:${String(new Date(ms
 
 function book(sessions: DeviceSessionMessage[], at = NOW) {
   const store = new SessionBook();
-  store.apply(sessions, at);
+  store.apply(sessions, at, 14);
   return store;
 }
 
 const fromHost: DeviceSessionMessage[] = [
   { deviceId: A, holder: { kind: 'you' }, sinceMs: NOW - 12 * 60_000 },
   { deviceId: B, holder: { kind: 'person', name: 'Test team' }, sinceMs: NOW - 65 * 60_000 },
-  { deviceId: C, holder: { kind: 'person', name: 'Other team' }, sinceMs: NOW - 3 * 60_000, waitingMsLeft: 4 * 60_000 - 1 },
-  { deviceId: D, holder: { kind: 'agent' }, sinceMs: NOW - 30_000 },
+  { deviceId: C, takeoverId: 'person', holder: { kind: 'person', name: 'Other team' }, sinceMs: NOW - 3 * 60_000, waitingMsLeft: 4 * 60_000 - 1 },
+  { deviceId: D, takeoverId: 'agent', holder: { kind: 'agent' }, sinceMs: NOW - 30_000 },
 ];
 
 test('a host that never says who holds its devices keeps no sessions, and nothing is labelled', () => {
@@ -80,7 +81,7 @@ test('a held device shows who has it and since when; a waiting one offers Take O
   const waiting = heldCover('Test iPhone', store.session(C), NOW, time);
   assert.ok(waiting);
   assert.equal(waiting.title, 'Waiting for Other team');
-  assert.match(waiting.text, /stays theirs for 4 min more, unless you take it over; they will be told\./);
+  assert.match(waiting.text, /stays theirs for 4 min more, unless you take it over\. They will be told\./);
   assert.equal(waiting.takeOver, true);
   assert.equal(heldCover('Test iPhone', store.session(A), NOW), null);
   assert.equal(heldCover('Test iPhone', store.session(D), NOW), null);
@@ -175,9 +176,9 @@ test('the book changes only when the sessions do, and redraws minutes only while
   const store = book(fromHost);
   let changes = 0;
   store.subscribe(() => { changes += 1; });
-  store.apply(fromHost, NOW + 200);
+  store.apply(fromHost, NOW + 200, 14);
   assert.equal(changes, 0, 'the same list a moment later is the same');
-  store.apply(fromHost.slice(0, 2), NOW + 300);
+  store.apply(fromHost.slice(0, 2), NOW + 300, 14);
   assert.equal(changes, 1);
   assert.equal(tickInterval(store.getSnapshot()), null);
   assert.equal(tickInterval(book(fromHost).getSnapshot()), 15_000);
@@ -189,7 +190,7 @@ test('the reason controls that act are off names who has the device, and is none
   assert.equal(heldReason('Test iPhone', undefined), null);
   assert.equal(heldReason('Test iPhone', { holder: { kind: 'you' }, sinceMs: NOW }), null);
   assert.equal(
-    heldReason('Test iPhone', { holder: { kind: 'agent' }, sinceMs: NOW }),
+    heldReason('Test iPhone', { holder: { kind: 'agent' }, sinceMs: NOW, takeoverId: 'agent' }),
     'An agent is driving Test iPhone. Take control to use it.',
   );
   assert.equal(
@@ -200,4 +201,126 @@ test('the reason controls that act are off names who has the device, and is none
     heldReason('Test iPhone', { holder: { kind: 'person', name: 'Ana' }, sinceMs: NOW, waitingUntilMs: NOW + 60_000 }),
     'Test iPhone is kept for Ana, who is away.',
   );
+});
+
+function control(protocolVersion = 14) {
+  const listeners = new Map<string, (event: unknown) => void>();
+  const requests: object[] = [];
+  const page = new PageSessions();
+  const link = {
+    isConnected: true, protocolVersion,
+    on(type: string, handler: (event: unknown) => void) {
+      listeners.set(type, handler);
+      return () => { listeners.delete(type); };
+    },
+    send() { return true; },
+    async request(build: (requestId: number) => object) {
+      requests.push(build(requests.length + 1));
+      return { type: 'done' as const };
+    },
+  };
+  const detach = page.attach(link, assert.fail);
+  const emit = (type: string, event: unknown = {}) => listeners.get(type)?.(event);
+  const report = (...sessions: DeviceSessionMessage[]) => emit('deviceSessions', { sessions });
+  const ask = (id: string) => {
+    page.askTakeOver({ id, name: 'Phone' }, page.book.session(id));
+    return page.question.getSnapshot();
+  };
+  emit('established');
+  return { page, link, requests, detach, emit, report, ask };
+}
+
+test('only an eligible v14 hold with an exact marker offers a takeover', () => {
+  for (const version of [10, 13, 14]) {
+    const { page, report, ask } = control(version);
+    for (const takeoverId of [undefined, '', '  ', 'original']) {
+      report(...fromHost.map(row => ({ ...row, takeoverId })));
+      const offered = version >= 14 && takeoverId === 'original';
+      assert.equal(sessionBar('Phone', page.book.session(A))?.action?.kind, 'end');
+      assert.equal(heldCover('Phone', page.book.session(B), Date.now())?.takeOver, false);
+      assert.equal(heldCover('Phone', page.book.session(C), Date.now())?.takeOver, offered);
+      assert.equal(sessionBar('Phone', page.book.session(D))?.action?.kind === 'takeControl', offered);
+      assert.equal(Boolean(ask(C)), offered);
+      page.question.set(null);
+      assert.equal(Boolean(ask(D)), offered);
+      page.question.set(null);
+      if (!offered) assert.doesNotMatch(heldReason('Phone', page.book.session(D))!, /take control/i);
+    }
+    report(fromHost[3], fromHost[3]);
+    assert.equal(ask(D), null, 'ambiguous device rows');
+  }
+});
+
+test('confirmation binds the displayed holder even if the replacement has the same label and timestamp', async () => {
+  for (const row of [fromHost[2], fromHost[3]]) {
+    const { page, requests, report, ask } = control();
+    report(row);
+    const shown = page.book.session(row.deviceId);
+    const original = ask(row.deviceId);
+    assert.ok(original);
+    report(row, fromHost[0]);
+    assert.equal(page.question.getSnapshot(), original, 'unrelated activity keeps the dialog');
+    report({ ...row, takeoverId: 'successor' });
+    assert.equal(page.question.getSnapshot(), null);
+    page.askTakeOver({ id: row.deviceId, name: 'Phone' }, shown);
+    assert.equal(page.question.getSnapshot(), null, 'a queued click cannot target the replacement');
+    const current = ask(row.deviceId);
+    assert.ok(current);
+    await page.takeOver(original);
+    assert.equal(page.question.getSnapshot(), current);
+    assert.deepEqual(requests, []);
+    await Promise.all([page.takeOver(current), page.takeOver(current)]);
+    assert.deepEqual(requests, [{ type: 'takeOverExact', requestId: 1, deviceId: row.deviceId, takeoverId: 'successor' }]);
+  }
+});
+
+test('free, resumed, missing, demoted and disconnected targets invalidate pending confirmations', async () => {
+  for (const change of ['free', 'resumed', 'missing', 'permission', 'disconnected', 'detach', 'reconnected']) {
+    const { page, link, requests, emit, report, ask, detach } = control();
+    const row = fromHost[2];
+    report(row);
+    const pending = ask(C);
+    assert.ok(pending);
+    switch (change) {
+      case 'free': report(); break;
+      case 'resumed': report({ ...row, waitingMsLeft: undefined }); break;
+      case 'missing': emit('devices', { devices: [] }); break;
+      case 'permission': report({ ...row, takeoverId: undefined }); break;
+      case 'disconnected': link.isConnected = false; emit('disconnected'); break;
+      case 'detach': detach(); break;
+      case 'reconnected': emit('established'); break;
+    }
+    assert.equal(page.question.getSnapshot(), null, change);
+    assert.equal(ask(C), null, 'a queued click cannot reopen an invalid dialog');
+    link.isConnected = true;
+    report(row);
+    page.askTakeOver({ id: C, name: 'Phone' }, pending.hold);
+    assert.equal(page.question.getSnapshot(), null, 'a queued click cannot cross state changes');
+    await page.takeOver(pending);
+    assert.deepEqual(requests, [], change);
+  }
+});
+
+test('the submit handler rechecks the deadline and negotiated version without waiting for another report', async context => {
+  const { page, link, requests, report, ask } = control();
+  let now = NOW;
+  context.mock.method(Date, 'now', () => now);
+  report({ ...fromHost[2], waitingMsLeft: 10 }, fromHost[3]);
+  const expired = ask(C);
+  assert.ok(expired);
+  report({ ...fromHost[2], waitingMsLeft: 0 }, fromHost[3]);
+  assert.equal(page.question.getSnapshot(), null, 'expiry overrides rounding tolerance on deadlines');
+  await page.takeOver(expired);
+  report({ ...fromHost[2], waitingMsLeft: 10 }, fromHost[3]);
+  const pending = ask(C);
+  assert.ok(pending);
+  now += 10;
+  await page.takeOver(pending);
+  assert.equal(heldCover('Phone', page.book.session(C), now)?.takeOver, false);
+  assert.equal(ask(C), null);
+  const agent = ask(D);
+  assert.ok(agent);
+  link.protocolVersion = 13;
+  await page.takeOver(agent);
+  assert.deepEqual(requests, []);
 });

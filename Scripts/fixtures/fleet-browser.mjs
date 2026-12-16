@@ -74,11 +74,12 @@ export async function checkBrowserBoot({ origin, invite, until, active, released
     }
 }
 
-export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, query, stopAgent, queueCI }) {
+export async function checkMemberTabs({ origin, adminPassword, invite, busy, inspect, until, claim, replaceAgent, query, stopAgent, queueCI }) {
     const qa = browser()
     const admin = browser()
+    const password = randomBytes(24).toString('hex')
     try {
-        qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password: randomBytes(24).toString('hex') })
+        qa.login(origin, { action: 'accept', secret: invite, name: 'QA', password })
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
         const picture = () => qa.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
         await until('QA picture', picture)
@@ -104,7 +105,31 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         const denied = await inspect()
         assert.equal(denied.status, 409)
         await denied.body.cancel()
-        qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
+
+        // Let the session wait. Open its actual Fleet link in a second browser
+        // signed in as QA, without copying the first browser's Mac pairing.
+        qa.run(['open', origin + '/#sessions/waiting'])
+        const bookmark = await until('exact waiting session link', () => qa.evaluate(
+            '[...document.querySelectorAll("a[href]")].find(a => a.hash.startsWith("#sessions/")'
+            + ' && a.hash.endsWith("/id-" + ' + JSON.stringify(session) + '))?.hash ?? null'))
+        const other = browser()
+        try {
+            other.login(origin, { action: 'sign_in', email: 'qa@example.com', password })
+            other.run(['open', 'about:blank'])
+            other.run(['open', origin + '/' + bookmark])
+            const resumed = () => other.evaluate('document.body.innerText.includes("Yours") && !!document.querySelector("canvas")?.offsetWidth')
+            await until('second QA browser resumed', resumed)
+            assert.equal(other.evaluate('new URL(location.href).searchParams.get("session")'), session)
+            qa.run(['open', origin + path])
+            await until('first QA browser reconnected', picture)
+            assert.ok(resumed())
+            qa.run(['find', 'role', 'button', 'click', '--name', 'End Session'])
+            await until('second browser lost the ended session', () => !resumed())
+            other.run(['reload'])
+            await until('second browser cannot revive it', () => other.evaluate('document.body.innerText.includes("This session has ended or is not yours")'))
+        } finally {
+            other.run(['close'])
+        }
         await until('released phone', async () => (await busy()) === false)
         const free = await inspect()
         assert.equal(free.status, 200)
@@ -136,7 +161,14 @@ export async function checkMemberTabs({ origin, adminPassword, invite, busy, ins
         await claim()
         qa.run(['open', origin])
         qa.run(['find', 'role', 'button', 'click', '--name', 'Open Fake iPhone on Demo'])
-        await until('agent spectator', () => qa.evaluate('document.body.innerText.includes("An agent is driving Fake iPhone")'))
+        const spectating = () => qa.evaluate('document.body.innerText.includes("An agent is driving Fake iPhone")')
+        await until('agent spectator', spectating)
+        qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control…', '--exact'])
+        const confirming = () => qa.evaluate('document.querySelector("#take-over-dialog")?.open === true')
+        assert.ok(confirming())
+        await replaceAgent()
+        await until('old confirmation withdrawn', () => !confirming() && spectating())
+        assert.equal(picture(), false)
         await query()
         qa.run(['find', 'role', 'button', 'click', '--name', 'Take Control…', '--exact'])
         await query()

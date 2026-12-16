@@ -1618,9 +1618,8 @@ function RemoteApp() {
     // its screen.
     let device: Device | null = null;
     let style: StageMessage['style'];
-    const cover = selectedDevice
-      ? heldCover(selectedDevice.name, sessionsSnapshot.byDevice.get(selectedDevice.id), sessionNow)
-      : null;
+    const hold = selectedDevice ? sessionsSnapshot.byDevice.get(selectedDevice.id) : undefined;
+    const cover = selectedDevice ? heldCover(selectedDevice.name, hold, sessionNow) : null;
     if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
       title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
       text = connectionState.name === 'needsPairing'
@@ -1650,7 +1649,7 @@ function RemoteApp() {
       device = selectedDevice;
       title = cover.title;
       text = cover.text;
-      if (cover.takeOver) button = { label: 'Take Over…', action: () => pageSessions.askTakeOver(selectedDevice) };
+      if (cover.takeOver) button = { label: 'Take Over…', action: () => pageSessions.askTakeOver(selectedDevice, hold) };
     } else if (cycles.has(selectedDevice.id)) {
       const cycle = cycles.get(selectedDevice.id)!;
       device = selectedDevice;
