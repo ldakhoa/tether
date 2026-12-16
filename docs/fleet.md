@@ -413,6 +413,9 @@ address from the same network peer cause a progressively longer wait. The hub an
   with their email and role, then send them the one-time link privately. It expires in seven days.
   A password reset link lasts two hours. Using it ends the person's sessions and revokes their tokens.
   Removing a member also revokes their tokens. Role changes close existing connections.
+  Removing or demoting an administrator invalidates links attributed to them.
+  Older installations did not record who issued a link. Review pending invitations
+  and resets after an upgrade. Revoke any unverified links and issue new ones as needed.
 - **Developers and QA**, like administrators, can manage apps, builds and reviews. **Viewers**
   can open devices, test builds, leave comments, share recordings and read run results. These
   roles do not override device holds or the Mac's approvals.

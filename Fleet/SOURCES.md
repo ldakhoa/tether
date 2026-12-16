@@ -373,6 +373,18 @@ E378 CI-FRAME · 76fd6452 Scripts/fixtures/fleet-input, [targeted trials](WATCH-
 
 E379 CI-FRAME · 9a7e2dd3 fleet-frame.yml and fleet-devices.yml. See E375 for fleet-android-agent.yml.
 
+E380 AUTH · a81feb26 H/tests/library.rs, H/src/accounts.rs and H/src/library.sql. Compare pinned CHANGELOG L45 and packages/relay/src/lib/removedMember.ts.
+
+E381 AUTH / UX · 2a146720 H/web/account.js, W/Members.tsx and Scripts/fixtures/fleet-team.mjs. Run TETHER_TEST_FLEET_BROWSER=1 with Chrome and Scripts/heavy.sh node --test --test-name-pattern='^stale Team ' Scripts/test-flow-fleet.mjs on the rebuilt CLIs.
+
+E382 AUTH-LINK · f18b288b H/tests/accounts.rs, legacy H/src/accounts.rs at 0c9acf3a and docs/fleet.md. See E365–366 and pinned CHANGELOG L125.
+
+E383 L5 / L6 · c9145098 AndroidBackend.provisionWorker, DedicatedEmulator, FleetAVDHome, FleetFileOperations, FleetEmulatorSlot and related Swift tests. TETHER_TEST_FLEET_IMAGE=system-images/android-35/google_apis/arm64-v8a/ with FleetEmulatorSlotTests and FleetAVDHomeTests. FLOW_ANDROID_API=35 bash Scripts/test-flow-live.sh android-pressure.
+
+E384 L3-SPREAD · e661068e C/src/flow/fleet.rs group_queued and scheduling_tests. Scripts/test-flow-fleet.mjs with opt-in browser cases. E363 covers the original balanced example.
+
+E385 CI-FRAME · fbb42f47, workflow run 49792695573 and Scripts/fixtures/android-agent-ci/probe.py. Follow the running macOS run 49792695424 separately.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
@@ -391,7 +403,7 @@ Live links can change. This cannot reconstruct deleted comments or private work.
 | [#1126](https://github.com/jo-duchan/tapflow/issues/1126) · 2026-12-12T16:55:24Z | INPUT · [L20](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L20) | Open · tether-hub-link/src/agent.rs | Use modified Android keys including Shift+Tab below API 33. Deliver the exact chord or report an environment limitation with zero bare keystrokes. Fleet currently takes a single key. |
 | [#1218](https://github.com/jo-duchan/tapflow/issues/1218) · 2026-12-12T05:01:01Z | CAP · [L31](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L31) | Open · R/Web and C/src/fleet_mcp | Compare search and captured swipe directions in physical pixels on portrait and landscape displays. Check a borderline diagonal on both. |
 | [#1297](https://github.com/jo-duchan/tapflow/issues/1297) · 2026-12-11T17:33:45Z | MCP · [L36](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L36) | Open · tether-core/src/tools/accessibility.rs | On iOS 27 capture, verify, reset and reinstall. Recover the current app tree without treating a genuine missing app as stale. |
-| [#1327](https://github.com/jo-duchan/tapflow/issues/1327) · 2026-12-10T10:35:15Z | AUTH · [L45](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L45) | Open · H/src/accounts.rs Action::Remove | Remove a contributor with builds, comments and recordings. Check references and UI errors including role changes (L46). No lost content or silent refusal. |
+| [#1327](https://github.com/jo-duchan/tapflow/issues/1327) · 2026-12-10T10:35:15Z | AUTH · [L45](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L45) | Partial · E380–381 H/src/accounts.rs Action::Remove, H/web/account.js | Remove a contributor with builds, comments and recordings. Check references and UI errors including role changes (L46). No lost content or silent refusal. |
 | [#1399](https://github.com/jo-duchan/tapflow/issues/1399) · 2026-12-10T17:20:07Z | MCP · [L51](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L51) | Open · C/src/fleet_mcp/devices.rs | Exercise slow first tree reads after launch on iOS 26.5 and 27. Return a useful retryable read error distinct from an unsupported host. Never repeat launch. |
 | [#1402](https://github.com/jo-duchan/tapflow/issues/1402) · 2026-12-10T12:55:05Z | WATCH · [L49](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L49) | Open · H/src/http/watch.rs | Join an already booted device without boot_device and receive a live frame before the viewer deadline. Check stale inventory and every holder type. |
 | [#1410](https://github.com/jo-duchan/tapflow/issues/1410) · 2026-12-11T06:26:27Z | DEV · [L50](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L50) | Open · H/src/fleet.rs | Start and stop externally after registration. Refresh status without a manual reload or implicit boot. Keep active lease ownership intact. |

@@ -55,7 +55,7 @@ Review H/src/fleet/queue.rs and MCP waitSeconds.
 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
-| [0.29.0 L277](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L277) | Distribute parallel flows across eligible workers, preferring warm capacity and respecting human holds. | Partial · E290, E332 and E342. Verify reset/install on different real workers, one worker lost mid-run, remaining jobs and per-device JUnit. Shared cold guests shut down after release. |
+| [0.29.0 L277](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L277) | Distribute parallel flows across eligible workers, preferring warm capacity and respecting human holds. | Partial · E290, E332, E342, E363 and E384. Balanced and uneven queued plans tested locally. Verify reset/install, worker loss, remaining jobs and per-device JUnit on separate Macs. |
 | [0.29.0 L284](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L284) | Serialize host boots, prioritize waiting people, bound automation waits and respect memory pressure. | Partial · E341–342, E344 and E346. Check compatibility with older hosts, true pressure and missed heartbeat. Dedicated MCP refuses busy starts immediately, shared MCP waits up to 30 s. |
 
 ## P0 · L4
@@ -117,11 +117,11 @@ Review H/src/accounts.rs, secrets.rs, origin.rs, W/Members.tsx and Tokens.tsx.
 
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
-| [Roadmap L48](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L48) | Invite teammates, change roles and verify token scopes and revocation across clients. | Open |
+| [Roadmap L48](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L48) | Invite teammates, change roles and verify token scopes and revocation across clients. | Partial · E365, E380–382. Local one-time invitations, reset, refusal refresh, revocation and rejoin tested. Exercise the full role and transport matrix and real mobile journeys. |
 | [Roadmap L97](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/ROADMAP.md#L97) | Check each API operation rejects insufficient token permissions without mutating state. | Open |
-| [After tag L45](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L45) | Remove an author while preserving valid references to shared builds, recordings and comments. | Open |
+| [After tag L45](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L45) | Remove an author while preserving valid references to shared builds, recordings and comments. | Partial · E380 preserves all content and prevents transferred access. Missing removed-author masking for prior builds, recordings and comments. |
 | [0.34.0 L96](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L96) | Surface the hub’s reason for refusing initial administrator creation. | Open |
-| [0.34.0 L125](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L125) | Persist only non-reusable invite and reset token digests. | Open |
+| [0.34.0 L125](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L125) | Persist only non-reusable invite and reset token digests. | Partial · E365–366, E382. Prior Tether account links already hashed in hub.json. Synthetic format upgrade and revocation verified. Rehearse binary upgrades and reconciled restores. |
 | [0.34.0 L127](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L127) | Recheck administrator privileges immediately before committing a delayed role or invite change. | Open |
 | [0.33.0 L171](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L171) | Show a prominent, accessible warning before creating a token without expiry. | Open |
 | [0.33.0 L197](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L197) | Reject oversized invitation avatars without storing a truncated image or accepting partial state. | Open |
@@ -791,7 +791,7 @@ Review W/Members.tsx, Overview.tsx, WatchActivity.tsx.
 | Source | Observable check | Status, evidence and gap |
 |---|---|---|
 | [After tag L44](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L44) | Give resource history time controls a meaningful accessible group name. | Open |
-| [After tag L46](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L46) | Display actionable removal and role-change failures in Team. | Open |
+| [After tag L46](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L46) | Display actionable removal and role-change failures in Team. | Local · E381. Two widths, two real refusals per width and synthetic proxy failures. Inline status, focus and roster reload verified. Check long lists, fallback and real mobile. |
 | [0.34.0 L92](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L92) | Give the account menu trigger an accessible name. | Open |
 | [0.34.0 L93](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L93) | Restore keyboard focus after closing token and member dialogs. | Open |
 | [0.34.0 L107](https://github.com/jo-duchan/tapflow/blob/6995cc7a31d84f8fe309b9af5795ea4504fed495/CHANGELOG.md#L107) | Distinguish member role controls by accessible name even for blank display names. | Open |
