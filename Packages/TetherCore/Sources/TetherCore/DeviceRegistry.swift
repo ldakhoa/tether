@@ -136,9 +136,24 @@ public actor DeviceRegistry {
         await refresh()
     }
 
-    public func shutdown(_ id: DeviceID) async throws {
+    // Closing can suspend while an open finishes. Never redirect maintenance
+    // to a replacement provider or operate over a newly opened session.
+    private func prepareForMaintenance(_ id: DeviceID) async throws -> any DeviceBackend {
+        let owner = try await backend(owning: id)
         await closeSession(for: id)
-        try await backend(owning: id).shutdown(id)
+        try checkIdentity(id.rawValue)
+        guard inventory.first(where: { $0.id == id })?.backendID == owner.id else {
+            throw DeviceError.deviceNotFound(id.rawValue)
+        }
+        guard sessions[id] == nil, closing[id] == nil else {
+            throw DeviceError.operationFailed("The device session changed while closing.")
+        }
+        return owner
+    }
+
+    public func shutdown(_ id: DeviceID) async throws {
+        let backend = try await prepareForMaintenance(id)
+        try await backend.shutdown(id)
         await refresh()
     }
 
@@ -210,23 +225,20 @@ public actor DeviceRegistry {
     }
 
     public func eraseSimulator(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
+        let backend = try await prepareForMaintenance(id)
         try await backend.eraseSimulator(id)
         await refresh()
     }
 
     public func deleteDevice(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
+        let backend = try await prepareForMaintenance(id)
         try await backend.deleteDevice(id)
         await refresh()
     }
 
     /// Closes the device's session, then asks its backend to erase its apps and data.
     public func wipeDeviceData(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
+        let backend = try await prepareForMaintenance(id)
         try await backend.wipeDeviceData(id)
         await refresh()
     }
@@ -260,8 +272,7 @@ public actor DeviceRegistry {
     /// Closes the device's session, then asks its backend to unpair it, so nothing is using the
     /// device when it stops trusting this Mac.
     public func unpairDevice(_ id: DeviceID) async throws {
-        let backend = try await backend(owning: id)
-        await closeSession(for: id)
+        let backend = try await prepareForMaintenance(id)
         try await backend.unpairDevice(id)
         await refresh()
     }

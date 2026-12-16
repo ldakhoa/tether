@@ -54,3 +54,51 @@ struct DeviceIdentityTests {
         #expect(right.bootOptions.isEmpty)
     }
 }
+
+private final class PendingBackend: DeviceBackend, DeviceLifecycleObserver {
+    let id = "left"
+    let displayName = "Left"
+    let source = FakeBackend(id: "left")
+    let opening = AsyncStream<Void>.makeStream()
+    let closing = AsyncStream<Void>.makeStream()
+    let resume = AsyncStream<Void>.makeStream()
+
+    func availability() async -> BackendAvailability { .available }
+    func devices() async throws -> [DeviceDescriptor] { try await source.devices() }
+    func deviceChanges() -> AsyncStream<[DeviceDescriptor]> { source.deviceChanges() }
+    func boot(_ id: DeviceID) async throws { try await source.boot(id) }
+    func shutdown(_ id: DeviceID) async throws { try await source.shutdown(id) }
+
+    func openSession(for id: DeviceID) async throws -> any DeviceSession {
+        let session = try await source.openSession(for: id)
+        opening.continuation.finish()
+        for await _ in resume.stream {}
+        return session
+    }
+
+    func devicesChanged(_ devices: [DeviceDescriptor], closing id: DeviceID?) {
+        if id == "FAKE-IPHONE" { closing.continuation.finish() }
+    }
+}
+
+extension DeviceIdentityTests {
+    @Test(.timeLimit(.minutes(1)))
+    func shutdownCannotFollowAnIDToAnotherBackendDuringClose() async throws {
+        let left = PendingBackend()
+        let right = FakeBackend(id: "right", devices: [])
+        let registry = DeviceRegistry(backends: [left, right])
+        await registry.refresh()
+        await registry.observeLifecycle(left)
+        let opening = Task { try await registry.session(for: "FAKE-IPHONE") }
+        for await _ in left.opening.stream {}
+        let shutdown = Task { try await registry.shutdown("FAKE-IPHONE") }
+        for await _ in left.closing.stream {}
+        left.source.setDevices([])
+        right.setDevices(FakeBackend.sampleDevices(backendID: "right"))
+        await registry.refresh()
+        left.resume.continuation.finish()
+        await #expect(throws: DeviceError.self) { try await opening.value }
+        await #expect(throws: DeviceError.self) { try await shutdown.value }
+        #expect(try await registry.resolve("FAKE-IPHONE").isBooted)
+    }
+}
