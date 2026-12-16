@@ -44,7 +44,10 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
     private var busy = false
     private var bootTask: Task<Void, Error>?
     private var stoppingBoot = false
-    private var retired = false
+    // Claim checks run synchronously on DeviceSessions. Restoring files
+    // after an interrupted retirement must never reopen admission.
+    private let retirementStarted = Mutex(false)
+    private nonisolated var retired: Bool { retirementStarted.withLock { $0 } }
     private var deleted = false
 
     static func create(
@@ -85,6 +88,7 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
             guard let child = childHandle.withLock({ $0 }) else { throw DeviceError.notBooted(created.name) }
             try child.verify()
         }
+        guard !retired else { throw DeviceError.deviceNotFound(created.id.rawValue) }
     }
 
     func devices() async throws -> [DeviceDescriptor] {
@@ -183,14 +187,24 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         try begin(target)
         defer { busy = false }
         guard state == .booted, let process else { throw DeviceError.notBooted(created.name) }
-        return try await process.openSession()
+        try Task.checkCancellation()
+        let session = try await process.openSession()
+        do {
+            try Task.checkCancellation()
+            try verifyForClaim(warm: true)
+            return session
+        } catch {
+            await session.invalidate()
+            throw error
+        }
     }
 
     func retire() async throws {
         guard !deleted else { return }
-        guard !busy, !stoppingBoot else { throw DeviceError.operationFailed("The emulator is still in use.") }
-        retired = true
+        retirementStarted.withLock { $0 = true }
         changes.send([])
+        bootTask?.cancel()
+        guard !busy, !stoppingBoot else { throw DeviceError.operationFailed("The emulator is still in use.") }
         busy = true
         defer { busy = false }
         try await stop()

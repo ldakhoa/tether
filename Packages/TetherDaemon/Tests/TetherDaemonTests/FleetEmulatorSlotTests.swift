@@ -26,6 +26,8 @@ struct FleetEmulatorSlotTests {
         #expect(try Data(contentsOf: unexpected) == Data([42]))
         // Only the fixture owner can resolve the unexpected file.
         try manager.removeItem(at: unexpected)
+        // Restoring a valid directory only enables cleanup, never a new grant.
+        #expect(throws: DeviceError.self) { try slot.verifyForClaim(warm: false) }
         try await slot.retire()
         #expect(try manager.contentsOfDirectory(atPath: state.path).isEmpty)
     }
