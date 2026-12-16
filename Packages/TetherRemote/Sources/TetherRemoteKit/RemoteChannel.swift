@@ -73,6 +73,17 @@ public final class RemoteChannel: Sendable {
         return parameters
     }
 
+    /// On loopback a new listener can occupy a recent client's source port.
+    /// Without an explicit source Network.framework can reuse the accepted
+    /// connection's path and fail to connect with EADDRINUSE.
+    /// Keep the address family and ask for a fresh source port on each dial.
+    package static func outgoing(to endpoint: NWEndpoint, using parameters: NWParameters = RemoteChannel.parameters()) -> NWConnection {
+        if case .hostPort(let host, _) = endpoint, host == .ipv4(.loopback) || host == .ipv6(.loopback) {
+            parameters.requiredLocalEndpoint = .hostPort(host: host, port: .any)
+        }
+        return NWConnection(to: endpoint, using: parameters)
+    }
+
     /// Starts the connection and returns once it can carry data.
     public func start(timeout: Duration = .seconds(10)) async throws {
         let handler: @Sendable (NWConnection.State) -> Void = { [weak self] state in self?.handle(state) }

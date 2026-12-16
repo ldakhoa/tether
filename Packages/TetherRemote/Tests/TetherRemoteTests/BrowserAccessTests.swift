@@ -206,6 +206,44 @@ struct BrowserAccessTests {
         }
     }
 
+    /// Exercise the same reversal as a page request followed by the private
+    /// WebSocket relay. The second listener occupies the first client's port
+    /// while the original page listener is still live.
+    @Test func relayCanDialAFormerClientPort() async throws {
+        let loop = try await BrowserLoopback()
+        defer { loop.cleanUp() }
+        let page = try #require(NWEndpoint.Port(rawValue: loop.httpPort))
+        let first = RemoteChannel(connection: NWConnection(host: "127.0.0.1", port: page, using: .tcp))
+        try await first.start(timeout: .seconds(5))
+        defer { first.close() }
+        guard case .hostPort(_, let source) = first.connection.currentPath?.localEndpoint else {
+            throw TestFailure("missing loopback source port")
+        }
+        first.send(Data("GET / HTTP/1.1\r\nHost: localhost:\(page)\r\n\r\n".utf8))
+        var response = Data()
+        for try await bytes in first.incoming() { response.append(bytes) }
+        #expect(response.starts(with: "HTTP/1.1 200".utf8))
+        first.close()
+        try await eventually("the page client to close") { first.connection.state == .cancelled }
+
+        let queue = DispatchQueue(label: "dev.tether.tests.relay")
+        let next = try NWListener(using: BrowserAccess.loopbackParameters(), on: source)
+        defer { next.cancel() }
+        next.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.send(content: Data([42]), contentContext: .finalMessage, isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel() })
+        }
+        try await BrowserAccess.start(next, queue: queue) { message in Issue.record("\(message)") }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: source)
+        let relay = RemoteChannel(connection: RemoteChannel.outgoing(to: endpoint, using: BrowserAccess.loopbackParameters()))
+        try await relay.start(timeout: .seconds(5))
+        defer { relay.close() }
+        var received = Data()
+        for try await bytes in relay.incoming() { received.append(bytes) }
+        #expect(received == Data([42]))
+    }
+
     /// What an SSH forward looks like to the Mac: a loopback connection from another port, with
     /// `Host` and `Origin` naming `localhost` at that other port.
     @Test func worksThroughATCPRelayOnAnotherPort() async throws {

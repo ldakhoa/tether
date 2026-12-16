@@ -107,7 +107,7 @@ public final class RemoteSession: Sendable {
         endpoint: NWEndpoint, connection: RemoteClientConnection, credentials: ClientCredentials, timeout: Duration,
         channel: RemoteChannel? = nil
     ) async throws -> RemoteSession {
-        let channel = channel ?? RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
+        let channel = channel ?? RemoteChannel(connection: RemoteChannel.outgoing(to: endpoint))
         try await channel.start(timeout: timeout)
         // The Mac admits a tailnet address only while it allows Tailscale; this side need not ask.
         guard let address = channel.remoteAddress,

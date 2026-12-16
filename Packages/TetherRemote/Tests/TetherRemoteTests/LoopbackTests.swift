@@ -50,7 +50,7 @@ struct Loopback {
     }
 
     func pairCore() async throws -> SessionCore {
-        let channel = RemoteChannel(connection: NWConnection(to: endpoint, using: RemoteChannel.parameters()))
+        let channel = RemoteChannel(connection: RemoteChannel.outgoing(to: endpoint))
         try await channel.start(timeout: .seconds(5))
         let connection = try RemoteClientConnection.pair(config: credentials.config, code: openPairing())
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: credentials)
@@ -408,7 +408,7 @@ struct LoopbackTests {
         let deviceID = "FAKE-IPHONE"
         let fake = try #require(try await loop.registry.session(for: DeviceID(deviceID)) as? FakeSession)
         let inner = FakeDisplay(pixelSize: CGSize(width: 600, height: 840), scale: 1, pictureOrientation: .landscapeRight)
-        let channel = RemoteChannel(connection: NWConnection(to: loop.endpoint, using: RemoteChannel.parameters()))
+        let channel = RemoteChannel(connection: RemoteChannel.outgoing(to: loop.endpoint))
         try await channel.start(timeout: .seconds(5))
         let connection = try RemoteClientConnection.pair(config: loop.credentials.config, code: loop.openPairing())
         let client = SessionCore(link: ClientLink(channel: channel, connection: connection), credentials: loop.credentials)
