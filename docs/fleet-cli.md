@@ -550,7 +550,17 @@ must be empty and the native device must be stopped. The iOS check queries
 CoreSimulator by UDID. Android checks that the daemon’s emulator process
 for the exact test AVD exited.
 
-For a crash recovery drill, replace `TETHER_TEST_SHUTDOWN_RACE=1` with
+For hub loss during shutdown, replace `TETHER_TEST_SHUTDOWN_RACE=1` with
+`TETHER_TEST_SHUTDOWN_HUB_LOSS=1` and keep the timeout flag. The harness
+waits for the original CLI to succeed and the competing claim to fail.
+It kills only the temporary hub and requires the shutdown marker to
+survive hub exit. After restart the device must remain unavailable until
+the Mac confirms shutdown. The first inventory may already show a stopped
+device if cleanup finished before reconnect. The old revision must be
+rejected by both the hub (HTTP 409) and MCP. The second command must run,
+time out and leave the device stopped again.
+
+For daemon loss during shutdown, replace `TETHER_TEST_SHUTDOWN_RACE=1` with
 `TETHER_TEST_SHUTDOWN_LOSS=1` and keep the timeout flag. The harness kills
 only its temporary daemon after the first CLI exits successfully and the
 competing claim fails. A replacement daemon must deny access even after
@@ -861,8 +871,8 @@ Tools 35.0.0 under `ANDROID_HOME` to sign the disposable test APK.
 The selected emulator API does not change these build dependencies.
 The workflow requires the default branch, `TETHER_DEVICE_CI=1` and
 the `tether-virtual-devices` runner group. After each platform’s normal
-cold suite, it tests hub loss during boot, daemon loss during boot and
-daemon loss during shutdown separately.
+cold suite, it interrupts the hub and the daemon in separate runs during
+both boot and shutdown.
 
 For daemon loss with a leased but stopped Android device, run
 

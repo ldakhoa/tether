@@ -51,8 +51,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run boot and timeout checks separately')
     }
     const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
-    if (shutdownLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
-    const shutdownRace = shutdownLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
+    const shutdownHubLoss = process.env.TETHER_TEST_SHUTDOWN_HUB_LOSS === '1'
+    if (shutdownHubLoss) assert.ok(!shutdownLoss, 'interrupt the hub and Mac separately')
+    if (shutdownLoss || shutdownHubLoss) assert.equal(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'require a second job after recovery')
+    const shutdownRace = shutdownLoss || shutdownHubLoss || process.env.TETHER_TEST_SHUTDOWN_RACE === '1'
     if (sharedHubLoss) {
         assert.ok(!shutdownRace, 'run hub loss separately from shutdown contention')
         for (const key of ['TETHER_TEST_SUITE_VIDEO', 'TETHER_TEST_IOS_LOGIN']) {
@@ -660,7 +662,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 assert.equal(fresh.sessionId, target.sessionId)
                 assert.notEqual(fresh.revision, target.revision)
                 const challenger = await captureAgent({ newToken: true })
-                await challenger.call(target.sessionId, 'connect_device', { revision: target.revision }, true)
+                await assertStaleRevision(challenger, target)
                 challenger.agent.stdin.end()
                 for (const file of ['ready', 'finish', 'suite.xml']) rmSync(join(directory, file))
                 await externalSuite(fresh)
@@ -889,6 +891,16 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         hub = serve(address)
         assert.equal(await listening(hub), address)
     }
+    async function assertStaleRevision(agent, { sessionId, revision }) {
+        // MCP intentionally sanitizes handshake errors. Check the hub's exact
+        // conflict status too, so a dead connection cannot stand in for fencing.
+        const response = await request('stale revision', origin + '/api/v1/devices/' + sessionId + '?revision=' + revision, {
+            headers: { authorization: 'Bearer ' + control.token }, redirect: 'error',
+        })
+        await response.body?.cancel()
+        assert.equal(response.status, 409)
+        await agent.call(sessionId, 'connect_device', { revision }, true)
+    }
     async function recoverHub({ sessionId, revision }) {
         const old = await captureAgent({ uploadBuild: false })
         const next = await captureAgent({ uploadBuild: false, newToken: true })
@@ -899,7 +911,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         const fresh = await until('device after hub restart', async () =>
             (await devices()).find(row => row.sessionId === sessionId && !row.busy), 600)
         assert.notEqual(fresh.revision, revision)
-        await next.call(sessionId, 'connect_device', { revision }, true)
+        await assertStaleRevision(next, { sessionId, revision })
         const successor = await next.call(sessionId, 'connect_device', { revision: fresh.revision })
         try {
             assert.equal(successor.sessionId, sessionId)
@@ -1323,9 +1335,34 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.match(await challenger.call(pending.sessionId, 'connect_device', { revision: pending.revision }, true), /already in use/)
             assert.ok(existsSync(marker), 'missed shutdown window before the competing claim returned')
             progress('Pinned MCP claim refused during unowned native shutdown')
-            if (shutdownLoss) {
+            if (shutdownLoss || shutdownHubLoss) {
                 await until('original CLI release before interruption', () => child.exitCode !== null)
                 assert.equal(child.exitCode, 0)
+                assert.ok(existsSync(marker), 'shutdown finished before interruption')
+            }
+            if (shutdownHubLoss) {
+                await crashHub()
+                assert.ok(existsSync(marker), 'shutdown finished before hub exit')
+                await restartHub()
+                let sawPending = false
+                await until('safe inventory after hub restart during shutdown', async () => {
+                    const row = await held()
+                    if (!row) return
+                    assert.notEqual(row.revision, pending.revision)
+                    assert.equal(row.busy, false)
+                    if (row.state === 'unavailable') {
+                        sawPending = true
+                        return
+                    }
+                    assert.equal(row.state, 'shutdown')
+                    assert.ok(!existsSync(marker), 'device available before shutdown marker cleared')
+                    confirmNativeShutdown({ guest, pid, deviceSet, liveName })
+                    return true
+                }, 1200)
+                await assertStaleRevision(challenger, pending)
+                progress('Hub restarted during shutdown, stale revision refused, first inventory ' +
+                    (sawPending ? 'unavailable' : 'already stopped'))
+            } else if (shutdownLoss) {
                 await interruptShutdown({
                     daemon, marker, pending, challenger, inventoryRows, until, progress,
                     native: { guest, pid, deviceSet, liveName },
