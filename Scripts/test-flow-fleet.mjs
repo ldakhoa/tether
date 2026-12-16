@@ -64,13 +64,14 @@ async function fleet(context, { android = false, mixed = false, recovery = false
     const idleExit = longIdle || process.env.TETHER_TEST_AVD_IDLE_EXIT === '1'
     if (idleExit) assert.ok(android && commandLoss, 'idle exit requires Android command loss')
     const sharedBootLoss = process.env.TETHER_TEST_SHARED_BOOT_LOSS === '1'
+    const mcpBootLoss = process.env.TETHER_TEST_MCP_BOOT_LOSS === '1'
     const localBootLoss = process.env.TETHER_TEST_LOCAL_BOOT_LOSS === '1'
     const browserBootLoss = process.env.TETHER_TEST_BROWSER_BOOT_LOSS === '1'
-    const interruptions = [commandLoss, sharedBootLoss, sharedHubLoss, localBootLoss, browserBootLoss].filter(Boolean)
+    const interruptions = [commandLoss, sharedBootLoss, sharedHubLoss, localBootLoss, mcpBootLoss, browserBootLoss].filter(Boolean)
     if (interruptions.length) {
         assert.equal(interruptions.length, 1, 'run each interruption separately')
         assert.ok(liveName && !worker && suite && !privateIOS, 'interruption requires a shared cold suite')
-        if (browserBootLoss || localBootLoss) assert.ok(!dedicated, 'browser and local boot require a shared Mac')
+        if (browserBootLoss || localBootLoss || mcpBootLoss) assert.ok(!dedicated, 'queued boots require a shared Mac')
         assert.notEqual(process.env.TETHER_TEST_SUITE_TIMEOUT, '1', 'run interruption and timeout checks separately')
     }
     const shutdownLoss = process.env.TETHER_TEST_SHUTDOWN_LOSS === '1'
@@ -697,7 +698,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 progress('Two accounts used distinct private iOS devices and both retired')
                 return
             }
-            if (localBootLoss || browserBootLoss) return interruptLocalBoot(target)
+            if (localBootLoss || browserBootLoss || mcpBootLoss) return interruptQueuedBoot(target)
             if (sharedHubLoss) {
                 interruptedRuns.add(first)
                 await interruptBoot(target, 'shared-hub')
@@ -1122,7 +1123,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         agent.stdin.end()
         progress('Hub restarted during retirement without readmitting the spent worker')
     }
-    async function interruptLocalBoot(target) {
+    async function interruptQueuedBoot(target) {
         const native = android ? target.name : process.env.TETHER_SIM_UDIDS
         assert.equal(target.name, liveName)
         assert.ok(native && existsSync(socket))
@@ -1149,6 +1150,18 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             const invitation = await account({ action: 'invite', role: 'qa', email: 'boot@example.com' })
             await checkBrowserBoot({ origin, invite: invitation.link.split('#')[1], until, liveName, interrupt })
             progress('QA browser boot interrupted, replacement denied the device and retained its marker')
+            return
+        }
+        if (mcpBootLoss) {
+            const { agent, call } = await captureAgent({ uploadBuild: false })
+            const { sessionId, revision } = await liveTarget()
+            assert.equal(sessionId, target.sessionId)
+            const { watchUrl } = await call(sessionId, 'connect_device', { revision })
+            await Promise.all([call(sessionId, 'boot_device', {}, true), interrupt(agent)])
+            await assertWatchEnded(watchUrl)
+            await call(sessionId, 'query_ui_tree', {}, true)
+            agent.stdin.end()
+            progress('Fleet MCP boot interrupted, old Watch ended and replacement retained quarantine')
             return
         }
         // Use only this temporary daemon socket and an exact native id.
@@ -1797,7 +1810,7 @@ if (process.env.TETHER_LIVE_FRAME) {
         if (privateIOS) {
             assert.ok(!android && suite && !warm)
             for (const flag of ['TETHER_TEST_LEASE_EXPIRY', 'TETHER_TEST_FLEET_WORKER', 'TETHER_TEST_SUITE_TIMEOUT',
-                'TETHER_TEST_SHARED_HUB_LOSS', 'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_LOCAL_BOOT_LOSS', 'TETHER_TEST_BROWSER_BOOT_LOSS',
+                'TETHER_TEST_SHARED_HUB_LOSS', 'TETHER_TEST_SHARED_BOOT_LOSS', 'TETHER_TEST_LOCAL_BOOT_LOSS', 'TETHER_TEST_MCP_BOOT_LOSS', 'TETHER_TEST_BROWSER_BOOT_LOSS',
                 'TETHER_TEST_SHUTDOWN_RACE', 'TETHER_TEST_SHUTDOWN_LOSS']) {
                 assert.notEqual(process.env[flag], '1', flag)
             }

@@ -58,6 +58,10 @@ jobs:
         env:
           TETHER_TEST_SHARED_BOOT_LOSS: '1'
         run: bash Scripts/test-flow-live.sh ios-suite
+      - name: Verify iOS quarantine after daemon loss during Fleet MCP boot
+        env:
+          TETHER_TEST_MCP_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh ios-suite
       - name: Verify iOS quarantine after daemon loss during local CLI boot
         env:
           TETHER_TEST_LOCAL_BOOT_LOSS: '1'
@@ -110,6 +114,10 @@ jobs:
       - name: Verify shared Android boot interruption before command dispatch
         env:
           TETHER_TEST_SHARED_BOOT_LOSS: '1'
+        run: bash Scripts/test-flow-live.sh android-suite
+      - name: Verify Android quarantine after daemon loss during Fleet MCP boot
+        env:
+          TETHER_TEST_MCP_BOOT_LOSS: '1'
         run: bash Scripts/test-flow-live.sh android-suite
       - name: Verify Android quarantine after daemon loss during local CLI boot
         env:

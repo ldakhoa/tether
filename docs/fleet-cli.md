@@ -655,6 +655,13 @@ startup, then kills that daemon. The local command must fail. The
 replacement must retain the marker and deny a separate Fleet token.
 This local command does not create a second Fleet run.
 
+For a queued Fleet MCP boot, use `TETHER_TEST_MCP_BOOT_LOSS=1` on its own
+with `ios-suite` or `android-suite`. After the initial shutdown, the harness
+connects to the same device using its current revision and interrupts the
+temporary daemon during native startup. The MCP call must fail, the old Watch
+must end and the old connection must lose device access. A second token must
+be unable to claim the device after the daemon restarts.
+
 For a browser-initiated boot, use `TETHER_TEST_BROWSER_BOOT_LOSS=1`
 instead. Build the standalone web assets first and put `agent-browser`
 on PATH with Chrome available. The harness accepts a temporary QA invite
