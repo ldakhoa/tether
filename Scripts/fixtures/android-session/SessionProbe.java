@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
+import android.webkit.CookieManager;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.MessageDigest;
@@ -31,12 +32,28 @@ public final class SessionProbe extends Instrumentation {
                     == PackageManager.PERMISSION_GRANTED);
             result.putBoolean("location", app.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
                     == PackageManager.PERMISSION_GRANTED);
-            result.putString("session", check(args.getString("mode")));
+            String mode = args.getString("mode");
+            result.putString("session", check(mode));
+            result.putString("cookie", cookie(mode));
             finish(Activity.RESULT_OK, result);
         } catch (Exception e) {
             result.putString("failure", e.getClass().getSimpleName());
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    // Exercise the app WebView profile without loading a page or making a request.
+    private String cookie(String mode) {
+        CookieManager cookies = CookieManager.getInstance();
+        String origin = "https://login.fleet.invalid/";
+        String marker = "fleet_session=synthetic";
+        if ("login".equals(mode)) {
+            cookies.setCookie(origin, marker + "; Path=/; Secure; HttpOnly; Max-Age=3600");
+            cookies.flush();
+        }
+        String header = cookies.getCookie(origin);
+        if (header == null || header.isEmpty()) return "empty";
+        return marker.equals(header) ? "authenticated" : "unexpected";
     }
 
     private String check(String mode) throws Exception {

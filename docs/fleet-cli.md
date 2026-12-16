@@ -792,15 +792,18 @@ TETHER_TEST_FLEET_LOGIN=1 TETHER_TEST_FLEET_WORKER=1 FLOW_ANDROID_API=35 bash Sc
 ```
 
 This also builds a second disposable APK once and installs the same signed
-file on both workers. Its instrumentation checks that preferences and the
-app's Android Keystore alias are initially empty. The first job signs a
-synthetic account identifier with an app key, saves the token, force-stops
-the app and verifies the token in a new process. The driver grants microphone
+file on both workers. Use an image with a working Android WebView provider.
+The probe checks for an empty login preference, no Android Keystore alias
+and no WebView cookie for `https://login.fleet.invalid/`. The first job
+signs a synthetic account identifier with an app key, saves the token and
+flushes a persistent Secure, HttpOnly cookie. It verifies both after a
+force-stop and again after reinstalling the same signed APK with `-r`.
+No page is loaded. The driver grants microphone
 and approximate location permissions on that private emulator only. The app
 checks both permissions are initially denied, granted after the change and
-still granted after process restart. It never records audio or reads location.
-The QA job must start with both permissions denied and find neither the
-key nor the token. No external account is used. Cloud backup,
+still granted after process restart and reinstall. It never records audio
+or reads location. The QA job must start with both permissions denied
+and find no key, token or cookie. No external account is used. Cloud backup,
 system accounts, identity providers and hardware-backed keys need separate
 verification.
 

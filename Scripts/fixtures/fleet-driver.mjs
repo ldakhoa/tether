@@ -1,5 +1,6 @@
 // Stand in for a foreground test suite. Use only the native identity the CLI supplied.
 import assert from 'node:assert/strict'
+import { verifyLogin } from './android-session/receipt.mjs'
 import { execFileSync } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -43,10 +44,7 @@ if (platform === 'android') {
             const check = (mode, state, granted) => {
                 console.error('worker check: login ' + mode)
                 const result = shell('am', 'instrument', '-w', '-e', 'mode', mode, probe + '/.SessionProbe')
-                assert.match(result, /^INSTRUMENTATION_CODE: -1$/m)
-                assert.equal(result.match(/^INSTRUMENTATION_RESULT: session=(.*)$/m)?.[1], state)
-                assert.equal(result.match(/^INSTRUMENTATION_RESULT: microphone=(.*)$/m)?.[1], String(granted))
-                assert.equal(result.match(/^INSTRUMENTATION_RESULT: location=(.*)$/m)?.[1], String(granted))
+                verifyLogin(result, state, granted)
             }
             check('fresh', 'empty', false)
             if (isolation === 'seed') {
@@ -54,6 +52,8 @@ if (platform === 'android') {
                 shell('pm', 'grant', probe, 'android.permission.ACCESS_COARSE_LOCATION')
                 check('login', 'authenticated', true)
                 shell('am', 'force-stop', probe)
+                check('resume', 'authenticated', true)
+                assert.match(call('install', '-r', 'login.apk'), /Success/)
                 check('resume', 'authenticated', true)
                 check('fresh', 'inherited', true)
             }

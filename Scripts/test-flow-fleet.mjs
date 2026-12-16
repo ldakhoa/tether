@@ -1417,7 +1417,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         }
         if (loginProbe) {
             assert.ok(existsSync(join(directory, previousRun ? 'login-verify' : 'login-seed')))
-            progress(previousRun ? 'Replacement has no login token or key' : 'Signed login survived process restart')
+            progress(previousRun ? 'Replacement has no login token, key or WebView cookie'
+                : 'Signed login and WebView cookie survived process restart and reinstall')
         }
         const items = (await (await read('runs')).json()).items.filter(item => !interruptedRuns.has(item.id))
         assert.equal(items.length, previousRun ? 2 : 1)
