@@ -1866,6 +1866,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E317 · P0-03 · 13cebdca. The iOS probe now requires undecided camera, microphone and location authorization on first launch, then camera granted, microphone denied and location authorized only while in use after resume and reinstall. Rejects old receipts and stops on any ambiguous privacy operation. Local debug TETHER_TEST_IOS_LOGIN=1 FLOW_IOS=26-3 bash Scripts/test-flow-live.sh ios-suite passed in 46.84 s with confirmed device removal. All 45 iOS fixture and diagnostic tests passed. No sensor data collected. Private two-account proof with these extra checks is pending on hosted CI. Local clipboard sync was enabled and was left unchanged.
 
+- E318 · P0-03 · 54b78ef2. Require an empty app cookie store for login.fleet.invalid on first launch. A synthetic persistent Secure cookie must yield the expected request header after termination and reinstall. The initial probe reported success before the write was durable and failed on resume. With URLSession flush completion before the seed receipt, two independent local debug runs of E317 passed in 44.42 and 42.71 s, both with confirmed simulator removal. All 81 Node fixture tests passed, including missing cookies, old receipts and redacted failure checks. No HTTP request, external sign-in or browser cookie store tested. Hosted two-account verification pending.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
