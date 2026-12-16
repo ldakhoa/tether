@@ -129,6 +129,29 @@ See [Standalone CLI and browser UI without the Mac app](#standalone-cli-and-brow
   <img src="App/Screenshots/agent-sign-in.webp" width="900" alt="A recording of Tether's main window mirroring an iPhone simulator that runs a sample cabin-booking app. An agent working through the tether command reads the sign-in screen as text, fills in the email and password, taps Sign in and waits for the cabin's listing. Each call appears in the Agent tab beside the mirror, and a banner over the mirror names the agent.">
 </p>
 
+#### How long does a confirmed tap take?
+
+On an iPhone 17 Simulator running iOS 27.0, Tether took **118.9 ms** to find a UIKit button
+by accessibility ID, tap it and confirm a new label. The other two tests start with a known
+element reference or coordinates and include reading the updated screen.
+
+| Client | ID + new label | Ref + updated screen | Coordinates + updated screen |
+| --- | ---: | ---: | ---: |
+| Tether MCP (source) | **118.9** | **648.0** | **329.8** |
+| Tether MCP 0.6.1 | 1143.6 (9.62×) | 869.7 (1.34×) | 816.5 (2.48×) |
+| WebDriverAgent 17.3.2 | 368.4 (3.10×) | 418.2 (0.65×) | 435.4 (1.32×) |
+| Appium 4.1.0 | 377.5 (3.18×) | 420.9 (0.65×) | 446.0 (1.35×) |
+| Appium MCP 1.99.5 | 372.4 (3.13×) | — | — |
+| Mobile MCP 1.0.22 | — | 777.9 (1.20×) | 782.1 (2.37×) |
+| XcodeBuildMCP 2.7.0 | — | 2418.1 (3.73×) | — |
+| iOS Simulator MCP 2.2.1 | — | — | 342.4 (1.04×) |
+
+Each cell shows the **median in ms** of 20 warm actions on an M5 Pro. Ratios divide each
+client's median by Tether's source build in that column. Below 1× means the other client
+was faster. A dash means untested. Screen formats vary. Both drivers used zero idle and
+animation waits. XcodeBuildMCP used `touch` with a 40 ms hold. iOS Simulator MCP used idb
+1.8.0. Timings exclude session setup and model inference. [Reproduce the test](Tools/TapTiming/README.md).
+
 ### The `tether` command
 
 The same tools from a shell, a script or CI:

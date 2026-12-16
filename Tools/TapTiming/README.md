@@ -1,0 +1,83 @@
+# Timing a confirmed tap
+
+This fixture measures the time from a client sending a tap until it receives the new accessibility
+label. The app also records the dispatched button and the resulting state. Both events must match
+the expected step exactly once. The runner stops at the first mismatch. The black and white tiles
+at the bottom encode the step number for independent checks against display frames.
+
+## Run on an iPhone simulator
+
+Use Apple silicon, Xcode with an iOS 26 or later runtime, and Python 3.9 or newer. Use a dedicated
+iPhone simulator whose name starts with `TetherTest-`. With that simulator booted, set `UDID` to
+its identifier. From the checkout root, build and launch the sample.
+
+```sh
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --install
+```
+
+Start a local Tether host with MCP enabled and access to the simulator. Pass the executable path
+of its matching stdio helper. If the host uses a separate socket, set `TETHER_MCP_SOCKET` as well.
+
+```sh
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/tether-mcp
+```
+
+For a local WebDriver session attached to the same simulator and foreground app, set
+`SESSION_URL` to the loopback session URL ending in `/session/<id>`. The runner uses the existing
+session and leaves it open.
+
+```sh
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --driver "$SESSION_URL"
+```
+
+Run each client once with no extra flags to measure **ID + new label**, then again with
+`--by-ref --full-ui` to measure **ref + updated screen**. Use `--coordinates --full-ui` to
+measure **coordinate tap + updated screen**. The driver uses `/wda/tap` for coordinates.
+Add `--mobile-tap` if the server provides the `mobile: tap` extension instead.
+
+The runner prints individual timings, median and nearest-rank p95 in milliseconds.
+Each run warms up once. For two blocks, use
+`--count 10` for each client, then reverse client order with `--count 10 --second-block`.
+Pool both sets of samples before computing the median and p95. Avoid other input during a run.
+
+## What the clock includes
+
+- The buttons have identifiers `c0` to `c5`. The app sets `status` to `Step N cI` on touch-up.
+  The default timed call resolves a button by identifier. Session creation, installation, a first
+  screen read and checking the event log are outside the interval.
+- Tether uses `tap` with a nested `wait_for` on the status identifier and new label. The driver
+  finds the button by accessibility ID, clicks it, and reads the label of a previously located
+  status element. Set both `waitForIdleTimeout` and `animationCoolOffTimeout` to zero in the driver
+  session for the low-wait configuration.
+- With `--by-ref` the timer starts with a known handle. Tether refreshes references before each
+  tap and reports a second series including the read. The driver reuses the element IDs from
+  preparation. Each tap changes the counter so previous UI data cannot confirm the next step.
+- With `--full-ui`, Tether returns the matching accessibility snapshot in the same call and
+  the driver reads page source. Neither path includes model inference. Pixel changes can occur
+  before or after the accessibility update. A workflow that requires a finished animation needs
+  a separate visual check.
+
+To compare a different MCP client, use the same buttons and starting step. For block one,
+cycle through button indices `2, 1, 0, 5, 4, 3`. For block two, use `5, 4, 3, 2, 1, 0`.
+Warm up with one tap on `3` and `0` respectively. For an ID check, include the lookup in
+the timed interval. For a known ref, acquire its handle outside that interval. Include any
+follow-up requests needed to obtain the updated label or screen. For screen comparisons,
+verify the new step and the presence of all six named controls. Record failures separately
+and report how many actions succeeded. Compare medians only for the same task.
+
+## Check the first WebView response
+
+With the same host and dedicated simulator, install the [Lakeside sample](../LakesideDemo).
+This check launches the sample in English and opens the bundled house rules. It checks the
+eight lines of rules, the status message and the button state on the first response, then
+presses the button and checks that both old labels disappear. It runs once with an inline
+snapshot and once with an immediate separate read. The web actions use no wait condition.
+
+```sh
+Scripts/heavy.sh Tools/LakesideDemo/build-ios.sh
+xcrun simctl install "$UDID" Tools/LakesideDemo/build/ios/LakesideDemo.app
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/tether-mcp --check-webview
+```
+
+This tests one local page. For network responses or later updates, use a postcondition
+on the new value or element before continuing.
