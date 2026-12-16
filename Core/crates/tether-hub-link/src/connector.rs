@@ -35,6 +35,10 @@ use crate::protocol::{
 /// any task, several times at once.
 #[async_trait::async_trait]
 pub trait HostActions: Send + Sync + 'static {
+    /// The first status and each transition, in order, on the link task.
+    /// Return promptly. Use Connector::subscribe for a latest-value view.
+    fn link_status_changed(&self, _status: LinkStatus) {}
+
     fn allows_agents(&self) -> bool {
         false
     }
@@ -320,7 +324,8 @@ impl Connector {
         self.status.borrow().clone()
     }
 
-    /// A receiver that sees every change of the link's state.
+    /// A snapshot of the current state. Slow receivers may skip transitions.
+    /// Implement HostActions::link_status_changed to observe every transition.
     pub fn subscribe(&self) -> watch::Receiver<LinkStatus> {
         self.status.clone()
     }
@@ -378,8 +383,10 @@ impl Link {
     async fn run(self) {
         let mut failures = 0u32;
         let mut circuits = JoinSet::new();
+        // The watch already starts at Connecting. Notify the host before
+        // polling the first dial, even if it fails immediately.
+        self.actions.link_status_changed(LinkStatus::Connecting);
         loop {
-            self.publish(LinkStatus::Connecting);
             let ended = tokio::select! {
                 () = self.cancel.cancelled() => Ended::Stopped,
                 ended = self.session(&mut circuits) => ended,
@@ -409,6 +416,7 @@ impl Link {
                 () = self.cancel.cancelled() => break,
                 () = sleep(delay) => {}
             }
+            self.publish(LinkStatus::Connecting);
         }
         circuits.shutdown().await;
         self.publish(LinkStatus::Stopped);
@@ -417,14 +425,17 @@ impl Link {
     /// Makes `status` the link's state. Subscribers are woken only when it differs from the state
     /// they hold: the link starts out connecting, and says so again before every attempt.
     fn publish(&self, status: LinkStatus) {
-        self.status.send_if_modified(|current| {
+        let changed = self.status.send_if_modified(|current| {
             if *current == status {
-                false
-            } else {
-                *current = status;
-                true
+                return false;
             }
+            *current = status.clone();
+            true
         });
+        // Foreign code must never run with the watch write lock held.
+        if changed {
+            self.actions.link_status_changed(status);
+        }
     }
 
     async fn session(&self, circuits: &mut JoinSet<()>) -> Ended {
@@ -528,8 +539,7 @@ impl Link {
         if shares_admission {
             let _ = timeout(ACTION_TIMEOUT, self.actions.admission(admission)).await;
         }
-        self.status
-            .send_replace(LinkStatus::Connected { host_id, host_name });
+        self.publish(LinkStatus::Connected { host_id, host_name });
 
         let (mut sink, mut stream) = socket.split();
         let (outgoing, mut queue) = mpsc::channel::<HostMessage>(16);
@@ -1886,12 +1896,15 @@ mod tests {
         use tokio::sync::oneshot;
 
         // Each sender lets the test finish one callback or tell that its future was dropped.
-        struct Suspended(mpsc::UnboundedSender<(String, oneshot::Sender<()>)>);
+        struct Suspended {
+            calls: mpsc::UnboundedSender<(String, oneshot::Sender<()>)>,
+            changes: mpsc::UnboundedSender<LinkStatus>,
+        }
 
         impl Suspended {
             async fn hold(&self, id: &str) -> Result<(), String> {
                 let (finish, pending) = oneshot::channel();
-                self.0.send((id.to_owned(), finish)).unwrap();
+                self.calls.send((id.to_owned(), finish)).unwrap();
                 pending.await.unwrap();
                 Ok(())
             }
@@ -1899,6 +1912,9 @@ mod tests {
 
         #[async_trait::async_trait]
         impl HostActions for Suspended {
+            fn link_status_changed(&self, status: LinkStatus) {
+                self.changes.send(status).unwrap();
+            }
             async fn start_pairing(&self, _: &str, _: Option<MemberRef>) -> Result<String, String> {
                 unreachable!()
             }
@@ -1940,7 +1956,11 @@ mod tests {
             config.sessions = true;
             config.load_source = None;
             let (started, mut calls) = mpsc::unbounded_channel();
-            let actions = Arc::new(Suspended(started));
+            let (changes, mut observed) = mpsc::unbounded_channel();
+            let actions = Arc::new(Suspended {
+                calls: started,
+                changes,
+            });
             let connector = Connector::start(config, actions.clone()).unwrap();
             let welcome = async || {
                 let (stream, _) = listener.accept().await.unwrap();
@@ -2014,6 +2034,27 @@ mod tests {
             connector.stop().await;
             assert!(finish.is_closed());
             assert!(calls.try_recv().is_err());
+
+            // The same Mac reconnects under the same name. A watch snapshot
+            // alone could hide the gap and preserve a stale permission.
+            let mut events = Vec::new();
+            while let Ok(event) = observed.try_recv() {
+                events.push(event)
+            }
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [
+                        LinkStatus::Connecting,
+                        LinkStatus::Connected { .. },
+                        LinkStatus::Disconnected { .. },
+                        LinkStatus::Connecting,
+                        LinkStatus::Connected { .. },
+                        LinkStatus::Stopped
+                    ]
+                ),
+                "{events:?}"
+            );
         };
         timeout(Duration::from_secs(5), exercise)
             .await

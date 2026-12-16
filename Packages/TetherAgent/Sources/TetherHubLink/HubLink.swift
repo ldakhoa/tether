@@ -220,7 +220,7 @@ public final class HubLink: Sendable {
 
     fileprivate var offersManagement: Bool { server.offersBrowserTools }
 
-    fileprivate func membershipCheck(generation: Int) -> @Sendable () -> Bool {
+    func membershipCheck(generation: Int) -> @Sendable () -> Bool {
         let connection = state.withLock { $0.connection }
         return { [weak self] in
             self?.state.withLock { state in
@@ -311,7 +311,9 @@ public final class HubLink: Sendable {
             if let generation, generation != state.generation { return false }
             if state.stopped, status != .stopped { return false }
             guard state.status != status else { return false }
-            if case .connected = state.status { state.connection = UUID() }
+            // Mint identity on entry so checks captured before the first
+            // welcome or between connections can never become valid later.
+            if case .connected = status { state.connection = UUID() }
             state.status = status
             return true
         }

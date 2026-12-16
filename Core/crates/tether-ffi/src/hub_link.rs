@@ -416,6 +416,10 @@ struct Actions(
 
 #[async_trait]
 impl HostActions for Actions {
+    fn link_status_changed(&self, status: LinkStatus) {
+        self.0.status_changed(status.into());
+    }
+
     fn supports_rescan(&self) -> bool {
         true
     }
@@ -627,29 +631,12 @@ impl FfiHubLink {
         connector_config.sessions = config.sessions;
         connector_config.load_watch = load.map(|load| load.watch.clone());
         let _entered = runtime().enter();
-        let actions = Actions(host.clone(), agents.map(|server| server.tool_host()));
+        let actions = Actions(host, agents.map(|server| server.tool_host()));
         let connector = Connector::start(connector_config, Arc::new(actions)).map_err(|error| {
             FfiHubLinkError::Refused {
                 message: error.to_string(),
             }
         })?;
-        let mut updates = connector.subscribe();
-        // Reports every change until the link stops; ends with the connector's task.
-        runtime().spawn(async move {
-            loop {
-                let status = updates.borrow_and_update().clone();
-                let stopped = status == LinkStatus::Stopped;
-                host.status_changed(status.into());
-                if stopped {
-                    return;
-                }
-                if updates.changed().await.is_err() {
-                    // The connector was dropped without stopping: say it for it.
-                    host.status_changed(FfiHubLinkStatus::Stopped);
-                    return;
-                }
-            }
-        });
         Ok(Arc::new(Self {
             connector: Mutex::new(Some(connector)),
         }))
@@ -890,6 +877,31 @@ mod tests {
         let mut empty = config("https://fleet.example.com");
         empty.token = " ".into();
         assert!(FfiHubLink::start(empty, host, None, None).is_err());
+    }
+
+    #[test]
+    fn stopping_before_welcome_still_reports_the_initial_and_terminal_status_once() {
+        // Keep the listener open without ever replying to the handshake.
+        // Closing immediately can happen before any worker polls the dial.
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (statuses, mut heard) = mpsc::unbounded_channel();
+        let link = FfiHubLink::start(
+            config(&format!("http://{}", socket.local_addr().unwrap())),
+            Arc::new(Recorder::new(statuses, false)),
+            None,
+            None,
+        )
+        .unwrap();
+        runtime().block_on(async {
+            link.stop().await;
+            link.stop().await;
+        });
+        assert_eq!(heard.try_recv().unwrap(), FfiHubLinkStatus::Connecting);
+        assert_eq!(heard.try_recv().unwrap(), FfiHubLinkStatus::Stopped);
+        assert!(matches!(
+            heard.try_recv(),
+            Err(mpsc::error::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]

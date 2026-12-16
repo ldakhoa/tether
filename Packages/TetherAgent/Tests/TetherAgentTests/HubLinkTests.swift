@@ -281,6 +281,29 @@ private struct HubLinkTestFailure: Error, CustomStringConvertible {
         await sessions.endAll()
     }
 
+    @Test func membershipChecksCannotCrossAReconnectWithTheSameHostIdentity() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        let link = try HubLink(server: server, hub: "https://fleet.example.com", token: "thub_host_test")
+        let host = LinkHost(owner: link, generation: 0, desk: PairingDesk(server: server), sessions: nil, registry: nil)
+        let before = link.membershipCheck(generation: 0)
+        host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        let first = link.membershipCheck(generation: 0)
+        #expect(!before())
+        #expect(first())
+        host.statusChanged(status: .connecting)
+        let gap = link.membershipCheck(generation: 0)
+        #expect(!first())
+        #expect(!gap())
+        host.statusChanged(status: .connected(hostId: "mac", hostName: "Demo"))
+        let second = link.membershipCheck(generation: 0)
+        #expect(!first())
+        #expect(!gap())
+        #expect(second())
+        await link.stop()
+        #expect(!second())
+    }
+
     @Test(arguments: ["missing", "disconnected", "replaced", "cancelled"])
     func endingAHoldRequiresTheCurrentLinkAndSession(change: String) async throws {
         let sessions = DeviceSessions { _ in Issue.record("Stopped a previously running device") }

@@ -99,6 +99,19 @@ A feature such as `logs` describes device support. Access to live logs,
 capture and other operations is checked separately. The feature names do
 not describe a complete list of what a connected session can do.
 
+## Connection identity
+
+The hub may welcome the same Mac with exactly the same ID and name after
+a disconnect. Treat that welcome as a fresh connection. Check any captured
+session or membership authority against the live connection before acting.
+Checks created while offline must remain invalid.
+
+Use `HostActions::link_status_changed` to receive the first `Connecting`
+and every subsequent transition in order. It runs on the connector task
+and must return promptly. `Connector::subscribe` uses a watch channel for
+current status. Slow subscribers can miss intervening changes. Do not use
+that snapshot to authorize delayed work.
+
 ## One owner per circuit
 
 Implement [DeviceAgent](../Core/crates/tether-hub-link/src/agent.rs) with a

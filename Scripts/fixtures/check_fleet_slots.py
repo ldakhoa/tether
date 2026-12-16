@@ -130,6 +130,8 @@ LINK = {
         "dedicatedBootChecksTheNamedLeaseAndMacCapacity()",
         "endingAHoldRequiresTheCurrentLinkAndSession(change:)",
         "replacingTheLinkDuringAdmissionPreservesTheUnusedWorker()",
+        "membershipChecksCannotCrossAReconnectWithTheSameHostIdentity()",
+        "reportsOnlyAdvertisedVirtualFeaturesWithoutOpeningTheDevice()",
     ),
 }
 
