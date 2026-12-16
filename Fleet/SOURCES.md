@@ -206,6 +206,7 @@ E251 Local iOS 26.3 readiness and shutdown checks 0a3c5526, mandatory hosted rea
 E252 Hosted 1812b4b9 frame, pool, clipboard and cleanup passed. Both live suite ownership checks timed out.
 E253 Local ownership proof timing 78d7784d and bounded CI diagnostics 497d5681. Hosted E252 cause unresolved.
 E254 Private iOS simulator late session and retirement fencing 5bcb5ae6. Provider fake races and stopped iOS 26.3 provisioning only.
+E255 Android worker terminal claim checks b4aeb64a and stopped AVD gate c9d4719b. Local Android 15 warm suite and expiry.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
