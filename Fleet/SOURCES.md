@@ -189,6 +189,7 @@ E234 bd6256e1 and d3c94aaf P0-03 Simulator pasteboard preference parsing and CI 
 E235 Hosted [iOS run 49674429399](https://github.com/ldakhoa/tether/actions/runs/49674429399) at ede6938f, private suite still red. Local diagnostic checks at 879f3ee2.
 E236 P1-02 · a06004b1, local macOS external suite process group lifetime regression and CLI checks.
 E237 P0-03 / L6 · fa14c58d, independent simulator data identity and retirement observations.
+E238 L5, L6, P1-02 · 37e19450 Android 15 cold interruption and warm replenishment, PID evidence and E38 follow-up.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
