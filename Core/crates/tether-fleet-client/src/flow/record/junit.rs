@@ -258,9 +258,10 @@ impl Preparation {
             .ok_or("Missing Fleet run.")
     }
 
-    pub(in crate::flow) fn abort_pending(&mut self, signal: Option<i32>) {
+    pub(in crate::flow) fn abort_pending(&mut self, signal: Option<i32>, reason: &'static str) {
         if let Some(run) = self.pending.take() {
-            let message = "Device preparation interrupted. The command did not start. Device cleanup is unconfirmed.";
+            let message =
+                format!("{reason} The command did not start. Device cleanup is unconfirmed.");
             let result = run.post("finish", json!({
                 "status":"aborted","exitCode":signal.unwrap_or(2),"failureKind":"environment","errorMessage":message
             }));
@@ -278,7 +279,9 @@ impl Preparation {
         row: &Row,
         watch: Option<&str>,
     ) -> Result<Active, String> {
-        let run = self.pending.take().ok_or("Missing Fleet run.")?;
+        // A failed device or start acknowledgement still leaves a pending
+        // command. Keep the handle so abort_pending can close it after release.
+        let run = self.pending.as_ref().ok_or("Missing Fleet run.")?;
         let mut device = json!({"sessionId":format!("{}-0",run.id),"deviceId":row.id,"platform":row.platform,"cold":row.is_shut_down()});
         if super::label(&row.name) && row.name.len() <= 200 {
             device["deviceName"] = json!(row.name);
@@ -286,9 +289,9 @@ impl Preparation {
         if let Some(id) = watch {
             device["watchId"] = json!(id);
         }
-        run.post("device", device.clone())
-            .and_then(|_| run.post("flows/0/start", device))
-            .map_err(|error| run.abort(&error))?;
+        run.post("device", device.clone())?;
+        run.post("flows/0/start", device)?;
+        let run = self.pending.take().ok_or("Missing Fleet run.")?;
         diagnostic!("Started Fleet run {}", run.id);
         Ok(Active(run))
     }

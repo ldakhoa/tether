@@ -75,6 +75,8 @@ fn session(
 enum Fault<'a> {
     Revoke(&'a Path),
     LoseBootReply,
+    MissingDeviceAck,
+    MissingStartAck,
     RevokeDuringVideo,
     StallProof(&'a Path),
 }
@@ -182,17 +184,21 @@ fn session_with_report(
                     assert_eq!(body["deferredCases"] == true, deferred_cases);
                 }
                 if (sharing && cmd.tool == agent::SHARE) || (!sharing && cmd.tool == "check_flow") {
-                    let device = http(listener, &format!("/api/v1/runs/{ID}/device"), "200 OK", OK);
+                    let attached = !matches!(fault, Some(Fault::MissingDeviceAck));
+                    let device = http(listener, &format!("/api/v1/runs/{ID}/device"), "200 OK",
+                        if attached { OK } else { r#"{"error":"private-response"}"# });
                     let device: Value = serde_json::from_slice(&device).unwrap();
                     assert_eq!(device["cold"], cold);
                     assert_eq!(device["watchId"].as_str(), sharing.then_some(ID));
                     assert_eq!(device["deviceId"], "a".repeat(43));
-                    http(
-                        listener,
-                        &format!("/api/v1/runs/{ID}/flows/0/start"),
-                        "200 OK",
-                        OK,
-                    );
+                    if attached {
+                        http(
+                            listener,
+                            &format!("/api/v1/runs/{ID}/flows/0/start"),
+                            "200 OK",
+                            if matches!(fault, Some(Fault::MissingStartAck)) { "private-response" } else { OK },
+                        );
+                    }
                 }
                 actions.push(cmd.tool);
                 if matches!(reply, Reply::Released) {
@@ -206,17 +212,18 @@ fn session_with_report(
     })
 }
 
-fn interrupted(listener: &TcpListener, code: i32) {
+fn interrupted(listener: &TcpListener, code: i32, reason: &str) {
     let body = http(listener, &format!("/api/v1/runs/{ID}/finish"), "200 OK", OK);
     let result: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(result["status"], "aborted");
     assert_eq!(result["exitCode"], code);
+    let message = result["errorMessage"].as_str().unwrap();
     assert!(
-        result["errorMessage"]
-            .as_str()
-            .unwrap()
-            .contains("command did not start")
+        message.contains(reason),
+        "{message:?} should contain {reason:?}"
     );
+    assert!(message.contains("cleanup is unconfirmed"));
+    assert!(message.contains("command did not start"));
 }
 
 fn fake_adb(root: &Path) {
@@ -498,7 +505,17 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
                 (case == "lost").then_some(Fault::LoseBootReply),
             );
             if matches!(case, "missing" | "denied" | "storage" | "lost") {
-                interrupted(&listener, 2);
+                interrupted(
+                    &listener,
+                    2,
+                    match case {
+                        "lost" => "Boot result unknown. Release was not confirmed.",
+                        "denied" => "Device boot failed or was refused.",
+                        "storage" => agent::START_STORAGE_FAILURE,
+                        "missing" => "Local device identification failed.",
+                        _ => unreachable!(),
+                    },
+                );
             }
             match case {
                 "lost" => assert_eq!(actions, [check, boot]),
@@ -571,6 +588,41 @@ fn cold_emulator_requires_local_proof_on_every_lease_and_a_live_serial() {
 }
 
 #[test]
+fn missing_setup_ack_releases_before_aborting_without_dispatch() {
+    for fault in [Fault::MissingDeviceAck, Fault::MissingStartAck] {
+        let root = tempdir().unwrap();
+        fake_adb(root.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            listing(&listener);
+            assert_eq!(
+                session_with_report(&listener, false, false, None, false, true, Some(fault)),
+                [local::CHECK, "check_flow", "disconnect_device"]
+            );
+            interrupted(&listener, 2, "Fleet did not confirm the run setup.");
+        });
+        let output = invoke(
+            cli(root.path()).env("ANDROID_HOME", root.path()).args([
+                "run",
+                "--hub",
+                &origin,
+                "--session",
+                &"a".repeat(43),
+                "--",
+                "/usr/bin/touch",
+                "began",
+            ]),
+            2,
+        );
+        assert!(!output.contains("private-response"));
+        assert!(!root.path().join("began").exists());
+        server.join().unwrap();
+    }
+}
+
+#[test]
 fn cancellation_or_timeout_while_waiting_never_starts_the_command() {
     use rustix::process::{Pid, Signal, kill_process};
     for cancel in [false, true] {
@@ -607,7 +659,15 @@ fn cancellation_or_timeout_while_waiting_never_starts_the_command() {
         if cancel {
             kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
         }
-        interrupted(&listener, if cancel { 143 } else { 2 });
+        interrupted(
+            &listener,
+            if cancel { 143 } else { 2 },
+            if cancel {
+                "Device preparation cancelled."
+            } else {
+                "Fleet admission timed out."
+            },
+        );
         assert_eq!(
             child.wait().unwrap().code(),
             Some(if cancel { 143 } else { 2 })

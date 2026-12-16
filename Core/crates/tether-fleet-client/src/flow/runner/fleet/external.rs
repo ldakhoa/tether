@@ -256,6 +256,8 @@ pub fn external(
         Fleet::prepare(parsed, token, Some(writer))?.ok_or("Missing Fleet configuration.")?;
     let signals = Signals::listen(&fleet).map_err(|_| "Cannot listen for termination.")?;
     let mut report = Preparation::new(client, body, parsed.value("junit").is_some());
+    // Keep raw provider, local tool and HTTP errors out of shared run reports.
+    let mut reason = "Device admission interrupted.";
     let mut execute = || -> Result<i32, String> {
         let mut selection = fleet.devices(1)?.remove(0);
         let row = &selection.row;
@@ -265,6 +267,7 @@ pub fn external(
         }
         let drained = CancellationToken::new();
         let mut boot_id = None;
+        let mut unknown_boot = false;
         let mut device = Device::hold(
             &fleet,
             &mut selection,
@@ -285,8 +288,24 @@ pub fn external(
                 }
                 report.reserve()
             },
-        )?
+            || unknown_boot = true,
+        )
+        .inspect_err(|error| {
+            reason = match *error {
+                _ if unknown_boot => super::BOOT_UNKNOWN,
+                super::BOOT_FAILED => "Device boot failed or was refused.",
+                tether_hub_link::agent::START_STORAGE_FAILURE => {
+                    tether_hub_link::agent::START_STORAGE_FAILURE
+                }
+                super::EXPIRED => "Fleet admission timed out.",
+                super::CANCELLED => "Device preparation cancelled.",
+                MISMATCH => MISMATCH,
+                PROOF_TIMEOUT => PROOF_TIMEOUT,
+                _ => "Device admission interrupted.",
+            };
+        })?
         .ok_or(LOST)?;
+        reason = "Device ownership verification failed.";
         let row = &selection.row;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let tag = device.local_tag(
@@ -300,7 +319,9 @@ pub fn external(
             return Err(MISMATCH.into());
         }
         report.reserve()?;
+        reason = "Device readiness or build preparation failed.";
         device.prepare(&fleet, &drained)?;
+        reason = "Local device identification failed.";
         // Installation and admission can take minutes. Resolve the current serial again.
         let current = inventory(row.is_emulator(), false)?;
         let (id, native) = identify(&current, &nonce, &tag)?;
@@ -321,6 +342,7 @@ pub fn external(
             );
         }
         if fleet.live {
+            reason = "Live sharing setup failed.";
             let url = device.share(&fleet)?;
             if parsed.value("ci-provider").is_none() {
                 diagnostic!("Watch the device: {url}");
@@ -340,6 +362,7 @@ pub fn external(
             }
             Ok(())
         };
+        reason = "Fleet did not confirm the run setup.";
         let run = report.begin(row, device.watch_id.as_deref())?;
         let start = Instant::now();
         let status = (|| {
@@ -444,7 +467,7 @@ pub fn external(
         }
     };
     let result = execute();
-    report.abort_pending(signals.code());
+    report.abort_pending(signals.code(), reason);
     signals.code().map(Ok).unwrap_or(result)
 }
 

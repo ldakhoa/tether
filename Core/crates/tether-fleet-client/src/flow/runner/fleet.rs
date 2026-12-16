@@ -28,6 +28,9 @@ use crate::flow::{
 const LOST: &str = "Fleet connection lost. Check the device state before repeating any input.";
 const CANCELLED: &str = "Fleet run cancelled. Check the device state before repeating any input.";
 const EXPIRED: &str = "Fleet admission timed out. Check the Mac's load and device limits.";
+const BOOT_FAILED: &str =
+    "The Mac could not boot the held device. Check Mac approval and fleet support.";
+const BOOT_UNKNOWN: &str = "Boot result unknown. Release was not confirmed.";
 const REFUSED: &str = "Cannot hold this device. Check availability and the device control token.";
 
 fn wait<Output>(
@@ -233,6 +236,7 @@ impl Device {
         label: &str,
         drained: &CancellationToken,
         mut before_boot: impl FnMut(&mut Self) -> Result<(), &'static str>,
+        mut unknown_boot: impl FnMut(),
     ) -> Result<Option<Self>, &'static str> {
         let runtime = Builder::new_current_thread()
             .enable_all()
@@ -381,7 +385,8 @@ impl Device {
                     // completed boot. Only an explicit Waiting permits retry.
                     let boot_start = Instant::now();
                     match device.exchange(&boot).inspect_err(|_| {
-                        diagnostic!("Boot result unknown. Release was not confirmed.");
+                        unknown_boot();
+                        diagnostic!("{BOOT_UNKNOWN}");
                     })? {
                         Reply::Done { .. } => {
                             device.timing.boot = Some(boot_start.elapsed());
@@ -396,11 +401,7 @@ impl Device {
                         {
                             return Err(tether_hub_link::agent::START_STORAGE_FAILURE);
                         }
-                        _ => {
-                            return Err(
-                                "The Mac could not boot the held device. Check Mac approval and fleet support.",
-                            );
-                        }
+                        _ => return Err(BOOT_FAILED),
                     }
                 }
             };
@@ -718,6 +719,7 @@ pub(in crate::flow) fn run_fleet(
                         &label,
                         drained,
                         |_| Ok(()),
+                        || {},
                     );
                     if !options.private {
                         label.push_str(&format!(" ({})", selection.row.name));
