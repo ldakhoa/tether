@@ -281,6 +281,8 @@ E326 P1-02 / L1 · 36f484bf Core/crates/tether-hub/src/http/devices/live.rs, dev
 E327 L6 / P1-02 · af3453ba make standalone-cli fleet-cli DEBUG=1 JOBS=4, E320 native drills and tether-hub history::tests::measures_a_month --ignored.
 E328 P0-03 / L6 · af96b033 Scripts/fixtures/android-session/SessionProbe.java, receipt.mjs and tests, fleet-driver.mjs, Scripts/test-flow-fleet.mjs and docs/fleet-cli.md.
 E329 P0-02 / P0-03 · 2a48cd28 Scripts/fixtures/ios-session/Info.plist and SessionProbe.m, local FLOW_IOS=27-0 and 26-3 Scripts/test-flow-live.sh.
+E330 L1 / L2 · bfe715d2 H/src/fleet.rs and fleet/circuit_tests.rs, DeviceSummary in tether-hub-link/src/protocol.rs.
+E331 L2 · e5f1fd7e H/src/http/devices.rs and docs/fleet-cli.md, e7760861 runs 49757011738, 49757011886 and 49757011746.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

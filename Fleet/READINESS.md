@@ -1889,6 +1889,10 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E329 · P0-02 / P0-03 · Local Xcode 27.2, M5 Pro, iPhone 17. On 356b2e05 the iOS 27.0 authenticated ios-frame race passed with 6.68 ms grant and 231.40 ms to the first PNG on loopback (one sample). TETHER_TEST_IOS_LOGIN=1 ios-suite failed at seed status. The probe crashed in UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption. 2a48cd28 activates the single-use check on a UIWindowScene and preserves the foreground requirement. Repeated the cold suite on iOS 27.0 (108.96 s) and 26.3 (64.44 s). Both passed sandbox, Keychain, cookie and three permission checks through reinstall and confirmed simulator removal. Shared simulator only. The hosted failures need separate log analysis.
 
+- E330 · L1 / L2 · Before bfe715d2 an inconsistent simulator/Android inventory update cancelled the prior lease but issued a new agent revision. Require a recognized simulator or emulator platform before minting one. Local test verifies invalid pairs, cancellation, preservation of unrelated devices, no dispatch and refusal of the stale revision on return. No device misrouting reproduced outside the test host.
+
+- E331 · L2 · e5f1fd7e checks platform as well as kind for library ID operations through agent circuits. Accept iOS/iPadOS simulators and Android emulators only. Watch and non-library actions remain independent of build platform. Local tether-hub 198 passed including malformed inventory and platform mapping, existing HTTP/WebSocket library tests and transfers. One manual history benchmark ignored. Strict Clippy passed. No native install verification on secondary Apple platforms. Hosted e7760861 [Core retry](https://github.com/ldakhoa/tether/actions/runs/49757011738/attempts/2) passed after runner acquisition failed on macOS. Linux jobs, [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49757011886) and [Docker](https://github.com/ldakhoa/tether/actions/runs/49757011746) passed initially. Those runs predate E323–331.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
