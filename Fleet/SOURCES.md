@@ -277,6 +277,7 @@ E322 L1 / MEDIA · 95699dfb, local Scripts/test-flow-fleet.mjs and separate APFS
 E323 P0-04 / L6 · 27a4d88a Core/crates/tether-fleet/src/doctor/worker.rs and tests/cli.rs, SessionShutdownStore.swift, docs/fleet-cli.md.
 E324 P0-04 / P1-02 · 832a270e Scripts/fixtures/fleet-shutdown.mjs, Scripts/test-flow-fleet.mjs, local iOS and Android interruption drills.
 E325 P1-02 / L6 · a3f8b52c Core/crates/tether-hub-link/src/agent.rs and agent/tests.rs, paused Tokio clock.
+E326 P1-02 / L1 · 36f484bf Core/crates/tether-hub/src/http/devices/live.rs, devices.rs and tests/library/devices.rs.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 

@@ -1881,6 +1881,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E325 · P1-02 / L6 · At 05c7fc69 a paused-clock Mac test received a Watch reply header when renewal became ready at the exact idle deadline. a3f8b52c guards both capture and writing before and after each poll. Local tether-hub-link 88 passed including renewal at expiry, resuming a partial header at expiry and single release. Formatting and strict Clippy passed. The fixture used a synthetic empty frame. It did not demonstrate real image disclosure or test a stalled Mac in CI.
 
+- E326 · P1-02 / L1 · Inspection found Watch relied on the enclosing task to observe lease expiry or host replacement during capture. 36f484bf uses the same authorization, lease and disconnect checks as device input for Watch request writes, response acceptance and frame publication. Local tether-hub 196 passed, one manual history benchmark ignored, formatting and strict Clippy passed. Duplex test covers absent permission and revocation before the header. Integration tests cover release, EOF, takeover and token revocation. No live stale image disclosure reproduced. Bytes already sent cannot be recalled.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
