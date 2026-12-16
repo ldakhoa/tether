@@ -1855,6 +1855,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E311 · P0-02 / P1-02 · [Hosted 40a6503e](https://github.com/ldakhoa/tether/actions/runs/49745804005) failed. Shared login interrupted during seed termination, 54 ownership checks, last elapsed 6.247 s without reply, release unconfirmed. Private boot reported ready at 164.793 s then ownership timed out during preparation before command start. Three-core samples 99.5% and 99.2% busy with largest Node gaps 11.665 s and 5.262 s respectively. These gaps do not establish causality. Frame, 40 cleanup and 7 identity tests passed. Core 49745803979, Docker 49745803978 and Dashboard 49745803980 passed. 228a88fa is the first hosted scheduling trial including 11b5944c. Require complete shared and private runs and the new interruption drill.
 
+- E312 · P1-02 / P0-04 · 41011cb6 reproduced stale renewals when the lease expired, permission was revoked or cancellation arrived during scope lookup. All three cases extended the old deadline before the fix. Mac now checks authorization and cancellation after lookup and uses one timestamp for expiry and renewal. Local Swift session and cleanup suites passed 88 tests including all 41 required cleanup cases. Hosted verification pending. No causal link to E311 established.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
