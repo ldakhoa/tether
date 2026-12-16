@@ -89,7 +89,9 @@ extension DeviceSessions {
         // another idle device or persisting a boot marker.
         guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
         guard case .available(let freeing) = agentCapacity(starting: deviceID) else { return .capacity }
-        guard !Task.isCancelled, registrationCurrent(deviceID) else { return .refused("The start was cancelled.") }
+        // The registry can be locked during maintenance. Revalidate after it returns.
+        guard registrationCurrent(deviceID), !Task.isCancelled else { return .refused("The start was cancelled.") }
+        guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
         guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
         freeIdleDevices(freeing)
         return .granted

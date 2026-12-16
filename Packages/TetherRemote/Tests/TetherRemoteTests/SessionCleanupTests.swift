@@ -186,6 +186,36 @@ struct SessionCleanupTests {
         await sessions.endAll()
     }
 
+    @Test(arguments: [false, true])
+    func startRechecksAfterRegistration(cancel: Bool) async throws {
+        let clock = DelayedClock()
+        let probed = Shared(false)
+        let slow = Shared(false)
+        let admission = SessionAdmission(readings: {
+            if slow.withLock({ $0 }) { probed.withLock { $0 = true } }
+            return nil
+        })
+        let sessions = DeviceSessions(grace: 10, clock: clock, admission: admission) { _ in
+            Issue.record("Unexpected shutdown")
+        }
+        let device = SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)
+        await sessions.updateRegistry([.init(device: device, token: UUID(), current: {
+            if probed.withLock({ $0 }) {
+                if cancel { withUnsafeCurrentTask { $0?.cancel() } }
+                else { clock.advance(10) }
+            }
+            return true
+        }, stop: { Issue.record("Unexpected shutdown") })])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        slow.withLock { $0 = true }
+        let result = await Task { await sessions.beginFlowStart("one", owner: "first") }.value
+        #expect(result != .granted)
+        #expect(await sessions.activeStarts.isEmpty)
+        if !cancel { #expect(await sessions.state(of: "one") == nil) }
+        if result == .granted { await sessions.endStart("one", owner: "first") }
+        await sessions.endAll()
+    }
+
     @Test func expiredDuringResourceProbeCannotStart() async throws {
         let clock = DelayedClock()
         let slow = Shared(false)

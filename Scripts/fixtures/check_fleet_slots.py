@@ -150,6 +150,7 @@ LEASES = {
         "repeatedFleetStartKeepsTheOriginalColdMarker()",
         "renewalRechecksAfterScopeLookup(change:)",
         "staleRenewalPreservesTheOriginalDeadline()",
+        "startRechecksAfterRegistration(cancel:)",
         "restartDuringShutdownCannotTakeTheReleasedDevice()",
         "shutdownMarkersRefuseLinksAndNeverRemoveSubstitutedDirectories()",
         "singleUseHostSealsBeforeTeardownEvenWithoutBoot()",
