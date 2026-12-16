@@ -208,6 +208,7 @@ E253 Local ownership proof timing 78d7784d and bounded CI diagnostics 497d5681. 
 E254 Private iOS simulator late session and retirement fencing 5bcb5ae6. Provider fake races and stopped iOS 26.3 provisioning only.
 E255 Android worker terminal claim checks b4aeb64a and stopped AVD gate c9d4719b. Local Android 15 warm suite and expiry.
 E256 Hosted 512242e0 iOS 26.5 Xcode 26.6 [job](https://github.com/ldakhoa/tether/actions/runs/49701651389/job/153100196526) passed cold and two-account private suites with independent retirement evidence.
+E257 Local joined-Mac agent boot persistence efda6cd0, deadline guard 835aeff4 and CLI crash drills 869bea3c on iOS 26.3 and Android 15.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
