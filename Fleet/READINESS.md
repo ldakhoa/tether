@@ -1857,6 +1857,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E312 · P1-02 / P0-04 · 41011cb6 reproduced stale renewals when the lease expired, permission was revoked or cancellation arrived during scope lookup. All three cases extended the old deadline before the fix. Mac now checks authorization and cancellation after lookup and uses one timestamp for expiry and renewal. Local Swift session and cleanup suites passed 88 tests including all 41 required cleanup cases. Hosted verification pending. No causal link to E311 established.
 
+- E313 · P1-02 / P0-04 · 3dd70a0c reproduced a granted start and active start record after cancellation or lease expiry inside the final registry check. Mac now refuses both before recording the boot or freeing idle devices. Local Swift DeviceSessionsTests and SessionCleanupTests passed 89 tests, including all 42 required cleanup tests. Simulated registry callback only. Hosted and real contention checks remain open.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

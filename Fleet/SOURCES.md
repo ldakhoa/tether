@@ -264,6 +264,7 @@ E309 P1-02 / L6 · 9f267802 and d57c11e2 shared boot interruption and missing ru
 E310 P1-02 / RUN · e55c77a4 distinguishes pre-launch interruption from a driver that had already started.
 E311 P0-02 / P1-02 · Hosted 40a6503e shared and private simulator proof timeouts before the scheduling trial.
 E312 P1-02 / P0-04 · 41011cb6, SessionCleanupTests.renewalRechecksAfterScopeLookup, required by check_fleet_slots.py --leases.
+E313 P1-02 / P0-04 · 3dd70a0c, SessionCleanupTests.startRechecksAfterRegistration, required by check_fleet_slots.py --leases.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
