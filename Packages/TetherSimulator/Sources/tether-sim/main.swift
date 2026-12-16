@@ -7,6 +7,26 @@ import Synchronization
 import TetherCore
 import TetherSimulator
 
+// Share a Sendable reference between the frame reader and the reporting task.
+// Drain the count and intervals together at each sampling boundary.
+private final class FrameSamples: Sendable {
+    private let batch = Mutex((count: 0, gaps: [Double]()))
+
+    func record(gap: Double?) {
+        batch.withLock {
+            $0.count += 1
+            if let gap { $0.gaps.append(gap) }
+        }
+    }
+
+    func drain() -> (Int, [Double]) {
+        batch.withLock {
+            defer { $0 = (0, []) }
+            return ($0.count, $0.gaps)
+        }
+    }
+}
+
 let usage = """
     usage: tether-sim <command> [arguments]
 
@@ -428,17 +448,14 @@ func run(_ arguments: [String]) async throws {
         try await withSession(try argument(1, arguments)) { session in
             guard let display = session.display else { fail("This simulator has no display stream.") }
             print("display \(Int(display.info.pixelSize.width))x\(Int(display.info.pixelSize.height)) px, scale \(display.info.scale), callbacks: \((display as? SimulatorDisplay)?.callbackKind ?? "?")")
-            let count = Mutex(0)
-            // The time between one picture and the next, in milliseconds.
-            let gaps = Mutex<[Double]>([])
+            let samples = FrameSamples()
             let counter = Task {
                 let clock = ContinuousClock()
                 var last: ContinuousClock.Instant?
                 for await _ in display.frames() {
                     let now = clock.now
-                    if let last { gaps.withLock { $0.append((now - last) / .milliseconds(1)) } }
+                    samples.record(gap: last.map { (now - $0) / .milliseconds(1) })
                     last = now
-                    count.withLock { $0 += 1 }
                 }
             }
             // The stream yields only when the screen changes, so sample it on a fixed clock.
@@ -448,18 +465,12 @@ func run(_ arguments: [String]) async throws {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     if Task.isCancelled { break }
-                    let frames = count.withLock { value -> Int in
-                        defer { value = 0 }
-                        return value
-                    }
+                    let (frames, intervals) = samples.drain()
                     total += frames
                     seconds += 1
                     // A second of sixty pictures spaced 8 ms and 25 ms apart is not the same as
                     // one of sixty spaced evenly: say how they were spaced as well.
-                    let spacing = gaps.withLock { values -> [Double] in
-                        defer { values.removeAll(keepingCapacity: true) }
-                        return values.sorted()
-                    }
+                    let spacing = intervals.sorted()
                     if spacing.count < 2 {
                         print("\(frames) fps")
                     } else {
