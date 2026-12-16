@@ -632,8 +632,8 @@ Optionally set `max_lease_seconds` to a positive integer (1–4294967295)
 on a Mac entry. Omit it to keep the usual idle and operation timeouts
 without an additional lifetime cap. The device API advertises configured
 limits as `maxLeaseSeconds`. Choose enough time for boot, setup, the full
-suite and release. The selected Mac's clock budget begins when the hub
-opens its agent circuit, before the Mac confirms the hold. Queue time
+suite and release. The selected Mac's budget starts when the hub dispatches
+the request to open its circuit. It includes the handshake. Queue time
 does not count. Heartbeats, commands and Watch activity cannot extend
 the limit. One-shot inspections use the shorter of this cap and their own
 timeout. Browser control is separate.

@@ -189,9 +189,15 @@ pub(crate) struct AgentLease<'a> {
     revision: String,
     connection: u64,
     pub disconnected: CancellationToken,
+    pub(crate) expires_at: Option<tokio::time::Instant>,
 }
 
 impl<'a> AgentLease<'a> {
+    pub(crate) fn expired(&self) -> bool {
+        self.expires_at
+            .is_some_and(|until| tokio::time::Instant::now() >= until)
+    }
+
     /// A single-use Mac may withdraw its inventory before acknowledging
     /// disconnect. Keep the slot exclusive until this terminal exchange
     /// finishes. Host cancellation still closes the original connection.
@@ -329,7 +335,7 @@ impl LiveHost {
 struct PendingCircuit {
     host: String,
     connection: u64,
-    created: Instant,
+    claim_by: tokio::time::Instant,
     deliver: oneshot::Sender<Circuit>,
 }
 
@@ -338,13 +344,19 @@ struct CircuitWait<'a> {
     host: &'a str,
     connection: u64,
     circuit: String,
+    claim_by: tokio::time::Instant,
     delivered: oneshot::Receiver<Circuit>,
     cold: bool,
 }
 
 impl CircuitWait<'_> {
     async fn receive(mut self) -> Result<Circuit, CircuitError> {
-        match tokio::time::timeout(CIRCUIT_CLAIM_TIMEOUT, &mut self.delivered).await {
+        let result = tokio::time::timeout_at(self.claim_by, &mut self.delivered).await;
+        // A ready channel can win timeout_at when both are ready on the same poll.
+        if tokio::time::Instant::now() >= self.claim_by {
+            return Err(CircuitError::TimedOut);
+        }
+        match result {
             Ok(Ok(circuit)) => Ok(circuit),
             Ok(Err(_)) => Err(CircuitError::NotConnected),
             Err(_) => Err(CircuitError::TimedOut),
@@ -1395,6 +1407,7 @@ impl Shared {
             revision: revision.to_owned(),
             connection: host.connection,
             disconnected,
+            expires_at: None,
         }
     }
 
@@ -1420,7 +1433,7 @@ impl Shared {
             },
         };
         let mut cold = false;
-        let connection = {
+        let (connection, claim_by) = {
             let mut hosts = lock(&self.hosts);
             let host = hosts.get_mut(id).ok_or(CircuitError::NotConnected)?;
             if let Some(lease) = agent {
@@ -1458,8 +1471,16 @@ impl Shared {
             } else {
                 None
             };
-            if deadline.is_some_and(|until| tokio::time::Instant::now() >= until) {
+            let now = tokio::time::Instant::now();
+            if deadline.is_some_and(|until| now >= until) {
                 return Err(CircuitError::QueueExpired);
+            }
+            let mut claim_by = now + CIRCUIT_CLAIM_TIMEOUT;
+            if let Some(expiry) = agent.and_then(|lease| lease.expires_at) {
+                claim_by = claim_by.min(expiry);
+                if now >= claim_by {
+                    return Err(CircuitError::TimedOut);
+                }
             }
             host.sender
                 .try_send(message)
@@ -1473,13 +1494,14 @@ impl Shared {
                 PendingCircuit {
                     host: id.to_owned(),
                     connection: host.connection,
-                    created: Instant::now(),
+                    claim_by,
                     deliver,
                 },
             );
-            host.connection
+            (host.connection, claim_by)
         };
         Ok(CircuitWait {
+            claim_by,
             shared: self,
             host: id,
             connection,
@@ -1507,7 +1529,7 @@ impl Shared {
             return Err(CircuitError::WrongHost);
         }
         let current = connection == Some(pending.connection);
-        let expired = pending.created.elapsed() > CIRCUIT_CLAIM_TIMEOUT;
+        let expired = tokio::time::Instant::now() >= pending.claim_by;
         let pending = circuits.remove(circuit).ok_or(CircuitError::Unknown)?;
         if !current || expired {
             return Err(CircuitError::Unknown);
@@ -1529,8 +1551,7 @@ impl Shared {
                 }
             }
         }
-        lock(&self.circuits)
-            .retain(|_, pending| pending.created.elapsed() <= CIRCUIT_CLAIM_TIMEOUT * 2);
+        lock(&self.circuits).retain(|_, pending| tokio::time::Instant::now() < pending.claim_by);
         let expired = {
             let mut sessions = lock(&self.sessions);
             let before = sessions.len();

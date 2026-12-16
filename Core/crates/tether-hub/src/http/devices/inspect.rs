@@ -217,6 +217,9 @@ async fn inspect(
         if !shared.allows_device_agent(hash) {
             return Err(DENIED);
         }
+        if lease.expired() {
+            return Err(TIMEOUT);
+        }
         send(&mut host, &request, MAX_REQUEST)
             .await
             .map_err(|_| LOST)?;
@@ -241,6 +244,9 @@ async fn inspect(
         } else {
             response = operation.payload(reply);
         }
+    }
+    if lease.expired() {
+        return Err(TIMEOUT);
     }
     if !lease.begin_release() {
         return Err(LOST);
@@ -292,7 +298,7 @@ pub(super) async fn read(
     let Ok(_slot) = shared.inspections.try_acquire() else {
         return refuse(BUSY);
     };
-    let lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
+    let mut lease = match shared.reserve_agent(&target.host, &target.device, &target.revision) {
         Ok(lease) => lease,
         Err(CircuitError::Overloaded) => return refuse(OVERLOADED),
         Err(CircuitError::Busy) => return refuse(UNAVAILABLE),
@@ -304,15 +310,21 @@ pub(super) async fn read(
         Read::Reach(targets) => Duration::from_millis(15_000 + 300 * targets.len() as u64),
     };
     let limit = target.lease_limit.map_or(limit, |cap| cap.min(limit));
+    let until = tokio::time::Instant::now() + limit;
+    lease.expires_at = Some(until);
     let result = tokio::select! {
         biased;
         _ = shared.shutdown.cancelled() => Err(LOST),
         _ = lease.disconnected.cancelled() => Err(LOST),
         _ = revoked(shared, hash) => Err(DENIED),
-        answer = timeout(limit, inspect(shared, hash, &lease, operation)) => answer.unwrap_or(Err(TIMEOUT)),
+        _ = tokio::time::sleep_until(until) => Err(TIMEOUT),
+        answer = inspect(shared, hash, &lease, operation) => answer,
     };
     if !shared.allows_device_agent(hash) {
         return refuse(DENIED);
+    }
+    if lease.expired() {
+        return refuse(TIMEOUT);
     }
     match result {
         Ok((kind, bytes)) => {

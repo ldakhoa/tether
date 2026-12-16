@@ -93,6 +93,7 @@ impl<'a> AgentLease<'a> {
         candidates: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
         flexible: bool,
         deadline: Option<Instant>,
+        limit_for: impl Fn(usize) -> Option<std::time::Duration>,
     ) -> Result<(usize, Self, super::Circuit, Option<bool>), CircuitError> {
         let shared = self.shared;
         let mut remaining = candidates.enumerate().filter(|(i, _)| *i != selected);
@@ -101,6 +102,8 @@ impl<'a> AgentLease<'a> {
             if deadline.is_some_and(|until| Instant::now() >= until) {
                 return Err(CircuitError::QueueExpired);
             }
+            // Only pre-dispatch refusal can start a new budget on another Mac.
+            lease.expires_at = limit_for(index).map(|limit| Instant::now() + limit);
             let reason = match lease.dispatch(deadline) {
                 Ok(wait) => {
                     let cold = flexible.then_some(wait.cold);

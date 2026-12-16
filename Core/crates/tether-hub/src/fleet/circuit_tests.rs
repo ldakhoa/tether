@@ -290,7 +290,8 @@ async fn only_unsent_flexible_opens_can_change_macs() {
         let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         load(99.0);
         let deadline = flexible.map(|s| tokio::time::Instant::now() + Duration::from_secs(s));
-        let mut opened = Box::pin(lease.open_selected(0, choices(), flexible.is_some(), deadline));
+        let mut opened =
+            Box::pin(lease.open_selected(0, choices(), flexible.is_some(), deadline, |_| None));
         if flexible == Some(3) {
             let message = tokio::select! {
                 _ = &mut opened => panic!("second Mac should receive the open"),
@@ -969,7 +970,8 @@ async fn identity_loss_before_dispatch_redirects_only_flexible_requests() {
         let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
         shared.set_devices("one", lease.connection, vec![]);
         let deadline = flexible.then(|| tokio::time::Instant::now() + Duration::from_secs(2));
-        let mut open = Box::pin(lease.open_selected(0, choices.into_iter(), flexible, deadline));
+        let mut open =
+            Box::pin(lease.open_selected(0, choices.into_iter(), flexible, deadline, |_| None));
         if flexible {
             tokio::select! {
                 _ = &mut open => panic!("available sibling should receive the request"),
@@ -1500,4 +1502,84 @@ async fn rotating_supply_under_continuous_group_load_preserves_fifo_and_reclaims
         assert!(shared.reserve_agent(id, device, revision).is_ok());
     }
     assert!(live.iter_mut().all(|(rx, _)| rx.try_recv().is_err()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_claim_uses_reselected_host_limit_and_never_replays() {
+    use tokio::time::{Instant, advance};
+    let (_folder, shared) = agent_hub();
+    let (mut first, one) = agent_host(&shared, "one");
+    let (mut second, two) = agent_host(&shared, "two");
+    let (mut third, three) = agent_host(&shared, "three");
+    let choices = [
+        ("one", "a", one["a"].as_str()),
+        ("two", "a", two["a"].as_str()),
+        ("three", "a", three["a"].as_str()),
+    ];
+    let lease = shared.reserve_agent("one", "a", &one["a"]).unwrap();
+    shared.set_devices("one", lease.connection, vec![]);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    advance(Duration::from_secs(5)).await;
+    let mut open =
+        Box::pin(
+            lease.open_selected(0, choices.into_iter(), true, Some(deadline), |i| {
+                Some(Duration::from_secs([1, 3, 9][i]))
+            }),
+        );
+    let message = tokio::select! {
+        _ = &mut open => panic!("expected fallback before dispatch"),
+        message = second.recv() => message.unwrap(),
+    };
+    let HubMessage::OpenAgentCircuit { circuit, .. } = message else {
+        panic!()
+    };
+    assert_eq!(
+        lock(&shared.circuits)[&circuit].claim_by,
+        Instant::now() + Duration::from_secs(3)
+    );
+    advance(Duration::from_secs(2)).await;
+    shared.sweep();
+    assert!(lock(&shared.circuits).contains_key(&circuit));
+    advance(Duration::from_secs(1)).await;
+    // The Mac can race the unpolled timeout task at the exact deadline.
+    assert!(matches!(
+        shared.claim_circuit(&circuit, "two"),
+        Err(CircuitError::Unknown)
+    ));
+    assert!(matches!(open.await, Err(CircuitError::TimedOut)));
+    assert!(first.try_recv().is_err() && second.try_recv().is_err() && third.try_recv().is_err());
+    assert!(lock(&shared.circuits).is_empty());
+    for host in lock(&shared.hosts).values() {
+        assert!(host.agent_leases.is_empty());
+        assert_eq!(host.pending_circuits, 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn circuit_delivery_cannot_extend_the_original_handshake_window() {
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "one");
+    let lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let wait = lease.dispatch(None).unwrap();
+    let sender = shared.claim_circuit(&wait.circuit, "one").unwrap();
+    tokio::time::advance(CIRCUIT_CLAIM_TIMEOUT).await;
+    drop(sender);
+    assert!(matches!(wait.receive().await, Err(CircuitError::TimedOut)));
+    assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn silent_host_cannot_keep_an_inspection_open_past_its_cap() {
+    use tokio::time::Instant;
+    let (_folder, shared) = agent_hub();
+    let (_receiver, revisions) = agent_host(&shared, "one");
+    let mut lease = shared.reserve_agent("one", "a", &revisions["a"]).unwrap();
+    let expiry = Instant::now() + Duration::from_secs(1);
+    lease.expires_at = Some(expiry);
+    assert!(!lease.expired());
+    assert!(matches!(lease.open().await, Err(CircuitError::TimedOut)));
+    assert!(lease.expired());
+    assert!(Instant::now() < expiry + Duration::from_millis(10));
+    assert!(lock(&shared.circuits).is_empty());
+    assert_eq!(lock(&shared.hosts)["one"].pending_circuits, 0);
 }

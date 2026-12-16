@@ -443,7 +443,7 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
             _ = shared.shutdown.cancelled() => return,
             _ = revoked(&shared, &hash) => return,
             _ = client.read_u8() => return,
-            result = lease.open_selected(index, candidates(), flexible, deadline) => result,
+            result = lease.open_selected(index, candidates(), flexible, deadline, |i| all().nth(i).and_then(|t| t.lease_limit)) => result,
         };
         let (index, lease, circuit, cold) = match opened {
             Ok(selected) => selected,
@@ -467,8 +467,8 @@ pub(super) async fn handle(shared: Arc<Shared>, request: Request<Incoming>) -> R
         // reselection. Expiry drops both streams, even during an action.
         // A missing reply never authorizes retry or confirms cleanup.
         let expiry = async {
-            match target.lease_limit {
-                Some(limit) => tokio::time::sleep(limit).await,
+            match lease.expires_at {
+                Some(until) => tokio::time::sleep_until(until).await,
                 None => std::future::pending().await,
             }
         };
@@ -534,7 +534,7 @@ async fn relay(
     };
     // The Mac can finish a pending claim between revocation polls. Check
     // again before publishing a grant or a refusal that could prompt retry.
-    if !shared.allows_device_agent(hash) {
+    if !shared.allows_device_agent(hash) || lease.expired() {
         return Ok(());
     }
     let session = target.summary["sessionId"].as_str().unwrap();
@@ -572,7 +572,7 @@ async fn relay(
         )
         .await??;
         timer.mark("dequeued");
-        if !shared.allows_device_agent(hash) {
+        if !shared.allows_device_agent(hash) || lease.expired() {
             return Ok(());
         }
         if let Some(reply) = watch
