@@ -1777,6 +1777,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E272 · L1 / L3 / L6 · 9c476ced extends pool_grants_bind_both_tokens_and_guard_known_session_routes through the hub and connector. The fake Mac kept its control socket but dropped one open after automatic dispatch. The caller saw a closed circuit after at least the 2 s pool lifetime and within the 5 s receive timeout, before the normal 10 s handshake timeout. No admission reply, extra claim or Mac hold. A new caller selected the same target. Three focused runs and the local full hub suite passed (190 passed, one ignored), Clippy and formatting clean. E267 separately checks the exact boundary, a distinct queue budget and no alternate dispatch. No WAN or Mac crash simulated here.
 
+- E273 · AUTH / L1 · At 8af14ee4 the hub checked token authorization at request receipt and before sending the final digest. Library lookup and blocked file writes could outlast the check between periodic revocation polls. A local duplex test let the first 16 of 128 bytes through, then disabled the simulated permission. The unguarded transfer helper still sent 112 bytes. d54e5e5d checks current device permission, lease expiry and cancellation before writes and flushes for commands, build metadata, bytes and digest. Same fixture sent zero further bytes, failed with permission denied and local hub tests passed 191 with one ignored. Clippy and formatting passed. No end-to-end unauthorized install observed. Data already accepted by the transport cannot be recalled.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
