@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { admissionSample, ownershipSample, proofStages, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -98,4 +98,18 @@ test('proof stages keep stalled checks and exclude arbitrary child output', () =
     assert.equal(proofStages(first, 'hub'), undefined)
     const hub = 'Fleet proof received 0\nFleet proof dequeued 8\nFleet proof authorized 10\nFleet proof sent 12\n'
     assert.deepEqual(proofStages(hub, 'hub').lastUs, { received: 0, dequeued: 8, authorized: 10, sent: 12 })
+})
+
+test('lease diagnostics keep separate attempts without copying host output', () => {
+    const closed = 'Fleet lease Disconnect 0 0\r\n'
+    const timeout = 'Fleet lease RenewalTimeout 3 4000123\n'
+    assert.deepEqual(leaseEndings(closed + 'private-key\n' + timeout + 'Fleet lease Interrupted 0 0'), [
+        { reason: 'Disconnect', attempts: 0, peakUs: 0 },
+        { reason: 'RenewalTimeout', attempts: 3, peakUs: 4000123 },
+    ])
+    for (const bad of ['Unknown 1 2', 'PeerDuringCall 1 2 private', 'RenewalDenied 0 0', 'Idle -1 3',
+        'Interrupted 0 5', 'Disconnect 1 9007199254740992']) {
+        assert.deepEqual(leaseEndings(timeout + 'Fleet lease ' + bad + '\n'), [])
+    }
+    assert.deepEqual(leaseEndings(closed.repeat(33)), [])
 })

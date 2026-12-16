@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
-import { admissionSample, ownershipSample, proofStages, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, proofStages, leaseEndings, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -1183,7 +1183,10 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             return await runExternalSuite(target, previousRun)
         } finally {
             const relay = proofStages(relayProcess.errors.slice(hubOffset), 'hub')
-            const host = proofStages(hostProcess.errors.slice(hostOffset), 'host')
+            const hostLog = hostProcess.errors.slice(hostOffset)
+            const host = proofStages(hostLog, 'host')
+            const endings = leaseEndings(hostLog)
+            if (endings.length) context.diagnostic('Lease endings ' + JSON.stringify(endings))
             if (relay || host) context.diagnostic('Ownership stages ' + JSON.stringify({ relay, host }))
         }
     }

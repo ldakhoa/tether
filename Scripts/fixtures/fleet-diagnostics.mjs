@@ -144,3 +144,20 @@ export function proofStages(stderr, role) {
     }
     if (checks) return { checks, lastUs, maxUs }
 }
+
+// One suite can have several leases. Keep their order without reporting any
+// identifiers or inferring that a disconnect request confirmed cleanup.
+export function leaseEndings(stderr) {
+    const records = []
+    for (const line of stderr.split(/\r?\n/).slice(0, -1)) {
+        if (!line.startsWith('Fleet lease ')) continue
+        const match = /^Fleet lease (Disconnect|RenewalDenied|RenewalTimeout|PeerDuringCall|PeerDuringFrame|Idle|ReadDenied|FrameUnverified|SessionTimeout|SessionIo|Interrupted) (\d+) (\d+)$/.exec(line)
+        if (!match || records.length >= 32) return []
+        const attempts = Number(match[2])
+        const peakUs = Number(match[3])
+        if (!Number.isSafeInteger(attempts) || !Number.isSafeInteger(peakUs)
+            || (!attempts && (peakUs || match[1].startsWith('Renewal')))) return []
+        records.push({ reason: match[1], attempts, peakUs })
+    }
+    return records
+}
