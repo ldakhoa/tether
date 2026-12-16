@@ -437,6 +437,8 @@ E408 CI-FRAME · Scripts/test-flow-fleet.mjs, Scripts/fixtures/fleet-input/{sess
 
 E409 L1 L2 L7 · Core/crates/tether-hub-link/src/{protocol,connector}.rs, tether-ffi/src/hub_link.rs, tether-hub/src/{control,fleet,http/devices}.rs, fleet/circuit_tests.rs and tests/hub.rs. See PROVIDERS.md for targeted checks. Run locked tests and Clippy for tether-hub-link, tether-hub, tether-ffi and tether-fleet-client. For the separate input failure use the E388 Android command with the E408 diagnostic and a fresh API 35 guest.
 
+E410 L1 L6 · CHANGELOG L481, L1181, H/src/fleet.rs AgentLease, H/src/http/devices.rs and devices/inspect.rs. From Core run `../Scripts/heavy.sh cargo test --locked -p tether-hub --test library devices::replacement::`. H/tests/library/devices/replacement.rs waits on provider events. See E410 for limits and the deliberate shutdown difference.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

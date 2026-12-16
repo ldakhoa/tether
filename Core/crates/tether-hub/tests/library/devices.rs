@@ -17,6 +17,9 @@ use tokio_util::sync::CancellationToken;
 use super::support::{Fleet, PageServer, StandIn, eventually};
 use super::{add, admin, apk, ok, send, watch_message};
 
+#[path = "devices/replacement.rs"]
+mod replacement;
+
 #[derive(Clone, Default)]
 struct TestMac {
     dedicated: bool,
@@ -41,6 +44,8 @@ struct Inspection {
     deny: AtomicBool,
     stall: AtomicBool,
     reading: AtomicBool,
+    resume_read: tokio::sync::Notify,
+    boots: AtomicUsize,
 }
 
 #[async_trait]
@@ -159,11 +164,16 @@ impl DeviceAgent for TestMac {
                     reason: agent::Admission::AnotherStarting,
                 };
             }
+            if request.tool == "boot_device" {
+                assert!(request.arguments.is_empty());
+                probe.boots.fetch_add(1, Ordering::SeqCst);
+            }
             if probe.stall.load(Ordering::SeqCst) {
                 probe.reading.store(true, Ordering::SeqCst);
-                std::future::pending::<()>().await;
+                probe.resume_read.notified().await;
             }
             return match request.tool.as_str() {
+                "boot_device" => Reply::Done { text: "Started".into() },
                 "screenshot" => {
                     let format = request.arguments["format"].as_str().unwrap();
                     let bytes = match format {
