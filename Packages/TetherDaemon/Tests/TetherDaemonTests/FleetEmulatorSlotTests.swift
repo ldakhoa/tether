@@ -6,6 +6,65 @@ import TetherRemoteHost
 
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_IMAGE"] != nil))
 struct FleetEmulatorSlotTests {
+    enum Unexpected: CaseIterable, Sendable {
+        case userData, editedConfig, replacedConfig, linkedConfig, sharedConfig
+    }
+
+    @Test(arguments: Unexpected.allCases)
+    func neverBootedWorkersRefuseUnexpectedContent(_ change: Unexpected) async throws {
+        let image = try #require(ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_IMAGE"])
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appending(path: "FleetAVD-" + UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let slot = try await FleetEmulatorSlot.create(in: root, template: "phone", runtime: image)
+        try slot.verifyForClaim(warm: false)
+        let folder = root.appending(path: "FleetAVDs/\(slot.created.name).avd")
+        let config = folder.appending(path: "config.ini")
+        let imageFile = folder.appending(path: "userdata-qemu.img")
+        let saved = root.appending(path: "saved")
+        let original = try Data(contentsOf: config)
+        switch change {
+        case .userData:
+            try Data([42]).write(to: imageFile)
+        case .editedConfig:
+            try (original + Data("disk.dataPartition.path=elsewhere\n".utf8)).write(to: config)
+        case .replacedConfig, .linkedConfig:
+            try manager.moveItem(at: config, to: saved)
+            if change == .linkedConfig {
+                try manager.createSymbolicLink(at: config, withDestinationURL: saved)
+            } else {
+                try manager.copyItem(at: saved, to: config)
+            }
+        case .sharedConfig:
+            try manager.linkItem(at: config, to: saved)
+        }
+        let before = try Data(contentsOf: config)
+        #expect(throws: DaemonOptionError.self) { try slot.verifyForClaim(warm: false) }
+        await #expect(throws: DaemonOptionError.self) { try await slot.devices() }
+        await #expect(throws: DaemonOptionError.self) { try await slot.retire() }
+        try #require(manager.fileExists(atPath: config.path))
+        #expect(try Data(contentsOf: config) == before)
+        await #expect(throws: DaemonOptionError.self) {
+            try await FleetEmulatorSlot.create(in: root, template: "phone", runtime: image)
+        }
+        switch change {
+        case .userData:
+            #expect(try Data(contentsOf: imageFile) == Data([42]))
+            try manager.removeItem(at: imageFile)
+        case .editedConfig:
+            try original.write(to: config)
+        case .replacedConfig, .linkedConfig:
+            try manager.removeItem(at: config)
+            try manager.moveItem(at: saved, to: config)
+        case .sharedConfig:
+            try manager.removeItem(at: saved)
+        }
+        #expect(throws: DeviceError.self) { try slot.verifyForClaim(warm: false) }
+        try await slot.retire()
+        #expect(try manager.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
     @Test func unconfirmedRetirementBlocksReplenishment() async throws {
         let image = try #require(ProcessInfo.processInfo.environment["TETHER_TEST_FLEET_IMAGE"])
         let manager = FileManager.default

@@ -1,6 +1,7 @@
 import Darwin
 import FleetFileOperations
 import Foundation
+import Synchronization
 
 /// One new Android home per worker. Existence alone blocks another worker
 /// after a crash. A pre-existing directory is never opened for cleanup.
@@ -73,15 +74,20 @@ final class FleetAVDHome: Sendable {
         }
     }
 
-    /// Hold both inodes open so that moving another AVD into place cannot
-    /// recycle either identity, even if the original files are unlinked.
+    /// Hold the folder, pointer and configuration open so a replacement
+    /// cannot recycle a file identity while this worker exists.
     final class Files: Sendable {
         var directory: URL { owner.directory }
         private let owner: FleetAVDHome
         private let folder: Int32
         private let pointer: Int32
 
-        fileprivate init(_ home: FleetAVDHome) throws {
+        private let config: Int32
+        private let generatedConfig: Data
+        private let generatedPointer: Data
+        private let launched = Mutex(false)
+
+        fileprivate init(_ home: FleetAVDHome, config: Data, pointer: Data) throws {
             try home.verifyFiles()
             let dir = openat(home.home, home.name + ".avd", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard dir >= 0 else { throw DaemonOptionError(message: "Cannot open the Fleet AVD.") }
@@ -90,18 +96,56 @@ final class FleetAVDHome: Sendable {
                 close(dir)
                 throw DaemonOptionError(message: "Cannot open the Fleet AVD pointer.")
             }
+            let file = openat(dir, "config.ini", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+            guard file >= 0 else {
+                close(dir)
+                close(ini)
+                throw DaemonOptionError(message: "Cannot open the Fleet AVD configuration.")
+            }
             owner = home
             folder = dir
-            pointer = ini
+            self.pointer = ini
+            self.config = file
+            generatedConfig = config
+            generatedPointer = pointer
             try verify()
         }
 
         deinit {
             close(folder)
             close(pointer)
+            close(config)
         }
 
+        // Only a successful child launch can account for new SDK files.
+        // A failed launch must leave retirement on the restrictive path.
+        func didLaunch() { launched.withLock { $0 = true } }
+
         func verify() throws {
+            try verifyBindings()
+            if !launched.withLock({ $0 }) { try verifyPristine() }
+        }
+
+        private func verifyPristine() throws {
+            var held = stat()
+            var current = stat()
+            guard FleetHasOnlyConfig(folder) == 1,
+                  fstat(config, &held) == 0, held.st_mode & S_IFMT == S_IFREG,
+                  held.st_nlink == 1, held.st_uid == geteuid(),
+                  fstatat(folder, "config.ini", &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  current.st_dev == held.st_dev, current.st_ino == held.st_ino,
+                  matches(config, generatedConfig), matches(pointer, generatedPointer) else {
+                throw DaemonOptionError(message: "Unexpected contents in the unbooted Fleet AVD. Inspect the worker before reuse.")
+            }
+        }
+
+        private func matches(_ descriptor: Int32, _ expected: Data) -> Bool {
+            var bytes = [UInt8](repeating: 0, count: expected.count + 1)
+            return pread(descriptor, &bytes, bytes.count, 0) == expected.count
+                && expected.elementsEqual(bytes.dropLast())
+        }
+
+        private func verifyBindings() throws {
             try owner.verifyFiles()
             for (fd, suffix) in [(folder, ".avd"), (pointer, ".ini")] {
                 var held = stat()
@@ -123,17 +167,23 @@ final class FleetAVDHome: Sendable {
         /// The provider must confirm its emulator has stopped first.
         func removeStoppedFiles() throws {
             try verify()
-            // Traverse only the held folder, even if its name is swapped
-            // after verification. Never cross mounts or follow .ini paths.
-            guard FleetRemoveContents(folder) == 0 else {
-                throw DaemonOptionError(message: "Could not retire Fleet AVD contents.")
+            // Never recursively clear a never-launched home. A new file
+            // racing this unlink must survive and block directory removal.
+            if launched.withLock({ $0 }) {
+                guard FleetRemoveContents(folder) == 0 else {
+                    throw DaemonOptionError(message: "Could not retire Fleet AVD contents.")
+                }
+            } else if unlinkat(folder, "config.ini", 0) != 0 {
+                throw DaemonOptionError(message: "Could not retire the Fleet AVD configuration.")
             }
-            try verify()
+            try verifyBindings()
             try owner.removeEmptyHome()
         }
     }
 
-    func bind() throws -> Files { try Files(self) }
+    func bind(config: Data, pointer: Data) throws -> Files {
+        try Files(self, config: config, pointer: pointer)
+    }
 
     private func checkPointer(_ ini: String) throws {
         let folder = name + ".avd"

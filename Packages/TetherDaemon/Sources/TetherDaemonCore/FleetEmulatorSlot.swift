@@ -66,13 +66,13 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         let home = try FleetAVDHome(state: state, beforeProvisioning: beforeProvisioning)
         let sdk = try DedicatedEmulator.privateSDK(home: home.directory)
         let source = AndroidBackend(sdk: sdk)
-        let device = try source.createWorker(name: home.name, templateID: template, runtimeID: runtime)
+        let (device, config, pointer) = try source.provisionWorker(name: home.name, templateID: template, runtimeID: runtime)
         guard device.id.rawValue == home.name, device.name == home.name,
               device.kind == .emulator, device.platform == .android, device.backendID == source.id,
               device.osVersion == image.version, device.state == .shutdown else {
             throw DeviceError.operationFailed("Unexpected Fleet emulator identity. Inspect the private AVD home.")
         }
-        return try FleetEmulatorSlot(sdk: sdk, device: device, files: home.bind())
+        return try FleetEmulatorSlot(sdk: sdk, device: device, files: home.bind(config: config, pointer: pointer))
     }
 
     private init(sdk: AndroidSDK, device: DeviceDescriptor, files: FleetAVDHome.Files) {
@@ -134,7 +134,11 @@ actor FleetEmulatorSlot: FleetWorkerSlot {
         guard state == .shutdown, process == nil else { throw DeviceError.operationFailed("The emulator is not stopped.") }
         try Task.checkCancellation()
         try FleetWorkerCapacity.check(at: files.directory)
-        let child = try DedicatedEmulator(sdk: sdk, device: created)
+        let child = try DedicatedEmulator(sdk: sdk, device: created) {
+            try Task.checkCancellation()
+            try files.verify()
+        }
+        files.didLaunch()
         process = child
         publish(.booting)
         do {

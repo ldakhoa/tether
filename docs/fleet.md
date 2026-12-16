@@ -965,6 +965,16 @@ uses a headless child with snapshots disabled and requires authenticated gRPC.
 It checks the child process and listening ports before opening a session.
 Agent approvals still apply.
 
+Until the first successful child launch the private AVD must contain only
+the generated `config.ini`. The daemon checks both generated files, their
+identities and the directory before a claim and immediately before launch.
+Unexpected userdata, a changed configuration or a replacement file blocks
+use and retirement. Never-launched workers remove only their own generated
+files. A launched emulator can write additional files, so retirement clears
+its verified private directory after confirming shutdown. If retirement
+fails, keep the worker offline and inspect the entire home before recovery.
+Never copy a developer AVD or restore a backup into a reserved worker slot.
+
 Upgrade all Tether apps and daemons on the worker Mac. Older shared
 backends can discover running guests across AVD homes. Updated shared
 backends exclude `Fleet-CI-<UUID>` and `TetherTest-Fleet-CI-<UUID>` from

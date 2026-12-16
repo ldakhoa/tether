@@ -101,6 +101,7 @@ REQUIRED = {**CLIPBOARD, **SLOTS}
 EMULATOR = {
     "TetherDaemonTests.FleetEmulatorSlotTests": (
         "freshDeviceNeverAdoptsDeveloperFilesOrReturnsAfterRetirement()",
+        "neverBootedWorkersRefuseUnexpectedContent(_:)",
         "unconfirmedRetirementBlocksReplenishment()",
     ),
 }

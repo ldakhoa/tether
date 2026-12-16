@@ -50,11 +50,13 @@ public final class DedicatedEmulator: Sendable {
         return AndroidSDK(root: sdk.root, avdHome: home)
     }
 
-    public convenience init(sdk: AndroidSDK, device: DeviceDescriptor) throws {
-        try self.init(sdk: sdk, device: device, idleSeconds: 120)
+    public convenience init(
+        sdk: AndroidSDK, device: DeviceDescriptor, beforeLaunch: () throws -> Void = {}
+    ) throws {
+        try self.init(sdk: sdk, device: device, idleSeconds: 120, beforeLaunch: beforeLaunch)
     }
 
-    init(sdk: AndroidSDK, device: DeviceDescriptor, idleSeconds: Int) throws {
+    init(sdk: AndroidSDK, device: DeviceDescriptor, idleSeconds: Int, beforeLaunch: () throws -> Void = {}) throws {
         precondition(idleSeconds >= 30)
         let name = device.id.rawValue
         let prefix = name.hasPrefix("TetherTest-") ? "TetherTest-Fleet-CI-" : "Fleet-CI-"
@@ -91,6 +93,9 @@ public final class DedicatedEmulator: Sendable {
         self.device = device
         self.avd = avd
         self.owner = OwnedEmulator(name: name, process: process, ports: ports)
+        // Port selection and discovery can take time. Recheck the worker's
+        // files immediately before handing its home to the emulator.
+        try beforeLaunch()
         try process.run()
         // The SDK can stop an abandoned guest even if SIGKILL prevents
         // daemon cleanup. Native suites and warm workers may legitimately

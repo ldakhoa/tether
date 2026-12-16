@@ -13,16 +13,36 @@ struct FleetAVDHomeTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         try "path=\(folder.path)\npath.rel=avd/\(folder.lastPathComponent)\n"
             .write(to: pointer, atomically: true, encoding: .utf8)
+        try Data("AvdId=test".utf8).write(to: folder.appending(path: "config.ini"))
         try check(root, home, folder, pointer)
+    }
+
+    private func bind(_ home: FleetAVDHome) throws -> FleetAVDHome.Files {
+        let pointer = home.directory.appending(path: home.name + ".ini")
+        return try home.bind(config: Data("AvdId=test".utf8), pointer: Data(contentsOf: pointer))
+    }
+
+    @Test func bindingRequiresGeneratedBytesAndNoOtherFiles() throws {
+        try fixture { _, home, folder, pointer in
+            let config = Data("AvdId=test".utf8)
+            let original = try Data(contentsOf: pointer)
+            #expect(throws: DaemonOptionError.self) { try home.bind(config: Data(), pointer: original) }
+            #expect(throws: DaemonOptionError.self) { try home.bind(config: config, pointer: original + Data([10])) }
+            let other = folder.appending(path: "userdata-qemu.img")
+            try Data([42]).write(to: other)
+            #expect(throws: DaemonOptionError.self) { try home.bind(config: config, pointer: original) }
+            #expect(try Data(contentsOf: other) == Data([42]))
+        }
     }
 
     @Test func onlyFreshHomesCanBeRetired() throws {
         try fixture { root, home, folder, _ in
-            let files = try home.bind()
+            let files = try bind(home)
             let manager = FileManager.default
             #expect(throws: DaemonOptionError.self) { try FleetAVDHome(state: root) }
             let sibling = root.appending(path: "Developer.avd")
             try manager.createDirectory(at: sibling, withIntermediateDirectories: false)
+            files.didLaunch()
             try manager.createSymbolicLink(at: folder.appending(path: "other"), withDestinationURL: sibling)
             try files.removeStoppedFiles()
             #expect(!manager.fileExists(atPath: home.directory.path))
@@ -36,7 +56,7 @@ struct FleetAVDHomeTests {
 
     @Test func refusesExternalPointersLinksAndUnexpectedFiles() throws {
         try fixture { root, home, folder, pointer in
-            let files = try home.bind()
+            let files = try bind(home)
             let manager = FileManager.default
             let foreign = home.directory.appending(path: "unexpected")
             try Data().write(to: foreign)
@@ -56,7 +76,7 @@ struct FleetAVDHomeTests {
     @Test func identicalSubstitutesDoNotInheritOwnership() throws {
         for swapFolder in [true, false] {
             try fixture { root, home, folder, pointer in
-                let files = try home.bind()
+                let files = try bind(home)
                 let manager = FileManager.default
                 let target = swapFolder ? folder : pointer
                 let saved = root.appending(path: "other")
@@ -71,7 +91,7 @@ struct FleetAVDHomeTests {
 
     @Test func lostPrivacyOrReplacedHomePreventsCleanup() throws {
         try fixture { root, home, folder, pointer in
-            let files = try home.bind()
+            let files = try bind(home)
             let manager = FileManager.default
             try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.directory.path)
             #expect(throws: DaemonOptionError.self) { try files.removeStoppedFiles() }
