@@ -257,6 +257,7 @@ E302 UX1–3 · User requested Settings in the sidebar footer and a theme select
 E303 P1-02 / L6 · Interrupted native suites on shared iOS and Android at e99d77b8 and 66a46b65. UX3 standalone package verification for E302.
 E304 P0-02 / P1-02 hosted e3d849e6 lease renewal failure, cold simulator removal and private two-account control.
 E305 P1-02 / L6 · Agents-only reusable AVD exit policy, SDK heartbeat and pre-teardown death observation on local Android API 35.
+E306 L7 / P1-02 · Joining daemon child credential boundary measured with isolated API, writer and MCP values on a disposable API 35 emulator.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
