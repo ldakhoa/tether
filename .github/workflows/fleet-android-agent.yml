@@ -1,0 +1,60 @@
+name: Fleet Android agent
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Packages/TetherAndroid/**"
+      - "Scripts/build-android-agent.sh"
+      - "Scripts/fixtures/android-agent-ci/**"
+      - "Scripts/fixtures/android-session/build.sh"
+      - "Scripts/fixtures/fleet-input/**"
+      - ".github/workflows/fleet-android-agent.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fleet-android-agent-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android 35 agent video and touch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require a hosted x64 runner with KVM
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          test "$FLEET_RUNNER" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test -c /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends acl ffmpeg
+          sudo setfacl -m "u:$(id -u):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the target guard, binary protocol and H.264 decoder
+        run: python3 -B Scripts/fixtures/android-agent-ci/test_probe.py
+      - name: Install the API 35 Google APIs emulator image and build tools
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            platform-tools emulator 'platforms;android-35' 'build-tools;35.0.0' \
+            'system-images;android-35;google_apis;x86_64'
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          "$ANDROID_HOME/emulator/emulator" -version
+          "$ANDROID_HOME/platform-tools/adb" version
+          cat "$ANDROID_HOME/system-images/android-35/google_apis/x86_64/source.properties"
+      - name: Decode Pulse before and after one Android agent tap on a fresh AVD
+        timeout-minutes: 12
+        env:
+          FLEET_RUNNER: ${{ runner.environment }}
+        run: |
+          export JAVA_HOME="${JAVA_HOME_17_X64:?}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          python3 -B Scripts/fixtures/android-agent-ci/hosted.py
