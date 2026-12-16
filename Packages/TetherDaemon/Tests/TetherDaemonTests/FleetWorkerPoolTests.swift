@@ -57,6 +57,83 @@ struct FleetWorkerPoolTests {
         for other in winners.dropFirst() { try other.release() }
     }
 
+    @Test func pressureLockSerializesGenerationsWithoutBlockingReservations() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let pool = root.appending(path: "pool")
+        let other = root.appending(path: "other")
+        let firstState = root.appending(path: "first")
+        let secondState = root.appending(path: "second")
+        for directory in [pool, pool.appending(path: "1"), pool.appending(path: "2"),
+                          other, other.appending(path: "1"), firstState, secondState] {
+            try create(directory)
+        }
+        let first = try FleetWorkerPool(pool, state: firstState)
+        let lock = try #require(try first.tryPressureLock())
+        #expect(try first.tryPressureLock() == nil)
+        let second = try FleetWorkerPool(pool, state: secondState)
+        #expect(try second.tryPressureLock() == nil)
+        let independent = try FleetWorkerPool(other, state: root)
+        let separate = try #require(try independent.tryPressureLock())
+        try separate.close()
+        try independent.release()
+
+        // Even replacing the occupant must not release a still-held pool lock.
+        try first.release()
+        let replacement = try FleetWorkerPool(pool, state: firstState)
+        #expect(replacement.number == first.number)
+        #expect(throws: DaemonOptionError.self) { try first.tryPressureLock() }
+        #expect(try replacement.tryPressureLock() == nil)
+        try lock.close()
+        // Pressure cleanup must not inspect or traverse other slots.
+        try manager.createSymbolicLink(at: pool.appending(path: "16"), withDestinationURL: root)
+        do {
+            let next = try #require(try second.tryPressureLock())
+            defer { withExtendedLifetime(next) {} }
+            #expect(try replacement.tryPressureLock() == nil)
+        }
+        // Releasing the last reference also unlocks the pool.
+        let retry = try #require(try replacement.tryPressureLock())
+        try retry.close()
+        try replacement.release()
+        try second.release()
+    }
+
+    @Test func pressureLockRequiresTheOriginalPoolAndSlot() throws {
+        try create(root)
+        defer { try? manager.removeItem(at: root) }
+        let pool = root.appending(path: "pool")
+        let slot = pool.appending(path: "1")
+        let saved = root.appending(path: "saved")
+        let moved = root.appending(path: "moved")
+        try create(pool)
+        try create(slot)
+        let worker = try FleetWorkerPool(pool, state: root)
+        try manager.moveItem(at: pool, to: saved)
+        try create(pool)
+        // The original descriptor still contains the right slot, but the
+        // configured pool now names a different directory.
+        #expect(throws: DaemonOptionError.self) { try worker.tryPressureLock() }
+        // Moving the original slot and marker into that replacement must
+        // not authorize the old worker to lock the new pool.
+        try manager.moveItem(at: saved.appending(path: "1"), to: slot)
+        #expect(throws: DaemonOptionError.self) { try worker.tryPressureLock() }
+        try manager.moveItem(at: slot, to: moved)
+        try manager.removeItem(at: pool)
+        try manager.moveItem(at: saved, to: pool)
+        try create(slot)
+        let replacement = try FleetWorkerPool(pool, state: root)
+        #expect(throws: DaemonOptionError.self) { try worker.tryPressureLock() }
+        let lock = try #require(try replacement.tryPressureLock())
+        try lock.close()
+        try replacement.release()
+        try manager.removeItem(at: slot)
+        try manager.moveItem(at: moved, to: slot)
+        let restored = try #require(try worker.tryPressureLock())
+        try restored.close()
+        try worker.release()
+    }
+
     @Test func interruptedPreparationDoesNotPublishOrDestroyCapacity() throws {
         try create(root)
         defer { try? manager.removeItem(at: root) }
@@ -219,6 +296,7 @@ struct FleetWorkerPoolTests {
             setxattr(marker.path, FleetWorkerPool.attribute, $0.baseAddress, $0.count, 0, XATTR_REPLACE)
         }
         try #require(result == 0)
+        #expect(throws: DaemonOptionError.self) { try active.tryPressureLock() }
         #expect(throws: DaemonOptionError.self) { try active.verify() }
         #expect(throws: DaemonOptionError.self) { try active.release() }
         try #require(removexattr(marker.path, FleetWorkerPool.attribute, 0) == 0)

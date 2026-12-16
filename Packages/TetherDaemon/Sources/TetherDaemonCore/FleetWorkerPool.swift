@@ -14,6 +14,7 @@ final class FleetWorkerPool: Sendable {
     private let released = Mutex(false)
     let number: Int
     private let root: URL
+    private let originalPool: FileHandle
     private let slot: FileHandle
     private let marker: FileHandle
 
@@ -85,7 +86,7 @@ final class FleetWorkerPool: Sendable {
         self.state = state
         let stateDirectory = try Self.openDirectory(AT_FDCWD, state.path)
         let pool = try Self.openDirectory(AT_FDCWD, root.path)
-        defer { withExtendedLifetime(pool) {} }
+        originalPool = pool
         // A previous generation may occupy a higher slot than the first free one.
         var candidates: [(Int, FileHandle)] = []
         for index in 1...16 {
@@ -140,7 +141,10 @@ final class FleetWorkerPool: Sendable {
     }
 
     func verify() throws {
-        let pool = try Self.openDirectory(AT_FDCWD, root.path)
+        try verify(in: Self.openDirectory(AT_FDCWD, root.path))
+    }
+
+    private func verify(in pool: FileHandle) throws {
         defer { withExtendedLifetime(pool) {} }
         let current = try Self.openDirectory(pool.fileDescriptor, String(number))
         let occupant = try Self.openDirectory(current.fileDescriptor, Self.marker)
@@ -150,6 +154,28 @@ final class FleetWorkerPool: Sendable {
             throw DaemonOptionError(message: "Fleet worker directories changed. Inspect the pool before reuse.")
         }
         try checkRecord()
+    }
+
+    /// Only one worker at a time may reclaim capacity under pressure. Open a
+    /// fresh descriptor relative to the pinned pool so closing the returned
+    /// handle releases just this lock, independently of slot retirement.
+    func tryPressureLock() throws -> FileHandle? {
+        try released.withLockIfAvailable { done -> FileHandle? in
+            guard !done else { throw DaemonOptionError(message: "Fleet worker slot was already released.") }
+            let pool = try Self.openDirectory(originalPool.fileDescriptor, ".")
+            let acquired = flock(pool.fileDescriptor, LOCK_EX | LOCK_NB) == 0
+            guard acquired || errno == EWOULDBLOCK else {
+                throw DaemonOptionError(message: "Cannot lock the Fleet worker pool for pressure cleanup.")
+            }
+            // A moved slot can still have every original inode in its record.
+            // Verify this descriptor's slot and check the pool's name as well.
+            try verify(in: pool)
+            let current = try Self.openDirectory(AT_FDCWD, root.path)
+            guard try Self.identity(current) == Self.identity(pool) else {
+                throw DaemonOptionError(message: "Fleet worker pool changed. Inspect the pool before reuse.")
+            }
+            return acquired ? pool : nil
+        } ?? nil
     }
 
     /// Called only after successful provider retirement. Never recursively
