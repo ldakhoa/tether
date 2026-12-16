@@ -95,3 +95,21 @@ export function admissionSample(stderr) {
         }
     } catch {}
 }
+
+// Foreground commands share stderr. Never copy their strings into CI logs.
+export function ownershipSample(stderr) {
+    const prefix = 'tether-fleet: Ownership '
+    const lines = stderr.split(/\r?\n/).filter(line => line.startsWith(prefix))
+    if (lines.length !== 1) return
+    try {
+        const value = JSON.parse(lines[0].slice(prefix.length))
+        const { checks, maxReplyUs, lastSentUs, lastReplyUs, lastElapsedUs } = value
+        const duration = n => Number.isSafeInteger(n) && n >= 0
+        if (Object.keys(value).length !== 5 || !duration(checks) || checks === 0
+            || !duration(maxReplyUs) || !duration(lastElapsedUs)) return
+        if (lastSentUs !== null && (!duration(lastSentUs) || lastSentUs > lastElapsedUs)) return
+        if (lastReplyUs !== null && (lastSentUs === null || !duration(lastReplyUs)
+            || lastReplyUs < lastSentUs || lastReplyUs > lastElapsedUs)) return
+        return { checks, maxReplyUs, lastSentUs, lastReplyUs, lastElapsedUs }
+    } catch {}
+}

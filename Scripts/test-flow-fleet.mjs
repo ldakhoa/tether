@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { listening as waitForHub } from './fixtures/fleet-listening.mjs'
 import { confirmNativeShutdown, interruptShutdown, verifyQuarantine, waitForNativeBoot } from './fixtures/fleet-shutdown.mjs'
-import { admissionSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fixtures/fleet-diagnostics.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
@@ -1150,6 +1150,8 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('suite driver to confirm its native device', async () => {
             if (child.exitCode !== null || child.signalCode !== null) {
                 await Promise.race([child.done, delay(1000)])
+                const proof = ownershipSample(child.errors)
+                if (proof) progress('Ownership timing ' + JSON.stringify(proof))
                 for (const label of suiteDiagnostics(child.errors)) progress('Suite CLI ' + label)
                 assert.equal(child.signalCode, null, 'suite CLI terminated by signal')
             }
@@ -1308,6 +1310,9 @@ async function fleet(context, { android = false, mixed = false, recovery = false
             assert.equal(detail.flows[0].failureMessage, 'External command exceeded its time limit.')
             await confirmShutdown('timed out device shutdown')
         }
+        const proof = ownershipSample(child.errors)
+        assert.ok(proof && proof.checks >= 2 && proof.lastReplyUs !== null, 'missing ownership checks')
+        context.diagnostic('Ownership timing ' + JSON.stringify(proof))
         const timing = admissionSample(child.errors)
         assert.ok(timing, 'missing or ambiguous admission sample')
         assert.equal(timing.bootRequestUs === null, warm)

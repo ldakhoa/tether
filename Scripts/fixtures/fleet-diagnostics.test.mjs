@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { admissionSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
+import { admissionSample, ownershipSample, lastWorkerCheck, simulatorBootStages, suiteDiagnostics } from './fleet-diagnostics.mjs'
 
 test('distinguishes slow ownership proof, transport failure and release uncertainty', () => {
     assert.deepEqual(suiteDiagnostics([
@@ -65,5 +65,21 @@ test('suite timings exclude unrelated output and reject ambiguous or unsafe samp
     for (const patch of [{ grants: 0 }, { requestToGrantUs: -1 }, { token: 'private' },
         { bootRequestUs: 'secret' }, { bootRequestUs: undefined }, { bootRequestUs: 1e19 }]) {
         assert.equal(admissionSample(prefix + JSON.stringify({ ...sample, ...patch })), undefined)
+    }
+})
+
+test('ownership timings distinguish incomplete writes, missing replies and late replies without forwarding stderr', () => {
+    const sample = { checks: 2, maxReplyUs: 110, lastSentUs: 10, lastReplyUs: 5100000, lastElapsedUs: 5200000 }
+    const line = patch => 'tether-fleet: Ownership ' + JSON.stringify({ ...sample, ...patch })
+    for (const patch of [{}, { lastReplyUs: null }, { lastSentUs: null, lastReplyUs: null }]) {
+        assert.deepEqual(ownershipSample('private\r\n' + line(patch) + '\r\nprivate'), { ...sample, ...patch })
+    }
+    for (const patch of [{ checks: 0 }, { maxReplyUs: -1 }, { lastElapsedUs: 1e19 },
+        { lastReplyUs: 9 }, { lastReplyUs: 5200001 }, { lastSentUs: null }, { lastSentUs: 'secret' },
+        { lastSentUs: 5200001, lastReplyUs: null }, { token: 'private' }, { lastReplyUs: undefined }]) {
+        assert.equal(ownershipSample(line(patch)), undefined)
+    }
+    for (const bad of ['driver ' + line(), line() + '\n' + line(), 'tether-fleet: Ownership {']) {
+        assert.equal(ownershipSample(bad), undefined)
     }
 })
