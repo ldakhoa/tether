@@ -12,14 +12,14 @@ struct TouchResponseTests {
         var response = TouchResponse(ended: start)
         #expect(response.delay(at: start) > .zero)
         #expect(response.delay(at: start + .milliseconds(180)) == .zero)
-        #expect(response.delay(at: start + .milliseconds(180), forScreenshot: true) > .zero)
-        #expect(response.delay(at: start + TouchResponse.timeout, forScreenshot: true) == .zero)
+        #expect(response.delay(at: start + .milliseconds(180), for: .screenshot) > .zero)
+        #expect(response.delay(at: start + TouchResponse.timeout, for: .screenshot) == .zero)
         response.lastFrame = start + .milliseconds(25)
         #expect(response.delay(at: start + .milliseconds(50)) == .milliseconds(35))
         response.lastFrame = start + .milliseconds(80)
         #expect(response.delay(at: start + .milliseconds(85)) == .milliseconds(55))
         #expect(response.delay(at: start + .milliseconds(140)) == .zero)
-        #expect(response.delay(at: start + .milliseconds(140), forScreenshot: true) > .zero)
+        #expect(response.delay(at: start + .milliseconds(140), for: .screenshot) > .zero)
     }
 
     @Test func aContinuousAnimationCannotHoldAReadIndefinitely() {
@@ -28,8 +28,48 @@ struct TouchResponseTests {
         #expect(response.delay(at: start + .milliseconds(245)) == .milliseconds(5))
         #expect(response.delay(at: start + .milliseconds(250)) == .zero)
         response.lastFrame = start + .milliseconds(395)
-        #expect(response.delay(at: start + .milliseconds(395), forScreenshot: true) == .milliseconds(5))
-        #expect(response.delay(at: start + .milliseconds(400), forScreenshot: true) == .zero)
+        #expect(response.delay(at: start + .milliseconds(395), for: .screenshot) == .milliseconds(5))
+        #expect(response.delay(at: start + .milliseconds(400), for: .screenshot) == .zero)
+    }
+
+    @Test func anInterruptedWalkCanWaitForThePageToStopSliding() {
+        let start = ContinuousClock.now
+        var response = TouchResponse(ended: start, lastFrame: start + .milliseconds(470))
+        let reading = start + .milliseconds(480)
+        #expect(response.delay(at: reading) == .zero)
+        #expect(response.delay(at: reading, for: .screenshot) == .zero)
+        #expect(response.delay(at: reading, for: .rescan) == .milliseconds(110))
+        #expect(response.delay(at: start + .milliseconds(590), for: .rescan) == .zero)
+        response.lastFrame = start + .milliseconds(785)
+        #expect(response.delay(at: start + .milliseconds(795), for: .rescan) == .milliseconds(5))
+        #expect(response.delay(at: start + .milliseconds(800), for: .rescan) == .zero)
+    }
+
+    @Test func aRecheckedNativeButtonOnlySufficesForTargeting() {
+        var page = AccessibilitySnapshot(
+            root: UIElement(role: "Application", frame: .zero),
+            truncated: false, applicationWasEmpty: false, applicationFrame: .zero, hasRemoteContent: false)
+        #expect(page.needsRescan(forTarget: true, from: 1, to: 2))
+        page.onlyButtonAnimating = true
+        #expect(!page.needsRescan(forTarget: true, from: 1, to: 2))
+        #expect(page.needsRescan(forTarget: true, from: 1, to: 0))
+        #expect(page.needsRescan(forTarget: false, from: 1, to: 2))
+        page.hasRemoteContent = true
+        #expect(page.needsRescan(forTarget: true, from: 1, to: 2))
+        page.hasRemoteContent = false
+        page.truncated = true
+        #expect(page.needsRescan(forTarget: true, from: 1, to: 2))
+    }
+
+    @Test func aNewWebProcessOnlyNeedsPollingUntilItAnswers() {
+        var page = AccessibilitySnapshot(
+            root: UIElement(role: "Application", frame: .zero),
+            truncated: false, applicationWasEmpty: false, applicationFrame: .zero, hasRemoteContent: false)
+        #expect(!page.awaitingWebContent)
+        page.webContentStarting = true
+        #expect(page.awaitingWebContent)
+        page.hasRemoteContent = true
+        #expect(!page.awaitingWebContent)
     }
 
     @Test func touchesInvalidateThePlanBeforeTheNextFrame() throws {
@@ -66,7 +106,7 @@ struct TouchResponseTests {
             surface.unlock(options: [], seed: nil)
         }
         let first = version()
-        #expect(first != 0)
+        #expect(first >> 63 == 1)
         flip(50, 60)
         #expect(version() == first)
         for (x, y) in [(30, 50), (70, 50), (52, 40), (52, 80), (0, 0), (119, 199)] {
@@ -131,6 +171,39 @@ struct HitTestPlacementTests {
 }
 
 struct ContainerMergeTests {
+    @Test func aNavigationPushCanExposeTwoPagesAtOnce() {
+        let size = CGSize(width: 402, height: 874)
+        let screen = CGRect(origin: .zero, size: size)
+        func page(_ x: CGFloat, _ label: String) -> UIElement {
+            let rect = CGRect(x: x, y: 62, width: 402, height: 812)
+            return UIElement(role: "Group", frame: rect, children: [
+                UIElement(role: "Button", label: label, frame: CGRect(x: x + 50, y: 350, width: 180, height: 44))
+            ])
+        }
+        let current = page(0, "Next")
+        let old = page(-121, "Previous")
+        var root = UIElement(role: "Application", frame: screen, children: [old, current])
+        #expect(AccessibilityConversion.hasOverlappingPages(root, size: size))
+        root.children = [current, page(-402, "Offscreen")]
+        #expect(!AccessibilityConversion.hasOverlappingPages(root, size: size))
+        root.children = [current, UIElement(role: "WebView", frame: screen, children: [old.children[0]])]
+        #expect(!AccessibilityConversion.hasOverlappingPages(root, size: size))
+    }
+
+    @Test func aLeafInTwoNearbyPositionsDuringNavigationNeedsAnotherRead() {
+        func button(_ x: CGFloat, id: String? = "close") -> UIElement {
+            UIElement(role: "Button", label: "Close", identifier: id, frame: CGRect(x: x, y: 66, width: 87, height: 36))
+        }
+        func moving(_ children: [UIElement]) -> Bool {
+            AccessibilityConversion.hasMovingCopies(UIElement(role: "Application", frame: .zero, children: children))
+        }
+        #expect(moving([button(292.8), button(294.5)]))
+        #expect(moving([button(25, id: nil), button(29, id: nil)]))
+        #expect(!moving([button(16), button(295)]))
+        #expect(!moving([button(25), button(25)]))
+        #expect(!moving([button(25), button(26, id: "other")]))
+    }
+
     @Test func segmentsGoInsideTheirChildlessTabGroup() {
         let tabs = UIElement(role: "TabGroup", frame: CGRect(x: 32, y: 501, width: 338, height: 31))
         let form = UIElement(role: "Group", frame: CGRect(x: 0, y: 0, width: 402, height: 874), children: [tabs])

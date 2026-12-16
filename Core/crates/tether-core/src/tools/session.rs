@@ -238,7 +238,7 @@ impl ToolSession {
         if let (ToolCall::WatchFrame(_), Some(device)) = (&parsed.call, &device) {
             // Never begun, so dropping it publishes nothing: the frame is part of a run.
             drop(recorder);
-            return self.watch_frame(tool, &parsed.call, device).await;
+            return self.watch_frame(&parsed, device).await;
         }
         recorder.begin(parsed.call.summary(), device.as_ref().map(|d| d.id.clone()));
 
@@ -253,11 +253,11 @@ impl ToolSession {
                 super::review::run(&self.host, &self.client(), device.as_ref(), call).await
             }
             ToolCall::Batch { steps } => self.batch(steps, device.as_ref()).await,
-            call => {
+            _ => {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.run_one(tool, call, device.as_ref(), false, &progress, &note)
+                self.run_one(&parsed, device.as_ref(), false, &progress, &note)
                     .await
             }
         };
@@ -286,13 +286,12 @@ impl ToolSession {
     /// that fails ends it with the failure. A cancelled frame (the viewer quit) is not one.
     async fn watch_frame(
         &self,
-        tool: Tool,
-        call: &ToolCall,
+        parsed: &ParsedCall,
         device: &DeviceDescriptor,
     ) -> Result<ToolOutput, ToolFailure> {
         let frame = self.watching.frame(&self.client(), &device.id);
         let result = self
-            .run_one(tool, call, Some(device), false, &|_| {}, &|_| {})
+            .run_one(parsed, Some(device), false, &|_| {}, &|_| {})
             .await;
         match &result {
             Ok(_) | Err(ToolFailure::Cancelled) => {}
@@ -327,13 +326,14 @@ impl ToolSession {
     /// Approval, the device's turn when the tool needs it, then the tool.
     async fn run_one(
         &self,
-        tool: Tool,
-        call: &ToolCall,
+        parsed: &ParsedCall,
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: &(dyn Fn(String) + Send + Sync),
         note: &(dyn Fn(String) + Send + Sync),
     ) -> Result<ToolOutput, ToolFailure> {
+        let tool = parsed.tool;
+        let call = &parsed.call;
         if self.virtual_only && !device.is_some_and(|d| d.kind != DeviceKind::Physical) {
             return Err(ToolFailure::Invalid(format!(
                 "{} is only available on a simulator or emulator from a browser.",
@@ -356,9 +356,9 @@ impl ToolSession {
                         || matches!(call, ToolCall::DescribeUi { refs: true, .. })) =>
             {
                 let _turn = unless_cancelled(self.host.locks.lock(&device.id)).await?;
-                executor.execute(call, Some(device), true, progress).await
+                executor.execute(parsed, Some(device), true, progress).await
             }
-            _ => executor.execute(call, device, holds_turn, progress).await,
+            _ => executor.execute(parsed, device, holds_turn, progress).await,
         }
     }
 
@@ -904,14 +904,17 @@ impl ToolSession {
         let mut content = Vec::new();
         for (index, step) in steps.iter().enumerate() {
             let number = index + 1;
-            let mut recorder =
-                ActivityRecorder::new(self.host.observer.clone(), self.client(), step.tool.name());
-            recorder.begin(step.call.summary(), device.map(|d| d.id.clone()));
+            let mut recorder = ActivityRecorder::new(
+                self.host.observer.clone(),
+                self.client(),
+                step.parsed.tool.name(),
+            );
+            recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
             let result = {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.run_one(step.tool, &step.call, device, true, &progress, &note)
+                self.run_one(&step.parsed, device, true, &progress, &note)
                     .await
             };
             match result {
@@ -920,7 +923,7 @@ impl ToolSession {
                     let text = output.joined_text();
                     content.push(Content::Text(format!(
                         "Step {number} ({}): {text}",
-                        step.tool.name()
+                        step.parsed.tool.name()
                     )));
                     if step.include_image {
                         content.extend(
@@ -937,10 +940,14 @@ impl ToolSession {
                 }
                 Err(failure) => {
                     let message = failure.to_string();
-                    Self::finish_failure(&mut recorder, failure, step.call.carries_typed_text());
+                    Self::finish_failure(
+                        &mut recorder,
+                        failure,
+                        step.parsed.call.carries_typed_text(),
+                    );
                     content.push(Content::Text(format!(
                         "Stopped at step {number} of {total} ({}): {message}",
-                        step.tool.name()
+                        step.parsed.tool.name()
                     )));
                     return Ok(ToolOutput {
                         content,

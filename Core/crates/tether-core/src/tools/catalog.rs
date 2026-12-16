@@ -1244,6 +1244,26 @@ impl Tool {
         }
     }
 
+    pub(super) fn supports_observation(self) -> bool {
+        matches!(
+            self,
+            Self::Tap
+                | Self::DoubleTap
+                | Self::LongPress
+                | Self::Swipe
+                | Self::Drag
+                | Self::Pinch
+                | Self::Scroll
+                | Self::TypeText
+                | Self::Fill
+                | Self::PressKey
+                | Self::PressButton
+                | Self::GoBack
+                | Self::HideKeyboard
+                | Self::LaunchApp
+        )
+    }
+
     pub fn input_schema(self) -> Map<String, Value> {
         let device = string(
             "Device id or name from list_devices. Optional when exactly one device is booted.",
@@ -1354,7 +1374,7 @@ impl Tool {
             ("to_y", number("End y in display points.")),
         ];
 
-        match self {
+        let mut schema = match self {
             Self::ListDevices => object(
                 props(&[(
                     "state",
@@ -1442,6 +1462,12 @@ impl Tool {
                 with_device(props(&[
                     ("timeout_ms", timeout()),
                     (
+                        "allow_changing_text",
+                        boolean(
+                            "Accept layout-quiet while a passive text element keeps changing. Default false. This cannot confirm the result of an action. Use wait_for for that.",
+                        ),
+                    ),
+                    (
                         "format",
                         choice("Result format. Default text.", &["text", "json"]),
                     ),
@@ -1486,20 +1512,6 @@ impl Tool {
             ),
             Self::Tap => {
                 target.insert("intent".into(),string("One control to tap, instead of a selector. Exact labels and identifiers stay local. If configured, the host can send the intent and visible button labels to its decision service. Uncertain results stop before input."));
-                target.insert("wait_for".into(), tap_condition());
-                target.insert("return_ui".into(), boolean("Return a fresh ref snapshot in ui, using the tree that satisfied wait_for if given. Default false."));
-                target.insert("return_diff".into(), boolean("Return a diff from the last ref snapshot or diff. Choose one of return_ui, return_diff and settle."));
-                target.insert(
-                    "interactive_only".into(),
-                    boolean("Limit return_ui to controls. Default false."),
-                );
-                target.insert(
-                    "format".into(),
-                    choice(
-                        "Format for post-tap results. Default json.",
-                        &["text", "json"],
-                    ),
-                );
                 object(with_device(target), &[])
             }
             Self::DoubleTap => object(with_device(target), &[]),
@@ -2324,14 +2336,37 @@ impl Tool {
             | Self::GetReview
             | Self::ResolveNote
             | Self::SaveReview => super::review::schema(self),
+        };
+        if self.supports_observation() {
+            let properties = schema
+                .get_mut("properties")
+                .and_then(Value::as_object_mut)
+                .expect("an action schema has properties");
+            properties.insert("wait_for".into(), action_condition());
+            properties.insert(
+                "return_ui".into(),
+                boolean(
+                    "Return a fresh ref snapshot using the tree that satisfied wait_for if given.",
+                ),
+            );
+            properties.insert("return_diff".into(), boolean("Return changes since the last ref snapshot or diff. Exclusive with return_ui and settle."));
+            properties.insert(
+                "interactive_only".into(),
+                boolean("Limit return_ui to controls."),
+            );
+            properties.insert(
+                "format".into(),
+                choice("Observation format. Default json.", &["text", "json"]),
+            );
         }
+        schema
     }
 }
 
-pub(super) fn tap_condition() -> Value {
+pub(super) fn action_condition() -> Value {
     json!({
         "type":"object", "additionalProperties":false, "minProperties":1,
-        "description":"After one tap, wait for an exact match on the same element. A timeout after delivery must not trigger another tap.",
+        "description":"Wait after the action for one element matching all fields. On timeout inspect the UI before retrying.",
         "properties":{
             "label": string("Exact label."), "identifier": string("Accessibility identifier."),
             "value": string("Exact value."), "role": string("Accessibility role."),
@@ -2385,40 +2420,17 @@ fn array(items: Value, description: &str) -> Value {
 
 /// The `initialize` instructions: what Tether is and when to use which tool.
 pub fn instructions() -> &'static str {
-    "Tether lets you see and control iOS simulators and devices. \
-     Coordinates are display points with a top-left origin, in the screen as the user sees it (upright). \
-     To find controls, call describe_ui with refs=true and interactive_only=true. \
-     Prefer the ref from the latest snapshot or diff when tapping. Refresh stale refs with describe_ui. \
-     If you already know a label or identifier you can tap it directly. Plan multi-step goals yourself. Use tap with intent for one unclear control only. On handoff, inspect fresh refs, ask for clarification or replan. Never retry a delivered tap blindly. Use screenshot to see the screen. \
-     To verify a tap, give it wait_for with the expected element and return_ui=true for fresh refs. If verification times out, inspect before tapping again. \
-     For a value change, give wait_for both the identifier and the expected value. \
-     Use settle=true when you need a quiet UI and a diff. \
-     Pass device when more than one device is booted; list_devices shows what is available. \
-     Use batch to send many steps at once (a form, a drawing of several strokes) and fill to complete text fields. \
-     When the app crashes or misbehaves, use list_crash_reports, read_crash_report and read_logs. \
-     To try a code change, use build_and_run with the Xcode project; it returns compiler errors when the build fails. \
-     When you reach something only a person can do (Face ID, a passcode, signing in, a purchase, a captcha), \
-     call request_user and wait for them instead of trying to get around it. \
-     To ask the person to visually review a screen and annotate changes directly on it, call request_review; \
-     it returns numbered notes anchored to accessibility refs (@e…), coordinates, marked screenshots, and zoomed crops. \
-     Use list_reviews and get_review to read saved reviews, and close each addressed note with resolve_note (which captures a before/after crop for verification). \
-     When a permission prompt or alert may be on screen (after launching an app or opening a camera, location or photo screen), read it with get_alert and answer it with handle_alert instead of tapping its buttons by coordinates; handle_alert never answers one that needs the person (needs_person), so ask them with request_user. \
-     When the screen shows web content (Safari, a hybrid app, an in-app browser), the accessibility tree is thin inside it: list_webviews shows what a simulator can inspect, inspect_webview_element finds an element by CSS selector and gives the point to tap (then call tap with it instead of guessing from a screenshot), get_webview_html and get_webview_console read the markup and the page's console, and evaluate_webview_js runs a script in the page (the user is asked first). \
-     To see how an app's UIKit screens are built (classes, frames, hidden views, view controllers), use the lookin_ tools on apps that embed LookinServer in Debug builds; lookin_status says which do. \
-     To see what an app sends over the network, start a capture with network_start (network_status says what a phone still needs), then read it with network_requests and network_request; captured traffic shows credentials as the app sent them. \
-     To find accessibility problems on a screen (missing or code-like labels, small touch targets, low contrast, layout that breaks at the largest text size), use accessibility_audit. \
-     To check an app in Dark Mode, at large text or with an accessibility option on, use get_device_settings and set_device_setting; set_location, clear_location and play_route simulate where the device is. \
-     To test how an app handles a notification, a refused permission or another language, use send_push_notification, set_app_permission and launch_app with language or locale; set_status_bar with clean before taking screenshots for a store listing, then clear_status_bar. \
-     To check or set what an app has saved in its UserDefaults (a feature flag, a stored token, the first-launch path), use get_user_defaults, set_user_default and delete_user_default; an app that read a preference at launch keeps its old value until launch_app with terminate_running starts it again. \
-     To see an app in another language and region for good, use set_device_language (the whole device changes and get_device_settings shows it; set the old language back afterwards); launch_app with language or locale changes one launch of one app only. \
-     To see or change the files an app keeps (a saved document, a cached response, a database), use list_app_files, read_app_file and write_app_file on a simulator or an Android emulator; write_app_file asks the user first and keeps a file it replaces on this Mac. \
-     To test an app's camera on a simulator, use set_camera_feed with an image, a video or this Mac's camera and the app's bundle_id; only apps launched that way see it. \
-     To turn a simulator or an Android emulator, use rotate; to fold or unfold a foldable (an iPhone Duo simulator, a foldable Android device), use set_device_setting with posture (closed, half_open or open) or hinge_angle, and look again afterwards, since the screen in use changes; go_back goes back one screen (Android's Back key, the navigation bar's back button or a swipe from the left edge on an iPhone or iPad) and hide_keyboard closes the on-screen keyboard; each says what it did, so check the screen afterwards. launch_app takes an app's name instead of its bundle_id and, on simulators, environment variables for the app; list_apps with running_only shows what is running. create_simulator makes a new simulator (boot_device starts it; list_simulator_models lists the device types and OS versions there are), rename_simulator changes the name a simulator or an emulator is listed under, and delete_simulator removes one with everything in it. On a shut-down Apple simulator, clone_simulator makes a copy with its apps and data, and erase_simulator resets its contents and settings after the user approves. wipe_emulator_data erases a shut-down Android emulator's apps and data, edit_emulator reads or changes its memory, cores, name and boot option, duplicate_emulator copies it, and boot_device with cold_boot starts one without its saved state. To come back to a running Android emulator's state later, save_emulator_snapshot saves it under a name, list_emulator_snapshots lists the saved ones, and load_emulator_snapshot and delete_emulator_snapshot (which ask the person) restore or remove one. \
-     Tether's window is for the person watching; no tool needs it. When the user asks, select_device shows a device there, start_mirroring and stop_mirroring start and stop its mirror, reconnect_mirroring fixes a frozen one and remove_device_from_list tidies the list; unpair_device makes this Mac stop trusting a real iPhone or iPad, only when the user asks. \
-     A real iPhone or iPad mirrors as it is; touching, typing and reading its screen need control set up, which set_up_device_control does (only when the user asks; remove_device_control takes it off): input then goes to the device live, and describe_ui uses live accessibility when available or a signed test runner. \
-     get_tether_settings lists the settings of Tether itself an agent may change and set_tether_setting changes one after the user approves; export_diagnostics writes Tether's scrubbed diagnostics to a zip on this Mac for a bug report, and sends nothing anywhere. \
-     When the user wants someone elsewhere to see and control this Mac's devices in a web browser, start_browser_pairing turns browser access on until Tether quits and returns the page's links and a pairing code or reusable session token: give them to that person and do not call it otherwise. \
-     Installing, removing, opening URLs, downloading app data, building, changing views with lookin_modify_view, starting a network capture, resetting the keychain, erasing or deleting a simulator, unpairing a device or setting up control of one (every time), writing an app's files, showing this Mac's camera, changing one of Tether's settings, opening browser pairing and running JavaScript in a web page ask the user first; if they decline, do not retry."
+    "Tether controls iOS devices and simulators and Android emulators. Use list_devices and specify device when several are booted. Coordinates are display points from the top left as the person sees the screen. \
+     Find controls with describe_ui with refs=true and interactive_only=true. Prefer the ref from the latest snapshot or diff. Refresh stale refs. Tap a known identifier or label directly. Plan multi-step goals yourself. Use tap with intent for one ambiguous control. On handoff, inspect fresh refs, clarify or replan. \
+     Verify taps with wait_for using an identifier and the expected new label or value. For fresh refs add return_ui=true. Use settle=true for a quiet UI and a diff. A timeout can follow a delivered tap. Inspect before retrying. Never replay a delivered action blindly. \
+     Use batch for known steps with a wait_for on each transition, fill for forms, and screenshot for visual checks. Use rotate, go_back, hide_keyboard and list_apps with running_only as needed. \
+     Read prompts with get_alert and respond with handle_alert. If needs_person, or for sign-in, purchases, passcodes, Face ID or a captcha, call request_user and wait. Ask for visual feedback with request_review and follow up via list_reviews, get_review and resolve_note. \
+     For web content on a simulator use list_webviews and inspect_webview_element to find a tap point by CSS. Check markup and logs with get_webview_html and get_webview_console. Run page JavaScript only with approval. \
+     Use build_and_run for Xcode changes. Check failures with list_crash_reports, read_crash_report or read_logs. Use accessibility_audit for accessibility and lookin_status for UIKit inspection. Network captures may contain credentials. \
+     Test with get_device_settings, set_device_setting, set_location, play_route, send_push_notification, set_app_permission, get_user_defaults and launch_app with language or locale. Use set_status_bar with clean for screenshots and restore it with clear_status_bar. \
+     For simulator management use create_simulator, clone_simulator, erase_simulator and delete_simulator. For Android use create_emulator, duplicate_emulator and boot_device with cold_boot. Emulator snapshots can restore or overwrite existing state. \
+     The Mac window is for the person watching. Use select_device and mirror tools only when requested. Real device input and UI reading need control set up. Only on request use set_up_device_control, remove_device_control, unpair_device or start_browser_pairing. Give pairing links and secrets only to the intended person. \
+     Use get_tether_settings and set_tether_setting for Tether preferences. export_diagnostics writes a local archive. Respect all approval prompts, including installs, opening URLs, builds, app data, network capture, camera access, device control, resetting the keychain and erasing or deleting a simulator. Do not retry a declined action."
 }
 
 /// What the instructions add while Tether runs headless (`tether headless`).
@@ -2599,6 +2611,7 @@ mod tests {
         assert_eq!(instructions_for(false), instructions());
         let headless = instructions_for(true);
         assert!(headless.starts_with(instructions()));
+        assert!(headless.len() <= 4096);
         assert!(headless.contains("running headless"));
         assert!(headless.contains("call screenshot and show the person"));
         assert!(!instructions().contains("headless"));

@@ -194,6 +194,28 @@ pub(crate) struct RefState {
 }
 
 impl RefState {
+    /// Return a location, never old content. The caller has to check it against
+    /// the frontmost live element. Web content can belong to another process.
+    pub(crate) fn tap_hint(&self, query: &crate::ui::ElementQuery) -> Option<(Point, String)> {
+        let tree = self.live.as_ref()?;
+        let matches = crate::ui::matches(query, tree);
+        let [only] = matches.as_slice() else {
+            return None;
+        };
+        if !crate::ui::exact_target(query, only)
+            || !only.children.is_empty()
+            || !matches!(
+                role_key(&only.role).as_str(),
+                "button" | "switch" | "statictext" | "togglebutton"
+            )
+            || !tree.frame.contains(only.center())
+            || crate::ui::contains_web_content(tree)
+        {
+            return None;
+        }
+        Some((only.center(), only.role.clone()))
+    }
+
     pub fn retire(&mut self) {
         self.live = None;
         self.ids.clear();
@@ -351,6 +373,12 @@ impl Node<'_> {
         let value = self.value.filter(|_| !self.mutable_value);
         (self.label.is_some() || value.is_some() || self.mutable_value)
             .then_some((&self.role, self.label, value))
+    }
+
+    fn system_clock(&self) -> bool {
+        self.role == "statictext"
+            && !self.heading
+            && self.element.traits.iter().any(|s| s == "systemClock")
     }
 
     fn is_content(&self) -> bool {
@@ -622,6 +650,9 @@ impl<'a> Nodes<'a> {
                     && new.name() != old.name()
                     && new.scope == old.scope
                     && new.role == old.role
+                    // A new system time retires the clock's own ref, not the
+                    // rest of the screen. The leaf still participates in diffs.
+                    && !(old.system_clock() && new.system_clock())
                     && (near(
                         position,
                         Point::new(new.element.frame.x, new.element.frame.y),
@@ -916,6 +947,36 @@ mod tests {
             resolve(&mut state, "@e3", page("Detail", 45.0)),
             Err(RefError::Stale)
         );
+    }
+
+    #[test]
+    fn only_verified_system_clock_ticks_leave_other_controls_addressable() {
+        let page = |time, system| {
+            let clock = element("StaticText", time, 20.0);
+            screen(vec![
+                if system {
+                    clock.traits(&["systemClock"])
+                } else {
+                    clock
+                },
+                element("Button", "Change", 95.0).identifier("change"),
+            ])
+        };
+        let mut state = RefState::default();
+        snapshot(&mut state, page("9:41", true));
+        assert!(resolve(&mut state, "@e2", page("9:42", true)).is_ok());
+        assert_eq!(
+            resolve(&mut state, "@e1", page("9:42", true)),
+            Err(RefError::Stale)
+        );
+        for (first, second) in [(true, false), (false, true), (false, false)] {
+            let mut state = RefState::default();
+            snapshot(&mut state, page("9:41", first));
+            assert_eq!(
+                resolve(&mut state, "@e2", page("9:42", second)),
+                Err(RefError::Stale)
+            );
+        }
     }
 
     #[test]

@@ -422,6 +422,8 @@ struct SessionState {
     /// What the UI tree becomes after the next tap, once.
     tree_after_tap: Option<UiElement>,
     hit_test_result: Option<UiElement>,
+    scripted_hits: VecDeque<Option<UiElement>>,
+    native_tap_tree: Option<UiElement>,
     /// Bundle ids running now; `None` for a device that cannot tell.
     running: Option<Vec<String>>,
     /// Whether the device's own keyboard is up (Android, which hides it by itself).
@@ -548,6 +550,8 @@ impl FakeSession {
                 rotation_supported: true,
                 tree_after_tap: None,
                 hit_test_result: None,
+                scripted_hits: VecDeque::new(),
+                native_tap_tree: None,
                 running: Some(Vec::new()),
                 keyboard_up: false,
                 locale: None,
@@ -643,6 +647,18 @@ impl FakeSession {
     /// The tree the next tap leaves behind, once: a screen that changes when touched.
     pub fn set_tree_after_tap(&self, tree: UiElement) {
         self.state().tree_after_tap = Some(tree);
+    }
+
+    pub fn set_native_tap_tree(&self, tree: UiElement) {
+        self.state().native_tap_tree = Some(tree);
+    }
+
+    pub fn set_hit_sequence(&self, hits: Vec<Option<UiElement>>) {
+        self.state().scripted_hits = hits.into();
+    }
+
+    pub fn remaining_hits(&self) -> usize {
+        self.state().scripted_hits.len()
     }
 
     pub fn set_hit_test(&self, node: Option<UiElement>) {
@@ -1067,7 +1083,15 @@ impl DeviceSession for FakeSession {
     }
 
     async fn hit_test(&self, _point: Point) -> DeviceResult<Option<UiElement>> {
-        Ok(self.state().hit_test_result.clone())
+        let mut state = self.state();
+        Ok(state
+            .scripted_hits
+            .pop_front()
+            .unwrap_or_else(|| state.hit_test_result.clone()))
+    }
+
+    async fn native_tap_tree(&self) -> DeviceResult<Option<UiElement>> {
+        Ok(self.state().native_tap_tree.clone())
     }
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {

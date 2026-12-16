@@ -273,6 +273,13 @@ final class SessionAdapter: FfiSessionHost {
         }
     }
 
+    func nativeTapTree() async throws -> [FfiUiNode] {
+        try await bridging {
+            guard let tree = try await session.nativeTapTree() else { return [] }
+            return FfiUiNode.flatten(tree)
+        }
+    }
+
     func uiTree(forTarget: Bool) async throws -> [FfiUiNode] {
         try await bridging {
             let tree = try await forTarget ? session.uiTreeForTarget() : session.uiTree()

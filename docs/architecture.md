@@ -135,6 +135,21 @@ Every backend sends frames and takes coordinates in **display points, top-left o
 - **Display capture ([`TSBDisplay.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBDisplay.m), [`SimulatorDisplay.swift`](../Packages/TetherSimulator/Sources/TetherSimulator/SimulatorDisplay.swift))**: Tether finds class-0 display ports on `SimDevice.io.ioPorts` and registers `SimScreen` callbacks (or legacy damage and surface callbacks on older runtimes). CoreSimulator writes into the same `IOSurface` in place. Tether checks `IOSurfaceGetSeed(surface)` so an idle screen emits zero frames.
 - **iPhone Duo foldables**: CoreSimulator exposes two screens: `"primary"` (screenID 1, cover) and `"primary-1"` (screenID 3, inner). Because backlight flags do not always update on fold, `TSBSurfaceShowsContent` samples a 48×48 pixel grid to find the lit screen.
 - **Input ([`TSBHID.m`](../Packages/TetherSimulator/Sources/TetherSimulatorBridge/TSBHID.m))**: On CoreSimulator ≥ 1155.4 (Xcode 27+), Tether talks over XPC directly to guest `dtuhidd` services (`digitizer`, `scroll`, `vendordefined`). It sends Indigo keys and buttons, Digital Crown scroll, per-screenID touches, and vendor-defined hinge reports (`usagePage 0xFF61`, `usage 0x5B`). On older runtimes, it uses `SimDeviceLegacyHIDClient` (adapted from `idb`).
+- A Simulator tap can use a known button location to guide a new native lookup. The current
+  layout and the recipient under the finger have to agree. A label still needs a full read
+  to rule out duplicates. For a known identifier with an expected new value or label, Tether
+  can confirm a change with two matching live hit tests. It reads the full tree for a snapshot
+  or diff, missing or ambiguous targets, and web content. If the display changes during a
+  post-tap scan, the host discards that scan. It starts a fresh read immediately if only
+  the tapped button is animating. Otherwise it waits briefly for a quiet frame.
+  Overlapping pages or a leaf sampled at two nearby positions during
+  navigation also trigger a bounded retry. The tree keeps genuinely repeated controls.
+  When grid points are silent while WebContent starts in that simulator, the host retries
+  for up to two seconds and scans again after the first remote response. Use a condition
+  for content loaded asynchronously, including later changes to an existing page.
+  When the system clock changes, its own reference expires. Other controls keep their references only if the usual identity
+  checks pass. This exception requires a clock supplied by SpringBoard in the status bar.
+  Set `TETHER_SIM_FAST_TAPS=0` in the host process to disable short taps and targeted checks.
 - **Simulator helpers**:
   - **[`TetherSimCamera.dylib`](../Packages/TetherSimulator/SimCamera/README.md)**: `simctl launch` injects this library into target apps. `SimulatorCameraFeed` writes portrait BGRA frames (image, video, test pattern, or Mac camera) into `<device data>/tmp/dev.tether.camera/frames.tcf` behind a 4096-byte sequence-locked header. The library hooks AVFoundation so the app sees live front and back cameras.
   - **[`TetherDuoAngleWatcher`](../Packages/TetherSimulator/DuoAngleWatcher/README.md)**: Runs inside the simulator through `simctl spawn`. It reads CoreMotion `CMAngleManager` and prints `angle <degrees>` on changes ≥ 0.5°.

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::call::{
-    FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapObservation, TapTarget,
+    ActionObservation, FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget,
     ToolCall, last_component,
 };
 use super::navigation::{self, NavigationCall};
@@ -47,11 +47,13 @@ impl Executor<'_> {
     /// executor must not take it again.
     pub async fn execute(
         &self,
-        call: &ToolCall,
+        parsed: &super::call::ParsedCall,
         device: Option<&DeviceDescriptor>,
         holds_turn: bool,
         progress: Progress<'_>,
     ) -> Result<ToolOutput, ToolFailure> {
+        let call = &parsed.call;
+        let observation = parsed.observation.as_deref();
         match call {
             ToolCall::ListDevices { booted_only } => {
                 return Ok(self.list_devices(*booted_only).await);
@@ -181,7 +183,9 @@ impl Executor<'_> {
         let device = require(device)?;
         let session = UprightSession::wrap(self.host.registry.session(&device.id).await?).await;
         let session = session.as_ref();
-        match call {
+        let mut probe = None;
+        let mut after = None;
+        let output = match call {
             ToolCall::Settings(call) => super::settings::run(session, device, call).await,
             ToolCall::AppActions(call) => super::app_actions::run(session, device, call).await,
             ToolCall::Navigation(call) => super::navigation::run(session, device, call).await,
@@ -246,33 +250,30 @@ impl Executor<'_> {
                 Ok(ToolOutput::text(text))
             }
             ToolCall::Settle(options) => {
-                let result =
-                    settle::run(self.host, &device.id, session, options.timeout_ms).await?;
+                let result = settle::run(
+                    self.host,
+                    &device.id,
+                    session,
+                    options.timeout_ms,
+                    options.allow_changing_text,
+                )
+                .await?;
                 Ok(ToolOutput::text(result.render(options.json, None)))
             }
-            ToolCall::Tap {
-                target,
-                settle,
-                observation,
-            } => {
+            ToolCall::Tap { target, settle } => {
                 let (point, at, note) = match target {
                     super::call::TapRequest::Direct(t) => {
-                        self.resolve(session, &device.id, t).await?
+                        if let Some(request) = observation {
+                            probe = super::tap::Probe::prepare(self.host, session, request).await?;
+                        }
+                        let verified = super::tap::known_button(self.host, session, t).await?;
+                        self.resolve(session, &device.id, t, verified).await?
                     }
                     super::call::TapRequest::Intent(intent) => {
                         super::routing::resolve(session, intent).await?
                     }
                 };
                 session.tap(point).await?;
-                if let Some(request) = observation {
-                    let text = format!("Tapped {at}.{note}");
-                    return self.observe_tap(session, &device.id, request, &text).await
-                        .map(|out| out.with_summary(format!("Tap {at}")))
-                        .map_err(|e| match e {
-                            ToolFailure::Cancelled => e,
-                            _ => ToolFailure::Failed(format!("{text} Post-tap observation failed: {e} Inspect the current UI before retrying.")),
-                        });
-                }
                 self.gesture_result(
                     session,
                     &device.id,
@@ -283,7 +284,7 @@ impl Executor<'_> {
                 .await
             }
             ToolCall::DoubleTap { target, settle } => {
-                let (point, at, note) = self.resolve(session, &device.id, target).await?;
+                let (point, at, note) = self.resolve(session, &device.id, target, None).await?;
                 session.double_tap(point).await?;
                 self.gesture_result(
                     session,
@@ -299,7 +300,7 @@ impl Executor<'_> {
                 duration_ms,
                 settle,
             } => {
-                let (point, at, note) = self.resolve(session, &device.id, target).await?;
+                let (point, at, note) = self.resolve(session, &device.id, target, None).await?;
                 session
                     .long_press(point, Duration::from_millis(*duration_ms))
                     .await?;
@@ -429,8 +430,10 @@ impl Executor<'_> {
                 search,
             } => match search {
                 Some(search) => {
-                    self.scroll_to(session, &device.id, *direction, *distance, search)
-                        .await
+                    self.scroll_to(
+                        session, &device.id, *direction, *distance, search, &mut after,
+                    )
+                    .await
                 }
                 None => scroll(session, *direction, *distance).await,
             },
@@ -439,7 +442,17 @@ impl Executor<'_> {
                 hardware,
                 submit,
                 clear,
-            } => type_text(session, text, hardware.as_ref(), *submit, *clear).await,
+            } => {
+                type_text(
+                    session,
+                    text,
+                    hardware.as_ref(),
+                    *submit,
+                    *clear,
+                    &mut after,
+                )
+                .await
+            }
             ToolCall::Fill { fields, submit } => fill(session, fields, *submit).await,
             ToolCall::PressKey {
                 stroke,
@@ -520,7 +533,7 @@ impl Executor<'_> {
                 query,
                 timeout_ms,
                 gone,
-            } => wait_for(session, query, *timeout_ms, *gone)
+            } => wait_for(session, query, *timeout_ms, *gone, None)
                 .await
                 .map(|(message, _)| ToolOutput::text(message)),
             ToolCall::ListApps {
@@ -561,7 +574,7 @@ impl Executor<'_> {
                     terminate_running: *terminate_running,
                 });
                 let pid = session.launch_app(&bundle_id, &options).await?;
-                let drawn = wait_until_drawn(session, &bundle_id).await?;
+                let drawn = wait_until_drawn(session, &bundle_id, &mut after).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 let variables = match environment.len() {
                     0 => String::new(),
@@ -738,7 +751,7 @@ impl Executor<'_> {
                     .await
                     .map_err(failed)?;
                 drop(turn);
-                let drawn = wait_until_drawn(session, &product.bundle_id).await?;
+                let drawn = wait_until_drawn(session, &product.bundle_id, &mut None).await?;
                 let pid = pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
                 Ok(ToolOutput::text(format!(
                     "Built {} and launched {}{pid} on {} in {:.1} s.{}",
@@ -772,7 +785,20 @@ impl Executor<'_> {
             | ToolCall::Browser(_)
             | ToolCall::ManageBrowser(_)
             | ToolCall::BuildHistory(_) => Err(ToolFailure::Failed("Unreachable".into())),
-        }
+        }?;
+        // Keep the same device turn through the observation. An action that
+        // failed cannot be turned into a success by an unrelated screen change.
+        let Some(request) = observation.filter(|_| !output.is_error) else {
+            return Ok(output);
+        };
+        let action = output.joined_text();
+        let mut observed = self.observe_action(session, &device.id, request, &action, probe, after).await
+            .map_err(|e| match e {
+                ToolFailure::Cancelled => e,
+                _ => ToolFailure::Failed(format!("{action} Post-{} observation failed: {e} Inspect the current UI before retrying.", parsed.tool.name())),
+            })?;
+        observed.summary = output.summary;
+        Ok(observed)
     }
 
     fn recording(&self) -> Result<&Arc<dyn crate::host::RecordingService>, ToolFailure> {
@@ -789,23 +815,47 @@ impl Executor<'_> {
         }
     }
 
-    async fn observe_tap(
+    async fn observe_action(
         &self,
         session: &dyn DeviceSession,
         device_id: &str,
-        request: &TapObservation,
+        request: &ActionObservation,
         action: &str,
+        probe: Option<super::tap::Probe>,
+        after: Option<UiElement>,
     ) -> Result<ToolOutput, ToolFailure> {
         let (message, tree) = if let Some(condition) = &request.wait {
+            let start = tokio::time::Instant::now();
+            if let Some(probe) = probe
+                && probe.confirm(session, condition, start).await?
+            {
+                let message = format!(
+                    "Element with {} appeared after {} ms.",
+                    condition.query.description(),
+                    start.elapsed().as_millis()
+                );
+                return Ok(ToolOutput::text(if request.json {
+                    serde_json::json!({"action": action, "wait_for": message}).to_string()
+                } else {
+                    format!("{action}\n{message}")
+                }));
+            }
             wait_for(
                 session,
                 &condition.query,
-                condition.timeout_ms,
+                condition
+                    .timeout_ms
+                    .saturating_sub(start.elapsed().as_millis() as u64),
                 condition.gone,
+                after,
             )
             .await?
         } else {
-            (String::new(), unless_cancelled(session.ui_tree()).await??)
+            let tree = match after {
+                Some(tree) => tree,
+                None => unless_cancelled(session.ui_tree()).await??,
+            };
+            (String::new(), tree)
         };
         let mut result = serde_json::json!({"action":action});
         let mut lines = vec![action.to_owned()];
@@ -856,7 +906,7 @@ impl Executor<'_> {
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
         let text = if let Some(options) = options {
-            let result = settle::run(self.host, device_id, session, options.timeout_ms)
+            let result = settle::run(self.host, device_id, session, options.timeout_ms, false)
                 .await
                 .map_err(|error| match error {
                     ToolFailure::Cancelled => error,
@@ -875,6 +925,7 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         target: &TapTarget,
+        verified: Option<(UiElement, bool)>,
     ) -> Result<(Point, String, String), ToolFailure> {
         match target {
             TapTarget::Point(point) => Ok((*point, format::point(*point), String::new())),
@@ -914,7 +965,10 @@ impl Executor<'_> {
                 Ok((target.center(), at, note))
             }
             TapTarget::Element(query) => {
-                let (tree, at_rest) = tree_with_element_at_rest(session, query).await?;
+                let (tree, at_rest) = match verified {
+                    Some(result) => result,
+                    None => tree_with_element_at_rest(session, query).await?,
+                };
                 let element =
                     resolve_clear_of_keyboard(query, &tree).map_err(ToolFailure::Failed)?;
                 let mut note = String::new();
@@ -1202,6 +1256,7 @@ fn shows_app_content(tree: &UiElement) -> bool {
 async fn wait_until_drawn(
     session: &dyn DeviceSession,
     bundle_id: &str,
+    observed: &mut Option<UiElement>,
 ) -> Result<Drawn, ToolFailure> {
     let deadline = tokio::time::Instant::now() + DRAW_WAIT;
     loop {
@@ -1211,14 +1266,14 @@ async fn wait_until_drawn(
             Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
             Err(_) => false,
         };
-        let drawn = match session.ui_tree().await {
-            Ok(tree) => shows_app_content(&tree),
+        match session.ui_tree().await {
+            Ok(tree) if in_front && shows_app_content(&tree) => {
+                *observed = Some(tree);
+                return Ok(Drawn::Yes);
+            }
             Err(DeviceError::Unsupported(_)) => return Ok(Drawn::CannotTell),
             Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
-            Err(_) => false,
-        };
-        if in_front && drawn {
-            return Ok(Drawn::Yes);
+            _ => {}
         }
         let now = tokio::time::Instant::now();
         if now >= deadline {
@@ -1304,7 +1359,15 @@ async fn tree_with_element_at_rest(
     session: &dyn DeviceSession,
     query: &ElementQuery,
 ) -> Result<(UiElement, bool), ToolFailure> {
-    let mut tree = tree_with_match(session, query).await?;
+    let tree = tree_with_match(session, query).await?;
+    check_at_rest(session, query, tree).await
+}
+
+pub(super) async fn check_at_rest(
+    session: &dyn DeviceSession,
+    query: &ElementQuery,
+    mut tree: UiElement,
+) -> Result<(UiElement, bool), ToolFailure> {
     let mut frame = resolve_clear_of_keyboard(query, &tree)
         .map_err(ToolFailure::Failed)?
         .frame;
@@ -1323,7 +1386,7 @@ async fn tree_with_element_at_rest(
 }
 
 /// True when the frames differ by less than half a point on every edge.
-fn same_place(a: Rect, b: Rect) -> bool {
+pub(super) fn same_place(a: Rect, b: Rect) -> bool {
     let near = |a: f64, b: f64| (a - b).abs() < 0.5;
     near(a.x, b.x) && near(a.y, b.y) && near(a.width, b.width) && near(a.height, b.height)
 }
@@ -1454,6 +1517,7 @@ async fn type_text(
     hardware: Option<&HardwareText>,
     submit: bool,
     clear: bool,
+    observed: &mut Option<UiElement>,
 ) -> Result<ToolOutput, ToolFailure> {
     let before = session.ui_tree().await.ok();
     if let Some(hardware) = hardware {
@@ -1510,6 +1574,9 @@ async fn type_text(
         session.press(Keystroke::plain(HidKey::RETURN)).await?;
         return Ok(ToolOutput::text(format!("{sentence} Pressed Return.")));
     }
+    // The field check is already a fresh read. A subsequent Return can
+    // navigate, so never pass a pre-submit tree to the observation.
+    *observed = after;
     Ok(ToolOutput::text(sentence))
 }
 
@@ -1518,11 +1585,15 @@ async fn wait_for(
     query: &ElementQuery,
     timeout_ms: u64,
     gone: bool,
+    mut after: Option<UiElement>,
 ) -> Result<(String, UiElement), ToolFailure> {
     let start = tokio::time::Instant::now();
     let deadline = start + Duration::from_millis(timeout_ms);
     loop {
-        let tree = unless_cancelled(session.ui_tree()).await??;
+        let tree = match after.take() {
+            Some(tree) => tree,
+            None => unless_cancelled(session.ui_tree()).await??,
+        };
         let present = !ui::matches(query, &tree).is_empty();
         if present != gone {
             let elapsed = start.elapsed().as_millis();

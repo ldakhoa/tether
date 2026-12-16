@@ -287,6 +287,7 @@ pub trait FfiSessionHost: Send + Sync {
     async fn hit_test(&self, at: FfiPoint) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
     /// The accessibility tree, flattened depth-first with parents first.
     async fn ui_tree(&self, for_target: bool) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
+    async fn native_tap_tree(&self) -> Result<Vec<FfiUiNode>, FfiDeviceError>;
     async fn choose_tap(&self, intent: String, controls: Vec<String>) -> FfiTapDecision;
 
     async fn installed_apps(&self) -> Result<Vec<FfiApp>, FfiDeviceError>;
@@ -687,6 +688,15 @@ impl DeviceSession for SessionAdapter {
 
     async fn ui_tree(&self) -> DeviceResult<UiElement> {
         ui_tree_from_nodes(self.0.ui_tree(false).await?)
+    }
+
+    async fn native_tap_tree(&self) -> DeviceResult<Option<UiElement>> {
+        let nodes = self.0.native_tap_tree().await?;
+        if nodes.is_empty() {
+            Ok(None)
+        } else {
+            ui_tree_from_nodes(nodes).map(Some)
+        }
     }
 
     async fn ui_tree_for_target(&self) -> DeviceResult<UiElement> {

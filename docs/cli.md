@@ -132,6 +132,24 @@ key=value …` runs any of them by name. Exit statuses tell a failed tool (1) fr
 (3), from a person declining an approval (4) and from nobody being there to approve (7), so a
 script can stop instead of retrying.
 
+A single MCP call can send input, wait for an expected change and return the screen that
+matched. For example, a tap can wait until the app reports a saved item.
+
+```json
+{"identifier":"save","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}
+```
+
+Choose a condition that only becomes true **after** the action. A control that was
+already present can match immediately. With asynchronous content such as a web view,
+the display can be quiet while the page is still loading. Use `wait_for` on the new content
+before relying on a returned screen. `return_ui` alone reads the current screen, and
+`settle` checks for a quiet interval.
+
+Use `return_diff` for changes since your last snapshot. A timeout during the post-action
+check means the action was already sent. Inspect the screen before retrying. The
+[tool reference](../Core/crates/tether-cli/skill/tether/reference.md#touch-and-keys) lists
+the actions that accept these options and how to use them in a batch.
+
 ## The device's clipboard
 
 A device's pasteboard is its own. `tether clipboard get` prints its text (nothing, and a note on

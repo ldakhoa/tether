@@ -1,4 +1,9 @@
 //! Wait for a quiet display and publish the final accessibility diff.
+//!
+//! The UI is quiet when two reads in a row give the same tree and no frame was drawn between
+//! them. A screen that keeps redrawing text, such as a price ticker or a clock, never gets there,
+//! so an opt-in mode accepts a stable layout for [`LAYOUT_QUIET`] over at
+//! least three reads with repeated changes to a passive text leaf. Gestures keep strict semantics.
 
 use std::time::Duration;
 
@@ -15,11 +20,17 @@ use crate::model::UiElement;
 pub const DEFAULT_TIMEOUT_MS: u64 = 3_000;
 pub const MAX_TIMEOUT_MS: i64 = 30_000;
 const QUIET_INTERVAL: Duration = Duration::from_millis(250);
+/// How long the layout must hold still while text keeps changing.
+const LAYOUT_QUIET: Duration = Duration::from_millis(600);
+/// Reads in a row with the same layout before text changes alone count as quiet. Three, so a
+/// tree that lags behind a moving picture for one read does not end the wait.
+const LAYOUT_READS: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SettleOptions {
     pub timeout_ms: u64,
     pub json: bool,
+    pub allow_changing_text: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -27,6 +38,8 @@ pub struct SettleOptions {
 enum Reason {
     FramesQuiet,
     AxQuiet,
+    /// Elements stay in place but their text keeps changing.
+    LayoutQuiet,
     Timeout,
 }
 
@@ -58,6 +71,7 @@ impl Settled {
         let state = match self.status.reason {
             Reason::FramesQuiet => "Settled (frames-quiet)",
             Reason::AxQuiet => "Settled (ax-quiet)",
+            Reason::LayoutQuiet => "Settled (layout-quiet, changing text allowed)",
             Reason::Timeout => "Timed out",
         };
         let prefix = gesture.map_or_else(String::new, |action| format!("{action}\n"));
@@ -74,10 +88,14 @@ pub(super) async fn run(
     device_id: &str,
     session: &dyn DeviceSession,
     timeout_ms: u64,
+    allow_changing_text: bool,
 ) -> Result<Settled, ToolFailure> {
     let started = Instant::now();
     let deadline = started + Duration::from_millis(timeout_ms);
     let mut last: Option<(UiElement, Option<u64>)> = None;
+    // When the current run of reads with an unchanged layout began, and how many reads it has.
+    let mut layout_run: Option<TextRun> = None;
+    let mut previous_at = started;
     let reason = loop {
         let read = unless_cancelled(timeout_at(deadline, session.ui_tree())).await?;
         let Ok(tree) = read else {
@@ -87,6 +105,16 @@ pub(super) async fn run(
         let token = session.display_change_token();
         let quiet = last.as_ref().is_some_and(|(previous, previous_token)| {
             *previous == tree && *previous_token == token
+        });
+        layout_run = if !allow_changing_text || quiet {
+            None
+        } else {
+            last.as_ref()
+                .and_then(|(previous, _)| TextRun::next(layout_run, previous, previous_at, &tree))
+        };
+        previous_at = Instant::now();
+        let layout_quiet = layout_run.as_ref().is_some_and(|run| {
+            run.changes + 1 >= LAYOUT_READS && run.since.elapsed() >= LAYOUT_QUIET
         });
         if let Some(state) = ax_refs::lock(&host.ax_refs).get_mut(device_id) {
             state.track(&tree);
@@ -101,6 +129,9 @@ pub(super) async fn run(
             } else {
                 Reason::AxQuiet
             };
+        }
+        if layout_quiet {
+            break Reason::LayoutQuiet;
         }
         pause_until((Instant::now() + QUIET_INTERVAL).min(deadline)).await?;
         if Instant::now() >= deadline {
@@ -122,6 +153,106 @@ pub(super) async fn run(
         },
         diff,
     })
+}
+
+/// Track one changing, non-interactive text leaf.
+/// This is a layout observation and cannot prove that later work has completed.
+struct TextRun {
+    anchor: UiElement,
+    since: Instant,
+    leaf: usize,
+    changes: u32,
+}
+
+impl TextRun {
+    fn next(
+        current: Option<Self>,
+        last: &UiElement,
+        at: Instant,
+        tree: &UiElement,
+    ) -> Option<Self> {
+        let mut changed = None;
+        let mut position = 0;
+        let anchor = current.as_ref().map_or(last, |run| &run.anchor);
+        if !compatible(anchor, last, tree, &mut position, &mut changed, false) {
+            return None;
+        }
+        let leaf = changed?;
+        match current {
+            Some(mut run) if run.leaf == leaf => {
+                run.changes += 1;
+                Some(run)
+            }
+            _ => Some(Self {
+                anchor: last.clone(),
+                since: at,
+                leaf,
+                changes: 1,
+            }),
+        }
+    }
+}
+
+fn compatible(
+    anchor: &UiElement,
+    a: &UiElement,
+    b: &UiElement,
+    index: &mut usize,
+    change: &mut Option<usize>,
+    parent_is_action: bool,
+) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() < 0.5;
+    let role = crate::ui::role_key(&b.role);
+    if matches!(
+        role.as_str(),
+        "webview" | "webarea" | "wkwebview" | "webkitwebview"
+    ) || a.role != b.role
+        || a.identifier != b.identifier
+        || a.is_enabled != b.is_enabled
+        || a.traits != b.traits
+        || a.hint != b.hint
+        || a.children.len() != b.children.len()
+        || anchor.children.len() != b.children.len()
+        || !near(anchor.frame.y, b.frame.y)
+        || !near(anchor.frame.height, b.frame.height)
+        || !near(a.frame.y, b.frame.y)
+        || !near(a.frame.height, b.frame.height)
+    {
+        return false;
+    }
+    *index += 1;
+    let action = parent_is_action || crate::ui::is_interactive(b);
+    let text_changed = a.label != b.label || a.value != b.value;
+    if text_changed {
+        if action
+            || !b.children.is_empty()
+            || !matches!(role.as_str(), "statictext" | "textview" | "text")
+            || change.replace(*index).is_some()
+        {
+            return false;
+        }
+        // Allow a growing text box with an anchored left/center/right edge.
+        if ![0.0, 0.5, 1.0].into_iter().any(|k| {
+            near(
+                anchor.frame.x + k * anchor.frame.width,
+                b.frame.x + k * b.frame.width,
+            ) && near(a.frame.x + k * a.frame.width, b.frame.x + k * b.frame.width)
+        }) {
+            return false;
+        }
+    } else if !near(a.frame.x, b.frame.x)
+        || !near(a.frame.width, b.frame.width)
+        || !near(anchor.frame.x, b.frame.x)
+        || !near(anchor.frame.width, b.frame.width)
+    {
+        return false;
+    }
+    anchor
+        .children
+        .iter()
+        .zip(&a.children)
+        .zip(&b.children)
+        .all(|((fixed, old), new)| compatible(fixed, old, new, index, change, action))
 }
 
 #[cfg(test)]
@@ -158,7 +289,7 @@ mod tests {
         );
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            run(&host, "test-device", &StalledTree, 10),
+            run(&host, "test-device", &StalledTree, 10, false),
         )
         .await
         .expect("settle must bound the tree read")

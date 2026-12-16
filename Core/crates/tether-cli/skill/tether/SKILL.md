@@ -82,10 +82,8 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 
 ## 4. Check the result of every action
 
-A tool that reports success only says the input was sent. It does not say the screen changed.
-After each step that matters, read the screen again with `describe_ui`, or with `wait_for` if
-something should appear. Confirm what you expected: a new title, a changed value, a dialog
-gone. Do not queue the next action on an assumption.
+Input delivery does not confirm the screen changed. Check the new state before continuing.
+Use a nested `wait_for` when available, including in a `batch`, or read with `describe_ui`.
 
 When the screen is not what you expected, say so and look closer: a system alert may be in
 front (permission, notification, sign-in), the keyboard may cover a button, the app may have
@@ -111,13 +109,11 @@ error. To show the person a page, `open_web_inspector` opens it in Tether's Web 
 
 ## 5. Wait for elements, never sleep
 
-When you know what should change, use `tap` with `wait_for={"identifier":"save","value":"Saved"}`
-and `return_ui=true` for fresh refs. After a post-tap timeout, inspect before tapping again.
-Use `wait_for` to wait for a `label`, `identifier`, `value` or `role` up to `timeout_ms`
-(default 5000). Set `gone=true` to wait for it to disappear. Use `settle` or add `settle=true`
-to `tap`, `double_tap` or `long_press` to wait for a quiet UI and get a diff since the last
-ref snapshot or diff on that device. The quiet wait defaults to 3000 ms and reports a timeout
-as a result. Use refs on added elements for the next gesture.
+Use `tap` with `wait_for={"identifier":"save","value":"Saved"}` and `return_ui=true` for fresh refs or `return_diff=true` for changes.
+Other gestures, text and key input, `go_back`, `hide_keyboard` and `launch_app` accept these options too. Inspect before retrying a post-action timeout.
+Use `wait_for` for a `label`, `identifier`, `value` or `role` up to `timeout_ms` (default 5000). Set `gone=true` to wait for it to disappear.
+Use `settle` or add `settle=true` to `tap`, `double_tap` or `long_press` for a quiet UI and a diff from your last ref snapshot or diff (default 3000 ms).
+Only standalone `settle` accepts `allow_changing_text=true` for a changing passive label. Check the actual content with `wait_for`.
 
 ## 6. Apps, logs and crashes
 

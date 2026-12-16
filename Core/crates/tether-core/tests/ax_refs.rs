@@ -152,6 +152,53 @@ async fn settle_waits_for_the_tree_and_display_token_to_stop_changing() {
     assert!(result["waited_ms"].as_u64().unwrap() >= 750);
 }
 
+/// A price that changes on every read, in a label whose width follows its text.
+fn ticker(price: u32) -> UiElement {
+    let text = format!("BTC {price}");
+    UiElement::new("Application", Rect::new(0.0, 0.0, 402.0, 874.0)).children(vec![
+        UiElement::new(
+            "StaticText",
+            Rect::new(24.0, 40.0, 8.0 * text.len() as f64, 20.0),
+        )
+        .label(text),
+        UiElement::new("Button", Rect::new(24.0, 300.0, 200.0, 40.0)).label("Buy"),
+    ])
+}
+
+#[tokio::test]
+async fn settle_ends_when_only_text_keeps_changing() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let tokens: Vec<u64> = (1..=40).collect();
+    phone.set_display_change_tokens(&tokens);
+    phone.show_ui_trees_first((1..=40).map(|i| ticker(9 * 10u32.pow(i % 4))).collect());
+    let result = output(
+        &h,
+        "settle",
+        json!({"format": "json", "allow_changing_text": true}),
+    )
+    .await;
+    assert_eq!(result["reason"], "layout-quiet");
+    assert_eq!(result["settled"], true);
+    let waited = result["waited_ms"].as_u64().unwrap();
+    assert!((600..2_000).contains(&waited), "waited {waited} ms");
+}
+
+#[tokio::test]
+async fn settle_keeps_waiting_while_an_element_moves() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    let tokens: Vec<u64> = (1..=40).collect();
+    phone.set_display_change_tokens(&tokens);
+    phone.show_ui_trees_first(
+        (0..40)
+            .map(|i| screen("Welcome", "Continue", 100.0 + f64::from(i)))
+            .collect(),
+    );
+    let result = output(&h, "settle", json!({"timeout_ms": 1_200, "format": "json"})).await;
+    assert_eq!(result["reason"], "timeout");
+}
+
 #[tokio::test]
 async fn each_device_has_its_own_refs_and_diff_baseline() {
     let h = Harness::new(vec![]);
@@ -369,4 +416,112 @@ async fn a_decision_does_not_override_the_keyboard_an_overlay_or_a_disabled_butt
         .await
         .unwrap_err();
     assert!(phone.touches().is_empty());
+}
+
+// Exercise the complete tool path with live frame tokens.
+async fn assert_still_changing(case: &str, source: impl Fn(u32) -> UiElement) {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_display_change_tokens(&(1..=40).collect::<Vec<u64>>());
+    phone.show_ui_trees_first((0..40).map(source).collect());
+    let r = output(
+        &h,
+        "settle",
+        json!({"format":"json","timeout_ms":1550,"allow_changing_text":true}),
+    )
+    .await;
+    println!(
+        "observed {case} reason={} settled={} ms={}",
+        r["reason"], r["settled"], r["waited_ms"]
+    );
+    assert_eq!(r["reason"], "timeout", "{case}");
+}
+
+#[tokio::test]
+async fn pixels_still_moving_static_tree() {
+    assert_still_changing("frames_only", |_| screen("Welcome", "Continue", 250.0)).await;
+}
+
+#[tokio::test]
+async fn button_moves_sideways_and_changes_text() {
+    assert_still_changing("moving_button", |i| {
+        let mut tree = screen("Welcome", &format!("Next {i}"), 250.0);
+        tree.children[1].frame.x = if i % 2 == 0 { 10.0 } else { 185.0 };
+        tree
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn frames_after_one_text_change() {
+    assert_still_changing("once", |i| ticker(if i == 0 { 900 } else { 901 })).await;
+}
+
+#[tokio::test]
+async fn slider_is_still_changing() {
+    assert_still_changing("slider", |i| {
+        let mut tree = screen("Welcome", "Continue", 250.0);
+        tree.children[1].role = "Slider".to_owned();
+        tree.children[1].value = Some(format!("{i}%"));
+        tree
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn drifting_button_behind_ticker() {
+    assert_still_changing("subpixel_drift", |i| {
+        let mut tree = ticker(i);
+        tree.children[1].frame.y += 0.4 * f64::from(i);
+        tree
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn ticker_beside_webview_does_not_end_wait() {
+    assert_still_changing("webview", |i| {
+        let mut tree = ticker(i);
+        tree.children.push(
+            UiElement::new("WebView", Rect::new(10.0, 460.0, 380.0, 250.0)).identifier("hybrid"),
+        );
+        tree
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn accessibility_hint_changes() {
+    assert_still_changing("hint", |i| {
+        let mut tree = screen("Welcome", "Continue", 250.0);
+        tree.children[1].hint = Some(format!("Next step {i}"));
+        tree
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn changing_text_requires_explicit_opt_in() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_display_change_tokens(&(1..=40).collect::<Vec<u64>>());
+    phone.show_ui_trees_first((0..40).map(ticker).collect());
+    let r = output(&h, "settle", json!({"format":"json", "timeout_ms":1550})).await;
+    assert_eq!(r["reason"], "timeout");
+}
+
+#[tokio::test]
+async fn tap_cannot_return_layout_quiet_during_loading() {
+    let h = Harness::new(vec![]);
+    let phone = h.phone();
+    phone.set_display_change_tokens(&(1..=40).collect::<Vec<u64>>());
+    phone.show_ui_trees_first((0..40).map(ticker).collect());
+    let r = output(
+        &h,
+        "tap",
+        json!({"x":64,"y":320,"settle":true,"format":"json","timeout_ms":1550}),
+    )
+    .await;
+    assert_eq!(r["settle"]["reason"], "timeout");
+    assert_eq!(phone.touches().len(), 2);
 }

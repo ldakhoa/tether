@@ -31,6 +31,7 @@ mod simulator_controls;
 pub mod simulators;
 pub mod snapshots;
 pub mod standalone;
+mod tap;
 pub mod targeting;
 pub mod tether_app;
 mod timeline;

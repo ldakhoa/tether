@@ -116,10 +116,13 @@ Tether may offer more tools than this file lists.
   `reading_order` (default false, not with `refs` or `interactive_only`) lists what VoiceOver
   (TalkBack on Android) stops on, in the order it reads them, with what it says and the point its
   double tap lands on; it is worked out from the tree, so an app's own reading order may differ.
-- `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`).
-  Returns settled, waited_ms, reason (ax-quiet, frames-quiet or timeout), and a diff from the
-  last ref snapshot or diff. The added and removed lists contain elements with refs. The
-  changed list contains before and after elements for label, value or enabled changes.
+- `settle`: `timeout_ms` (default 3000, max 30000), `format` (`text` | `json`),
+  `allow_changing_text` (default false).
+  Returns settled, waited_ms, reason (ax-quiet, frames-quiet, layout-quiet or timeout), and a
+  diff from the last ref snapshot or diff. Only standalone `settle` with `allow_changing_text` enabled can
+  report layout-quiet while a passive label changes repeatedly and controls stay in place.
+  Data can still be loading. Use `wait_for` to check the expected result. The added and removed lists contain elements with
+  refs. The changed list contains before and after elements for label, value or enabled changes.
   A timeout returns the diff through the last completed UI read.
 - `wait_for`: `label`, `identifier`, `value`, `role`, `state`, `timeout_ms` and `gone`. Combine filters to require an exact match on one node.
 - `assert_ui`: `label`, `identifier`, `value`, `role`, `state` and `predicate`. Checks immediately. Use `visible` (default), `hidden`, `exists` (including offscreen), `absent`, or an element state such as `enabled`, `disabled`, `selected`, `focused`, `checked` or `unchecked`.
@@ -127,14 +130,19 @@ Tether may offer more tools than this file lists.
 
 ## Touch and keys
 
-- For `tap`, use a nested `wait_for` condition. Match the destination or combine
-  `identifier` with the exact new `value`. The condition supports `gone` and `timeout_ms`
-  (default 5000). For example, `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`.
+- The tools `tap`, `double_tap`, `long_press`, `swipe`, `drag`, `pinch`, `scroll`, `type_text`, `fill`,
+  `press_key`, `press_button`, `go_back`, `hide_keyboard` and `launch_app` can check the result
+  in the same call, including in a batch. Use a nested `wait_for` with a condition that
+  distinguishes the destination from the current screen. For example, tap with
+  `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`
+  or type with `{"text":"lake","submit":true,"wait_for":{"label":"Search results"},"return_diff":true}`.
+  Put `gone` or `timeout_ms` (default 5000) inside `wait_for`.
   Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
-  for changes from the last snapshot or diff. Both use the matching tree, or a fresh read
-  when no condition was given. Format defaults to JSON. Use `settle` separately.
-  A post-tap timeout means input was sent. Check the screen before attempting another tap.
-  For a single unclear button, `intent` replaces the target. Unique exact labels and identifiers
+  for changes from the last snapshot or diff. Both use the matching tree. Without a
+  condition they return a fresh read, which can still show a page loading. Format defaults
+  to JSON. Use `settle` separately. A failed post-action check means input was sent.
+  Inspect the current screen before retrying. A batch stops at the failed step.
+- For an unclear `tap`, `intent` replaces the target. Unique exact labels and identifiers
   resolve locally. The host can enable Jev across all apps on iOS Simulator. When asked
   to choose a button, Jev receives this goal and visible button labels. Keep sensitive data out of both.
   A handoff means no input was sent. Inspect fresh refs, clarify the goal or plan in the client.

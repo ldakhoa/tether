@@ -424,6 +424,12 @@ pub trait DeviceSession: Send + Sync {
         self.ui_tree().await
     }
 
+    /// A fresh, limited walk for a known native button. Never publish this as a
+    /// snapshot, use it for arbitrary selectors, or wait for new content with it.
+    async fn native_tap_tree(&self) -> DeviceResult<Option<UiElement>> {
+        Ok(None)
+    }
+
     /// Optional host-configured choice service. Direct gestures never use it.
     async fn choose_tap(&self, _intent: &str, _controls: &[String]) -> TapDecision {
         TapDecision::Disabled

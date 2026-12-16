@@ -262,6 +262,15 @@ NS_SWIFT_SENDABLE
 @end
 
 @interface TSBAXNode : NSObject
+/// Set only on the root of a successfully revalidated native-only walk.
+@property (nonatomic, readonly) BOOL matchesNativeLayout;
+/// The layout and pixels outside the tapped button were stable. Only target
+/// lookups can use a successful recheck. Always rescan interrupted observations.
+@property (nonatomic, readonly) BOOL onlyButtonAnimating;
+/// Unanswered hit tests while a WebContent process is starting in this simulator.
+@property (nonatomic, readonly) BOOL webContentStarting;
+/// A hit from WebKit can be a plain button or text leaf with no web container.
+@property (nonatomic, readonly) BOOL webContent;
 @property (nonatomic, readonly, copy, nullable) NSString *role;
 @property (nonatomic, readonly, copy, nullable) NSString *subrole;
 @property (nonatomic, readonly, copy, nullable) NSString *label;
@@ -274,6 +283,7 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) CGRect frame;
 /// Whether this frame fits in the strip reserved for probing status items.
 @property (nonatomic, readonly) BOOL inStatusBarRegion;
+@property (nonatomic, readonly) BOOL springBoardClock;
 @property (nonatomic, readonly) BOOL enabled;
 @property (nonatomic, readonly) BOOL selected;
 @property (nonatomic, readonly) BOOL focused;
@@ -285,7 +295,8 @@ NS_SWIFT_SENDABLE
 
 /// Hit-test locations for one display, confined to the accessibility read queue.
 /// The version changes with input or a new picture outside a freshly checked
-/// native button. Zero means the frame is unknown.
+/// native button. The high bit marks a version computed outside that button.
+/// Zero means the frame is unknown.
 NS_SWIFT_SENDABLE
 @interface TSBAXSamplingPlan : NSObject
 - (instancetype)init NS_UNAVAILABLE;
@@ -316,6 +327,8 @@ NS_SWIFT_SENDABLE
               sampleSize:(CGSize)sampleSize
             samplingPlan:(nullable TSBAXSamplingPlan *)samplingPlan
                  recheck:(BOOL)recheck
+              nativeOnly:(BOOL)nativeOnly
+         observedVersion:(uint64_t)observedVersion
               completion:(void (NS_SWIFT_SENDABLE ^)(TSBAXNode *_Nullable root, NSArray<TSBAXNode *> *extras, BOOL truncated, NSError *_Nullable error))completion;
 
 + (void)hitTestDevice:(TSBDevice *)device

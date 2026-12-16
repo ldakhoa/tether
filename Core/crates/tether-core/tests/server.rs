@@ -168,6 +168,19 @@ async fn handshake_tools_and_calls() {
             "missing {name}"
         );
     }
+    let upfront: Vec<_> = tools
+        .iter()
+        .filter(|tool| tool["_meta"]["anthropic/alwaysLoad"] == true)
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    // This test host has no prompt service, so get_alert must stay hidden.
+    assert!(!tools.iter().any(|t| t["name"] == "get_alert"));
+    assert_eq!(upfront.len(), 13);
+    for name in ["list_devices", "describe_ui", "tap", "wait_for", "batch"] {
+        assert!(upfront.contains(&name), "missing upfront tool {name}");
+    }
+    let deferred = tools.iter().find(|t| t["name"] == "list_cameras").unwrap();
+    assert!(deferred["_meta"]["anthropic/alwaysLoad"].is_null());
     let settle = tools.iter().find(|t| t["name"] == "settle").unwrap();
     assert_eq!(settle["annotations"]["readOnlyHint"], true);
     assert_eq!(

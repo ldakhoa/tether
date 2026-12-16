@@ -8,20 +8,27 @@ import TetherSimulatorBridge
 /// A touch completion acknowledges delivery to the simulator. The app can still be
 /// drawing the pressed state or starting a transition when the next read arrives.
 struct TouchResponse {
+    enum Read { case tree, screenshot, rescan }
     static let timeout = Duration.milliseconds(400)
+    // A navigation transition can still be sliding at the screenshot deadline.
+    // Reserve the longer bound for a walk interrupted by a display change.
+    static let rescanTimeout = Duration.milliseconds(800)
     let ended: ContinuousClock.Instant
     var point: CGPoint?
     var lastFrame: ContinuousClock.Instant?
 
-    func delay(at now: ContinuousClock.Instant, forScreenshot: Bool = false) -> Duration {
+    func delay(at now: ContinuousClock.Instant, for read: Read = .tree) -> Duration {
         // Wait briefly for a first frame, then for a quiet interval. A tap in empty
         // space and a continuously animated screen must both let the read proceed.
         // A screenshot has no subsequent AX walk to catch a late first frame.
         // Give a pressed control a chance to return to its resting frame. Reading
         // its temporary bounds would often require two different sampling grids.
-        let axLimit: Duration = lastFrame == nil ? .milliseconds(180) : .milliseconds(250)
-        let limit = forScreenshot ? Self.timeout : axLimit
-        let quiet: Duration = forScreenshot ? .milliseconds(120) : .milliseconds(60)
+        let limit: Duration = switch read {
+        case .tree: lastFrame == nil ? .milliseconds(180) : .milliseconds(250)
+        case .screenshot: Self.timeout
+        case .rescan: Self.rescanTimeout
+        }
+        let quiet: Duration = read == .tree ? .milliseconds(60) : .milliseconds(120)
         let deadline = ended + limit
         let ready = lastFrame.map { $0 + quiet } ?? deadline
         return max(.zero, min(ready, deadline) - now)
@@ -143,7 +150,8 @@ public final class SimulatorDisplay: DeviceDisplay {
     }
 
     /// A button can animate long after its value changes. Compare every pixel outside
-    /// that one native leaf for a recent tap. Never use this for screen observations.
+    /// that one native leaf for a recent tap. This can bring a rescan forward,
+    /// but an interrupted observation still needs a fresh walk.
     private func samplingVersion(buttons: [NSValue]) -> UInt64 {
         let (surface, info, touch) = state.withLock { ($0.surface, $0.info, $0.touch) }
         guard let touch, let point = touch.point, ContinuousClock.now - touch.ended < .seconds(2),
@@ -175,16 +183,18 @@ public final class SimulatorDisplay: DeviceDisplay {
             hash.combine(bytes: UnsafeRawBufferPointer(start: line + right, count: stride - right))
         }
         hash.combine(bytes: UnsafeRawBufferPointer(start: bytes + end * stride, count: (surface.height - end) * stride))
+        // Tell the bridge that this covers everything except the tapped button.
         return UInt64(truncatingIfNeeded: hash.finalize()) | (1 << 63)
     }
 
     /// Wait only on demand, leaving input delivery and frame streaming unblocked.
     /// Return the version so a slow AX walk can tell if it straddled the transition.
     @discardableResult
-    func waitForTouchResponse(forScreenshot: Bool = false) async throws -> UInt64? {
-        guard let ended = state.withLock({ $0.touch?.ended }), ContinuousClock.now - ended < TouchResponse.timeout else { return nil }
+    func waitForTouchResponse(_ read: TouchResponse.Read = .tree) async throws -> UInt64? {
+        guard let ended = state.withLock({ $0.touch?.ended }),
+              ContinuousClock.now - ended < TouchResponse.rescanTimeout else { return nil }
         while let touch = state.withLock({ $0.touch }), touch.ended == ended {
-            let delay = touch.delay(at: .now, forScreenshot: forScreenshot)
+            let delay = touch.delay(at: .now, for: read)
             guard delay > .zero else { break }
             try await Task.sleep(for: min(delay, .milliseconds(20)))
         }

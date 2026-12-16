@@ -75,13 +75,39 @@ pub fn mcp_tool(tool: Tool) -> rmcp::model::Tool {
     if let Some(idempotent) = annotations.idempotent {
         hints = hints.idempotent(idempotent);
     }
-    rmcp::model::Tool::new(
+    let definition = rmcp::model::Tool::new(
         tool.name(),
         tool.description(),
         Arc::new(tool.input_schema()),
     )
     .with_title(tool.title())
-    .with_annotations(hints)
+    .with_annotations(hints);
+
+    // Claude Code can offer the common controls without a discovery round trip.
+    // Leave the other tools unmarked so client preferences still apply.
+    if matches!(
+        tool,
+        Tool::ListDevices
+            | Tool::Screenshot
+            | Tool::DescribeUi
+            | Tool::Tap
+            | Tool::Swipe
+            | Tool::Scroll
+            | Tool::TypeText
+            | Tool::Fill
+            | Tool::GoBack
+            | Tool::WaitFor
+            | Tool::Settle
+            | Tool::LaunchApp
+            | Tool::Batch
+            | Tool::GetAlert
+    ) {
+        let mut meta = rmcp::model::MetaObject::new();
+        meta.0.insert("anthropic/alwaysLoad".into(), true.into());
+        definition.with_meta(meta)
+    } else {
+        definition
+    }
 }
 
 fn result(output: ToolOutput) -> CallToolResult {

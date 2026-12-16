@@ -339,6 +339,7 @@ impl Executor<'_> {
         direction: ScrollDirection,
         distance: f64,
         search: &ScrollSearch,
+        observed: &mut Option<UiElement>,
     ) -> Result<ToolOutput, ToolFailure> {
         let mut previous = None;
         let mut unchanged = 0;
@@ -375,6 +376,7 @@ impl Executor<'_> {
                 };
                 let swipes = if pass == 1 { "swipe" } else { "swipes" };
                 if found {
+                    *observed = Some(tree);
                     return Ok(ToolOutput::text(format!(
                         "{} is visible after {pass} {swipes}.",
                         until.describe()

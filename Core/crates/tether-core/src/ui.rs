@@ -402,7 +402,7 @@ impl Selector {
         .join(", ")
     }
 
-    fn matches(&self, e: &UiElement) -> bool {
+    pub(crate) fn matches(&self, e: &UiElement) -> bool {
         let matches = |want: &Option<String>, actual: &Option<String>| {
             want.as_ref()
                 .is_none_or(|w| actual.as_ref().is_some_and(|a| fold(a) == fold(w)))
@@ -439,6 +439,23 @@ impl ElementQuery {
             Self::Role(role) => format!("role {role}"),
         }
     }
+}
+
+/// A partial label or a normalized match needs the ordinary target search.
+pub(crate) fn exact_target(query: &ElementQuery, element: &UiElement) -> bool {
+    match query {
+        ElementQuery::Identifier(id) => element.identifier.as_ref() == Some(id),
+        ElementQuery::Label(label) => element.label.as_ref() == Some(label),
+        _ => false,
+    }
+}
+
+pub(crate) fn contains_web_content(node: &UiElement) -> bool {
+    matches!(
+        role_key(&node.role).as_str(),
+        "webview" | "webarea" | "wkwebview" | "webkitwebview"
+    ) || node.traits.iter().any(|t| t == "webContent")
+        || node.children.iter().any(contains_web_content)
 }
 
 /// Elements that match, outermost first. Exact matches (ignoring case and accents) win; a label

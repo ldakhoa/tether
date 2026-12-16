@@ -93,9 +93,9 @@ impl WaitCondition {
     }
 }
 
-/// Read on demand after a single delivered tap. A matched tree can also be the result.
+/// Read on demand after one delivered action. A matched tree can also be the result.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TapObservation {
+pub struct ActionObservation {
     pub wait: Option<WaitCondition>,
     pub snapshot: bool,
     pub diff: bool,
@@ -103,33 +103,40 @@ pub struct TapObservation {
     pub json: bool,
 }
 
-impl TapObservation {
-    fn parse(args: &Args) -> Result<Option<Box<Self>>, ToolFailure> {
+impl ActionObservation {
+    fn parse(tool: Tool, args: &Args) -> Result<Option<Box<Self>>, ToolFailure> {
+        if !tool.supports_observation() {
+            return Ok(None);
+        }
+        let name = args.tool;
         let snapshot = args.bool("return_ui")?.unwrap_or(false);
         let diff = args.bool("return_diff")?.unwrap_or(false);
         let interactive_only = args.bool("interactive_only")?.unwrap_or(false);
         if interactive_only && !snapshot {
-            return Err(ToolFailure::Invalid(
-                "tap: interactive_only requires return_ui.".into(),
-            ));
+            return Err(ToolFailure::Invalid(format!(
+                "{name}: interactive_only requires return_ui."
+            )));
         }
         if !snapshot && !diff && !args.has("wait_for") {
             return Ok(None);
         }
         if (snapshot && diff) || args.bool("settle")?.unwrap_or(false) {
-            return Err(ToolFailure::Invalid("tap: use only one of return_ui, return_diff and settle. Use wait_for separately from settle.".into()));
+            return Err(ToolFailure::Invalid(format!(
+                "{name}: use only one of return_ui, return_diff and settle. Use wait_for separately from settle."
+            )));
         }
         if args.has("timeout_ms") {
-            return Err(ToolFailure::Invalid(
-                "tap: put timeout_ms inside wait_for for an expected result.".into(),
-            ));
+            return Err(ToolFailure::Invalid(format!(
+                "{name}: put timeout_ms inside wait_for for an expected result."
+            )));
         }
         let wait = if let Some(value) = args.value("wait_for") {
             let fields = value
                 .as_object()
                 .ok_or_else(|| args.invalid("wait_for", "an object"))?;
-            let inner = Args::new("tap.wait_for", fields);
-            inner.require_known_fields(&super::catalog::tap_condition()["properties"])?;
+            let field = format!("{name}.wait_for");
+            let inner = Args::new(&field, fields);
+            inner.require_known_fields(&super::catalog::action_condition()["properties"])?;
             Some(WaitCondition::parse(&inner, true)?)
         } else {
             None
@@ -183,8 +190,7 @@ pub struct FillField {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchStep {
-    pub tool: Tool,
-    pub call: ToolCall,
+    pub parsed: ParsedCall,
     pub include_image: bool,
 }
 
@@ -219,7 +225,6 @@ pub enum ToolCall {
     Settle(SettleOptions),
     Tap {
         target: TapRequest,
-        observation: Option<Box<TapObservation>>,
         settle: Option<SettleOptions>,
     },
     DoubleTap {
@@ -499,6 +504,7 @@ pub const DEFAULT_CROWN_DURATION_MS: u64 = 300;
 pub struct ParsedCall {
     pub tool: Tool,
     pub call: ToolCall,
+    pub observation: Option<Box<ActionObservation>>,
     /// The `device` argument; `None` means "the only booted device".
     pub device: Option<String>,
 }
@@ -515,7 +521,13 @@ impl ParsedCall {
             .map(|d| d.trim_matches(' ').to_owned())
             .filter(|d| !d.is_empty());
         let call = ToolCall::parse(tool, &args, home)?;
-        Ok(Self { tool, call, device })
+        let observation = ActionObservation::parse(tool, &args)?;
+        Ok(Self {
+            tool,
+            call,
+            observation,
+            device,
+        })
     }
 
     /// Whether the call runs against a device. `request_user` uses one only when given.
@@ -624,6 +636,7 @@ impl ToolCall {
         };
         let settle_options = |default_json| -> Result<SettleOptions, ToolFailure> {
             Ok(SettleOptions {
+                allow_changing_text: false,
                 timeout_ms: args
                     .int("timeout_ms", 1, MAX_TIMEOUT_MS)?
                     .map_or(DEFAULT_TIMEOUT_MS, |ms| ms as u64),
@@ -713,9 +726,11 @@ impl ToolCall {
                     json: args.choice("format", &["text", "json"])? == Some("json"),
                 }
             }
-            Tool::Settle => Self::Settle(settle_options(false)?),
+            Tool::Settle => Self::Settle(SettleOptions {
+                allow_changing_text: args.bool("allow_changing_text")?.unwrap_or(false),
+                ..settle_options(false)?
+            }),
             Tool::Tap => Self::Tap {
-                observation: TapObservation::parse(args)?,
                 target: if let Some(intent) = args.string("intent")? {
                     let intent = intent.trim();
                     if intent.is_empty()
@@ -1273,15 +1288,13 @@ impl ToolCall {
                             "give device once, for the whole batch, not in a step.".into(),
                         ));
                     }
-                    let inner = Args::new(step_tool.name(), arguments);
-                    let call = Self::parse(step_tool, &inner, home)
+                    let parsed = ParsedCall::parse(step_tool, arguments, home)
                         .map_err(|e| step_error(e.to_string()))?;
                     let include_image = step
                         .bool("include_image")
                         .map_err(|e| step_error(e.to_string()))?;
                     steps.push(BatchStep {
-                        tool: step_tool,
-                        call,
+                        parsed,
                         include_image: include_image.unwrap_or(index + 1 == items.len()),
                     });
                 }
@@ -1515,7 +1528,6 @@ mod tests {
         assert_eq!(
             parse("tap", json!({"x": 1, "y": 2})).unwrap().call,
             ToolCall::Tap {
-                observation: None,
                 target: TapRequest::Direct(TapTarget::Point(Point::new(1.0, 2.0))),
                 settle: None,
             }
