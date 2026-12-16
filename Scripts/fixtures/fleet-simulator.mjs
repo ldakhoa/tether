@@ -22,12 +22,27 @@ export function simulatorSet(inventory, { name, id, firstBoot }) {
     return dirname(container)
 }
 
+// A busy simulator service may stop answering list immediately after boot.
+// Only that read can be repeated. Keep the same outer non-boot budget and
+// never include raw command output, inventory or paths in a test failure.
+export function readSimulatorInventory(run = execFileSync, afterBoot = false) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return JSON.parse(run('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
+                { timeout: 30_000, killSignal: 'SIGKILL', stdio: 'pipe' }))
+        } catch (error) {
+            if (error.code !== 'ETIMEDOUT') throw new Error('Cannot read simulator inventory')
+            if (!afterBoot || attempt !== 0) throw new Error('Simulator inventory timed out')
+            console.error('Post-boot inventory timed out. Rechecking device identity once.')
+        }
+    }
+}
+
 // Only called under with-simulator.sh and heavy.sh. The Python fixture
 // independently verifies the target and bounds simctl bootstatus to 360s.
 export function bootFrameSimulator(target, deviceSet, run = execFileSync) {
     function verify(firstBoot) {
-        const inventory = JSON.parse(run('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
-            { timeout: 30_000, killSignal: 'SIGKILL' }))
+        const inventory = readSimulatorInventory(run, !firstBoot)
         assert.ok(simulatorSet(inventory, { ...target, firstBoot }) === deviceSet, 'simulator set changed')
     }
     verify(true)

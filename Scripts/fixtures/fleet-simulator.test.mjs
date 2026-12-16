@@ -70,3 +70,29 @@ test('frame boot stops on substitution, failed boot, or stale post-boot inventor
         assert.equal(attempts, fault === 'renamed' ? 0 : 1)
     }
 })
+
+test('only a post-boot list timeout gets one fresh read without replaying the boot', () => {
+    for (const fault of ['recovered', 'preboot', 'repeated', 'replaced', 'malformed', 'failed']) {
+        let reads = 0
+        let boots = 0
+        const run = (file, args, options) => {
+            if (file === '/usr/bin/python3') {
+                boots++
+                return
+            }
+            reads++
+            assert.deepEqual(args, ['simctl', 'list', 'devices', '-j'])
+            assert.equal(options.timeout, 30_000)
+            if (reads === 1 && fault !== 'preboot') return JSON.stringify(inventory(row))
+            if (fault === 'malformed') return 'private-response'
+            if (fault === 'failed') throw new Error('private-response')
+            if (reads < 3 || fault === 'repeated') throw Object.assign(new Error('private-response'), { code: 'ETIMEDOUT' })
+            return JSON.stringify(inventory({ ...row, name: fault === 'replaced' ? 'other' : name, state: 'Booted' }))
+        }
+        const boot = () => bootFrameSimulator(target, '/tmp/set', run)
+        if (fault === 'recovered') boot()
+        else assert.throws(boot, error => !error.message.includes('private-response'))
+        assert.equal(boots, fault === 'preboot' ? 0 : 1)
+        assert.equal(reads, fault === 'preboot' ? 1 : ['malformed', 'failed'].includes(fault) ? 2 : 3)
+    }
+})

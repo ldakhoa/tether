@@ -1816,11 +1816,10 @@ if (process.env.TETHER_LIVE_FRAME) {
             assert.ok(process.env.ANDROID_AVD_HOME)
             assert.equal(Boolean(process.env.TETHER_EMULATOR_PID), !suite)
         } else {
-            const { simulatorSet, bootFrameSimulator } = await import('./fixtures/fleet-simulator.mjs')
+            const { simulatorSet, bootFrameSimulator, readSimulatorInventory } = await import('./fixtures/fleet-simulator.mjs')
             const firstBoot = suite && process.env.TETHER_TEST_IOS_LOGIN === '1'
             const id = process.env.TETHER_SIM_UDIDS
-            const listing = JSON.parse(execFileSync('/usr/bin/xcrun', ['simctl', 'list', 'devices', '-j'],
-                { timeout: 30_000, killSignal: 'SIGKILL' }))
+            const listing = readSimulatorInventory()
             deviceSet = simulatorSet(listing, { id, name: liveName, firstBoot: firstBoot || iosFrame })
             if (iosFrame) {
                 assert.equal(process.env.TETHER_HEAVY_HELD, '1')
