@@ -214,6 +214,7 @@ E259 Hosted 3da32c6b [iOS](https://github.com/ldakhoa/tether/actions/runs/497065
 E260 P1-03 · 340d9688 syncs main 0.6.0 and fixes PR workspace lock drift. Local locked metadata and notices passed.
 E261 P0-03 / L6 · 3aaec9ca local ownership proof measurements include the in-flight Watch frame wait. Hosted attribution pending.
 E262 P0-04 / P1-02 · 6a217842 local Chrome QA boot interruption on iOS 26.3 and Android 15 plus local CLI regression.
+E263 P0-04 / P1-01 · 8332a61e local admission regression fixed. Hosted 79dafc81 shared suite passed, private boot lost its connection.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
