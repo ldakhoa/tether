@@ -215,6 +215,69 @@ test('late, failed or unpinned preference checks cannot launch twice or disclose
     }
 })
 
+function hostedKeyboard(fault) {
+    const commands = []
+    let ms = 0, waits = 0, samples = 0
+    const run = (tool, args, options) => {
+        if (tool === 'bash') return
+        const stage = args[1]
+        const last = commands.at(-1)
+        commands.push(stage)
+        if (stage === 'list') {
+            if (fault === 'replaced' && waits) return inventory({ ...iosTarget, name: 'private-replacement' })
+            return inventory(iosTarget)
+        }
+        assert.equal(args[2], iosTarget.udid)
+        if (stage !== 'spawn') return 'ok'
+        assert.equal(last, 'list')
+        assert.equal(options.stdio, 'pipe')
+        if (args[3] === 'defaults') return 'private domains'
+        assert.deepEqual(args.slice(3), ['notifyutil', '-g', 'com.apple.accessibility.cache.ax'])
+        samples++
+        if (fault === 'timeout') throw Object.assign(new Error('private failure'), { code: 'ETIMEDOUT' })
+        if (fault === 'missing') return ''
+        ms += fault === 'slow' && samples === 2 ? 2500 : 100
+        return 'com.apple.accessibility.cache.ax 0'
+    }
+    const sleep = async interval => {
+        assert.equal(interval, 10_000)
+        waits++
+        ms += interval
+        if (fault === 'stall' && waits === 2) ms += 4000
+        if (fault === 'deadline') ms = 330_000
+    }
+    const decode = prepare('/', 'ios', name, { ...env, TETHER_TEST_FLEET_KEYBOARD: '1' }, run, () => ms)
+    return { commands, settle: () => decode.settle(sleep), snapshot: () => ({ ms, waits, samples }) }
+}
+
+test('hosted iOS readiness spans 30 seconds and restarts on a late guest read or host wake', async () => {
+    for (const fault of ['none', 'slow', 'stall']) {
+        const { commands, settle, snapshot } = hostedKeyboard(fault)
+        const report = await settle()
+        const { ms, waits, samples } = snapshot()
+        assert.ok(ms >= 30_000)
+        assert.equal(samples, fault === 'none' ? 4 : 6)
+        assert.equal(waits, samples - 1)
+        assert.equal(report.samples, samples)
+        assert.equal(report.elapsedMs, ms)
+        assert.doesNotMatch(JSON.stringify(report), /private|accessibility|12345678/)
+        assert.deepEqual(commands.filter(c => ['install', 'launch'].includes(c)), ['install', 'launch'])
+    }
+})
+
+test('hosted iOS readiness aborts on lost identity, failed read or elapsed setup budget', async () => {
+    for (const fault of ['timeout', 'missing', 'replaced', 'deadline']) {
+        const { commands, settle, snapshot } = hostedKeyboard(fault)
+        await assert.rejects(settle, error => {
+            assert.match(error.message, /Pulse iOS/)
+            assert.doesNotMatch(error.message, /private|12345678/)
+            return true
+        })
+        assert.equal(snapshot().samples, 1)
+        assert.deepEqual(commands.filter(c => ['install', 'launch'].includes(c)), ['install', 'launch'])
+    }
+})
+
 function fake() {
     let ms = 0
     const advance = step => { ms += step }

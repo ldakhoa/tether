@@ -1950,6 +1950,9 @@ if (process.env.TETHER_LIVE_FRAME) {
         if (testInput) {
             const start = performance.now()
             const decode = prepare(directory, platform, liveName)
+            if (iosFrame && keyboard && process.env.TETHER_TEST_IOS_STABILITY === '1') {
+                context.diagnostic('Pulse iOS readiness ' + JSON.stringify(await decode.settle()))
+            }
             input = probe(decode)
             if (decode.preferenceTimes) {
                 context.diagnostic('Pulse iOS preferences ms ' + JSON.stringify(decode.preferenceTimes))
@@ -1980,6 +1983,8 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
             await measure('idle', 0)
         }
+        const monitorFrame = iosFrame && keyboard
+            ? (await import('./fixtures/fleet-resources.mjs')).monitorRunner : null
         for (let attempt = 1; attempt <= count; attempt++) {
             const sample = {}
             const hostOffset = daemon.errors.length
@@ -1987,7 +1992,9 @@ if (process.env.TETHER_LIVE_FRAME) {
             const start = performance.now()
             const session = await call(target.sessionId, 'connect_device', { revision: target.revision })
             const granted = performance.now()
+            let endSample
             await exerciseAndRelease(async () => {
+                endSample = monitorFrame?.()
                 const observe = input ? async check => {
                     const taps = Number(process.env.TETHER_TEST_INPUT_SAMPLES ?? 10)
                     try {
@@ -2041,6 +2048,8 @@ if (process.env.TETHER_LIVE_FRAME) {
                     endings: leaseEndings(daemon.errors.slice(hostOffset)),
                 }))
                 throw error
+            }).finally(() => {
+                if (endSample) context.diagnostic('Frame runner ' + JSON.stringify(endSample()))
             })
             await until('device release', async () => (await devices()).some(device =>
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))

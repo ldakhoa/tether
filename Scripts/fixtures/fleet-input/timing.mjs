@@ -105,15 +105,43 @@ export function prepare(directory, platform, name, env = process.env, run = exec
             // Require two consecutive reads at a pace that fits four in 10 s.
             // Only read the pinned guest. Discard the names, keep durations.
             decode.preferenceTimes = []
-            let ready = 0
-            while (ready < 2) {
+            function measure(...args) {
                 verify()
                 const start = now()
-                const domains = sim('spawn', 120_000, id, 'defaults', 'domains')
+                const result = sim('spawn', 120_000, id, ...args)
                 const elapsed = now() - start
-                assert.ok(domains.trim(), 'Pulse iOS preferences unavailable')
+                assert.ok(result.trim(), 'Pulse iOS ' + (args[0] === 'defaults' ? 'preferences' : 'notification state') + ' unavailable')
+                return elapsed
+            }
+            let ready = 0
+            while (ready < 2) {
+                const elapsed = measure('defaults', 'domains')
                 decode.preferenceTimes.push(Math.round(elapsed))
                 ready = elapsed < 2500 ? ready + 1 : 0
+            }
+            // A busy VM answered both reads quickly, then stalled during
+            // the first tree. Sample both guest tools for at least 30 s
+            // before taking the hold. Never enable AX or post a notification.
+            decode.settle = async (sleep = delay) => {
+                const start = now()
+                let samples = 0, consecutive = 0, maxReadMs = 0, maxWakeMs = 0
+                while (consecutive < 4) {
+                    if (samples) {
+                        const wake = now() + 10_000
+                        if (wake >= deadline) throw new Error('Pulse iOS readiness deadline')
+                        await sleep(10_000)
+                        const late = now() - wake
+                        if (late >= 2500) consecutive = 0
+                        maxWakeMs = Math.max(maxWakeMs, Math.round(late))
+                    }
+                    const preferences = measure('defaults', 'domains')
+                    const notification = measure('notifyutil', '-g', 'com.apple.accessibility.cache.ax')
+                    const slowest = Math.max(preferences, notification)
+                    samples++
+                    maxReadMs = Math.max(maxReadMs, Math.round(slowest))
+                    consecutive = slowest < 2500 ? consecutive + 1 : 0
+                }
+                return { samples, maxReadMs, maxWakeMs, elapsedMs: Math.round(now() - start) }
             }
         }
     }

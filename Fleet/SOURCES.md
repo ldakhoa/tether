@@ -457,6 +457,8 @@ E418 CI-FRAME U4 · Scripts/fixtures/fleet-input/timing{,.test}.mjs and Scripts/
 
 E419 CI-FRAME L4-PROOF SAFE-RENEW · Scripts/fixtures/fleet-simulator{,.test}.mjs and Scripts/test-flow-fleet.mjs. Use the E418 frame command. Verify one boot, original name, UDID, state and data directory before access, with no repeated inventory on timeout. See the linked GitHub job for the independent cold and private suites.
 
+E420 CI-FRAME SAFE-RENEW L4-PROOF · Scripts/fixtures/fleet-input/timing{,.test}.mjs, Scripts/test-flow-fleet.mjs and .github/workflows/fleet-frame.yml. Add TETHER_TEST_IOS_STABILITY=1 to the E418 interactive command. Use TETHER_TEST_IOS_LOGIN=1 separately for ios-suite. The host and guest readouts cover the test VM only. No application release or mobile client build is needed.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
