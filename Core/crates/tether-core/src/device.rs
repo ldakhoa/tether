@@ -1101,21 +1101,35 @@ impl DeviceRegistry {
 
     /// Devices of every backend, in backend order. A backend that fails is left out.
     pub async fn devices(&self, refresh: bool) -> Vec<DeviceDescriptor> {
-        self.devices_by_backend(refresh)
-            .await
-            .into_iter()
-            .map(|(_, device)| device)
-            .collect()
-    }
-
-    async fn devices_by_backend(&self, refresh: bool) -> Vec<(usize, DeviceDescriptor)> {
         let mut all = Vec::new();
-        for (index, backend) in self.backends.iter().enumerate() {
+        for backend in &self.backends {
             if let Ok(devices) = backend.devices(refresh).await {
-                all.extend(devices.into_iter().map(|device| (index, device)));
+                all.extend(devices);
             }
         }
         all
+    }
+
+    // Discovery tolerates incomplete inventories. A pinned action cannot
+    // prove uniqueness if one of the providers failed to report.
+    async fn unique_owner(
+        &self,
+        id: &str,
+        refresh: bool,
+    ) -> DeviceResult<Option<(usize, DeviceDescriptor)>> {
+        let key = id.to_lowercase();
+        let mut owner = None;
+        for (index, backend) in self.backends.iter().enumerate() {
+            for device in backend.devices(refresh).await? {
+                if device.id.to_lowercase() == key {
+                    if owner.is_some() {
+                        return Err(conflicting_id());
+                    }
+                    owner = Some((index, device));
+                }
+            }
+        }
+        Ok(owner.filter(|(_, device)| device.id == id))
     }
 
     /// Finds one device, the way `DeviceRegistry.resolve` does in Swift:
@@ -1132,16 +1146,8 @@ impl DeviceRegistry {
     }
 
     pub async fn exact_virtual_device(&self, id: &str) -> Option<DeviceDescriptor> {
-        let mut matches = self
-            .devices(false)
-            .await
-            .into_iter()
-            .filter(|device| device.id.eq_ignore_ascii_case(id));
-        let device = matches.next()?;
-        (matches.next().is_none()
-            && device.id == id
-            && matches!(device.kind, DeviceKind::Simulator | DeviceKind::Emulator))
-        .then_some(device)
+        let (_, device) = self.unique_owner(id, false).await.ok()??;
+        matches!(device.kind, DeviceKind::Simulator | DeviceKind::Emulator).then_some(device)
     }
 
     pub async fn boot(&self, id: &str) -> DeviceResult<()> {
@@ -1265,20 +1271,9 @@ impl DeviceRegistry {
     async fn backend_owning(&self, id: &str) -> DeviceResult<Arc<dyn DeviceBackend>> {
         // Lookup and dispatch can see different inventories. Recheck uniqueness
         // on the snapshot used for dispatch, including a refresh on a cache miss.
-        let key = id.to_lowercase();
         for refresh in [false, true] {
-            let mut owners = self
-                .devices_by_backend(refresh)
-                .await
-                .into_iter()
-                .filter(|(_, device)| device.id.to_lowercase() == key);
-            if let Some((index, device)) = owners.next() {
-                if owners.next().is_some() {
-                    return Err(conflicting_id());
-                }
-                if device.id == id {
-                    return Ok(self.backends[index].clone());
-                }
+            if let Some((index, _)) = self.unique_owner(id, refresh).await? {
+                return Ok(self.backends[index].clone());
             }
         }
         Err(DeviceError::DeviceNotFound(id.to_owned()))
@@ -1538,6 +1533,33 @@ mod tests {
         let registry = DeviceRegistry::new(vec![Arc::new(Source("ID")), Arc::new(Source("other"))]);
         assert_eq!(registry.resolve(Some("id")).await.unwrap().id, "ID");
         registry.boot("ID").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_provider_cannot_prove_a_device_id_is_unique() {
+        struct Inventory(bool);
+        #[async_trait]
+        impl DeviceBackend for Inventory {
+            async fn devices(&self, _: bool) -> DeviceResult<Vec<DeviceDescriptor>> {
+                if self.0 {
+                    return Err(DeviceError::OperationFailed("offline".into()));
+                }
+                Ok(vec![device("A", "Phone", DeviceState::Booted)])
+            }
+            async fn open_session(&self, _: &str) -> DeviceResult<Arc<dyn DeviceSession>> {
+                unreachable!()
+            }
+        }
+
+        for offline_first in [true, false] {
+            let registry = DeviceRegistry::new(vec![
+                Arc::new(Inventory(offline_first)),
+                Arc::new(Inventory(!offline_first)),
+            ]);
+            assert_eq!(registry.devices(false).await.len(), 1);
+            assert!(registry.exact_virtual_device("A").await.is_none());
+            assert!(registry.backend_owning("A").await.is_err());
+        }
     }
 
     #[test]

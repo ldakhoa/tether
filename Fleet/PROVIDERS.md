@@ -14,6 +14,20 @@ device while available and withdraws it on retirement. Advertise a new ID
 for a replacement, even if the display name and OS remain unchanged.
 The hub can only detect changes it receives.
 
+Within one Mac, use IDs that remain unique across backends even when
+compared without regard to case. Two different Macs can use the same
+local ID. The Swift registry hides conflicting IDs from its merged
+inventory, retires any cached session for them and refuses an explicit
+lookup while the conflict persists. Give each backend a distinct ID too.
+
+When multiple backends register directly with Rust, inventory listing can
+still show devices from backends that answered. Exact virtual-device
+checks and actions routed by ID require all registered backends to answer
+and a single matching device with the exact ID spelling. An adapter that
+merges multiple inventories before reporting to Rust must enforce its own
+identity checks. The Mac adapter reports its latest Swift snapshots,
+which can include the last known inventory after a failed refresh.
+
 Keep provider credentials, filesystem paths and raw errors inside the
 adapter. Publish only client-safe names, identifiers, capability flags,
 operation results and refusal messages. The protocol carries arbitrary
@@ -27,7 +41,9 @@ Implement [DeviceAgent](../Core/crates/tether-hub-link/src/agent.rs) with a
 fresh owner per circuit. The [Mac adapter](../Core/crates/tether-ffi/src/hub_link/agent.rs)
 checks local device identity and ownership independently of hub admission.
 
-1. Reserve the exact provider device in `claim`. Complete any preparation
+1. Reserve the exact provider device in `claim`. A configured pool lease
+   starts at circuit dispatch and can end before the provider deadline.
+   Complete any preparation
    necessary for the reservation within ten seconds. A stopped virtual
    device can remain stopped until a separately authorized boot. Advertise
    slow provisioning through the worker lifecycle before offering capacity.
@@ -62,6 +78,9 @@ checks local device identity and ownership independently of hub admission.
 Run from Core with the repository build lock.
 
 ```sh
+../Scripts/heavy.sh cargo test -p tether-core --lib conflicting_device_ids
+../Scripts/heavy.sh cargo test -p tether-core --lib missing_provider
+../Scripts/heavy.sh swift test --package-path ../Packages/TetherCore --filter DeviceIdentityTests
 ../Scripts/heavy.sh cargo test -p tether-hub-link agent::tests
 ../Scripts/heavy.sh cargo test -p tether-hub --test library devices::
 ```
