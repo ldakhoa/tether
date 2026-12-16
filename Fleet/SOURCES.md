@@ -215,6 +215,7 @@ E260 P1-03 · 340d9688 syncs main 0.6.0 and fixes PR workspace lock drift. Local
 E261 P0-03 / L6 · 3aaec9ca local ownership proof measurements include the in-flight Watch frame wait. Hosted attribution pending.
 E262 P0-04 / P1-02 · 6a217842 local Chrome QA boot interruption on iOS 26.3 and Android 15 plus local CLI regression.
 E263 P0-04 / P1-01 · 8332a61e local admission regression fixed. Hosted 79dafc81 shared suite passed, private boot lost its connection.
+E264 L6 / P1-02 · 2033071b and 5e7f52c3 local APFS ENOSPC boot refusal and recovery, Android 15 storage pressure. Hosted coverage pending.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
