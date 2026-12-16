@@ -465,6 +465,8 @@ E422 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-simulator.mjs, Scripts/fixtur
 
 E423 CI-FRAME SAFE-RENEW · Scripts/fixtures/fleet-input/keyboard{,.test}.mjs, Scripts/test-flow-fleet.mjs and WATCH-MEASUREMENTS. Use E420 and E422. Pulse.m publishes the first responder suffix on editing changes. SimulatorSession.typeText uses hardware keystrokes for these digits. The hosted observation establishes the keyboard state after entry, without proving what caused it. For a local interruption trial, use a temporary ios-frame wrapper. Immediately after the only type_text reply, verify the focused value and a visible keyboard, dismiss it once through the same MCP session, then continue the unmodified keyboard checks. Require one submission and keyboardHiddenAfterTyping set to true. This extra action is limited to the controlled trial.
 
+E424 CI-FRAME L4-PROOF SAFE-RENEW · Scripts/fixtures/fleet-input/{timing,session}{,.test}.mjs and Scripts/test-flow-live.sh. Repeat E420 and E422. Compare Pulse iOS readiness maxPairMs with maxReadMs. Only the GitHub-hosted iOS path using the E301 runner priority flag emits VM counters. Compare swap and page-out deltas using the VM page size and record missing counters separately. See agent/tests.rs in tether-hub-link and http/devices/live.rs in tether-hub for the seven Watch cases.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

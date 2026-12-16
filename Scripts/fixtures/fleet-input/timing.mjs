@@ -133,24 +133,31 @@ export function prepare(directory, platform, name, env = process.env, run = exec
             // before taking the hold. Never enable AX or post a notification.
             decode.settle = async (sleep = delay) => {
                 const start = now()
-                let samples = 0, consecutive = 0, maxReadMs = 0, maxWakeMs = 0
+                const interval = 10_000
+                let samples = 0, consecutive = 0, maxReadMs = 0, maxWakeMs = 0, maxPairMs = 0
                 while (consecutive < 4) {
                     if (samples) {
-                        const wake = now() + 10_000
+                        const wake = now() + interval
                         if (wake >= deadline) throw new Error('Pulse iOS readiness deadline')
-                        await sleep(10_000)
+                        await sleep(interval)
                         const late = now() - wake
                         if (late >= 2500) consecutive = 0
                         maxWakeMs = Math.max(maxWakeMs, Math.round(late))
                     }
+                    // Each read first checks the pinned device. A blocked
+                    // inventory can consume an entire observation interval
+                    // even when both guest commands then respond quickly.
+                    const began = now()
                     const preferences = measure('defaults', 'domains')
                     const notification = measure('notifyutil', '-g', 'com.apple.accessibility.cache.ax')
+                    const elapsed = now() - began
                     const slowest = Math.max(preferences, notification)
                     samples++
+                    maxPairMs = Math.max(maxPairMs, Math.round(elapsed))
                     maxReadMs = Math.max(maxReadMs, Math.round(slowest))
-                    consecutive = slowest < 2500 ? consecutive + 1 : 0
+                    consecutive = elapsed < interval && slowest < 2500 ? consecutive + 1 : 0
                 }
-                return { samples, maxReadMs, maxWakeMs, elapsedMs: Math.round(now() - start) }
+                return { samples, maxPairMs, maxReadMs, maxWakeMs, elapsedMs: Math.round(now() - start) }
             }
         }
     }

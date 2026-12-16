@@ -270,6 +270,12 @@ function hostedKeyboard(fault) {
         commands.push(stage)
         if (stage === 'list') {
             if (fault === 'replaced' && waits) return inventory({ ...iosTarget, name: 'private-replacement' })
+            // Only the second pair, immediately before the notification check.
+            if (waits === 1 && commands.filter(c => c === 'spawn').length === 5) {
+                if (fault === 'inventory') ms += 57_715
+                if (fault === 'boundary') ms += 9900
+                if (fault === 'timely') ms += 9899
+            }
             return inventory(iosTarget)
         }
         assert.equal(args[2], iosTarget.udid)
@@ -306,6 +312,20 @@ test('hosted iOS readiness spans 30 seconds and restarts on a late guest read or
         assert.equal(report.samples, samples)
         assert.equal(report.elapsedMs, ms)
         assert.doesNotMatch(JSON.stringify(report), /private|accessibility|12345678/)
+        assert.deepEqual(commands.filter(c => ['install', 'launch'].includes(c)), ['install', 'launch'])
+    }
+})
+
+test('both fresh identity checks count towards each hosted readiness sample', async () => {
+    for (const [fault, expectedMs, expectedCount] of [
+        ['inventory', 57_815, 6], ['boundary', 10_000, 6], ['timely', 9999, 4],
+    ]) {
+        const { commands, settle, snapshot } = hostedKeyboard(fault)
+        const report = await settle()
+        assert.equal(snapshot().samples, expectedCount)
+        assert.equal(report.maxPairMs, expectedMs)
+        assert.equal(report.maxReadMs, 100)
+        assert.equal(report.elapsedMs, snapshot().ms)
         assert.deepEqual(commands.filter(c => ['install', 'launch'].includes(c)), ['install', 'launch'])
     }
 })

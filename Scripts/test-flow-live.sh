@@ -86,6 +86,21 @@ else
     Scripts/heavy.sh swift build --build-tests --package-path "$package" -j "$jobs" -Xswiftc -warnings-as-errors
 fi
 
+# Distinguish CPU contention from VM paging on the disposable macOS runner.
+# Compare cumulative counters outside the timed test. No device or process data.
+report_fleet_runner_memory() {
+    if [[ $platform != ios || ${GITHUB_ACTIONS:-} != true || ${RUNNER_ENVIRONMENT:-} != github-hosted ||
+          ${TETHER_HEAVY_INHERIT_PRIORITY:-} != 1 ]]; then
+        return 0
+    fi
+    echo "Fleet VM memory $1"
+    /usr/sbin/sysctl hw.memsize kern.memorystatus_vm_pressure_level vm.swapusage 2>/dev/null ||
+        echo 'Memory pressure counters unavailable.'
+    /usr/bin/vm_stat 2>/dev/null | /usr/bin/awk '/^Mach Virtual Memory Statistics:|^(Pageouts|Swapins|Swapouts|Pages occupied by compressor):/' ||
+        echo 'Paging counters unavailable.'
+}
+
+report_fleet_runner_memory before
 scratch="$(mktemp -d -t tether-live-flow)"
 simulator=''
 cleanup() {
@@ -93,6 +108,7 @@ cleanup() {
         /usr/bin/python3 -I Scripts/fixtures/flow_simulator.py retire "$name" "$simulator" || exit 1
     fi
     rm -rf "$scratch"
+    report_fleet_runner_memory after
 }
 trap cleanup EXIT
 trap 'exit 130' INT

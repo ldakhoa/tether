@@ -26,6 +26,11 @@ export function frameRefusal(text) {
     case 'The device connection ended. Call connect_device again and check the device state before repeating any input.':
         return 'connection ended'
     case 'Cancelled. Check the device state before continuing.': return 'cancelled'
+    case 'The Mac denied this operation or the hold ended.': return 'Mac denial or ended hold'
+    case "Check the device tool's arguments.": return 'invalid arguments'
+    case 'Cancelled.': return 'cancelled'
+    case 'The device operation failed. Check the device state and refresh the UI tree.': return 'device operation failed'
+    case 'This UI tree exceeds 2 MiB.': return 'tree too large'
     default: return 'operation refused'
     }
 }
