@@ -237,6 +237,7 @@ E282 P0-04 / L1 · 958d33fb requires five registry tests in hosted simulator wor
 E283 P0-04 / L1 · 57a50268 excludes teardown and duplicate boot while the Mac registry starts a device. Local iOS 26.3 and Android API 35 loopback races passed.
 E284 P0-02 / P1-02 · 557608fd bounds the Fleet harness pre-test bootstatus wait. Local iOS 26.3 boot timing and verified removal.
 E285 P0-04 / L1 · c5ba481f and 352a8061 pin delayed shutdown to a registration and retire replaced holds. Two fake race variants plus live local loopback checks.
+E286 P0-04 / L1 · 8601914d invalidates device grants before registry updates arrive. Frozen-consumer regression and local Swift suites.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
