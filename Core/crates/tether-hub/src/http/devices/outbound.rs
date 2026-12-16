@@ -1,7 +1,9 @@
 use std::io::{self, ErrorKind};
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio::io::AsyncWrite;
+use tether_hub_link::agent::MAX_REPLY;
+use tether_hub_link::protocol::MAX_CIRCUIT_CHUNK;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// A file lookup or a blocked socket can outlive the permission check at
 /// request receipt. Check each write, including retries of a partial chunk.
@@ -41,6 +43,28 @@ impl<W: AsyncWrite + Unpin, F: Fn() -> bool + Unpin> AsyncWrite for Writer<'_, W
     }
 }
 
+impl<W: AsyncWrite + Unpin, F: Fn() -> bool + Unpin> Writer<'_, W, F> {
+    pub(super) async fn forward_reply(
+        &mut self,
+        host: &mut (impl AsyncRead + Unpin),
+        size: u32,
+    ) -> io::Result<()> {
+        if !(1..=MAX_REPLY).contains(&(size as usize)) {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        self.write_u32(size).await?;
+        let mut remaining = size as usize;
+        let mut buffer = vec![0; remaining.min(MAX_CIRCUIT_CHUNK)];
+        while remaining > 0 {
+            let count = remaining.min(buffer.len());
+            host.read_exact(&mut buffer[..count]).await?;
+            self.write_all(&buffer[..count]).await?;
+            remaining -= count;
+        }
+        self.flush().await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -48,33 +72,41 @@ mod tests {
     use tokio::io::AsyncReadExt;
 
     #[tokio::test]
-    async fn revoked_transfer_does_not_resume_after_a_partial_write() {
-        let permitted = Cell::new(true);
-        let (mut sender, mut receiver) = tokio::io::duplex(16);
-        let transfer = async {
-            let bytes = [42; 128];
-            let result = build::transfer(
-                &mut bytes.as_slice(),
-                &mut super::Writer::new(&mut sender, || permitted.get()),
-                128,
-            )
-            .await;
-            drop(sender);
-            result
-        };
-        let read = async {
-            let mut prefix = [0; 16];
-            receiver.read_exact(&mut prefix).await.unwrap();
-            assert_eq!(prefix, [42; 16]);
-            permitted.set(false);
-            let mut tail = Vec::new();
-            receiver.read_to_end(&mut tail).await.unwrap()
-        };
-        let (result, remaining) = tokio::join!(biased; transfer, read);
-        assert_eq!(remaining, 0);
-        assert_eq!(
-            result.unwrap_err().kind(),
-            std::io::ErrorKind::PermissionDenied
-        );
+    async fn revoked_writes_cannot_resume_a_build_or_device_reply() {
+        for reply in [false, true] {
+            let permitted = Cell::new(true);
+            let (mut sender, mut receiver) = tokio::io::duplex(16);
+            let transfer = async {
+                let bytes = [42; 128];
+                let mut writer = super::Writer::new(&mut sender, || permitted.get());
+                let result = if reply {
+                    writer.forward_reply(&mut bytes.as_slice(), 128).await
+                } else {
+                    build::transfer(&mut bytes.as_slice(), &mut writer, 128)
+                        .await
+                        .map(|_| ())
+                };
+                drop(sender);
+                result
+            };
+            let read = async {
+                let mut prefix = [0; 16];
+                receiver.read_exact(&mut prefix).await.unwrap();
+                if reply {
+                    assert_eq!(&prefix[..4], &128u32.to_be_bytes());
+                    assert_eq!(prefix[4..], [42; 12]);
+                } else {
+                    assert_eq!(prefix, [42; 16]);
+                }
+                permitted.set(false);
+                receiver.read_to_end(&mut Vec::new()).await.unwrap()
+            };
+            let (result, remaining) = tokio::join!(biased; transfer, read);
+            assert_eq!(remaining, 0);
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
     }
 }

@@ -9,7 +9,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tether_hub_link::WsByteStream;
 use tether_hub_link::agent::build::{self, Build, Platform};
-use tether_hub_link::agent::{self, MAX_REPLY, MAX_REQUEST, Reply, receive, send};
+use tether_hub_link::agent::{self, MAX_REQUEST, Reply, receive, send};
 use tether_hub_link::device_filter::DeviceFilter;
 use tether_hub_link::dial::{
     AUTOMATIC_QUEUE_HEADER, MAX_IDLE_PROBES, QUEUE_IDLE_HEADER, QUEUE_REFRESH_HEADER,
@@ -533,9 +533,12 @@ async fn relay(
         _ = client.read_u8() => return Ok(()),
         result = timeout(Duration::from_secs(15), receive(&mut host, MAX_REQUEST)) => result??,
     };
+    let permitted = || {
+        shared.allows_device_agent(hash) && !lease.expired() && !lease.disconnected.is_cancelled()
+    };
     // The Mac can finish a pending claim between revocation polls. Check
     // again before publishing a grant or a refusal that could prompt retry.
-    if !shared.allows_device_agent(hash) || lease.expired() {
+    if !permitted() {
         return Ok(());
     }
     let session = target.summary["sessionId"].as_str().unwrap();
@@ -559,7 +562,11 @@ async fn relay(
     };
     timeout(
         Duration::from_secs(5),
-        send(&mut client, &reply, MAX_REQUEST),
+        send(
+            &mut outbound::Writer::new(&mut client, permitted),
+            &reply,
+            MAX_REQUEST,
+        ),
     )
     .await??;
     if !ready {
@@ -573,7 +580,7 @@ async fn relay(
         )
         .await??;
         timer.mark("dequeued");
-        if !shared.allows_device_agent(hash) || lease.expired() {
+        if !permitted() {
             return Ok(());
         }
         if let Some(reply) = watch
@@ -582,7 +589,11 @@ async fn relay(
         {
             timeout(
                 Duration::from_secs(5),
-                send(&mut client, &reply, MAX_REQUEST),
+                send(
+                    &mut outbound::Writer::new(&mut client, permitted),
+                    &reply,
+                    MAX_REQUEST,
+                ),
             )
             .await??;
             continue;
@@ -598,14 +609,13 @@ async fn relay(
         let reply = tokio::select! {
             biased;
             _ = client.read_u8() => return Ok(()),
-            result = ask_device(shared, hash, platform, request, &mut host, &timer, lease) => result?,
+            result = ask_device(shared, platform, request, &mut host, &timer, permitted) => result?,
         };
         timeout(Duration::from_secs(15), async {
+            let mut writer = outbound::Writer::new(&mut client, permitted);
             match reply {
-                Answer::Local(reason) => send(&mut client, &reason, MAX_REQUEST).await,
-                Answer::Host(size) => {
-                    forward_reply(shared, hash, &mut host, &mut client, size).await
-                }
+                Answer::Local(reason) => send(&mut writer, &reason, MAX_REQUEST).await,
+                Answer::Host(size) => writer.forward_reply(&mut host, size).await,
             }
         })
         .await??;
@@ -623,16 +633,12 @@ enum Answer {
 
 async fn ask_device(
     shared: &Arc<Shared>,
-    hash: &str,
     platform: Platform,
     mut request: agent::Request,
     host: &mut Circuit,
     timer: &agent::local::ProofTimer,
-    lease: &crate::fleet::AgentLease<'_>,
+    permitted: impl Fn() -> bool + Unpin,
 ) -> io::Result<Answer> {
-    let permitted = || {
-        shared.allows_device_agent(hash) && !lease.expired() && !lease.disconnected.is_cancelled()
-    };
     let resolve = request.tool == "resolve_flow_build";
     if resolve || (request.tool == "check_flow" && !request.arguments.is_empty()) {
         let refusal = || {
@@ -657,7 +663,7 @@ async fn ask_device(
         };
         if (resolve && app.is_some())
             || app.is_some_and(|value| value.as_str() != item.bundle.as_deref())
-            || !shared.allows_device_agent(hash)
+            || !permitted()
         {
             return Ok(refusal());
         }
@@ -702,31 +708,6 @@ async fn ask_device(
     let size = timeout(request.host_reply_limit(), host.read_u32()).await??;
     timer.mark("header");
     Ok(Answer::Host(size))
-}
-
-async fn forward_reply(
-    shared: &Shared,
-    hash: &str,
-    host: &mut Circuit,
-    client: &mut Circuit,
-    size: u32,
-) -> io::Result<()> {
-    if !(1..=MAX_REPLY).contains(&(size as usize)) {
-        return Err(ErrorKind::InvalidData.into());
-    }
-    client.write_u32(size).await?;
-    let mut remaining = size as usize;
-    let mut buffer = vec![0; remaining.min(MAX_CIRCUIT_CHUNK)];
-    while remaining > 0 {
-        let count = remaining.min(buffer.len());
-        host.read_exact(&mut buffer[..count]).await?;
-        if !shared.allows_device_agent(hash) {
-            return Err(ErrorKind::PermissionDenied.into());
-        }
-        client.write_all(&buffer[..count]).await?;
-        remaining -= count;
-    }
-    client.flush().await
 }
 
 #[derive(PartialEq)]
