@@ -437,3 +437,72 @@ capture cadence, input processing and scheduling. One grant per trial
 cannot establish tail latency for allocation. These results cover Watch
 PNGs on one Mac. Browser rendering, Web Remote H.264, a real WAN and
 independent host contention still require measurement.
+
+## Suite admission and cold starts, 16 December 2026
+
+[Raw samples in execution order](suite-timings-2026-12-16.jsonl) from
+77b5e1d7 with dbdfcb71 Fleet CLI and 58a13242 daemon and hub, all debug.
+One M5 Pro Mac with 24 GiB RAM, macOS 27.2.1, Xcode 27.2, Node 26.8.1.
+AC power throughout. No recorded thermal warning at the start or end.
+Other workloads shared the machine. No continuous thermal, CPU or memory
+sampling during these trials. Loopback HTTP and WebSocket without traffic
+shaping. No browser, audio or video recording. One lease at a time.
+
+Run in a fresh shell with the Android SDK and both runtimes installed.
+
+```sh
+set -e
+export FLOW_IOS=26-3 FLOW_ANDROID_API=35 JOBS=4
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+make standalone-cli fleet-cli DEBUG=1 JOBS=4
+for trial in 1 2 3 4 5; do
+    bash Scripts/test-flow-live.sh ios-suite
+    bash Scripts/test-flow-live.sh android-suite
+done
+for trial in 1 2 3; do
+    TETHER_TEST_FLEET_WORKER=1 TETHER_TEST_FLEET_WARM=1 \
+        bash Scripts/test-flow-live.sh android-suite
+done
+```
+
+Ten shared cold suites used newly created iPhone 17 simulators on iOS 26.3
+and Pixel 5 emulators on Android 15 API 35. Three dedicated Android trials
+each retired an unclaimed worker before running two jobs on distinct
+prebooted emulators. Between jobs the hub restarted with a policy change
+and only the second account had access. All 16 jobs had a single grant,
+returned a valid Watch PNG, refused a competing command, reported JUnit
+results and confirmed native shutdown or retirement. Zero failed or
+cancelled trials. The three unclaimed workers are excluded from the table.
+
+| Device | n | Metric (ms) | p50 | p95 | p99 |
+|---|---:|---|---:|---:|---:|
+| iOS cold | 5 | Admission | 5.384 | 5.803 | 5.803 |
+| | | Boot request | 9853.740 | 9962.103 | 9962.103 |
+| | | CLI launch to PNG | 12773.775 | 13153.608 | 13153.608 |
+| | | Watch to PNG | 1981.836 | 2133.008 | 2133.008 |
+| Android cold | 5 | Admission | 1.496 | 1.687 | 1.687 |
+| | | Boot request | 16093.365 | 16244.475 | 16244.475 |
+| | | CLI launch to PNG | 16394.009 | 16553.739 | 16553.739 |
+| | | Watch to PNG | 155.736 | 189.822 | 189.822 |
+| Android warm | 6 | Preboot before CLI | 13861 | 14921 | 14921 |
+| | | Admission | 2.916 | 3.373 | 3.373 |
+| | | CLI launch to PNG | 1400.210 | 1823.852 | 1823.852 |
+| | | Watch to PNG | 377.781 | 492.998 | 492.998 |
+
+Nearest rank on each column independently. Both tail percentiles equal
+the maximum at these sample counts. Raw times use microseconds.
+Admission and boot request use the CLI monotonic clock and the boundaries
+in [the CLI guide](../docs/fleet-cli.md). For warm jobs, match the last
+two daemon `Private worker boot ms` samples to the two jobs in order.
+These durations cover local verification, warm-up and inventory refresh,
+before hub registration. They exclude AVD creation and have millisecond
+precision. No boot command was dispatched on a warm grant.
+
+The Node harness times CLI spawn to first Watch PNG, including discovery,
+proofs, reporting, driver startup and checking the linked Watch. The
+Watch interval starts just before opening that connection. Both end on
+receipt of the first binary message, checked for PNG structure and dimensions
+(589×1280 iOS and 591×1280 Android). Neither includes rendering. The warm
+driver also checks app state and permissions before opening Watch. Different
+probes and host policies limit comparisons. These samples do not establish
+capacity, network latency, warm iOS performance or a production target.

@@ -1,0 +1,16 @@
+{"trial":1,"lease":1,"platform":"ios","warm":false,"grants":1,"requestToGrantUs":5139,"bootRequestUs":9851119,"width":589,"height":1280,"launchToWatchPngUs":13153608,"watchToPngUs":1957484}
+{"trial":1,"lease":1,"platform":"android","warm":false,"grants":1,"requestToGrantUs":1496,"bootRequestUs":14945960,"width":591,"height":1280,"launchToWatchPngUs":15259364,"watchToPngUs":189822}
+{"trial":2,"lease":1,"platform":"ios","warm":false,"grants":1,"requestToGrantUs":5803,"bootRequestUs":9853740,"width":589,"height":1280,"launchToWatchPngUs":12607590,"watchToPngUs":2107433}
+{"trial":2,"lease":1,"platform":"android","warm":false,"grants":1,"requestToGrantUs":1533,"bootRequestUs":15524213,"width":591,"height":1280,"launchToWatchPngUs":15828289,"watchToPngUs":155736}
+{"trial":3,"lease":1,"platform":"ios","warm":false,"grants":1,"requestToGrantUs":5361,"bootRequestUs":9962103,"width":589,"height":1280,"launchToWatchPngUs":12773775,"watchToPngUs":1981836}
+{"trial":3,"lease":1,"platform":"android","warm":false,"grants":1,"requestToGrantUs":1427,"bootRequestUs":16093365,"width":591,"height":1280,"launchToWatchPngUs":16394009,"watchToPngUs":109982}
+{"trial":4,"lease":1,"platform":"ios","warm":false,"grants":1,"requestToGrantUs":5384,"bootRequestUs":9918968,"width":589,"height":1280,"launchToWatchPngUs":12842939,"watchToPngUs":2133008}
+{"trial":4,"lease":1,"platform":"android","warm":false,"grants":1,"requestToGrantUs":1328,"bootRequestUs":16244475,"width":591,"height":1280,"launchToWatchPngUs":16553739,"watchToPngUs":164692}
+{"trial":5,"lease":1,"platform":"ios","warm":false,"grants":1,"requestToGrantUs":5687,"bootRequestUs":9791304,"width":589,"height":1280,"launchToWatchPngUs":12454083,"watchToPngUs":1973842}
+{"trial":5,"lease":1,"platform":"android","warm":false,"grants":1,"requestToGrantUs":1687,"bootRequestUs":16143745,"width":591,"height":1280,"launchToWatchPngUs":16452752,"watchToPngUs":155446}
+{"trial":1,"lease":1,"platform":"android","warm":true,"grants":1,"requestToGrantUs":3373,"bootRequestUs":null,"width":591,"height":1280,"launchToWatchPngUs":1823852,"watchToPngUs":492998,"prebootUs":13345000}
+{"trial":1,"lease":2,"platform":"android","warm":true,"grants":1,"requestToGrantUs":2768,"bootRequestUs":null,"width":591,"height":1280,"launchToWatchPngUs":1300448,"watchToPngUs":377781,"prebootUs":14921000}
+{"trial":2,"lease":1,"platform":"android","warm":true,"grants":1,"requestToGrantUs":2916,"bootRequestUs":null,"width":591,"height":1280,"launchToWatchPngUs":1662588,"watchToPngUs":231977,"prebootUs":14396000}
+{"trial":2,"lease":2,"platform":"android","warm":true,"grants":1,"requestToGrantUs":2994,"bootRequestUs":null,"width":591,"height":1280,"launchToWatchPngUs":1400210,"watchToPngUs":378134,"prebootUs":13332000}
+{"trial":3,"lease":1,"platform":"android","warm":true,"grants":1,"requestToGrantUs":3342,"bootRequestUs":null,"width":591,"height":1280,"launchToWatchPngUs":1724362,"watchToPngUs":294227,"prebootUs":13861000}
+{"trial":3,"lease":2,"platform":"android","warm":true,"grants":1,"requestToGrantUs":2822,"bootRequestUs":null,"width":591,"height":1280,"launchToWatchPngUs":1340966,"watchToPngUs":418014,"prebootUs":14398000}
