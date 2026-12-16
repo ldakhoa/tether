@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::FuturesUnordered;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
@@ -255,6 +255,7 @@ pub const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 pub const REJECTED_RETRY_DELAY: Duration = Duration::from_secs(300);
 /// How long the hub has to welcome this Mac after hello.
 const WELCOME_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The most circuits open at once; requests beyond it are dropped and time out at the hub.
 const MAX_CIRCUITS: usize = 128;
 /// How long [`HostActions::start_pairing`] and [`HostActions::devices`] may take.
@@ -485,7 +486,7 @@ impl Link {
             // a member's session when the hub asks for them.
             features: capabilities,
         };
-        if let Err(error) = send(&mut socket, &hello).await {
+        if let Err(error) = send_control(&mut socket, control_text(&hello)).await {
             return dropped(format!("The hub closed the link: {error}"), false);
         }
         let Welcomed {
@@ -601,13 +602,12 @@ impl Link {
         loop {
             tokio::select! {
                 () = session.cancelled() => {
-                    let _ = sink.send(Message::Close(None)).await;
+                    let _ = send_control(&mut sink, Message::Close(None)).await;
                     return Ended::Stopped;
                 }
                 Some(()) = changes.next() => {}
                 Some(message) = queue.recv() => {
-                    let text = serde_json::to_string(&message).expect("messages serialize");
-                    if let Err(error) = sink.send(Message::text(text)).await {
+                    if let Err(error) = send_control(&mut sink, control_text(&message)).await {
                         return dropped(format!("The link to the hub failed: {error}"), true);
                     }
                 }
@@ -615,7 +615,7 @@ impl Link {
                     if heard.elapsed() > HEARTBEAT_TIMEOUT {
                         return dropped("The hub stopped answering.".into(), true);
                     }
-                    if let Err(error) = sink.send(Message::Ping(Default::default())).await {
+                    if let Err(error) = send_control(&mut sink, Message::Ping(Default::default())).await {
                         return dropped(format!("The link to the hub failed: {error}"), true);
                     }
                 }
@@ -995,12 +995,24 @@ impl Readings {
     }
 }
 
-async fn send(
-    socket: &mut WebSocketStream<HubStream>,
-    message: &HostMessage,
+fn control_text(message: &HostMessage) -> Message {
+    Message::text(serde_json::to_string(message).expect("messages serialize"))
+}
+
+async fn send_control(
+    sink: &mut (impl Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    frame: Message,
 ) -> Result<(), tokio_tungstenite::tungstenite::Error> {
-    let text = serde_json::to_string(message).expect("messages serialize");
-    socket.send(Message::text(text)).await
+    // A pending flush blocks the heartbeat loop. Abandon the connection on
+    // timeout even if a prefix was written. Never repeat the message.
+    tokio::select! {
+        biased;
+        _ = sleep(WRITE_TIMEOUT) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "The hub stopped reading control messages.",
+        ).into()),
+        result = sink.send(frame) => result,
+    }
 }
 
 /// What the hub's welcome says.
@@ -1135,6 +1147,26 @@ impl Drop for AbortOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_control_writes_do_not_block_the_next_heartbeat() {
+        use tokio_tungstenite::tungstenite::{Error, protocol::Role};
+        for frame in [
+            Message::text("report"),
+            Message::Ping(Default::default()),
+            Message::Close(None),
+        ] {
+            let (local, _stalled) = tokio::io::duplex(1);
+            let mut socket = WebSocketStream::from_raw_socket(local, Role::Client, None).await;
+            let started = Instant::now();
+            let error = timeout(HEARTBEAT_INTERVAL, send_control(&mut socket, frame))
+                .await
+                .expect("the write must finish before the next heartbeat")
+                .unwrap_err();
+            assert!(matches!(error, Error::Io(ref e) if e.kind() == std::io::ErrorKind::TimedOut));
+            assert_eq!(started.elapsed(), WRITE_TIMEOUT);
+        }
+    }
 
     #[test]
     fn backoff_grows_to_the_cap_with_jitter() {
