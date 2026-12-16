@@ -195,6 +195,7 @@ E240 L1 / L6 / P1-02 · 05adb70a and 4c0f034c, delayed-timer renewal and competi
 E241 P0-04 / L6 · bf52bed9 local shared shutdown races and d549ab1a positive CI checks.
 E242 Local late reply and pre-launch lease loss regressions at 8e9f0c88 / 9c09cca3.
 E243 Local #202 headless portrait video checks at 42b1dbe6 using 9c09cca3 debug binaries.
+E244 Hosted 41e0e9a1 [iOS](https://github.com/ldakhoa/tether/actions/runs/49684561220) and local retirement diagnostics / Swift sampling checks.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
