@@ -2,7 +2,7 @@ import io
 import unittest
 import xml.etree.ElementTree as ET
 
-from check_fleet_slots import CLIPBOARD, EMULATOR, LEASES, REQUIRED, SIMULATOR, SLOTS, check
+from check_fleet_slots import CLIPBOARD, EMULATOR, IDENTITY, LEASES, REQUIRED, SIMULATOR, SLOTS, check
 
 
 class SlotEvidenceTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class SlotEvidenceTests(unittest.TestCase):
         check([io.BytesIO(b"<testsuite/>"), self.report()])
 
     def test_separate_steps_require_their_own_evidence(self):
-        for required, other in ((SLOTS, CLIPBOARD), (CLIPBOARD, SLOTS)):
+        for required, other in ((SLOTS, CLIPBOARD), (CLIPBOARD, SLOTS), (IDENTITY, LEASES), (LEASES, IDENTITY)):
             self.root.clear()
             for suite, names in required.items():
                 for name in names:

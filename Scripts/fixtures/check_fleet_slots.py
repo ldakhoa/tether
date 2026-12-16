@@ -101,6 +101,16 @@ EMULATOR = {
     ),
 }
 
+IDENTITY = {
+    "TetherCoreTests.DeviceIdentityTests": (
+        "caseCollisionCannotFallBackToAnUnrelatedName()",
+        "collisionAfterOpenCannotReturnTheOldSession()",
+        "duplicateIDsDoNotChooseTheFirstBackend()",
+        "shutdownRequiresContinuousOwnershipDuringClose(_:)",
+        "shutdownExcludesOtherWorkUntilTheBackendReturns(fails:)",
+    ),
+}
+
 LEASES = {
     "TetherRemoteTests.SessionCleanupTests": (
         "anotherClaimCannotInvalidateALongFleetBoot()",
@@ -165,6 +175,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--emulator", dest="required", action="store_const", const=EMULATOR)
+    group.add_argument("--identity", dest="required", action="store_const", const=IDENTITY)
     group.add_argument("--leases", dest="required", action="store_const", const=LEASES)
     group.add_argument("--slots", dest="required", action="store_const", const=SLOTS)
     group.add_argument("--simulator", dest="required", action="store_const", const=SIMULATOR)
