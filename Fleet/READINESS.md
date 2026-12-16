@@ -1715,6 +1715,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E241 · P0-04 / L6 · Local M5 Pro debug bf52bed9, Node 26.8.1. Ran bash Scripts/test-flow-live.sh ios-suite then android-suite with TETHER_TEST_SUITE_TIMEOUT=1 and TETHER_TEST_SHUTDOWN_RACE=1. Disposable iPhone 17 iOS 26.3 and Pixel 5 Android 15 passed (35.661 and 28.945 s). A pinned second MCP owner was refused during native shutdown after release. Each normal job and subsequent timeout ended with no pending marker and an independent CoreSimulator shutdown or Android process exit check. iOS inventory removal verified. d549ab1a adds a separate hosted step requiring 29 named SessionCleanupTests. Local XML from the filtered suite verified all 29, the earlier E239 worker reports still verify all 38, seven Python verifier tests and actionlint passed. No hosted result for this new step yet.
 
+- E242 · L6 / P1-02 · Local Rust tests reproduced a buffered proof accepted after a 20 ms poll against a 5 ms deadline, and a native marker written after loss of ownership during video setup. 8e9f0c88 checks cancellation and deadline after polling. 9c09cca3 rechecks the Mac lease before starting the native child after capture setup. The loopback failure now exits 2 without the marker, upload or replay. All 150 tether-fleet and tether-fleet-client tests and Clippy passed locally. These controlled failures do not establish the cause of earlier hosted timeouts.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,
