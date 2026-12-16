@@ -415,6 +415,8 @@ E399 L2 L1 L3 L4 · tether-hub-link/src/device_filter.rs and protocol.rs, H/src/
 
 E400 AUTH L1 CI-FRAME · Packages/TetherDaemon/Sources/TetherDaemonCore/Daemon.swift and DaemonBrowser.swift, BrowserCaptureTests, TetherRemote/Tests/TetherRemoteTests/JevAPIKeyStoreTests.swift and TetherCore/JevScope.swift. Reproduce with the Core workspace tests, Swift package tests under Scripts/heavy.sh, Mac SettingsNavigationTests, JevSettingTests, FleetModelTests and FleetUSBTests, both web npm test scripts and make standalone-web. Tether base 78f9f87b is unrelated to the frozen comparison pin.
 
+E401 CI-FRAME PERF · Scripts/fixtures/fleet-input/keyboard.mjs and keyboard.test.mjs. Run node --test Scripts/fixtures/fleet-input/*.test.mjs. The iOS reproduction uses the E388 interactive configuration and an isolated fresh simulator. Do not intentionally fill a shared host for this test.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 

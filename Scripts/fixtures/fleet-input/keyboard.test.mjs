@@ -71,6 +71,25 @@ test('does not replay an action after a lost reply, Watch loss or unconfirmed ch
     }
 })
 
+test('identifies a late tree reply without logging the screen or accepting a late match', async () => {
+    for (const first of [true, false]) {
+        let elapsed = 0, reads = 0
+        const query = name => {
+            assert.equal(name, 'query_ui_tree')
+            reads++
+            if (!first && reads === 1) return 'unrelated screen with private text'
+            elapsed = 10000
+            return 'Pulse input Pulse keyboard hidden Pulse value [] unrelated private text'
+        }
+        await assert.rejects(
+            checkKeyboard('ios', query, () => {}, ms => { elapsed += ms }, () => elapsed),
+            { message: 'Pulse did not confirm an empty field. Tree read ' + (first ? 1 : 2) +
+                ' took ' + (first ? 10000 : 9800) + ' ms and reached the 10000 ms deadline.' },
+        )
+        assert.equal(reads, first ? 1 : 2)
+    }
+})
+
 test('first focus can precede the first iOS keyboard animation', async () => {
     const { run, actions } = fixture('ios', true, 'delayed')
     await run()

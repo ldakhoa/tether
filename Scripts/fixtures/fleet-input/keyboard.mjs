@@ -14,16 +14,23 @@ export async function checkKeyboard(platform, call, check, sleep = delay, now = 
         return result
     }
     async function observe(stage, visible, typed) {
-        const deadline = now() + 10000
-        let snapshot, previous, since
+        const budget = 10000
+        const deadline = now() + budget
+        let snapshot, previous, since, reads = 0
         do {
+            const start = now()
+            reads++
             const tree = await send('query_ui_tree')
             const value = typeof tree === 'string' ? tree : JSON.stringify(tree)
             maxTreeBytes = Math.max(maxTreeBytes, Buffer.byteLength(value))
             const shown = value.includes('Pulse keyboard visible')
             const hidden = value.includes('Pulse keyboard hidden')
             assert.ok(!(shown && hidden), 'Conflicting keyboard states')
-            if (now() >= deadline) break
+            const observed = now()
+            if (observed >= deadline) {
+                throw new Error('Pulse did not confirm ' + stage + '. Tree read ' + reads + ' took ' +
+                    Math.round(observed - start) + ' ms and reached the ' + budget + ' ms deadline.')
+            }
             const field = value.includes('Pulse input')
             // The app echoes the full edited value, excluding suggestions,
             // partial matches and a successful delivery to the wrong control.
