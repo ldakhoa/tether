@@ -46,6 +46,50 @@ struct SessionCleanupTests {
         await sessions.endAll()
     }
 
+    @Test(arguments: [false, true])
+    func failedStartJournalPreservesIdleDevice(local: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let clock = DelayedClock()
+        let stops = Shared(0)
+        let sessions = DeviceSessions(grace: 600, clock: clock, admission: SessionAdmission(agentDevices: 1),
+                                      shutdownStore: store) { _ in stops.withLock { $0 += 1 } }
+        let cold = SessionDevice(id: "two", name: "Tablet", isRunning: false, isReal: false)
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false), cold])
+        try #require(await sessions.claimAgent("one", owner: "first") == .granted)
+        try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false), cold])
+        await sessions.endStart("one", owner: "first")
+        clock.advance(SessionAdmission.agentIdleBeforeFreeing + 1)
+        let agent: SessionHolder = local ? .anAgent : .agent(name: "second")
+        try #require(await sessions.agentCall("two", agent: agent) == nil)
+        let journal = root.appending(path: "FleetShutdown").path
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: journal)
+        if local {
+            guard case .refused = await sessions.beginStart("two", by: .agent) else {
+                Issue.record("Local boot accepted without a journal")
+                return
+            }
+        } else {
+            guard case .refused = await sessions.beginFlowStart("two", owner: "second") else {
+                Issue.record("Fleet boot accepted without a journal")
+                return
+            }
+        }
+        await sessions.finishShutdowns()
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: journal)
+        #expect(await sessions.state(of: "one")?.holder == .agent(name: "first"))
+        #expect(await sessions.activeStarts.isEmpty)
+        #expect(stops.withLock { $0 } == 0)
+        #expect(store.pending("one"))
+        #expect(!store.pending("two"))
+        await sessions.endAll()
+        await sessions.finishShutdowns()
+    }
+
     @Test func expiredDuringResourceProbeCannotStart() async throws {
         let clock = DelayedClock()
         let slow = Shared(false)

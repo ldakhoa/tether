@@ -88,8 +88,9 @@ extension DeviceSessions {
         // Resource probes can outlast a lease. Check again before evicting
         // another idle device or persisting a boot marker.
         guard expireDueAgent(deviceID) == nil else { return .refused("The agent session expired.") }
-        guard makeRoomForAgents(starting: deviceID) == nil else { return .capacity }
+        guard case .available(let freeing) = agentCapacity(starting: deviceID) else { return .capacity }
         guard recordStart(deviceID, owner: owner) else { return .refused(Self.storageFailure) }
+        freeIdleDevices(freeing)
         return .granted
     }
 
@@ -125,7 +126,7 @@ extension DeviceSessions {
         } else {
             owner = nil
         }
-        if requester == .agent, let refusal = makeRoomForAgents(starting: deviceID) {
+        if requester == .agent, case .refused(let refusal) = agentCapacity(starting: deviceID) {
             return .refused(refusal)
         }
         let since = clock.now
@@ -168,10 +169,21 @@ extension DeviceSessions {
             publishWaits()
             return .refused("The session changed while waiting to start this device.")
         }
+        // A queued start may have lost its place under the cap, or an idle
+        // owner may have resumed. Plan again without ending any sessions.
+        let freeing: [String]
+        switch requester == .agent ? agentCapacity(starting: deviceID) : .available([]) {
+        case .refused(let reason):
+            publishWaits()
+            return .refused(reason)
+        case .available(let devices):
+            freeing = devices
+        }
         guard recordStart(deviceID, owner: owner, browser: browser?.connection) else {
             publishWaits()
             return .refused(Self.storageFailure)
         }
+        freeIdleDevices(freeing)
         publishWaits()
         let waited = clock.now.timeIntervalSince(since)
         guard let waitedFor, waited >= 1, requester == .agent else { return .go(note: nil) }
@@ -273,16 +285,20 @@ extension DeviceSessions {
 
     // MARK: The agents' cap
 
-    /// Makes room under the agents' cap for an agent to start `deviceID`, or says why there is
-    /// none. A device that is already running (a restart, an erase) adds nothing.
-    private func makeRoomForAgents(starting deviceID: String) -> String? {
-        guard devices[deviceID]?.isRunning != true else { return nil }
+    private enum AgentCapacity {
+        case available([String])
+        case refused(String)
+    }
+
+    /// Plan evictions without touching idle owners until the new boot is journaled.
+    private func agentCapacity(starting deviceID: String) -> AgentCapacity {
+        guard devices[deviceID]?.isRunning != true else { return .available([]) }
         let cap = admission.agentCap
         let kept = agentsDevices(except: deviceID)
         let keptWeight = kept.reduce(0) { $0 + weight(of: $1.key) }
         let adding = weight(of: deviceID)
         var used = keptWeight + adding
-        guard used > cap else { return nil }
+        guard used > cap else { return .available([]) }
         // Frees the devices idle longest, but only if that makes enough room: a start that would
         // be refused anyway shuts nothing down.
         let now = clock.now
@@ -296,15 +312,19 @@ extension DeviceSessions {
             used -= weight(of: device.id)
         }
         guard used <= cap else {
-            return SessionWording.agentCap(devices: kept.count, weight: keptWeight, adding: adding, cap: cap)
+            return .refused(SessionWording.agentCap(devices: kept.count, weight: keptWeight, adding: adding, cap: cap))
         }
+        return .available(freeing)
+    }
+
+    private func freeIdleDevices(_ freeing: [String]) {
+        guard !freeing.isEmpty else { return }
         for id in freeing {
             // The agents started it, so it is shut down when it is freed.
             holds[id]?.startedDevice = true
             end(id, reason: nil)
         }
         settle()
-        return nil
     }
 
     /// The devices the agents started and still hold, running or starting, other than `deviceID`.

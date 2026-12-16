@@ -494,6 +494,32 @@ struct DeviceSessionsAdmissionTests {
         return answer
     }
 
+    @Test func queuedAgentStartKeepsAnIdleOwnerWhoResumedWhileWaiting() async throws {
+        let f = Fixture(loadLimit: nil, agentDevices: 1)
+        var running: Set<String> = []
+        await f.devices(running: running)
+        try #require(await agentStarts(f, Self.tablet, running: &running) == .go(note: nil))
+        let original = try #require(await f.sessions.state(of: Self.tablet))
+        f.clock.advance(by: SessionAdmission.agentIdleBeforeFreeing + 1)
+        try #require(await f.sessions.agentCall(Self.phone) == nil)
+        f.reading(cpu: 10, memory: 97)
+        let waiting = f.start(Self.phone, by: .agent)
+        defer { waiting.cancel() }
+        try await f.untilSleeping(2) // Agent expiry and the pending start.
+        try #require(await f.wait(of: Self.phone) == .lowMemory)
+        try #require(await f.sessions.agentCall(Self.tablet) == nil)
+        f.reading(cpu: 10, memory: 50)
+        f.clock.advance(by: DeviceSessions.startRecheck)
+        guard case .refused = await waiting.value else {
+            Issue.record("A queued boot exceeded the agent cap")
+            return
+        }
+        await f.sessions.finishShutdowns()
+        #expect(f.shutDowns.withLock { $0 }.isEmpty)
+        #expect(await f.sessions.state(of: Self.tablet)?.sessionID == original.sessionID)
+        #expect(await f.sessions.state(of: Self.phone) == nil)
+    }
+
     @Test func pastTheCapTheDeviceIdleLongestIsFreedAndShutDownIfThatMakesRoom() async throws {
         let f = Fixture(agentDevices: 2)
         var running: Set<String> = []

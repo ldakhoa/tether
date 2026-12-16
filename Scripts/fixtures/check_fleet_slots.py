@@ -115,6 +115,7 @@ LEASES = {
         "expiredDuringResourceProbeCannotStart()",
         "failedShutdownQuarantinesOnlyThatDevice()",
         "failedShutdownRemainsQuarantinedAcrossRestart()",
+        "failedStartJournalPreservesIdleDevice(local:)",
         "firstGrantCancelsWorkerExpiryAndSharedHostsIgnoreIt()",
         "immediateReuseBeforeInventoryRefreshStillTracksTheSecondBoot()",
         "lapsedBootCannotBeReplacedByAnotherStartOrBrowser()",
