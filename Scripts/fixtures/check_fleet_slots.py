@@ -119,6 +119,8 @@ LEASES = {
         "lapsedBootCannotBeReplacedByAnotherStartOrBrowser()",
         "lateHeartbeatDuringBootLeavesCleanupToTheMatchingCallback()",
         "processDeathDuringFleetBootFencesOnlyTheStartingDevice()",
+        "localAgentReleaseWaitsForBootOnJoinedMac(alreadyRunning:)",
+        "processDeathDuringLocalBootOnJoinedMacFencesOnlyTheStartingDevice()",
         "processDeathDuringShutdownLeavesTheDeviceUnavailable()",
         "queuedNamedStartUsesTheSamePersistentBarrier()",
         "releaseDuringFleetBootWaitsForOriginalOwnerBeforeStopping()",

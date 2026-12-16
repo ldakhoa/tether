@@ -33,6 +33,7 @@ struct ActiveStart {
     let requiresCleanup: Bool
     let deadline: Date
     let owner: String?
+    let browser: UUID?
 }
 
 struct WaitingStart {
@@ -167,7 +168,7 @@ extension DeviceSessions {
             publishWaits()
             return .refused("The session changed while waiting to start this device.")
         }
-        guard recordStart(deviceID, owner: owner, browser: browser != nil) else {
+        guard recordStart(deviceID, owner: owner, browser: browser?.connection) else {
             publishWaits()
             return .refused(Self.storageFailure)
         }
@@ -189,8 +190,16 @@ extension DeviceSessions {
 
     /// The start of `deviceID` is over, done or failed: the next one may go.
     public func endStart(_ deviceID: String, owner: String? = nil) {
-        guard activeStarts[deviceID]?.owner == owner else { return }
-        guard activeStarts.removeValue(forKey: deviceID) != nil else { return }
+        finishStart(deviceID, owner: owner, browser: nil)
+    }
+
+    func endBrowserStart(_ deviceID: String, connection: UUID) {
+        finishStart(deviceID, owner: nil, browser: connection)
+    }
+
+    private func finishStart(_ deviceID: String, owner: String?, browser: UUID?) {
+        guard let start = activeStarts[deviceID], start.owner == owner, start.browser == browser else { return }
+        activeStarts[deviceID] = nil
         finishReleasedStart(deviceID)
         publishWaits()
     }

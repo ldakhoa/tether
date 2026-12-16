@@ -354,6 +354,10 @@ struct SessionCleanupTests {
         let replacement = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
         #expect(await replacement.agentCall("one") == .shutdownFailed)
         await sessions.endStart("one")
+        await sessions.endBrowserStart("one", connection: UUID())
+        #expect(store.pending("one"), "Only the originating browser can finish its boot")
+        #expect(await sessions.agentCall("one") == .shuttingDown)
+        await sessions.endBrowserStart("one", connection: tab)
         await sessions.finishShutdowns()
         #expect(!store.pending("one"))
         #expect(stops.withLock { $0 } == (alreadyRunning ? 0 : 1))
@@ -365,19 +369,39 @@ struct SessionCleanupTests {
 
     @Test func processDeathDuringFleetBootFencesOnlyTheStartingDevice() async throws {
         let result = try await #require(processExitsWith: .signal(SIGKILL), observing: [\.standardOutputContent]) {
-            let id = UUID().uuidString
-            let root = FileManager.default.temporaryDirectory.appending(path: "FleetBoot-" + id)
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-            let sessions = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
-            await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+            try await SessionCleanupTests.crashAfterBootAdmission(local: false)
+        }
+        try await verifyInterruptedBoot(result.standardOutputContent)
+    }
+
+    @Test func processDeathDuringLocalBootOnJoinedMacFencesOnlyTheStartingDevice() async throws {
+        let result = try await #require(processExitsWith: .signal(SIGKILL), observing: [\.standardOutputContent]) {
+            try await SessionCleanupTests.crashAfterBootAdmission(local: true)
+        }
+        try await verifyInterruptedBoot(result.standardOutputContent)
+    }
+
+    private static func crashAfterBootAdmission(local: Bool) async throws {
+        let id = UUID().uuidString
+        let root = FileManager.default.temporaryDirectory.appending(path: "FleetBoot-" + id)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let sessions = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: false, isReal: false)])
+        if local {
+            try #require(await sessions.agentCall("one") == nil)
+            try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
+        } else {
             try #require(await sessions.claimAgent("one", owner: "first") == .granted)
             try #require(await sessions.beginFlowStart("one", owner: "first") == .granted)
-            FileHandle.standardOutput.write(Data(id.utf8))
-            guard kill(getpid(), SIGKILL) == 0 else { _exit(EXIT_FAILURE) }
-            try await Task.sleep(for: .seconds(2))
-            _exit(EXIT_FAILURE)
         }
-        let id = try #require(UUID(uuidString: String(decoding: result.standardOutputContent, as: UTF8.self)))
+        FileHandle.standardOutput.write(Data(id.utf8))
+        guard kill(getpid(), SIGKILL) == 0 else { _exit(EXIT_FAILURE) }
+        try await Task.sleep(for: .seconds(2))
+        _exit(EXIT_FAILURE)
+    }
+
+    private func verifyInterruptedBoot(_ output: [UInt8]) async throws {
+        let id = try #require(UUID(uuidString: String(decoding: output, as: UTF8.self)))
         let root = FileManager.default.temporaryDirectory.appending(path: "FleetBoot-" + id.uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let sessions = DeviceSessions(shutdownStore: try SessionShutdownStore(state: root)) { _ in
@@ -386,6 +410,29 @@ struct SessionCleanupTests {
         await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: true, isReal: false)])
         #expect(await sessions.agentCall("one") == .shutdownFailed)
         #expect(await sessions.agentCall("two") == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func localAgentReleaseWaitsForBootOnJoinedMac(alreadyRunning: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SessionShutdownStore(state: root)
+        let stops = Shared(0)
+        let sessions = DeviceSessions(shutdownStore: store) { _ in stops.withLock { $0 += 1 } }
+        await sessions.update(devices: [SessionDevice(id: "one", name: "Phone", isRunning: alreadyRunning, isReal: false)])
+        try #require(await sessions.agentCall("one") == nil)
+        try #require(await sessions.beginStart("one", by: .agent) == .go(note: nil))
+        #expect(store.pending("one"))
+        try #require(await sessions.agentDone("one"))
+        #expect(await sessions.agentCall("one", agent: .agent(name: "next")) == .shuttingDown)
+        await sessions.endStart("one", owner: "next")
+        await sessions.endBrowserStart("one", connection: UUID())
+        #expect(store.pending("one"))
+        await sessions.endStart("one")
+        await sessions.finishShutdowns()
+        #expect(!store.pending("one"))
+        #expect(stops.withLock { $0 } == (alreadyRunning ? 0 : 1))
     }
 
     @Test(arguments: [false, true])

@@ -784,10 +784,11 @@ public actor DeviceSessions {
 
     /// Persist before granting a Fleet start. A cold hold retains its marker across
     /// restarts and handoffs, including when inventory lags the boot callback.
-    func recordStart(_ deviceID: String, owner: String?, browser: Bool = false) -> Bool {
-        let persist = shutdownStore != nil && (browser || owner != nil)
-        if persist, let shutdownStore {
-            guard var hold = holds[deviceID], browser ? hold.holder.person != nil : hold.holder == .agent(name: owner),
+    func recordStart(_ deviceID: String, owner: String?, browser: UUID? = nil) -> Bool {
+        // A joined Mac can also start devices through local MCP or the CLI.
+        // A missing agent name does not exempt that boot from crash recovery.
+        if let shutdownStore {
+            guard var hold = holds[deviceID], browser != nil ? hold.holder.person != nil : hold.holder == .agent(name: owner),
                   devices[deviceID]?.isReal == false else { return false }
             if hold.bootMarker == nil {
                 do {
@@ -802,7 +803,8 @@ public actor DeviceSessions {
         }
         let limit = owner == nil ? SessionAdmission.startLapsesAfter : SessionAdmission.fleetBootLapsesAfter
         activeStarts[deviceID] = ActiveStart(
-            requiresCleanup: persist || owner != nil, deadline: clock.now.addingTimeInterval(limit), owner: owner
+            requiresCleanup: shutdownStore != nil || owner != nil, deadline: clock.now.addingTimeInterval(limit),
+            owner: owner, browser: browser
         )
         return true
     }

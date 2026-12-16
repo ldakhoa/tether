@@ -1247,8 +1247,9 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
 
 #### Recover a shared device after interrupted shutdown
 
-Before granting a browser or named Fleet agent permission to boot or
-restart a shared virtual device, the joined Mac creates an empty directory in
+Before a browser, Fleet agent or local MCP or CLI agent can boot or restart
+a shared virtual device through Fleet session admission, the joined Mac
+creates an empty directory in
 `FleetShutdown` under its state folder. A failed write prevents the
 start. For a device taken cold, this marker stays in place through the
 session and any handoff until shutdown completes. For a device already
@@ -1259,9 +1260,11 @@ window. These limits do not extend the lease. Releasing during boot leaves
 only the remaining time for the matching callback. An expired start remains
 quarantined.
 
-Anonymous local agent sessions record a marker at
-shutdown. A process crash earlier in those sessions can leave a running
-device without a marker. This mechanism never shuts down physical hardware.
+Local agents still share one holder on a Mac. A local callback cannot
+complete a browser start, which requires the original connection. Named
+agents must match their owner. A local tool that starts a guest outside
+Tether bypasses these checks. This mechanism never shuts down physical
+hardware.
 
 A new session manager using the same state refuses a marked device even
 if inventory lists it as stopped. The daemon uses its Mac state folder

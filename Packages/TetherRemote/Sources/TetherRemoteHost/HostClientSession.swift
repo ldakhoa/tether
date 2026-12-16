@@ -226,7 +226,7 @@ actor HostClientSession {
                 } catch {
                     link.send(.reply(requestId: requestID, result: .failed(RemoteError(error))))
                 }
-                await sessions?.endStart(deviceID)
+                await sessions?.endBrowserStart(deviceID, connection: id)
             }
         case .shutdown(let requestID, let deviceID):
             await starting[deviceID]?.value
@@ -691,10 +691,10 @@ actor HostClientSession {
                     }
                     if !output.isError { try await recovery?.restore() }
                 } catch {
-                    await sessions?.endStart(deviceID)
+                    await sessions?.endBrowserStart(deviceID, connection: sessionID)
                     throw error
                 }
-                await sessions?.endStart(deviceID)
+                await sessions?.endBrowserStart(deviceID, connection: sessionID)
                 result = .tool(RemoteToolLimits.reply(output))
                 server.log("tool: \(tool)\(output.isError ? " reported an error" : "")")
             } catch let refusal as RemoteToolRefusal {
