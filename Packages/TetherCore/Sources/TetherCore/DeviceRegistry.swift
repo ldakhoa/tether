@@ -9,7 +9,10 @@ public protocol DeviceLifecycleObserver: AnyObject, Sendable {
 public actor DeviceRegistry {
     private let backends: [any DeviceBackend]
     private var snapshots: [String: [DeviceDescriptor]] = [:]
+    private var inventory: [DeviceDescriptor] = []
+    private var conflicts: Set<String> = []
     private var sessions: [DeviceID: Task<any DeviceSession, any Error>] = [:]
+    private var closing: [DeviceID: Task<Void, Never>] = [:]
     private var observers: [Task<Void, Never>] = []
     private struct Listener {
         weak var observer: (any DeviceLifecycleObserver)?
@@ -42,8 +45,9 @@ public actor DeviceRegistry {
     }
 
     /// Devices from the most recent snapshots, ordered by backend then name.
+    /// A device with a conflicting ID stays hidden until its owner is unambiguous.
     public func devices() -> [DeviceDescriptor] {
-        backends.flatMap { snapshots[$0.id] ?? [] }
+        inventory
     }
 
     /// Asks every backend for its devices now. A backend that fails contributes its last
@@ -101,6 +105,8 @@ public actor DeviceRegistry {
             return booted[0]
         }
 
+        // A conflicting ID must never fall through to an unrelated device name.
+        try checkIdentity(query)
         if let byID = all.first(where: { $0.id.rawValue.caseInsensitiveCompare(query) == .orderedSame }) {
             return byID
         }
@@ -262,14 +268,29 @@ public actor DeviceRegistry {
 
     /// The shared session for a booted device, opened on first use.
     public func session(for id: DeviceID) async throws -> any DeviceSession {
-        if let existing = sessions[id] {
-            return try await existing.value
+        if let previous = closing[id] {
+            try checkIdentity(id.rawValue)
+            guard let owner = inventory.first(where: { $0.id == id })?.backendID else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
+            await previous.value
+            guard inventory.first(where: { $0.id == id })?.backendID == owner else {
+                throw DeviceError.deviceNotFound(id.rawValue)
+            }
         }
-        let backend = try await backend(owning: id)
-        let task = Task { try await backend.openSession(for: id) }
-        sessions[id] = task
+        let task: Task<any DeviceSession, any Error>
+        if let existing = sessions[id] {
+            task = existing
+        } else {
+            let backend = try await backend(owning: id)
+            guard closing[id] == nil else { throw DeviceError.deviceNotFound(id.rawValue) }
+            task = sessions[id] ?? Task { try await backend.openSession(for: id) }
+            sessions[id] = task
+        }
         do {
-            return try await task.value
+            let session = try await task.value
+            guard sessions[id] == task else { throw DeviceError.deviceNotFound(id.rawValue) }
+            return session
         } catch {
             if sessions[id] == task { sessions[id] = nil }
             throw error
@@ -279,17 +300,25 @@ public actor DeviceRegistry {
     /// The device's shared session when one is open or opening, without opening one: for
     /// reading its state.
     public func openedSession(for id: DeviceID) async -> (any DeviceSession)? {
-        guard let task = sessions[id] else { return nil }
-        return try? await task.value
+        guard let task = sessions[id], let session = try? await task.value, sessions[id] == task else { return nil }
+        return session
     }
 
     public func closeSession(for id: DeviceID) async {
+        beginClose(id)
+        await closing[id]?.value
+    }
+
+    // Detach in the same actor turn as the inventory change. A delayed close
+    // must invalidate only the retired session, never its replacement.
+    private func beginClose(_ id: DeviceID) {
         guard let task = sessions.removeValue(forKey: id) else { return }
         notifyListeners(closing: id)
-        if let session = try? await task.value {
-            await session.invalidate()
+        closing[id] = Task {
+            if let session = try? await task.value { await session.invalidate() }
+            closing[id] = nil
+            closings.send(id)
         }
-        closings.send(id)
     }
 
     /// Each device whose shared session was closed from now on: it stopped, or Tether reopened
@@ -300,10 +329,18 @@ public actor DeviceRegistry {
         closings.stream()
     }
 
+    private func checkIdentity(_ id: String) throws {
+        if conflicts.contains(id.lowercased()) {
+            throw DeviceError.operationFailed("More than one device reports this ID. Resolve the conflict before continuing.")
+        }
+    }
+
     private func backend(owning id: DeviceID) async throws -> any DeviceBackend {
+        try checkIdentity(id.rawValue)
         var device = devices().first { $0.id == id }
         if device == nil {
             device = await refresh().first { $0.id == id }
+            try checkIdentity(id.rawValue)
         }
         guard let device, let backend = backends.first(where: { $0.id == device.backendID }) else {
             throw DeviceError.deviceNotFound(id.rawValue)
@@ -314,14 +351,15 @@ public actor DeviceRegistry {
     private func apply(_ devices: [DeviceDescriptor], from backendID: String) {
         guard snapshots[backendID] != devices else { return }
         snapshots[backendID] = devices
+        // IDs are case-insensitive in lookup and are the key for both session
+        // caches and Fleet holds. Suppress every conflicting row, in any order.
+        let rows = backends.flatMap { snapshots[$0.id] ?? [] }
+        let groups = Dictionary(grouping: rows) { $0.id.rawValue.lowercased() }
+        conflicts = Set(groups.compactMap { $0.value.count > 1 ? $0.key : nil })
+        inventory = rows.filter { !conflicts.contains($0.id.rawValue.lowercased()) }
         notifyListeners()
-
-        // A session is only valid while its device stays booted.
-        let known = Set(self.devices().map(\.id))
-        let booted = Set(self.devices().filter(\.isBooted).map(\.id))
-        for id in sessions.keys where known.contains(id) && !booted.contains(id) {
-            Task { await self.closeSession(for: id) }
-        }
-        updates.send(self.devices())
+        let booted = Set(inventory.filter(\.isBooted).map(\.id))
+        for id in sessions.keys where !booted.contains(id) { beginClose(id) }
+        updates.send(inventory)
     }
 }
