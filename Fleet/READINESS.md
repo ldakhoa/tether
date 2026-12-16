@@ -1893,6 +1893,8 @@ Treat capture-edit-checks and watch-capture-phases changesets as post-release wo
 
 - E331 · L2 · e5f1fd7e checks platform as well as kind for library ID operations through agent circuits. Accept iOS/iPadOS simulators and Android emulators only. Watch and non-library actions remain independent of build platform. Local tether-hub 198 passed including malformed inventory and platform mapping, existing HTTP/WebSocket library tests and transfers. One manual history benchmark ignored. Strict Clippy passed. No native install verification on secondary Apple platforms. Hosted e7760861 [Core retry](https://github.com/ldakhoa/tether/actions/runs/49757011738/attempts/2) passed after runner acquisition failed on macOS. Linux jobs, [Dashboard](https://github.com/ldakhoa/tether/actions/runs/49757011886) and [Docker](https://github.com/ldakhoa/tether/actions/runs/49757011746) passed initially. Those runs predate E323–331.
 
+- E332 · L1–4 / MEDIA · Local dc5f6f85 make test-flow-fleet DEBUG=1 JOBS=4 passed the simulator fixture checks and 122 Node tests with two video cases skipped by the volume reserve. Both skipped demo cases passed separately with TMPDIR on a temporary 2 GiB APFS volume. Verified ejection. These cover the rebuilt hub, CLI and demo hosts, not native capture or hosted CI.
+
 ## Measurement and release protocol
 
 Record commit, date, hardware, OS, SDK/runtime, device profiles, power and thermal state,

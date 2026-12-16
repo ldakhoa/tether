@@ -283,6 +283,7 @@ E328 P0-03 / L6 · af96b033 Scripts/fixtures/android-session/SessionProbe.java, 
 E329 P0-02 / P0-03 · 2a48cd28 Scripts/fixtures/ios-session/Info.plist and SessionProbe.m, local FLOW_IOS=27-0 and 26-3 Scripts/test-flow-live.sh.
 E330 L1 / L2 · bfe715d2 H/src/fleet.rs and fleet/circuit_tests.rs, DeviceSummary in tether-hub-link/src/protocol.rs.
 E331 L2 · e5f1fd7e H/src/http/devices.rs and docs/fleet-cli.md, e7760861 runs 49757011738, 49757011886 and 49757011746.
+E332 L1–4 / MEDIA · dc5f6f85 Makefile test-flow-fleet and Scripts/test-flow-fleet.mjs, E322 volume procedure.
 The frozen reference and
 individual upstream issue statuses remain unchanged.
 
