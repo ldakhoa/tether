@@ -771,7 +771,7 @@ async function fleet(context, { android = false, mixed = false, recovery = false
                 device.sessionId === target.sessionId && device.revision === target.revision && !device.busy))
             progress('HTTPS admin inspection refused during QA control and allowed after release')
         }
-        return { directory, target, devices, watchFrame, checkExpiry, recoverHub, raceClaims, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
+        return { directory, target, devices, watchFrame, checkExpiry, recoverHub, raceClaims, handoffs, captureAgent, checkInspection, externalSuite: checkSuite, hub, daemon }
     }
     const cold = await until('stopped demo device', async () =>
         (await devices()).find(device => device.state === 'shutdown' && !device.busy
@@ -953,6 +953,60 @@ async function fleet(context, { android = false, mixed = false, recovery = false
         await until('successor release', async () => (await busy()) === false)
         progress('Lease expired, Watch ended and stale MCP client denied during successor hold')
     }
+    async function handoffs({ sessionId, revision }, count, platform) {
+        assert.ok(publicOrigin && control !== adminControl)
+        const clients = await Promise.all([control, adminControl].map(credential =>
+            captureAgent({ uploadBuild: false, credential })))
+        const { sampleWindow } = await import('./fixtures/fleet-resources.mjs')
+        const [qa, admin] = clients.map(client => client.agent)
+        const initial = await clients[0].call(sessionId, 'connect_device', { revision })
+        assert.ok(initial.sessionId === sessionId && await watchFrame(initial.watchUrl))
+        let previous = initial.watchUrl
+        // One fixed window, overlapping the start of the series. CPU is
+        // cumulative process time, RSS includes shared pages.
+        const resources = sampleWindow({ hub, daemon, qa, admin })
+        const series = async () => {
+            for (let i = 0; i < count; i++) {
+                const owner = clients[i % 2]
+                const next = clients[(i + 1) % 2]
+                const start = performance.now()
+                let releasing
+                const [grant, confirmed] = await Promise.all([
+                    next.call(sessionId, 'connect_device', { revision, waitSeconds: 8 }).then(session => {
+                        assert.ok(releasing !== undefined, 'another account acquired a held device')
+                        const at = performance.now()
+                        assert.ok(session.sessionId === sessionId && session.watchUrl !== previous)
+                        const sample = {}
+                        return watchFrame(session.watchUrl, sample).then(bytes => {
+                            assert.ok(bytes)
+                            return { session, at, sample }
+                        })
+                    }),
+                    delay(100).then(async () => {
+                        releasing = performance.now()
+                        await owner.call(sessionId, 'disconnect_device')
+                        return performance.now()
+                    }),
+                ])
+                const { session: current, sample } = grant
+                await assertWatchEnded(previous)
+                previous = current.watchUrl
+                const ms = value => +value.toFixed(2)
+                context.diagnostic('Fleet handoff ' + JSON.stringify({
+                    platform, attempt: i + 1, requestToReleaseStartMs: ms(releasing - start),
+                    requestToGrantMs: ms(grant.at - start), releaseAckMs: ms(confirmed - releasing),
+                    grantToPngMs: ms(sample.received - grant.at), width: sample.width, height: sample.height,
+                }))
+            }
+            await clients[count % 2].call(sessionId, 'disconnect_device')
+            await assertWatchEnded(previous)
+            await until('final handoff release', async () => (await devices()).some(row =>
+                row.sessionId === sessionId && row.revision === revision && !row.busy))
+        }
+        const [sample] = await Promise.all([resources, series()])
+        context.diagnostic('Fleet handoff resources ' + JSON.stringify({ platform, ...sample }))
+    }
+
     async function raceClaims({ sessionId, revision }) {
         const clients = await Promise.all([
             captureAgent({ uploadBuild: false }),
@@ -1623,6 +1677,14 @@ if (process.env.TETHER_LIVE_FRAME) {
             else if (suite) execFileSync('/usr/bin/xcrun', ['simctl', 'shutdown', id],
                 { timeout: 60_000, killSignal: 'SIGKILL' })
         }
+        const transfers = Number(process.env.TETHER_HANDOFF_SAMPLES ?? 0)
+        if (process.env.TETHER_HANDOFF_SAMPLES !== undefined) {
+            assert.ok(Number.isInteger(transfers) && transfers >= 1 && transfers <= 100)
+            assert.ok(!suite && !process.env.TETHER_FRAME_SAMPLES)
+            assert.equal(process.env.TETHER_TEST_FLEET_HTTPS, '1')
+            for (const flag of ['TETHER_TEST_HUB_RESTART', 'TETHER_TEST_FLEET_RACE', 'TETHER_WATCH_RESOURCES',
+                'TETHER_TEST_FLEET_INPUT', 'TETHER_TEST_LEASE_EXPIRY']) assert.notEqual(process.env[flag], '1', flag)
+        }
         const expiry = process.env.TETHER_TEST_LEASE_EXPIRY === '1'
         if (expiry) {
             assert.ok(!suite && !process.env.TETHER_FRAME_SAMPLES)
@@ -1632,9 +1694,10 @@ if (process.env.TETHER_LIVE_FRAME) {
             }
         }
         const { directory, target, devices, captureAgent, watchFrame, checkInspection, externalSuite,
-            hub, daemon, raceClaims, recoverHub, checkExpiry } = await fleet(context, {
+            hub, daemon, raceClaims, handoffs, recoverHub, checkExpiry } = await fleet(context, {
             android, liveName, deviceSet, preboot, privateIOS, suite, leaseLimit: expiry ? 10 : undefined,
         })
+        if (transfers) return handoffs(target, transfers, platform)
         if (expiry) return checkExpiry(target)
         let input
         if (process.env.TETHER_TEST_FLEET_INPUT === '1') {
