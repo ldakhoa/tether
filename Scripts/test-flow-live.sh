@@ -150,7 +150,9 @@ if [[ $1 == ios-private-suite ]]; then
     # Fleet creates both simulators in its own set. Hold the same machine-wide
     # slot as with-simulator.sh without creating or booting a default device.
     export FLOW_IOS="$version" TETHER_SIM_HELD=1
-    /usr/bin/lockf -k "${TETHER_SIM_LOCK:-/tmp/tether-simulator.lock}" "${test_command[@]}"
+    # Match with-simulator.sh's memory wait once before starting the private suite.
+    TETHER_HEAVY_WAIT_LEVEL="${TETHER_SIM_WAIT_LEVEL:-2}" TETHER_HEAVY_WAIT_SECONDS="${TETHER_SIM_WAIT_SECONDS:-300}" \
+        /usr/bin/lockf -k "${TETHER_SIM_LOCK:-/tmp/tether-simulator.lock}" "${test_command[@]}"
 elif [[ $platform == ios ]]; then
     model=iPhone-17
     if [[ $1 == services ]]; then

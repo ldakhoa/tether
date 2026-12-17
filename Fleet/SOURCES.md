@@ -469,6 +469,8 @@ E424 CI-FRAME L4-PROOF SAFE-RENEW · Scripts/fixtures/fleet-input/{timing,sessio
 
 E425 L4-BOOT CI-FRAME P0-03 SAFE-RENEW · Packages/TetherSimulator SimulatorBackend.swift and SupportTests.swift, Scripts/fixtures/check_fleet_slots.py and docs/fleet.md. Repeat E420 and the iOS workflow filters with fresh xUnit reports. On a dedicated Mac account with Simulator clipboard sync disabled, run ios-private-suite normally and with TETHER_TEST_PRIVATE_COMMAND_LOSS=1. See E239 for the single post-boot listing in Core/crates/tether-fleet/src/external.rs. For the local Rust subset, run cargo test --locked -p tether-fleet -p tether-fleet-client -- external:: probe:: from Core.
 
+E426 CI-FRAME L4-BOOT SAFE-RENEW · Scripts/{test-flow-live,heavy,with-simulator}.sh and Scripts/fixtures/fleet-priority.test.mjs. Compare TETHER_SIM_WAIT_LEVEL and TETHER_SIM_WAIT_SECONDS with the two settings handed to heavy.sh. Use node --test Scripts/fixtures/fleet-priority.test.mjs on macOS and repeat E425 on a disposable hosted Mac. Compare the initial VM pressure level with the memory wait message. Each is a separate sample.
+
 The frozen reference and individual upstream issue statuses remain unchanged.
 The case inventory covers pinned ROADMAP and CHANGELOG entries separately.
 
