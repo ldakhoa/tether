@@ -1,0 +1,22 @@
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { font: 21px sans-serif; margin: 24px; }
+  p, button { display: block; width: 100%; height: 52px; margin: 0; font-size: 20px; }
+</style>
+<h1>Export options</h1>
+<p>Document title</p><p>Include footnotes</p><p>Use portrait layout</p><p>Include page numbers</p>
+<p>Page order</p><p>Use color</p><p>Paper size</p>
+<p id="ready">Awaiting confirmation</p>
+<button id="web_confirm" onclick="confirmExport(this)">Confirm export</button>
+<button id="web_close" onclick="bench.post(JSON.stringify({event: 'close'}))">Close export</button>
+<script>
+  var n = 0;
+  function confirmExport(b) {
+    n += 1;
+    bench.post(JSON.stringify({event: 'tap', control: 'web_confirm', n: n}));
+    document.getElementById('ready').innerText = 'Export complete';
+    b.innerText = 'Exported';
+    b.disabled = true;
+    bench.post(JSON.stringify({event: 'state', control: 'web_confirm', status: 'Export complete'}));
+  }
+</script>

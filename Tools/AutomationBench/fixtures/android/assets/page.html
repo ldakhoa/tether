@@ -1,0 +1,27 @@
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { font: 18px sans-serif; margin: 14px; }
+  button, input[type=text] { font-size: 18px; margin: 4px 0; }
+  .row { display: flex; gap: 12px; align-items: center; }
+</style>
+<h2>Web section</h2>
+<p id="web_status">Web ready</p>
+<div class="row">
+  <button id="web_btn_now" onclick="tap('web_btn_now', function(n){ show('web_btn_now', 'Web now ' + n) })">Web apply now</button>
+  <button id="web_btn_later" onclick="tap('web_btn_later', function(n){ setTimeout(function(){ show('web_btn_later', 'Web later ' + n) }, 450) })">Web apply later</button>
+</div>
+<p><label><input type="checkbox" id="web_flag" onchange="tap('web_flag', function(){ show('web_flag', 'Web flag ' + (document.getElementById('web_flag').checked ? 'on' : 'off'), {value: document.getElementById('web_flag').checked}) })"> Web notifications</label></p>
+<p><input type="text" id="web_field" placeholder="Web note" oninput="post({event: 'state', control: 'web_field', text: this.value})"></p>
+<div class="row"><span>Web item A</span><button id="web_dup_0" onclick="tap('web_dup_0', function(){ show('web_dup_0', 'Web edited 0') })">Edit</button></div>
+<div class="row"><span>Web item B</span><button id="web_dup_1" onclick="tap('web_dup_1', function(){ show('web_dup_1', 'Web edited 1') })">Edit</button></div>
+<script>
+  var counts = {};
+  function post(m) { bench.post(JSON.stringify(m)); }
+  function tap(control, then) { counts[control] = (counts[control] || 0) + 1; post({event: 'tap', control: control, n: counts[control]}); then(counts[control]); }
+  function show(control, text, extra) {
+    document.getElementById('web_status').innerText = text;
+    var m = {event: 'state', control: control, status: text};
+    for (var k in (extra || {})) m[k] = extra[k];
+    post(m);
+  }
+</script>

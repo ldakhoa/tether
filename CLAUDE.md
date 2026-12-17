@@ -34,6 +34,8 @@ the current state, open work and the rules for this machine.
 - `docs/`: the guides `README.md` links to, one per area (`cli.md`, `devices.md`,
   `inspecting.md`, `remote.md`, `standalone.md`).
 - `Tools/`: `make-icon.swift` draws the app icon (the iOS variant goes to `Design/AppIcon/`);
+  `AutomationBench` checks and times the MCP server on many kinds of apps, against each app's own
+  event log, and `TapTiming` does one confirmed tap;
   `objc-probe` dumps the private framework classes Tether drives, to check after an Xcode update;
   `tether-distribution` packages the standalone CLI and browser page for Homebrew and npm;
   `tether-middleware` mounts the browser page on a development server.

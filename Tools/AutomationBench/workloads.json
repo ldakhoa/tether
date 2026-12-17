@@ -1,0 +1,719 @@
+{
+  "_comment": "Workloads as data. See README.md for the vocabulary: targets, templates, expectations, driver.",
+  "defaults": {
+    "home_controls": [
+      "status",
+      "btn_now",
+      "btn_later",
+      "sw_flag",
+      "btn_moving",
+      "nav_details",
+      "nav_list",
+      "nav_dups",
+      "nav_reorder",
+      "btn_sheet"
+    ],
+    "scroll_inside": {"identifier": "list"}
+  },
+  "workloads": [
+    {
+      "id": "tap_ref_fullui",
+      "title": "Tap by ref, full UI returned",
+      "group": "micro",
+      "requires": ["now"],
+      "start": "home",
+      "setup": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "timed": [{"tool": "tap", "target": {"control": "btn_now", "by": "ref"}, "args": {"return_ui": true}}],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now}"}
+        ],
+        "ui": {"present": "$home_controls", "values": {"status": "Now {next:btn_now}"}, "unique_refs": true}
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "btn_now"}, {"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now}"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "tap_id_verified",
+      "title": "Tap by identifier, verified new state",
+      "group": "micro",
+      "requires": ["now"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "btn_now", "by": "identifier"},
+          "wait_for": {"control": "status", "label": "Now {next:btn_now}", "timeout_ms": 3000}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now}"}
+        ],
+        "response": {"contains": ["Now {next:btn_now}"]}
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now}"}
+        ]
+      }
+    },
+    {
+      "id": "tap_label_verified",
+      "title": "Tap by label, verified new state",
+      "group": "micro",
+      "requires": ["now"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "btn_now", "by": "label"},
+          "wait_for": {"control": "status", "label": "Now {next:btn_now}", "timeout_ms": 3000}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now}"}
+        ],
+        "response": {"contains": ["Now {next:btn_now}"]}
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "find_click", "control": "btn_now", "by": "label"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now}"}
+        ]
+      }
+    },
+    {
+      "id": "push_fullui",
+      "title": "Push a screen, full UI of the new screen",
+      "group": "micro",
+      "requires": ["details"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "nav_details", "by": "identifier"},
+          "wait_for": {"control": "detail_title", "label": "Details", "timeout_ms": 3000},
+          "args": {"return_ui": true}
+        }
+      ],
+      "expect": {
+        "log": [{"event": "tap", "control": "nav_details"}],
+        "screen": "details",
+        "ui": {
+          "present": ["detail_title", "detail_value", "btn_detail_back"],
+          "absent_labels": ["Apply now"],
+          "unique_refs": true
+        }
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [],
+        "timed": [
+          {"op": "find_click", "control": "nav_details"},
+          {"op": "wait_find", "control": "detail_title"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "delayed_wait_for",
+      "title": "Delayed change (450 ms), wait_for the new value",
+      "group": "micro",
+      "requires": ["later"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "btn_later", "by": "identifier"},
+          "wait_for": {"control": "status", "label": "Later {next:btn_later}", "timeout_ms": 3000},
+          "args": {"return_ui": true}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_later"},
+          {"event": "state", "control": "btn_later", "status": "Later {next:btn_later}"}
+        ],
+        "ui": {"present": "$home_controls", "values": {"status": "Later {next:btn_later}"}}
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "find_click", "control": "btn_later"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Later {next:btn_later}"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "sheet_type_text",
+      "title": "Open a sheet, type into its field, finish",
+      "group": "micro",
+      "requires": ["sheet"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "btn_sheet", "by": "identifier"},
+          "wait_for": {"control": "sheet_field", "timeout_ms": 3000}
+        },
+        {"tool": "fill", "args": {"fields": [{"identifier": "sheet_field", "text": "hello"}]}},
+        {
+          "tool": "tap",
+          "target": {"control": "btn_sheet_done", "by": "identifier"},
+          "wait_for": {"control": "status", "label": "Note: hello", "timeout_ms": 3000}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_sheet"},
+          {"event": "state", "control": "sheet_field", "text": "hello"},
+          {"event": "tap", "control": "btn_sheet_done"},
+          {"event": "state", "control": "btn_sheet_done", "status": "Note: hello"}
+        ]
+      },
+      "driver": {
+        "equivalent": false,
+        "note": "WebDriver types with element send-keys; the field must be found and focused first.",
+        "setup": [{"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "find_click", "control": "btn_sheet"},
+          {"op": "wait_find", "control": "sheet_field"},
+          {"op": "find_keys", "control": "sheet_field", "text": "hello"},
+          {"op": "find_click", "control": "btn_sheet_done"},
+          {"op": "wait_find", "control": "status"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Note: hello"}
+        ]
+      }
+    },
+    {
+      "id": "switch_toggle",
+      "title": "Toggle a switch, verified value",
+      "group": "micro",
+      "requires": ["flag"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "sw_flag", "by": "identifier"},
+          "wait_for": {"control": "sw_flag", "value": "{flag_value}", "timeout_ms": 3000},
+          "args": {"return_ui": true}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "sw_flag"},
+          {"event": "state", "control": "sw_flag", "value": "{flag_bool}", "status": "{flag_status}"}
+        ],
+        "ui": {"value_fields": {"sw_flag": "{flag_value}"}, "values": {"status": "{flag_status}"}}
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "sw_flag"}],
+        "timed": [
+          {"op": "click", "control": "sw_flag"},
+          {"op": "wait_attr", "control": "sw_flag", "attr": "value", "equals": "{flag_value}"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "switch_long_press",
+      "title": "Toggle a switch with a 100 ms long press, verified value",
+      "group": "micro",
+      "requires": ["flag"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "long_press",
+          "target": {"control": "sw_flag", "by": "identifier"},
+          "wait_for": {"control": "sw_flag", "value": "{flag_value}", "timeout_ms": 3000},
+          "args": {"return_ui": true, "duration_ms": 100}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "sw_flag"},
+          {"event": "state", "control": "sw_flag", "value": "{flag_bool}", "status": "{flag_status}"}
+        ],
+        "ui": {"value_fields": {"sw_flag": "{flag_value}"}, "values": {"status": "{flag_status}"}}
+      },
+      "driver": {"equivalent": false, "note": "no long-press equivalent; see switch_toggle", "setup": [], "timed": []}
+    },
+    {
+      "id": "scroll_far_target",
+      "title": "Scroll a 200-row list to row 150 and tap it",
+      "group": "micro",
+      "requires": ["list"],
+      "start": "list",
+      "timed": [
+        {
+          "tool": "scroll",
+          "args": {"direction": "down", "until": {"identifier": "row_150"}, "inside": "$scroll_inside", "max_passes": 30}
+        },
+        {
+          "tool": "tap",
+          "target": {"control": "row_150", "by": "identifier"},
+          "wait_for": {"control": "list_status", "label": "Picked row 150", "timeout_ms": 3000}
+        }
+      ],
+      "expect": {
+        "log": [{"event": "tap", "control": "row_150"}, {"event": "state", "control": "row_150", "status": "Picked row 150"}]
+      },
+      "driver": {
+        "equivalent": false,
+        "note": "WebDriverAgent scrolls with mobile: scroll toVisible, a different mechanism.",
+        "setup": [{"op": "find", "control": "list_status"}],
+        "timed": [
+          {"op": "scroll_to", "control": "list", "target": "row_150"},
+          {"op": "find_click", "control": "row_150"},
+          {"op": "wait_attr", "control": "list_status", "attr": "label", "equals": "Picked row 150"}
+        ]
+      }
+    },
+    {
+      "id": "batch_six_taps",
+      "title": "Batch of six verified taps, final full UI",
+      "group": "micro",
+      "requires": ["now"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "batch",
+          "args": {
+            "return_ui": true,
+            "steps": [
+              {
+                "tool": "tap",
+                "arguments": {
+                  "identifier": "btn_now",
+                  "wait_for": {"identifier": "status", "label": "Now {next:btn_now}", "timeout_ms": 3000}
+                }
+              },
+              {
+                "tool": "tap",
+                "arguments": {
+                  "identifier": "btn_now",
+                  "wait_for": {"identifier": "status", "label": "Now {next:btn_now+1}", "timeout_ms": 3000}
+                }
+              },
+              {
+                "tool": "tap",
+                "arguments": {
+                  "identifier": "btn_now",
+                  "wait_for": {"identifier": "status", "label": "Now {next:btn_now+2}", "timeout_ms": 3000}
+                }
+              },
+              {
+                "tool": "tap",
+                "arguments": {
+                  "identifier": "btn_now",
+                  "wait_for": {"identifier": "status", "label": "Now {next:btn_now+3}", "timeout_ms": 3000}
+                }
+              },
+              {
+                "tool": "tap",
+                "arguments": {
+                  "identifier": "btn_now",
+                  "wait_for": {"identifier": "status", "label": "Now {next:btn_now+4}", "timeout_ms": 3000}
+                }
+              },
+              {
+                "tool": "tap",
+                "arguments": {
+                  "identifier": "btn_now",
+                  "wait_for": {"identifier": "status", "label": "Now {next:btn_now+5}", "timeout_ms": 3000}
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now}"},
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now+1}"},
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now+2}"},
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now+3}"},
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now+4}"},
+          {"event": "tap", "control": "btn_now"},
+          {"event": "state", "control": "btn_now", "status": "Now {next:btn_now+5}"}
+        ],
+        "ui": {"present": "$home_controls", "values": {"status": "Now {next:btn_now+5}"}, "unique_refs": true}
+      },
+      "driver": {
+        "equivalent": false,
+        "note": "WebDriver has no batch: six lookups, clicks and reads, then the page source.",
+        "setup": [{"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now}"},
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now+1}"},
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now+2}"},
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now+3}"},
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now+4}"},
+          {"op": "find_click", "control": "btn_now"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Now {next:btn_now+5}"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "describe_ui_only",
+      "title": "Read the full UI with refs",
+      "group": "micro",
+      "requires": ["now"],
+      "start": "home",
+      "timed": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "expect": {"log": [], "ui": {"present": "$home_controls", "unique_refs": true}},
+      "driver": {"equivalent": true, "setup": [], "timed": [{"op": "source"}]}
+    },
+    {
+      "id": "duplicate_by_ref",
+      "title": "Tap the second of three identical Edit buttons by ref",
+      "group": "micro",
+      "requires": ["dups"],
+      "start": "dups",
+      "setup": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "timed": [{"tool": "tap", "target": {"control": "dup_1", "by": "ref"}, "args": {"return_ui": true}}],
+      "expect": {
+        "log": [{"event": "tap", "control": "dup_1"}, {"event": "state", "control": "dup_1", "status": "Edited 1"}],
+        "ui": {
+          "present": ["dup_0", "dup_1", "dup_2", "dup_status"],
+          "label_count": {"Edit": 3},
+          "values": {"dup_status": "Edited 1"},
+          "unique_refs": true
+        }
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "dup_1"}, {"op": "find", "control": "dup_status"}],
+        "timed": [
+          {"op": "click", "control": "dup_1"},
+          {"op": "wait_attr", "control": "dup_status", "attr": "label", "equals": "Edited 1"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "duplicate_label_probe",
+      "title": "Tap the ambiguous label Edit: one hit or a refusal, never two",
+      "group": "micro",
+      "requires": ["dups"],
+      "start": "dups",
+      "timed": [{"tool": "tap", "args": {"label": "Edit"}}],
+      "expect": {
+        "log_any_of": [
+          [],
+          [{"event": "tap", "control": "dup_0"}, {"event": "state", "control": "dup_0", "status": "Edited 0"}],
+          [{"event": "tap", "control": "dup_1"}, {"event": "state", "control": "dup_1", "status": "Edited 1"}],
+          [{"event": "tap", "control": "dup_2"}, {"event": "state", "control": "dup_2", "status": "Edited 2"}]
+        ],
+        "errors_ok_when_no_input": true
+      },
+      "driver": {
+        "equivalent": false,
+        "note": "WebDriver's first match for a label is not a verified single hit.",
+        "setup": [],
+        "timed": [{"op": "find_click", "control": "dup_0", "by": "label", "label": "Edit"}]
+      }
+    },
+    {
+      "id": "moving_target_twice",
+      "title": "Tap an element that slides after each tap, twice by the ref it just returned",
+      "group": "micro",
+      "requires": ["moving"],
+      "start": "home",
+      "setup": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "timed": [
+        {"tool": "tap", "target": {"control": "btn_moving", "by": "ref"}, "args": {"return_ui": true}},
+        {"tool": "tap", "target": {"control": "btn_moving", "by": "ref"}, "args": {"return_ui": true}}
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_moving"},
+          {"event": "state", "control": "btn_moving", "status": "Moved {next:btn_moving}"},
+          {"event": "tap", "control": "btn_moving"},
+          {"event": "state", "control": "btn_moving", "status": "Moved {next:btn_moving+1}"}
+        ],
+        "ui": {"values": {"status": "Moved {next:btn_moving+1}"}, "present": ["btn_moving"]}
+      },
+      "driver": {
+        "equivalent": true,
+        "setup": [{"op": "find", "control": "btn_moving"}, {"op": "find", "control": "status"}],
+        "timed": [
+          {"op": "click", "control": "btn_moving"},
+          {"op": "click", "control": "btn_moving"},
+          {"op": "wait_attr", "control": "status", "attr": "label", "equals": "Moved {next:btn_moving+1}"},
+          {"op": "source"}
+        ]
+      }
+    },
+    {
+      "id": "reorder_then_tap_label",
+      "title": "Reverse a list, then tap an item by label at its new position",
+      "group": "micro",
+      "requires": ["reorder"],
+      "start": "reorder",
+      "timed": [
+        {"tool": "tap", "target": {"control": "btn_shuffle", "by": "identifier"}, "args": {"return_ui": true}},
+        {
+          "tool": "tap",
+          "target": {"control": "item_Alpha", "by": "label"},
+          "wait_for": {"control": "order_status", "label": "Picked Alpha", "timeout_ms": 3000}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "btn_shuffle"},
+          {"event": "state", "control": "btn_shuffle", "order": "{order_after_reverse}"},
+          {"event": "tap", "control": "item_Alpha"},
+          {"event": "state", "control": "item_Alpha", "status": "Picked Alpha", "order": "{order_after_reverse}"}
+        ],
+        "ui_at": {"0": {"order_items": "{order_after_reverse}", "present": ["item_Alpha", "item_Echo", "btn_shuffle"]}}
+      },
+      "driver": {
+        "equivalent": false,
+        "note": "The page source is read after the label tap, so the order check sees the post-tap tree.",
+        "setup": [{"op": "find", "control": "order_status"}],
+        "timed": [
+          {"op": "find_click", "control": "btn_shuffle"},
+          {"op": "find_click", "control": "item_Alpha", "by": "label"},
+          {"op": "wait_attr", "control": "order_status", "attr": "label", "equals": "Picked Alpha"}
+        ]
+      }
+    },
+    {
+      "id": "web_tap_in_page",
+      "title": "Tap a button inside a web view, verified new text",
+      "group": "micro",
+      "requires": ["web"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "web_btn_now", "by": "label"},
+          "wait_for": {"label": "Web now {next:web_btn_now}", "timeout_ms": 3000},
+          "args": {"return_ui": true}
+        }
+      ],
+      "expect": {
+        "log": [
+          {"event": "tap", "control": "web_btn_now"},
+          {"event": "state", "control": "web_btn_now", "status": "Web now {next:web_btn_now}"}
+        ],
+        "ui": {
+          "present": ["btn_now", "btn_later", "btn_overlay", "web_btn_now", "web_btn_later"],
+          "present_labels": ["Web now {next:web_btn_now}"],
+          "absent_labels": ["Web ready"]
+        }
+      },
+      "driver": {
+        "equivalent": false,
+        "note": "WebDriver reaches web content only through a webview context switch.",
+        "setup": [],
+        "timed": []
+      }
+    },
+    {
+      "id": "web_overlay_covers_native",
+      "title": "Open a web page over native buttons: no native control may show through",
+      "group": "micro",
+      "requires": ["overlay"],
+      "start": "home",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "btn_overlay", "by": "identifier"},
+          "wait_for": {"control": "web_confirm", "timeout_ms": 5000},
+          "args": {"return_ui": true}
+        }
+      ],
+      "expect": {
+        "log": [{"event": "tap", "control": "btn_overlay"}],
+        "screen": "export",
+        "ui": {
+          "present_labels": [
+            "Export options",
+            "Document title",
+            "Include footnotes",
+            "Use portrait layout",
+            "Include page numbers",
+            "Page order",
+            "Use color",
+            "Paper size",
+            "Awaiting confirmation",
+            "Confirm export"
+          ],
+          "absent": ["btn_now", "btn_later", "btn_overlay"]
+        }
+      },
+      "driver": {"equivalent": false, "note": "WebDriver's native context has no web content.", "setup": [], "timed": []}
+    },
+    {
+      "id": "settings_describe",
+      "title": "iOS Settings: read the full UI",
+      "group": "read_mostly",
+      "requires": ["settings"],
+      "start": "settings",
+      "timed": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "expect": {"ui": {"present_labels": "$settings_labels", "unique_refs": true}},
+      "driver": {"equivalent": true, "setup": [], "timed": [{"op": "source"}]}
+    },
+    {
+      "id": "settings_open_general",
+      "title": "iOS Settings: open General, wait for About",
+      "group": "read_mostly",
+      "requires": ["settings"],
+      "start": "settings",
+      "timed": [
+        {
+          "tool": "tap",
+          "args": {"label": "General", "wait_for": {"label": "About", "timeout_ms": 5000}, "return_ui": true}
+        }
+      ],
+      "expect": {"ui": {"present_labels": ["About"], "unique_refs": true}},
+      "driver": {
+        "equivalent": false,
+        "note": "ground truth is the screen content only",
+        "setup": [],
+        "timed": [{"op": "find_click_label", "label": "General"}, {"op": "wait_label", "label": "About"}, {"op": "source"}]
+      },
+      "teardown": [{"tool": "go_back"}]
+    },
+    {
+      "id": "safari_page_tap",
+      "title": "Safari: tap a button on a local page, ground truth is the page's own request log",
+      "group": "read_mostly",
+      "requires": ["safari"],
+      "start": "safari",
+      "timed": [
+        {
+          "tool": "tap",
+          "args": {"label": "Send hit", "wait_for": {"label": "Hits: {next:hit}", "timeout_ms": 5000}, "return_ui": true}
+        }
+      ],
+      "expect": {"log": [{"event": "tap", "control": "hit"}], "ui": {"present_labels": ["Send hit", "Hits: {next:hit}"]}},
+      "driver": {"equivalent": false, "note": "Safari is a web context for WebDriver.", "setup": [], "timed": []}
+    },
+    {
+      "id": "lakeside_native_describe",
+      "title": "Lakeside (native): read the full UI",
+      "group": "read_mostly",
+      "requires": ["lakeside"],
+      "start": "lakeside",
+      "timed": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "expect": {"ui": {"present": ["sign_out", "stay_lakeside_cabin", "check_in", "house_rules"], "unique_refs": true}},
+      "driver": {"equivalent": true, "setup": [], "timed": [{"op": "source"}]},
+      "setup": [{"tool": "tap", "args": {"identifier": "back", "wait_for": {"identifier": "house_rules", "timeout_ms": 8000}}}],
+      "teardown": []
+    },
+    {
+      "id": "lakeside_web_rules",
+      "title": "Lakeside (web): open the house rules, agree, check every line once",
+      "group": "read_mostly",
+      "requires": ["lakeside"],
+      "start": "lakeside",
+      "timed": [
+        {
+          "tool": "tap",
+          "target": {"control": "house_rules", "by": "identifier"},
+          "wait_for": {"label": "I agree", "timeout_ms": 5000},
+          "args": {"return_ui": true}
+        },
+        {
+          "tool": "tap",
+          "args": {"label": "I agree", "wait_for": {"label": "Agreed", "timeout_ms": 5000}, "return_ui": true}
+        }
+      ],
+      "expect": {
+        "ui_at": {
+          "0": {
+            "present_labels": [
+              "Check in after 3 pm",
+              "The key is in the lockbox by the dock.",
+              "Quiet after 10 pm",
+              "Sound carries across the water.",
+              "Boats back by dusk",
+              "Life jackets hang in the boathouse.",
+              "Leave the stove cold",
+              "Let the fire burn out before you go.",
+              "Please read and agree before you arrive.",
+              "I agree"
+            ],
+            "absent_labels": ["Agreed"]
+          },
+          "1": {
+            "present_labels": ["Check in after 3 pm", "Thanks. See you at the lake.", "Agreed"],
+            "absent_labels": ["I agree", "Please read and agree before you arrive."]
+          }
+        }
+      },
+      "driver": {"equivalent": false, "note": "web content is not in WebDriver's native tree", "setup": [], "timed": []},
+      "setup": [{"tool": "tap", "args": {"identifier": "back", "wait_for": {"identifier": "house_rules", "timeout_ms": 8000}}}],
+      "teardown": []
+    },
+    {
+      "id": "android_settings_describe",
+      "title": "Android Settings: read the full UI",
+      "group": "read_mostly",
+      "requires": ["android-settings"],
+      "start": "settings",
+      "timed": [{"tool": "describe_ui", "args": {"refs": true, "format": "json"}}],
+      "expect": {"ui": {"present_labels": "$settings_labels", "unique_refs": true}},
+      "driver": {"equivalent": true, "setup": [], "timed": [{"op": "source"}]}
+    },
+    {
+      "id": "android_settings_open",
+      "title": "Android Settings: open Network & internet, wait for Internet",
+      "group": "read_mostly",
+      "requires": ["android-settings"],
+      "start": "settings",
+      "timed": [
+        {
+          "tool": "tap",
+          "args": {"label": "Network & internet", "wait_for": {"label": "Internet", "timeout_ms": 5000}, "return_ui": true}
+        }
+      ],
+      "expect": {"ui": {"present_labels": ["Internet"], "unique_refs": true}},
+      "driver": {
+        "equivalent": false,
+        "note": "ground truth is the screen content only",
+        "setup": [],
+        "timed": [
+          {"op": "find_click_label", "label": "Network & internet"},
+          {"op": "wait_label", "label": "Internet"},
+          {"op": "source"}
+        ]
+      },
+      "teardown": [{"tool": "go_back"}]
+    }
+  ]
+}
