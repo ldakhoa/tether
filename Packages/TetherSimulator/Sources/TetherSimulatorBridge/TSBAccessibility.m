@@ -490,10 +490,14 @@ static TSBAXSample TSBAXSamplePoint(TSBAXSampler *sampler, NSPoint point) {
         if (unplacedSpace) sampler->unplaced[@(sampler->found.count)] = unplacedSpace;
         [sampler->found addObject:node];
     }
-    // Over empty parts of web content the hit test answers with some element elsewhere on the
-    // page, so a known element only marks the cell when it is at the point itself.
-    BOOL atPoint = NSPointInRect(point, NSInsetRect(node.frame, -2, -2));
-    return isNew || (atPoint && node.pid != sampler->rootPID) ? TSBAXSampleWorthACloserLook : TSBAXSampleNothingNew;
+    // WebKit maps whitespace to a nearby text run. Refine the cells touching
+    // that run, including lines between two coarse probes. Counting a distant
+    // hit in every blank cell can exhaust the budget before the page ends.
+    if (isNew) return TSBAXSampleWorthACloserLook;
+    if (node.pid == sampler->rootPID) return TSBAXSampleNothingNew;
+    CGFloat margin = node.webContent ? TSBAXCoarseStep / 2 : 2;
+    return NSPointInRect(point, NSInsetRect(node.frame, -margin, -margin))
+        ? TSBAXSampleWorthACloserLook : TSBAXSampleNothingNew;
 }
 
 /// Whether some element on screen came from a window drawn somewhere other than its own space
@@ -519,7 +523,9 @@ static TSBAXNode *_Nullable TSBAXForeignAt(id translator, NSString *token, unsig
     TSBAXNode *hit = TSBAXHitPlaced(translator, token, displayID, point, offsets, NULL);
     if (!hit || hit.pid == rootPID || hit.pid == 0) return nil;
     if ([keys containsObject:TSBAXKey(hit.role, hit.label, hit.frame)]) return nil;
-    return NSPointInRect(point, NSInsetRect(hit.frame, -2, -2)) ? hit : nil;
+    // A WebContent hit owns the input even if AX describes text next to it.
+    // It can cover a native control that still appears in the app's AX tree.
+    return NSPointInRect(point, NSInsetRect(hit.frame, -2, -2)) || hit.webContent ? hit : nil;
 }
 
 /// Leaves of the tree hidden behind another process's elements. Five probes decide whether
@@ -540,9 +546,14 @@ static NSSet<TSBAXNode *> *TSBAXOccludedLeaves(id translator, NSString *token, T
         if (context.timedOut || CFAbsoluteTimeGetCurrent() > stop) break;
         NSPoint centre = NSMakePoint(NSMidX(leaf.frame), NSMidY(leaf.frame));
         TSBAXNode *cover = TSBAXForeignAt(translator, token, context.displayID, centre, root.pid, keys, offsets);
-        // Content another process draws inside the element (a Home Screen widget's) does not
-        // hide it: the element hosts it.
-        if (cover && !CGRectContainsRect(NSInsetRect(leaf.frame, -1, -1), cover.frame)) [occluded addObject:leaf];
+        // Keep containers hosting remote children (e.g. widgets). Native leaves
+        // behind a web page must not mask its grid, even if the returned text
+        // fits entirely inside the leaf.
+        if (!cover) continue;
+        BOOL webOverlay = leaf.pid == root.pid && !TSBAXIsContainerRole(leaf.role) && cover.webContent;
+        if (webOverlay || !CGRectContainsRect(NSInsetRect(leaf.frame, -1, -1), cover.frame)) {
+            [occluded addObject:leaf];
+        }
     }
     return occluded;
 }

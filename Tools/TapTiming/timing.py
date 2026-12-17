@@ -342,6 +342,45 @@ def check_freshness(client, events):
     print("Passed six immediate reads, delayed Cancel and stale ref rejection")
 
 
+def first_response(client, handle, inline):
+    if inline:
+        return client.call("tap", ref=handle, return_ui=True)["ui"]["elements"]
+    client.text("tap", ref=handle)
+    return client.call("describe_ui", refs=True, format="json")["elements"]
+
+
+def check_web_overlay(client):
+    """Turn a warm native screen into a web page without removing the underlying buttons."""
+    client.initialize()
+    lines = ["Export options", "Document title", "Include footnotes", "Use portrait layout",
+             "Include page numbers", "Page order", "Use color", "Paper size"]
+    before, after = ["Awaiting confirmation", "Confirm export"], ["Export complete", "Exported"]
+
+    def verify(items, done):
+        labels = [e.get("label") for e in items]
+        wanted, obsolete = (after, before) if done else (before, after)
+        wrong = [s for s in lines + wanted if labels.count(s) != 1]
+        old = [s for s in obsolete if s in labels]
+        covered = [e["identifier"] for e in items if re.fullmatch(r"c[0-9]", e.get("identifier") or "")]
+        if wrong or old or covered:
+            raise RuntimeError(f"Missing or duplicate {wrong}, obsolete {old}, covered buttons {covered}")
+        button = next(e for e in items if e.get("label") == wanted[1])
+        if button["role"] != "Button" or button["enabled"] != (not done):
+            raise RuntimeError("Incorrect export button state")
+        return button["ref"]
+
+    for inline in (True, False):
+        simctl("launch", "--terminate-running-process", client.device, BUNDLE, "-LabStress", "-LabWeb")
+        client.text("wait_for", identifier="c7", timeout_ms=12000)
+        if client.read_controls() != "Step 0" or not client.tap({"ref": client.handles["c0"]}, "Step 1 c0", True):
+            raise RuntimeError("Expected the initial native transition")
+        client.read_controls()
+
+        ref = verify(first_response(client, client.handles["c7"], inline), False)
+        verify(first_response(client, ref, inline), True)
+        print("Passed overlay", "return_ui" if inline else "tap then describe_ui")
+
+
 def check_webview(client):
     """Use the bundled Lakeside page. Inspect the first response without retrying in the client."""
     labels = [
@@ -374,15 +413,9 @@ def check_webview(client):
     client.text("wait_for", identifier="save_favorite", timeout_ms=12000)
     home = client.call("tap", identifier="back", wait_for={"identifier": "house_rules"}, return_ui=True)
     for inline in (True, False):
-        def tap(handle):
-            if inline:
-                return client.call("tap", ref=handle, return_ui=True)["ui"]["elements"]
-            client.text("tap", ref=handle)
-            return client.call("describe_ui", refs=True, format="json")["elements"]
-
-        opened = tap(ref(home["ui"]["elements"], "identifier", "house_rules"))
+        opened = first_response(client, ref(home["ui"]["elements"], "identifier", "house_rules"), inline)
         verify(opened, False)
-        changed = tap(ref(opened, "label", "I agree"))
+        changed = first_response(client, ref(opened, "label", "I agree"), inline)
         verify(changed, True)
         home = client.call("tap", identifier="back", wait_for={"identifier": "house_rules"}, return_ui=True)
         if any(e.get("label") in labels + before + after for e in home["ui"]["elements"]):
@@ -401,6 +434,7 @@ def main():
     parser.add_argument("--second-block", action="store_true")
     parser.add_argument("--full-ui", action="store_true")
     parser.add_argument("--check-freshness", action="store_true", help="Verify immediate and delayed UIKit updates")
+    parser.add_argument("--check-web-overlay", action="store_true", help="Open a web page over native controls")
     parser.add_argument("--check-webview", action="store_true", help="Verify the first read on the Lakeside demo page")
     parser.add_argument("--sequence", action="store_true", help="Verify six ID taps with a final full screen")
     parser.add_argument("--stream-cli", metavar="TETHER_PATH", help="Use streaming replay for the sequence")
@@ -417,16 +451,15 @@ def main():
         parser.error("--mobile-tap requires --driver and --coordinates")
     if args.stream_cli and not (args.sequence and args.mcp):
         parser.error("--stream-cli requires --mcp and --sequence")
-    if args.sequence and (args.install or args.by_ref or args.coordinates or args.full_ui or args.check_webview):
+    checks = [args.check_freshness, args.check_webview, args.check_web_overlay]
+    if args.sequence and (args.install or args.by_ref or args.coordinates or args.full_ui):
         parser.error("--sequence uses its own selectors and final UI check")
-    if args.check_freshness and (not args.mcp or args.sequence or args.check_webview or args.by_ref
-                                 or args.coordinates or args.full_ui):
-        parser.error("--check-freshness requires --mcp and uses its own selectors and checks")
-    if args.check_webview:
-        if not args.mcp:
-            parser.error("--check-webview requires --mcp")
+    if any(checks) and (sum(checks) > 1 or not args.mcp or args.sequence or args.by_ref
+                        or args.coordinates or args.full_ui):
+        parser.error("use one check with --mcp and no selector, sequence or screen options")
+    if args.check_webview or args.check_web_overlay:
         with contextlib.closing(MCP(args.mcp, args.device)) as client:
-            return check_webview(client)
+            return check_webview(client) if args.check_webview else check_web_overlay(client)
     if args.install:
         return install(args.device)
     if not 1 <= args.count <= 1000:

@@ -1,4 +1,5 @@
 import UIKit
+import WebKit
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {}
@@ -70,11 +71,33 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
     }
 
+    // Leave the native buttons in the hierarchy behind the page. WebKit
+    // returns nearby text for hits on whitespace between the visible lines.
+    private func showExportOptions() {
+        guard let view = window?.rootViewController?.view else { return }
+        let web = WKWebView(frame: CGRect(x: 0, y: 128, width: view.bounds.width, height: 610))
+        view.addSubview(web)
+        web.loadHTMLString("""
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+              body { font: 21px system-ui; margin:24px }
+              p, button { display:block; width:100%; height:52px; margin:0; font-size:20px; }
+            </style>
+            <h1>Export options</h1>
+            <p>Document title</p><p>Include footnotes</p><p>Use portrait layout</p><p>Include page numbers</p>
+            <p>Page order</p><p>Use color</p><p>Paper size</p>
+            <p id="ready">Awaiting confirmation</p>
+            <button onclick="document.getElementById('ready').innerText='Export complete';
+                this.innerText='Exported';this.disabled=true">Confirm export</button>
+            """, baseURL: nil)
+    }
+
     @objc func tapped(_ button: UIButton) {
         steps += 1
         let n = steps
         let i = button.tag
         record("tap", n, i)
+        if i == 7 && ProcessInfo.processInfo.arguments.contains("-LabWeb") { showExportOptions() }
         if stress && i == 8 { return }
         if stress && i == 6 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { self.render(n, i) }

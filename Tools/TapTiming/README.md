@@ -97,6 +97,17 @@ with an obsolete ref must fail without sending another input.
 Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/tether-mcp --check-freshness
 ```
 
+## Check a WebView over native buttons
+
+Install RouteStudy from this checkout. This check relaunches it with a local export page.
+After a native tap it covers all ten UIKit buttons with a new WKWebView. The check rejects
+missing or duplicate lines, stale button states and native buttons exposed through the page.
+It checks the first inline response and an immediate separate read without a page retry.
+
+```sh
+Scripts/heavy.sh python3 Tools/TapTiming/timing.py "$UDID" --mcp Core/build/tether-mcp --check-web-overlay
+```
+
 ## Check the first WebView response
 
 With the same host and dedicated simulator, install the [Lakeside sample](../LakesideDemo).
