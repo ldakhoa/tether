@@ -15,14 +15,14 @@ use super::exec::Executor;
 use super::review::ReviewCall;
 use super::tether_app::TetherCall;
 use super::watch::WatchRuns;
-use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput};
+use super::{Content, Tool, ToolFailure, ToolHost, ToolOutput, steps};
 use crate::activity::ActivityRecorder;
 use crate::device::current_cancellation;
 use crate::host::{
     ActivityOutcome, AgentClient, ApprovalDecision, ApprovalRequest, HandoffOutcome, HandoffReason,
     HandoffRequest,
 };
-use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform};
+use crate::model::{DeviceDescriptor, DeviceKind, DevicePlatform, UiElement};
 use crate::review::{ReviewHostOutcome, ReviewRequest, build_review_tool_output};
 use crate::terminal::{CallerTerminal, NOBODY_HERE_PREFIX, Question, Reply};
 use crate::window::WindowAction;
@@ -906,45 +906,22 @@ impl ToolSession {
         };
         let total = steps.len();
         let mut content = Vec::new();
+        let mut skipped = Vec::new();
         for (index, step) in steps.iter().enumerate() {
             let number = index + 1;
-            let mut recorder = ActivityRecorder::new(
-                self.host.observer.clone(),
-                self.client(),
-                step.parsed.tool.name(),
-            );
+            let last = number == total;
+            let name = step.parsed.tool.name();
+            let mut recorder =
+                ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
             recorder.begin(step.parsed.call.summary(), device.map(|d| d.id.clone()));
             let result = {
                 let recorder = Mutex::new(&mut recorder);
                 let progress = |line: String| locked(&recorder).progress(line);
                 let note = |line: String| locked(&recorder).note(line);
-                self.run_one(&step.parsed, device, true, &progress, &note)
-                    .await
+                self.batch_step(step, device, &progress, &note).await
             };
-            match result {
-                Ok(output) => {
-                    recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
-                    // The last action already acquired the matching tree under the
-                    // device lock. Forward its JSON unchanged, without a second read.
-                    if return_ui && number == total {
-                        let mut result = output;
-                        result.content.extend(content);
-                        return Ok(result);
-                    }
-                    let text = output.joined_text();
-                    content.push(Content::Text(format!(
-                        "Step {number} ({}): {text}",
-                        step.parsed.tool.name()
-                    )));
-                    if step.include_image {
-                        content.extend(
-                            output
-                                .content
-                                .into_iter()
-                                .filter(|c| matches!(c, Content::Image { .. })),
-                        );
-                    }
-                }
+            let outcome = match result {
+                Ok(outcome) => outcome,
                 Err(ToolFailure::Cancelled) => {
                     Self::finish_failure(&mut recorder, ToolFailure::Cancelled, false);
                     return Err(ToolFailure::Cancelled);
@@ -957,8 +934,7 @@ impl ToolSession {
                         step.parsed.call.carries_typed_text(),
                     );
                     content.push(Content::Text(format!(
-                        "Stopped at step {number} of {total} ({}): {message}",
-                        step.parsed.tool.name()
+                        "Stopped at step {number} of {total} ({name}): {message}"
                     )));
                     return Ok(ToolOutput {
                         content,
@@ -966,22 +942,218 @@ impl ToolSession {
                         is_error: true,
                     });
                 }
+            };
+            let output = match outcome {
+                StepOutcome::Ran(output) => {
+                    recorder.finish(ActivityOutcome::Succeeded, output.summary.clone());
+                    // The last action already acquired the matching tree under the
+                    // device lock. Forward its JSON unchanged, without a second read.
+                    if return_ui && last {
+                        let mut result = output;
+                        result.content.extend(content);
+                        return Ok(result);
+                    }
+                    output
+                }
+                StepOutcome::Skipped { reason, tree } => {
+                    let text = format!("Skipped: {reason}.");
+                    recorder.finish(ActivityOutcome::Succeeded, Some(text.clone()));
+                    skipped.push(number);
+                    if return_ui && last {
+                        // Nothing was sent after the read that decided the skip, so that read
+                        // is the screen as it is now.
+                        let device = device.expect("a step with when has a device");
+                        let action = format!("Step {number} ({name}) skipped: {reason}.");
+                        let mut screen = vec![Content::Text(steps::final_screen(
+                            &self.host,
+                            &device.id,
+                            tree,
+                            step.ui_interactive_only,
+                            &action,
+                            true,
+                        ))];
+                        screen.extend(content);
+                        return Ok(ToolOutput {
+                            content: screen,
+                            summary: None,
+                            is_error: false,
+                        });
+                    }
+                    content.push(Content::Text(format!("Step {number} ({name}): {text}")));
+                    continue;
+                }
+                StepOutcome::Repeated { output, tree } => {
+                    let text = output.joined_text();
+                    recorder.finish(ActivityOutcome::Succeeded, Some(text.clone()));
+                    if return_ui && last {
+                        let device = device.expect("a repeated step has a device");
+                        let mut screen = vec![Content::Text(steps::final_screen(
+                            &self.host,
+                            &device.id,
+                            tree,
+                            step.ui_interactive_only,
+                            &text,
+                            false,
+                        ))];
+                        screen.extend(content);
+                        return Ok(ToolOutput {
+                            content: screen,
+                            summary: output.summary,
+                            is_error: false,
+                        });
+                    }
+                    output
+                }
+            };
+            let text = output.joined_text();
+            content.push(Content::Text(format!("Step {number} ({name}): {text}")));
+            if step.include_image {
+                content.extend(
+                    output
+                        .content
+                        .into_iter()
+                        .filter(|c| matches!(c, Content::Image { .. })),
+                );
             }
         }
-        content.insert(
-            0,
-            Content::Text(if total == 1 {
-                "Ran 1 step.".into()
-            } else {
-                format!("Ran all {total} steps.")
-            }),
-        );
+        let header = match (total, skipped.len()) {
+            (1, 0) => "Ran 1 step.".into(),
+            (_, 0) => format!("Ran all {total} steps."),
+            (_, count) => {
+                let list = skipped
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let noun = if count == 1 { "step" } else { "steps" };
+                format!(
+                    "Ran {} of {total} steps; skipped {noun} {list}, whose when condition did not hold.",
+                    total - count
+                )
+            }
+        };
+        content.insert(0, Content::Text(header));
         Ok(ToolOutput {
             content,
             summary: None,
             is_error: false,
         })
     }
+
+    /// One step of a batch: its `when` judged on a live read, then the step itself, once or
+    /// under `repeat_until`.
+    async fn batch_step(
+        &self,
+        step: &BatchStep,
+        device: Option<&DeviceDescriptor>,
+        progress: &(dyn Fn(String) + Send + Sync),
+        note: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<StepOutcome, ToolFailure> {
+        if step.when.is_none() && step.repeat_until.is_none() {
+            return self
+                .run_one(&step.parsed, device, true, progress, note)
+                .await
+                .map(StepOutcome::Ran);
+        }
+        let device = device.ok_or_else(|| {
+            ToolFailure::Invalid("when and repeat_until need a device to read.".into())
+        })?;
+        let session = steps::live_session(&self.host, device).await?;
+        let session = session.as_ref();
+        let mut judged = None;
+        if let Some(condition) = &step.when {
+            let (held, tree) = steps::judge(session, condition).await?;
+            if !held {
+                let waited = if condition.timeout_ms > 0 {
+                    format!(" within {} ms", condition.timeout_ms)
+                } else {
+                    String::new()
+                };
+                let reason = format!("{}{waited}", steps::describe_unmet(condition));
+                return Ok(StepOutcome::Skipped { reason, tree });
+            }
+            judged = Some(tree);
+        }
+        let Some(repeat) = &step.repeat_until else {
+            return self
+                .run_one(&step.parsed, Some(device), true, progress, note)
+                .await
+                .map(StepOutcome::Ran);
+        };
+        let condition = &repeat.condition;
+        let wanted = steps::describe(condition);
+        let mut before = match judged {
+            Some(tree) => tree,
+            None => steps::read(session).await?,
+        };
+        if steps::holds(condition, &before) {
+            return Ok(StepOutcome::Repeated {
+                output: ToolOutput::text(format!("Ran 0 times: {wanted} already.")),
+                tree: before,
+            });
+        }
+        let max = usize::from(repeat.max_times);
+        let mut last = String::new();
+        for run in 1..=max {
+            progress(format!(
+                "{} (run {run} of at most {max})",
+                step.parsed.call.summary()
+            ));
+            let output = self
+                .run_one(&step.parsed, Some(device), true, progress, note)
+                .await
+                .map_err(|failure| match failure {
+                    ToolFailure::Failed(message) => {
+                        ToolFailure::Failed(format!("Run {run}: {message}"))
+                    }
+                    other => other,
+                })?;
+            last = output.joined_text();
+            if output.is_error {
+                return Err(ToolFailure::Failed(format!("Run {run}: {last}")));
+            }
+            match steps::after_run(session, &before, condition, run).await? {
+                steps::AfterRun::Met(tree) => {
+                    let ran = if run == 1 {
+                        "Ran once".to_owned()
+                    } else {
+                        format!("Ran {run} times")
+                    };
+                    return Ok(StepOutcome::Repeated {
+                        output: ToolOutput::text(format!(
+                            "{ran}, until {wanted}. Last run: {last}"
+                        ))
+                        .with_summary(format!("{ran} until {wanted}")),
+                        tree,
+                    });
+                }
+                steps::AfterRun::Unchanged => {
+                    return Err(ToolFailure::Failed(format!(
+                        "Run {run} left the screen unchanged, so it was not sent again; {wanted} still does not hold. Last run: {last}"
+                    )));
+                }
+                steps::AfterRun::Changed(tree) => before = tree,
+            }
+        }
+        Err(ToolFailure::Failed(format!(
+            "Ran {max} times (max_times) and {wanted} still does not hold. Last run: {last}"
+        )))
+    }
+}
+
+/// What one batch step did.
+enum StepOutcome {
+    Ran(ToolOutput),
+    /// Its `when` did not hold on `tree`, the live read that judged it.
+    Skipped {
+        reason: String,
+        tree: UiElement,
+    },
+    /// It ran under `repeat_until`, and `tree` is the live read on which the condition held.
+    Repeated {
+        output: ToolOutput,
+        tree: UiElement,
+    },
 }
 
 /// The launch option that answers `request` ahead of time on a host that takes one (the standalone

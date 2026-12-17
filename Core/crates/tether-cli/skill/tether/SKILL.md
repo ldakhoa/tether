@@ -78,8 +78,8 @@ way to reach the device. Argument lists for every tool are in `reference.md` nex
 - On iOS Simulator, use `set_picker_value` on a `PickerWheel` ref, e.g.
   `{"ref":"@e4","value":"9","return_ui":true}`. Recheck the other columns before saving.
 - Use `batch` for a known sequence. Set `device` once. Give each step a `tool`, `arguments`
-  and an optional `wait_for` condition for the expected transition. Use `return_ui` on
-  the batch to get fresh refs from the last action. Stop and inspect any failed step.
+  and an optional `wait_for` condition for the expected transition. Use `return_ui` on the batch to get fresh refs from the last action. Stop and inspect any failed step.
+  A step's `when` runs it only if something is on screen (a dialog to dismiss, a switch whose `value` is `"0"`); `repeat_until` with `max_times` repeats it until something appears (`Next` until `Get Started`). Both judge live reads.
 - For adaptive CLI clients use `tether replay - --stream`. Send one trusted JSON call per
   line and read one result before deciding what to send next. A newline commits a call.
   Regular replay checks the whole script first.

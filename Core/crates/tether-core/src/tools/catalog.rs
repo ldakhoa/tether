@@ -1018,7 +1018,7 @@ impl Tool {
                 "Ask the person at this Mac to do something only a person can (Face ID, a passcode, a sign-in, a purchase, a captcha) and wait until they say it is done or decline."
             }
             Self::Batch => {
-                "Run steps in order on one device. Use per-action wait_for to verify transitions, and return_ui on the batch for the final screen. Stops at the first failed step."
+                "Run steps in order on one device. Use per-action wait_for to verify transitions, and return_ui on the batch for the final screen. A step with when runs only if its element condition holds on a live read (otherwise it is skipped and the batch goes on); a step with repeat_until runs again, at most max_times, until its condition holds, and stops if a run leaves the screen unchanged. Stops at the first failed step."
             }
             Self::LookinStatus => {
                 "Report which running apps on the device expose LookinServer (a debugging framework apps embed in Debug builds), with each one's LookinServer version and whether it is in the foreground; the lookin_ tools inspect those apps' UIKit views."
@@ -2354,6 +2354,8 @@ impl Tool {
                                     "tool": {"type": "string", "description": "Tool name, e.g. \"tap\". batch and request_user cannot be steps."},
                                     "arguments": {"type": "object", "description": "The tool's arguments, without device."},
                                     "wait_for": action_condition(),
+                                    "when": when_condition(),
+                                    "repeat_until": repeat_condition(),
                                     "include_image": {"type": "boolean", "description": "Return the image this step produces, for a step that takes a screenshot; other steps have none. Only the last step's is returned by default."},
                                 },
                                 "required": ["tool"],
@@ -2408,6 +2410,53 @@ pub(super) fn action_condition() -> Value {
             "gone": boolean("Wait for disappearance instead."),
             "timeout_ms":{"type":"integer","minimum":0,"maximum":600000,"default":5000}
         }
+    })
+}
+
+/// The selector fields every step condition shares with `wait_for`.
+fn condition_fields() -> Map<String, Value> {
+    props(&[
+        ("label", string("Exact label.")),
+        ("identifier", string("Accessibility identifier.")),
+        ("value", string("Exact value.")),
+        ("role", string("Accessibility role.")),
+        ("state", choice("Required state.", super::targeting::STATES)),
+    ])
+}
+
+/// A batch step's `when`.
+pub(super) fn when_condition() -> Value {
+    let mut properties = condition_fields();
+    properties.insert(
+        "gone".into(),
+        boolean("Run the step only when no such element is there."),
+    );
+    properties.insert(
+        "timeout_ms".into(),
+        json!({"type":"integer","minimum":0,"maximum":600000,"default":0,"description":"How long to wait for the condition to hold before skipping the step. 0 judges once."}),
+    );
+    json!({
+        "type":"object", "additionalProperties":false, "minProperties":1,
+        "description":"Run the step only if an element matching all fields is on screen, judged on a live read taken right before the step. Otherwise the step is skipped, reported as skipped, and the batch goes on.",
+        "properties": properties,
+    })
+}
+
+/// A batch step's `repeat_until`.
+pub(super) fn repeat_condition() -> Value {
+    let mut properties = condition_fields();
+    properties.insert(
+        "gone".into(),
+        boolean("Repeat until no such element is there."),
+    );
+    properties.insert(
+        "max_times".into(),
+        json!({"type":"integer","minimum":1,"maximum":super::call::MAX_REPEAT_TIMES,"description":"The most times the step may run. Required."}),
+    );
+    json!({
+        "type":"object", "additionalProperties":false, "minProperties":2, "required":["max_times"],
+        "description":"Run the step until an element matching all fields is on screen, judged on live reads before the first run (zero runs when it already holds) and after each run once the screen has changed and come to rest. A run that leaves the screen unchanged stops the batch instead of sending the input again. Not with wait_for, return_ui or return_diff on the step.",
+        "properties": properties,
     })
 }
 

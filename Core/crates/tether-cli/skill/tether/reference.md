@@ -192,6 +192,14 @@ Tether may offer more tools than this file lists.
   that supports postconditions. `return_ui` on the batch requests the final action’s
   snapshot in the first JSON content block. End on an action that supports it.
   A failed step stops the sequence. Nested batches and `request_user` are unavailable.
+  A step's `when` (the `wait_for` fields and `gone`, plus `timeout_ms`, default 0 to judge once)
+  runs it only if the condition holds on a live read right before it; otherwise it is reported
+  as skipped and the batch goes on. A step's `repeat_until` (the same fields, plus a required
+  `max_times` from 1 to 20) runs an action until its condition holds, judged before the first run
+  and after each run once the screen has changed and come to rest; a run that changes nothing
+  stops the batch. Give `repeat_until` without the step's own `wait_for` or screen options.
+  When the last step was skipped or repeated, `return_ui` returns the live screen that decided it,
+  with `"skipped": true` for a skipped one.
 
 ## Alerts on Apple devices and Android system permission dialogs
 

@@ -423,6 +423,9 @@ struct SessionState {
     rotation_supported: bool,
     /// What the UI tree becomes after the next tap, once.
     tree_after_tap: Option<UiElement>,
+    /// What the UI tree becomes after each of the next touches ends, one per touch, after
+    /// `tree_after_tap`.
+    trees_after_touches: VecDeque<UiElement>,
     hit_test_result: Option<UiElement>,
     scripted_hits: VecDeque<Option<UiElement>>,
     native_tap_tree: Option<UiElement>,
@@ -553,6 +556,7 @@ impl FakeSession {
                 screenshot_failure: None,
                 rotation_supported: true,
                 tree_after_tap: None,
+                trees_after_touches: VecDeque::new(),
                 hit_test_result: None,
                 scripted_hits: VecDeque::new(),
                 native_tap_tree: None,
@@ -661,6 +665,11 @@ impl FakeSession {
     /// The tree the next tap leaves behind, once: a screen that changes when touched.
     pub fn set_tree_after_tap(&self, tree: UiElement) {
         self.state().tree_after_tap = Some(tree);
+    }
+
+    /// Each touch that ends from now on turns the tree into the next of `trees`.
+    pub fn set_trees_after_touches(&self, trees: Vec<UiElement>) {
+        self.state().trees_after_touches = trees.into();
     }
 
     pub fn set_native_tap_tree(&self, tree: UiElement) {
@@ -983,7 +992,11 @@ impl DeviceSession for FakeSession {
         self.record(FakeEvent::Touch(phase, at));
         if phase == TouchPhase::Ended {
             let mut state = self.state();
-            if let Some(tree) = state.tree_after_tap.take() {
+            if let Some(tree) = state
+                .tree_after_tap
+                .take()
+                .or_else(|| state.trees_after_touches.pop_front())
+            {
                 state.tree = tree;
             }
         }

@@ -1,0 +1,160 @@
+//! Conditions on batch steps: `when` (run the step only if an element condition holds) and
+//! `repeat_until` (run it again until one holds). Both are judged on live reads of the device's
+//! tree, never on a tree kept from earlier, and a step is never sent again unless a fresh read
+//! shows that the previous run changed the screen and the screen has come to rest.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::json;
+
+use super::ToolFailure;
+use super::ToolHost;
+use super::call::WaitCondition;
+use super::session::unless_cancelled;
+use crate::ax_refs::{self, SnapshotFilter};
+use crate::device::{DeviceSession, pause};
+use crate::model::{DeviceDescriptor, UiElement};
+use crate::ui;
+use crate::upright::UprightSession;
+
+/// The pause between reads while a `when` condition with a timeout is waited for.
+const WHEN_PAUSE: Duration = Duration::from_millis(250);
+/// The pause between reads after a repeated run.
+const AFTER_RUN_PAUSE: Duration = Duration::from_millis(120);
+/// How long a run may leave the tree as it was before it is taken to have done nothing. Taps
+/// often start their animation a frame or two after the finger lifts.
+const NO_CHANGE_WINDOW: Duration = Duration::from_millis(600);
+/// How long the screen may keep changing after a run before the batch stops instead of running
+/// the step again.
+const REST_LIMIT: Duration = Duration::from_secs(3);
+
+/// The device's session, as the executor sees it (upright when the device is turned), so the
+/// frames read here match the ones a step acts on.
+pub(super) async fn live_session(
+    host: &ToolHost,
+    device: &DeviceDescriptor,
+) -> Result<Arc<dyn DeviceSession>, ToolFailure> {
+    Ok(UprightSession::wrap(host.registry.session(&device.id).await?).await)
+}
+
+pub(super) async fn read(session: &dyn DeviceSession) -> Result<UiElement, ToolFailure> {
+    Ok(unless_cancelled(session.ui_tree()).await??)
+}
+
+/// Whether `condition` holds on `tree`: a matching element is there, or with `gone` none is.
+pub(super) fn holds(condition: &WaitCondition, tree: &UiElement) -> bool {
+    ui::matches(&condition.query, tree).is_empty() == condition.gone
+}
+
+/// The condition in words: "an element with label "Allow" is on screen".
+pub(super) fn describe(condition: &WaitCondition) -> String {
+    let what = condition.query.description();
+    if condition.gone {
+        format!("no element with {what} is on screen")
+    } else {
+        format!("an element with {what} is on screen")
+    }
+}
+
+/// Why the condition does not hold: "no element with label "Allow" is on screen".
+pub(super) fn describe_unmet(condition: &WaitCondition) -> String {
+    let what = condition.query.description();
+    if condition.gone {
+        format!("an element with {what} is still on screen")
+    } else {
+        format!("no element with {what} is on screen")
+    }
+}
+
+/// Judges a `when` condition on live reads, waiting up to its `timeout_ms` for it to hold.
+/// Returns whether it held and the last tree read, which is the screen as it is now.
+pub(super) async fn judge(
+    session: &dyn DeviceSession,
+    condition: &WaitCondition,
+) -> Result<(bool, UiElement), ToolFailure> {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(condition.timeout_ms);
+    loop {
+        let tree = read(session).await?;
+        if holds(condition, &tree) {
+            return Ok((true, tree));
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Ok((false, tree));
+        }
+        pause(WHEN_PAUSE.min(deadline - now)).await?;
+    }
+}
+
+/// What the screen did after one run of a repeated step.
+pub(super) enum AfterRun {
+    /// The condition holds on this read.
+    Met(UiElement),
+    /// The tree changed and has come to rest without the condition holding: the step may run
+    /// again, judged from this tree.
+    Changed(UiElement),
+    /// The tree is still the one read before the run.
+    Unchanged,
+}
+
+/// Reads the screen after a run until the condition holds, or the tree has changed and two reads
+/// in a row agree (at rest), or [`NO_CHANGE_WINDOW`] has passed with the tree as it was before.
+pub(super) async fn after_run(
+    session: &dyn DeviceSession,
+    before: &UiElement,
+    condition: &WaitCondition,
+    run: usize,
+) -> Result<AfterRun, ToolFailure> {
+    let start = tokio::time::Instant::now();
+    let mut previous: Option<UiElement> = None;
+    loop {
+        let tree = read(session).await?;
+        if holds(condition, &tree) {
+            return Ok(AfterRun::Met(tree));
+        }
+        if &tree == before {
+            if start.elapsed() >= NO_CHANGE_WINDOW {
+                return Ok(AfterRun::Unchanged);
+            }
+        } else if previous.as_ref() == Some(&tree) {
+            return Ok(AfterRun::Changed(tree));
+        }
+        if start.elapsed() >= REST_LIMIT {
+            return Err(ToolFailure::Failed(format!(
+                "The screen kept changing for {} s after run {run}, so the step was not sent again. Inspect the current UI.",
+                REST_LIMIT.as_secs()
+            )));
+        }
+        previous = Some(tree);
+        pause(AFTER_RUN_PAUSE).await?;
+    }
+}
+
+/// The JSON a batch with `return_ui` returns when its last step did not produce the screen
+/// itself (it was skipped, or repeated): `action` says what happened, `ui` is a fresh ref
+/// snapshot of `tree`, the live read that decided it.
+pub(super) fn final_screen(
+    host: &ToolHost,
+    device_id: &str,
+    tree: UiElement,
+    interactive_only: bool,
+    action: &str,
+    skipped: bool,
+) -> String {
+    let snapshot = ax_refs::lock(&host.ax_refs)
+        .entry(device_id.to_owned())
+        .or_default()
+        .snapshot(
+            tree,
+            SnapshotFilter {
+                interactive_only,
+                include_offscreen: false,
+            },
+        );
+    let mut result = json!({"action": action, "ui": snapshot});
+    if skipped {
+        result["skipped"] = json!(true);
+    }
+    result.to_string()
+}

@@ -135,6 +135,27 @@ The first text block contains the verified final action and UI, followed by earl
 }
 ```
 
+A step can also depend on the screen. `when` runs it only if an element condition holds on a
+live read taken right before the step (the same fields as `wait_for`, with `gone`, judged once
+unless it has a `timeout_ms`); otherwise the step is skipped, the result says so, and the batch goes
+on. `repeat_until` runs a step again until its condition holds, at most `max_times` (1 to 20). The
+condition is judged before the first run, so a step whose condition already holds runs zero times.
+After each run the screen is read until it has changed and come to rest; a run that leaves it
+unchanged stops the batch instead of sending the input again. With `return_ui`, a batch whose last
+step was skipped or repeated returns the live screen that decided it, with `"skipped": true` for a
+skipped step.
+
+```json
+{
+  "steps": [
+    {"tool":"tap","arguments":{"label":"Not Now"},"when":{"label":"Not Now","role":"Button"}},
+    {"tool":"tap","arguments":{"label":"Wi-Fi"},"when":{"label":"Wi-Fi","value":"0"}},
+    {"tool":"tap","arguments":{"label":"Next"},"repeat_until":{"label":"Get Started","max_times":5}}
+  ],
+  "return_ui": true
+}
+```
+
 ## Device and simulator controls
 
 | Command | Where and what it changes |

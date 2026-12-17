@@ -192,6 +192,77 @@ pub struct FillField {
 pub struct BatchStep {
     pub parsed: ParsedCall,
     pub include_image: bool,
+    /// Run the step only when this holds on a live read taken right before it. `timeout_ms` is
+    /// how long to wait for it to hold; 0 judges once.
+    pub when: Option<WaitCondition>,
+    /// Run the step again until this holds, judged on live reads (`timeout_ms` unused).
+    pub repeat_until: Option<RepeatUntil>,
+    /// For the last step of a batch with `return_ui`: limit the returned screen to controls.
+    pub ui_interactive_only: bool,
+}
+
+/// `repeat_until` on a batch step: the condition and the most times the step may run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepeatUntil {
+    pub condition: WaitCondition,
+    pub max_times: u8,
+}
+
+/// The most times `repeat_until` may run one step.
+pub const MAX_REPEAT_TIMES: i64 = 20;
+
+/// Parses a step's `when` or `repeat_until` object: the selector fields of `wait_for`, `gone`, and
+/// for `when` an optional `timeout_ms` (default 0, judge once), for `repeat_until` a required
+/// `max_times`.
+fn step_condition(
+    step: &Args,
+    key: &str,
+) -> Result<Option<(WaitCondition, Option<u8>)>, ToolFailure> {
+    let Some(value) = step.value(key) else {
+        return Ok(None);
+    };
+    let fields = value
+        .as_object()
+        .ok_or_else(|| step.invalid(key, "an object"))?;
+    let repeat = key == "repeat_until";
+    let known = if repeat {
+        super::catalog::repeat_condition()
+    } else {
+        super::catalog::when_condition()
+    };
+    let field = format!("{}.{key}", step.tool);
+    let inner = Args::new(&field, fields);
+    inner.require_known_fields(&known["properties"])?;
+    let query = super::targeting::query(&inner, true, true)?.ok_or_else(|| {
+        ToolFailure::Invalid(format!(
+            "{key}: give a label, identifier, value, role or state."
+        ))
+    })?;
+    let max_times = if repeat {
+        Some(
+            inner
+                .int("max_times", 1, MAX_REPEAT_TIMES)?
+                .ok_or_else(|| {
+                    ToolFailure::Invalid(format!(
+                        "repeat_until needs max_times, from 1 to {MAX_REPEAT_TIMES}."
+                    ))
+                })? as u8,
+        )
+    } else {
+        None
+    };
+    Ok(Some((
+        WaitCondition {
+            query,
+            timeout_ms: if repeat {
+                0
+            } else {
+                inner.int("timeout_ms", 0, 600_000)?.unwrap_or(0) as u64
+            },
+            gone: inner.bool("gone")?.unwrap_or(false),
+        },
+        max_times,
+    )))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1329,6 +1400,30 @@ impl ToolCall {
                             "{tool_name} does not support wait_for."
                         )));
                     }
+                    let when = step_condition(&step, "when")
+                        .map_err(|e| step_error(e.to_string()))?
+                        .map(|(condition, _)| condition);
+                    let repeat_until = step_condition(&step, "repeat_until")
+                        .map_err(|e| step_error(e.to_string()))?
+                        .map(|(condition, max_times)| RepeatUntil {
+                            condition,
+                            max_times: max_times.expect("parsed for repeat_until"),
+                        });
+                    if repeat_until.is_some() {
+                        if !step_tool.supports_observation() {
+                            return Err(step_error(format!(
+                                "{tool_name} cannot repeat: repeat_until works with the actions that support wait_for."
+                            )));
+                        }
+                        if ["wait_for", "return_ui", "return_diff"]
+                            .iter()
+                            .any(|key| arguments.contains_key(*key))
+                        {
+                            return Err(step_error(
+                                "give repeat_until without wait_for, return_ui or return_diff: it reads the screen after every run itself.".into(),
+                            ));
+                        }
+                    }
                     if return_ui && index + 1 == items.len() {
                         if !step_tool.supports_observation() {
                             return Err(step_error(format!(
@@ -1345,14 +1440,26 @@ impl ToolCall {
                         }
                         arguments.insert("return_ui".into(), Value::Bool(true));
                     }
-                    let parsed = ParsedCall::parse(step_tool, &arguments, home)
+                    let mut parsed = ParsedCall::parse(step_tool, &arguments, home)
                         .map_err(|e| step_error(e.to_string()))?;
+                    let ui_interactive_only = parsed
+                        .observation
+                        .as_ref()
+                        .is_some_and(|o| o.interactive_only);
+                    if repeat_until.is_some() {
+                        // Each run is judged by the batch on its own reads, and the screen it
+                        // returns for return_ui is the read that met the condition.
+                        parsed.observation = None;
+                    }
                     let include_image = step
                         .bool("include_image")
                         .map_err(|e| step_error(e.to_string()))?;
                     steps.push(BatchStep {
                         parsed,
                         include_image: include_image.unwrap_or(index + 1 == items.len()),
+                        when,
+                        repeat_until,
+                        ui_interactive_only,
                     });
                 }
                 Self::Batch { steps, return_ui }
