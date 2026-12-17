@@ -123,6 +123,12 @@ pub struct ActionObservation {
     pub diff: bool,
     pub interactive_only: bool,
     pub json: bool,
+    /// For a call without `wait_for` or `settle`: the longest time to wait for the screen to
+    /// come to rest before reading it (the top-level `timeout_ms`). `None` is the default.
+    pub rest_ms: Option<u64>,
+    /// `settle` with `return_ui`: the gesture settles first and returns the snapshot of the
+    /// quiet screen itself, so no further read follows it.
+    pub settle: bool,
     /// A batch with `return_ui` sets this on a step whose `wait_for` did not ask for the
     /// screen: when the wait runs out, the step fails with the current screen, in `ui`.
     pub screen_on_timeout: bool,
@@ -145,33 +151,63 @@ impl ActionObservation {
         if !snapshot && !diff && !args.has("wait_for") {
             return Ok(None);
         }
-        if (snapshot && diff) || args.bool("settle")?.unwrap_or(false) {
+        if snapshot && diff {
             return Err(ToolFailure::Invalid(format!(
-                "{name}: use only one of return_ui, return_diff and settle. Use wait_for separately from settle."
+                "{name}: remove return_diff. return_ui already returns the whole screen with fresh refs."
             )));
         }
-        if args.has("timeout_ms") {
-            return Err(ToolFailure::Invalid(format!(
-                "{name}: put timeout_ms inside wait_for for an expected result."
-            )));
+        let settle = args.bool("settle")?.unwrap_or(false);
+        if settle {
+            if !tool.settles() {
+                return Err(ToolFailure::Invalid(format!(
+                    "{name}: remove settle. Only tap, double_tap and long_press settle; return_ui and return_diff already wait for the screen to come to rest."
+                )));
+            }
+            if args.has("wait_for") {
+                return Err(ToolFailure::Invalid(format!(
+                    "{name}: remove settle. wait_for waits for the element, and return_ui or return_diff then return the screen."
+                )));
+            }
+            if !snapshot {
+                // `settle` alone, or with `return_diff`, already returns a diff.
+                return Ok(None);
+            }
         }
-        let wait = if let Some(value) = args.value("wait_for") {
+        // Settling reads its own timeout_ms along with the gesture.
+        let outer = if settle {
+            None
+        } else {
+            args.int("timeout_ms", 0, 600_000)?.map(|ms| ms as u64)
+        };
+        let mut wait = None;
+        if let Some(value) = args.value("wait_for") {
             let fields = value
                 .as_object()
                 .ok_or_else(|| args.invalid("wait_for", "an object"))?;
             let field = format!("{name}.wait_for");
             let inner = Args::new(&field, fields);
             inner.require_known_fields(&super::catalog::action_condition()["properties"])?;
-            Some(WaitCondition::parse(&inner, true)?)
-        } else {
-            None
-        };
+            let mut condition = WaitCondition::parse(&inner, true)?;
+            if let Some(outer) = outer {
+                if !inner.has("timeout_ms") {
+                    condition.timeout_ms = outer;
+                } else if condition.timeout_ms != outer {
+                    return Err(ToolFailure::Invalid(format!(
+                        "{name}: timeout_ms ({outer}) and wait_for.timeout_ms ({}) disagree. Remove the top-level timeout_ms and keep the one inside wait_for.",
+                        condition.timeout_ms
+                    )));
+                }
+            }
+            wait = Some(condition);
+        }
         Ok(Some(Box::new(Self {
+            rest_ms: outer.filter(|_| wait.is_none()),
             wait,
             snapshot,
             diff,
             interactive_only,
             json: args.choice("format", &["text", "json"])? != Some("text"),
+            settle,
             screen_on_timeout: false,
         })))
     }
@@ -834,14 +870,42 @@ impl ToolCall {
             let y = args.number("y")?;
             let query = super::targeting::query(args, false, false)?;
             let reference = args.non_empty("ref")?;
-            if usize::from(x.is_some() || y.is_some())
-                + usize::from(query.is_some())
-                + usize::from(reference.is_some())
-                != 1
-            {
-                return Err(invalid(format!(
-                    "{name}: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
-                )));
+            let mut named: Vec<String> = Vec::new();
+            if x.is_some() || y.is_some() {
+                named.push(
+                    ["x", "y"]
+                        .into_iter()
+                        .filter(|key| args.has(key))
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+            }
+            if query.is_some() {
+                let given: Vec<&str> = ["label", "identifier", "role", "state"]
+                    .into_iter()
+                    .filter(|key| args.has(key))
+                    .collect();
+                named.push(given.join("/"));
+            }
+            if reference.is_some() {
+                named.push("ref".into());
+            }
+            match named.len() {
+                1 => {}
+                0 => {
+                    return Err(invalid(format!(
+                        "{name}: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
+                    )));
+                }
+                _ => {
+                    // Taking either would be a guess: they may point at different controls.
+                    let (last, rest) = named.split_last().expect("two or more");
+                    return Err(invalid(format!(
+                        "{name}: {} and {last} each name a target, and they may point at different places, so nothing was sent. Give one: remove {}.",
+                        rest.join(", "),
+                        named.join(", or remove ")
+                    )));
+                }
             }
             if let Some(query) = query {
                 return Ok(TapTarget::Element(query));
@@ -866,8 +930,12 @@ impl ToolCall {
             })
         };
         let after_gesture = || -> Result<Option<SettleOptions>, ToolFailure> {
-            let options = settle_options(true)?;
-            Ok(args.bool("settle")?.unwrap_or(false).then_some(options))
+            // A top-level timeout_ms is settle's only when settling; see ActionObservation.
+            if !args.bool("settle")?.unwrap_or(false) {
+                args.choice("format", &["text", "json"])?;
+                return Ok(None);
+            }
+            settle_options(true).map(Some)
         };
         let motion = || -> Result<Motion, ToolFailure> {
             let endpoints = ["from_x", "from_y", "to_x", "to_y"];
@@ -1669,13 +1737,14 @@ impl ToolCall {
                             )));
                         }
                         let last = Args::new(&tool_name, &arguments);
-                        if last.bool("return_ui")? == Some(false)
-                            || last.string("format")?.as_deref() == Some("text")
-                        {
+                        if last.bool("return_ui")? == Some(false) {
                             return Err(step_error(
-                                "the final action must allow return_ui in JSON format.".into(),
+                                "the final action has return_ui false, but the batch returns its screen. Remove return_ui from the final action, or from the batch.".into(),
                             ));
                         }
+                        // The batch hands its screen back in JSON, whatever format the step
+                        // would have used for its own answer.
+                        arguments.insert("format".into(), Value::String("json".into()));
                         arguments.insert("return_ui".into(), Value::Bool(true));
                     }
                     let mut parsed = ParsedCall::parse(step_tool, &arguments, home)
@@ -2056,6 +2125,10 @@ mod tests {
         );
         assert_eq!(
             parse("tap", json!({"x": 1, "label": "a"})).unwrap_err(),
+            "tap: x and label each name a target, and they may point at different places, so nothing was sent. Give one: remove x, or remove label."
+        );
+        assert_eq!(
+            parse("tap", json!({})).unwrap_err(),
             "tap: give coordinates (x and y), a selector (label, identifier, role or state), or a ref."
         );
         assert_eq!(

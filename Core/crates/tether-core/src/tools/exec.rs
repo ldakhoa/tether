@@ -8,8 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 
 use super::call::{
-    ActionObservation, FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget,
-    ToolCall, last_component,
+    ActionObservation, FillField, Motion, ReportChoice, ScreenRequest, ScrollDirection,
+    SettleOptions, TapTarget, ToolCall, last_component,
 };
 use super::look::{self, Look};
 use super::navigation::{self, NavigationCall};
@@ -337,6 +337,7 @@ impl Executor<'_> {
                     session,
                     &device.id,
                     *settle,
+                    settled_screen(observation),
                     format!("{check}Tapped {at}.{note}"),
                     format!("Tap {at}"),
                 )
@@ -351,6 +352,7 @@ impl Executor<'_> {
                     session,
                     &device.id,
                     *settle,
+                    settled_screen(observation),
                     format!("{check}Double-tapped {at}.{note}"),
                     format!("Double tap {at}"),
                 )
@@ -371,6 +373,7 @@ impl Executor<'_> {
                     session,
                     &device.id,
                     *settle,
+                    settled_screen(observation),
                     format!("{check}Long-pressed {at} for {duration_ms} ms.{note}"),
                     format!("Long press {at}"),
                 )
@@ -976,7 +979,8 @@ impl Executor<'_> {
         }?;
         // Keep the same device turn through the observation. An action that
         // failed cannot be turned into a success by an unrelated screen change.
-        let Some(request) = observation.filter(|_| !output.is_error) else {
+        // A gesture that settled with return_ui has already returned the quiet screen.
+        let Some(request) = observation.filter(|r| !output.is_error && !r.settle) else {
             return Ok(output);
         };
         let action = output.joined_text();
@@ -1060,7 +1064,8 @@ impl Executor<'_> {
             (String::new(), tree)
         };
         if shown.snapshot || shown.diff {
-            tree = match look::at_rest(session, tree).await {
+            let rest = request.rest_ms.map(Duration::from_millis);
+            tree = match look::at_rest_within(session, tree, rest).await {
                 Ok(tree) => tree,
                 Err(ToolFailure::Cancelled) => return Err(ToolFailure::Cancelled),
                 // The wait did run out: keep that error when the screen cannot be read again.
@@ -1150,17 +1155,38 @@ impl Executor<'_> {
         session: &dyn DeviceSession,
         device_id: &str,
         options: Option<SettleOptions>,
+        screen: Option<ScreenRequest>,
         text: String,
         summary: String,
     ) -> Result<ToolOutput, ToolFailure> {
         let text = if let Some(options) = options {
-            let result = settle::run(self.host, device_id, session, options.timeout_ms, false)
+            let mut result = settle::run(self.host, device_id, session, options.timeout_ms, false)
                 .await
                 .map_err(|error| match error {
                     ToolFailure::Cancelled => error,
                     other => ToolFailure::Failed(format!("{text} Could not settle: {other}")),
                 })?;
-            result.render(options.json, Some(&text))
+            match screen {
+                // The settled screen with fresh refs, where the diff would have been.
+                Some(screen) => {
+                    let tree = match result.take_tree() {
+                        Some(tree) => tree,
+                        None => unless_cancelled(session.ui_tree()).await??,
+                    };
+                    let snapshot = ax_refs::lock(&self.host.ax_refs)
+                        .entry(device_id.to_owned())
+                        .or_default()
+                        .snapshot(
+                            tree,
+                            SnapshotFilter {
+                                interactive_only: screen.interactive_only,
+                                include_offscreen: false,
+                            },
+                        );
+                    result.render_with_ui(options.json, &text, &snapshot)
+                }
+                None => result.render(options.json, Some(&text)),
+            }
         } else {
             text
         };
@@ -1919,6 +1945,16 @@ impl Shown {
             json: request.json,
         }
     }
+}
+
+/// The screen a settled gesture returns in place of settle's diff, when `return_ui` asked.
+fn settled_screen(observation: Option<&ActionObservation>) -> Option<ScreenRequest> {
+    observation
+        .filter(|o| o.settle && o.snapshot)
+        .map(|o| ScreenRequest {
+            interactive_only: o.interactive_only,
+            json: o.json,
+        })
 }
 
 async fn wait_for(

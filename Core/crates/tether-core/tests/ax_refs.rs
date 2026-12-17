@@ -292,7 +292,7 @@ async fn invalid_observation_never_taps_and_timeout_never_retaps() {
         json!({"wait_for":{"typo":"Done"}}),
         json!({"wait_for":true}),
         json!({"wait_for":{"timeout_ms":0}}),
-        json!({"return_ui":true,"settle":true}),
+        json!({"wait_for":{"label":"Done"},"settle":true}),
         json!({"return_ui":true,"return_diff":true}),
         json!({"interactive_only":true}),
     ] {

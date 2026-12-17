@@ -1334,6 +1334,11 @@ impl Tool {
         )
     }
 
+    /// Whether the call takes `settle` to wait for a quiet screen after the gesture.
+    pub(super) fn settles(self) -> bool {
+        matches!(self, Self::Tap | Self::DoubleTap | Self::LongPress)
+    }
+
     pub fn input_schema(self) -> Map<String, Value> {
         let device = string(
             "Device id or name from list_devices. Optional when exactly one device is booted.",
@@ -1384,7 +1389,9 @@ impl Tool {
             ),
             (
                 "settle",
-                boolean("Wait for a quiet UI after the gesture and return a diff. Default false."),
+                boolean(
+                    "Wait for a quiet UI after the gesture and return a diff, or the screen with return_ui. Not with wait_for. Default false.",
+                ),
             ),
             ("timeout_ms", timeout()),
             (
@@ -2515,7 +2522,19 @@ impl Tool {
                     "Return a fresh ref snapshot: of the tree that satisfied wait_for, or of the latest screen when it timed out (an error reply).",
                 ),
             );
-            properties.insert("return_diff".into(), boolean("Return changes since the last ref snapshot or diff. Exclusive with return_ui and settle."));
+            properties.insert(
+                "return_diff".into(),
+                boolean("Return changes since the last ref snapshot or diff. Not with return_ui."),
+            );
+            properties.insert(
+                "timeout_ms".into(),
+                json!({
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 600000,
+                    "description": "Longest wait in ms: for wait_for when it gives no timeout_ms (default 5000); else for the screen to come to rest before return_ui or return_diff reads it; with settle, for a quiet UI (1 to 30000, default 3000).",
+                }),
+            );
             properties.insert(
                 "interactive_only".into(),
                 boolean("Limit return_ui to controls."),

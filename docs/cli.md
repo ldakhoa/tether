@@ -254,7 +254,8 @@ Choose a condition that only becomes true **after** the action. A control that w
 already present can match immediately. With asynchronous content such as a web view,
 the display can be quiet while the page is still loading. Use `wait_for` on the new content
 before relying on a returned screen. `return_ui` alone reads the current screen, and
-`settle` checks for a quiet interval.
+`settle` checks for a quiet interval; on a tap, `double_tap` or `long_press` it can be combined with
+`return_ui` to get the settled screen with fresh refs instead of a diff.
 
 Use `return_diff` for changes since your last snapshot. A timeout during the post-action
 check means the action was already sent, so never repeat it blindly. With `return_ui` or

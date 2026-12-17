@@ -156,7 +156,9 @@ Tether may offer more tools than this file lists.
   distinguishes the destination from the current screen. For example, tap with
   `{"ref":"@e2","wait_for":{"identifier":"save","value":"Saved"},"return_ui":true}`
   or type with `{"text":"lake","submit":true,"wait_for":{"label":"Search results"},"return_diff":true}`.
-  Put `gone` or `timeout_ms` (default 5000) inside `wait_for`.
+  Put `gone` or `timeout_ms` (default 5000) inside `wait_for`, or give `timeout_ms` once beside it. With
+  `return_ui` or `return_diff` and no `wait_for` or `settle`, `timeout_ms` is the longest wait for the screen
+  to rest (up to 600000). `return_ui` with `return_diff`, and `wait_for` with `settle`, are refused.
   Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
   for changes from the last snapshot or diff. On a simulator both wait up to about a second for the
   screen to stop moving, and the condition must still hold then. Without a
@@ -175,7 +177,9 @@ Tether may offer more tools than this file lists.
 
 - `tap`, `double_tap` and `long_press`: a `ref` (e.g. `@e2`), a selector combining `label`, `identifier`, `role` and `state`, or `x` with `y`. A known overlay blocks element input. A ref is resolved against the live tree and can fail with no_snapshot,
   unknown_ref, stale_ref, disabled or offscreen. `settle=true` adds the settle status and diff
-  after the gesture. It accepts `timeout_ms` and `format` (default `json` with settle).
+  after the gesture, or the screen with fresh refs when `return_ui` is also set. It accepts `timeout_ms`
+  and `format` (default `json` with settle). Give one target kind: a selector with `x` and `y`, or with a
+  `ref`, is refused and nothing is sent.
   A label that matches no element matches a text field (text field, secure text field, text area, search field) whose value is
   exactly that text (on a simulator a field with no label is named by its placeholder instead,
   and its value is what was typed). `tap`, `double_tap`, `long_press` and `fill` look again for
@@ -226,7 +230,8 @@ Tether may offer more tools than this file lists.
 - `batch`: up to 200 `steps`* with `tool`*, `arguments` and optional `include_image`.
   Supply `wait_for` on the step or inside its arguments once. It requires an action
   that supports postconditions. `return_ui` on the batch requests the final action’s
-  snapshot in the first JSON content block. End on an action that supports it.
+  snapshot in the first JSON content block, always in JSON even when the last step says
+  `format` text (an explicit `return_ui` false on that step is refused). End on an action that supports it.
   A failed step stops the sequence. Nested batches and `request_user` are unavailable.
   A step's `when` (the `wait_for` fields and `gone`, plus `timeout_ms`, default 0 to judge once)
   runs it only if the condition holds on a live read right before it; otherwise it is reported

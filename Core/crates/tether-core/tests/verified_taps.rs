@@ -320,7 +320,6 @@ async fn batch_validates_even_the_last_condition_before_starting() {
         json!({"tool":"tap","arguments":{"x":20,"y":30,"return_diff":true}}),
         json!({"tool":"tap","arguments":{"x":20,"y":30},"wait_for":{"typo":true}}),
         json!({"tool":"list_devices","wait_for":{"label":"X"}}),
-        json!({"tool":"tap","arguments":{"x":20,"y":30,"format":"text"}}),
     ] {
         assert!(
             h.call(
