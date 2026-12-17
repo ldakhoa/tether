@@ -43,7 +43,7 @@ export function FleetDeviceDialog({ target, pairingCode }: { target: ManagementT
       const link = new Connection(protocol, new Credentials(protocol.generateIdentity));
       connection.current = link;
       link.on('state', ({ name, message }: ConnectionState) => {
-        if (name === 'waiting' || name === 'failed' || name === 'needsPairing') fail(message || 'Return to Fleet and try again.');
+        if (name === 'waiting' || name === 'failed' || name === 'needsPairing' || name === 'signedOut' || name === 'unavailable') fail(message || 'Return to Fleet and try again.');
       });
       link.on('devices', ({ devices }: { devices: Device[] }) => setDevices(devices));
       link.on('deviceSessions', ({ sessions }: { sessions: DeviceSessionMessage[] }) => {

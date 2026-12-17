@@ -197,7 +197,7 @@ export function TouchRings({ store }: { store: TouchStore }) {
  * `NotBootedMessage` and `UnavailableDeviceMessage` in the Mac app.
  */
 function PlaceholderMessage({ message }: { message: StageMessage }) {
-  const { style, title, text, button } = message;
+  const { style, title, text, button, secondary, link } = message;
   return (
     <div id="stage-message" className="placeholder-message" role="status" hidden={!message.visible}>
       {style === 'busy' && <Loader2 className="placeholder-spinner animate-spin" strokeWidth={2} aria-hidden />}
@@ -216,6 +216,16 @@ function PlaceholderMessage({ message }: { message: StageMessage }) {
           {style === 'start' && <Power className="w-[17px] h-[17px]" strokeWidth={2.4} aria-hidden />}
           {button.label}
         </button>
+      )}
+      {secondary && (
+        <button id="stage-secondary" type="button" className="push-button" onClick={secondary.action}>
+          {secondary.label}
+        </button>
+      )}
+      {link && (
+        <a id="stage-link" className={button || secondary ? 'push-button' : 'push-button primary'} href={link.href}>
+          {link.label}
+        </a>
       )}
     </div>
   );
@@ -524,6 +534,9 @@ export function Stage({
           >
             {message.button?.label ?? ''}
           </button>
+          {message.link && (
+            <a id="stage-link" className="push-button primary mt-2" href={message.link.href}>{message.link.label}</a>
+          )}
         </div>
       )}
       <p id="stage-hint" className="visually-hidden">

@@ -6,6 +6,7 @@
 
 import { Mic, MicOff, Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
 import { pageMicrophone } from '../lib/microphone.ts';
 import { ORIENTATIONS } from '../lib/deviceActions.ts';
 import { isAndroidFlip, postureAngle } from '../lib/frame.ts';
@@ -22,6 +23,7 @@ import { MacSlider } from '../ui/MacSlider.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
 import type { AgentStore } from '../lib/agents.ts';
 import { Icon } from './Icon.tsx';
+import { useEndedHere } from './Sessions.tsx';
 import type { SpeakerControl } from '../lib/sound.ts';
 import { SpeakerButton } from './Speaker.tsx';
 import { McpPill } from './McpPill.tsx';
@@ -237,8 +239,11 @@ export function Toolbar({
   const isAndroid = device?.platform === 'android';
   const flipFoldable = isAndroidFlip(device);
   const shown = mirrorDeviceId === device?.id ? mirrorStatus : 'idle';
-  const pillState = shown === 'idle' && device?.state === 'booted' && connected ? 'starting' : shown;
-  const pillLabel = MIRROR_STATES[pillState];
+  // A session the person ended themselves is not a failure: no red dot, and nothing to retry here.
+  const endedHere = useEndedHere(device?.id) && shown === 'ended';
+  const pillState = endedHere ? 'idle'
+    : shown === 'idle' && device?.state === 'booted' && connected ? 'starting' : shown;
+  const pillLabel = endedHere ? SESSION_ENDED_LABEL : MIRROR_STATES[pillState];
   const preparingRecording = recording && recordingStartedAt === null && onDiscardRecording !== undefined;
   const recordLabel = preparingRecording ? 'Cancel Recording' : recording ? 'Stop Recording'
     : onDiscardRecording ? 'Start Recording' : 'Record Screen';

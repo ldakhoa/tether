@@ -10,6 +10,8 @@ export type HostConfig = import('../lib/transport.ts').HostConfig;
 
 export class HostUnreachable extends Error {}
 
+export class SignedOut extends Error {}
+
 export const streamLongSide: typeof import('../lib/transport.ts').streamLongSide = (_config, _platform, wanted) => wanted;
 
 export const MAX_MESSAGE_BYTES = 1024 * 1024;

@@ -1118,6 +1118,26 @@
     }
   }
 
+  /* Touch: the page's buttons are at least 44 px to hit. The push buttons grow; the round ones keep
+     their look and take their hit area from a transparent ring around them. */
+  @media (pointer: coarse) {
+    .push-button {
+      min-height: 44px;
+    }
+
+    .glass-button,
+    .capsule-button {
+      position: relative;
+    }
+
+    .glass-button::after,
+    .capsule-button::after {
+      position: absolute;
+      inset: -6px;
+      content: "";
+    }
+  }
+
   .status-dot {
     position: absolute;
     bottom: 0;
@@ -1383,6 +1403,14 @@
     padding: 0;
     overflow: visible;
     container-type: normal;
+  }
+
+  /* A phone on its side has little height: the device screen gets what the bar's padding took. */
+  @media (max-height: 500px) {
+    #toolbar {
+      padding-top: 2px;
+      padding-bottom: 6px;
+    }
   }
 
   .stage {

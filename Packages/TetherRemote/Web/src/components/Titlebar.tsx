@@ -6,6 +6,7 @@
 // the Right Inspector toggle.
 
 import {
+  ArrowLeft,
   Bell,
   ChevronLeft,
   ClipboardCopy,
@@ -258,6 +259,8 @@ interface TitlebarProps {
   inspectorShown: boolean;
   onToggleInspector: () => void;
   onOpenSettings: () => void;
+  /** The way back to the fleet's Devices, on a page the fleet serves. */
+  fleetHome?: { label: string; href: string };
 }
 
 export function Titlebar({
@@ -329,6 +332,7 @@ export function Titlebar({
   inspectorShown,
   onToggleInspector,
   onOpenSettings,
+  fleetHome,
 }: TitlebarProps) {
   const isAndroid = device?.platform === 'android';
   const hasPicture = mirrorStatus === 'live';
@@ -364,6 +368,13 @@ export function Titlebar({
 
   return (
     <header ref={headerRef} className="relative z-10 flex flex-none items-center gap-3 h-[52px] px-4">
+      {fleetHome && (
+        <MacTooltip label={fleetHome.label}>
+          <a id="fleet-home" className="glass-button -ml-1" href={fleetHome.href} aria-label={fleetHome.label}>
+            <ArrowLeft size={16} strokeWidth={1.8} aria-hidden="true" />
+          </a>
+        </MacTooltip>
+      )}
       <MacTooltip label="Show Sidebar" shortcut={SHORTCUTS.sidebar.symbols}>
         <button
           ref={showSidebarButtonRef}

@@ -49,6 +49,7 @@ import { addRefusal, canvasSubtitle, selectionAfterRemoval, selectionOnEntering 
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
 import { FleetDeviceDialog } from './components/FleetDeviceDialog.tsx';
 import { linkedManagement } from './lib/deviceLink.ts';
+import { DEVICES_LINK, FLEET_DEVICES_URL, SMALL_WINDOW, deviceAgainLink, fleetConnectionCover, sessionEndedCover, toolsOpenByDefault } from './lib/fleetPage.ts';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
 import {
   BOOT_TOOL,
@@ -156,7 +157,7 @@ import { canToggleKeyboard, toggleKeyboard } from './lib/keyboardToggle.ts';
 import { ACTING_SHORTCUTS, keyboardPlace, shortcutAvailable, shortcutFor, shortcutVerdict } from './lib/shortcuts.ts';
 import type { ShortcutAction } from './lib/shortcuts.ts';
 import { AgentSetupDialog } from './components/AgentSetupDialog.tsx';
-import { pageSessions, SessionBar, SessionLayer, useSessionCleanup, useSessionClock, useSessions } from './components/Sessions.tsx';
+import { pageSessions, SessionBar, SessionLayer, useEndedHere, useSessionCleanup, useSessionClock, useSessions } from './components/Sessions.tsx';
 import { heldCover, heldReason, mayShow, shownDevices } from './lib/sessions.ts';
 import type {
   AccessibilitySeverity,
@@ -217,6 +218,8 @@ const COMPACT_LAYOUT = '(max-width: 699px)';
  * by side: while the tools show, the sidebar opens over the canvas as in a narrow window.
  */
 const MEDIUM_LAYOUT = '(max-width: 959px)';
+/** A phone on its side: too short for the sidebar to stay beside the canvas, whatever the width. */
+const SHORT_LAYOUT = '(max-height: 500px)';
 
 const management = globalThis.location ? linkedManagement(location) : null;
 const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
@@ -233,11 +236,13 @@ function readSelection() {
   }
 }
 
+/** Open as the person left it; where they never chose, open on a roomy window and closed on a small one. */
 function readToolsOpen() {
+  const small = typeof matchMedia === 'function' && matchMedia(SMALL_WINDOW).matches;
   try {
-    return localStorage.getItem(TOOLS_OPEN_KEY) !== 'false';
+    return toolsOpenByDefault(localStorage.getItem(TOOLS_OPEN_KEY), small);
   } catch {
-    return true;
+    return toolsOpenByDefault(null, small);
   }
 }
 
@@ -523,6 +528,9 @@ function RemoteApp() {
   const [mediumMatches, setMediumMatches] = useState(
     () => (typeof matchMedia === 'function' ? matchMedia(MEDIUM_LAYOUT).matches : false),
   );
+  const [shortMatches, setShortMatches] = useState(
+    () => (typeof matchMedia === 'function' ? matchMedia(SHORT_LAYOUT).matches : false),
+  );
   const [sidebarState, setSidebarState] = useState('');
 
   const toolsTabs = useMemo(() => availableTabs(offeredTools), [offeredTools]);
@@ -541,7 +549,7 @@ function RemoteApp() {
   const inspectorAvailable = !gridActive
     && (toolsTabs.length > 0 || Boolean(selectedId && devices.some((d) => d.id === selectedId)));
   const inspectorShown = inspectorAvailable && toolsOpen;
-  const compact = narrowMatches || (mediumMatches && inspectorShown);
+  const compact = narrowMatches || shortMatches || (mediumMatches && inspectorShown);
   const sidebarShown = compact ? sidebarState === 'popover' : sidebarState !== 'hidden';
 
   const prevCompactRef = useRef(compact);
@@ -556,13 +564,17 @@ function RemoteApp() {
     if (typeof matchMedia !== 'function') return undefined;
     const narrow = matchMedia(COMPACT_LAYOUT);
     const medium = matchMedia(MEDIUM_LAYOUT);
+    const short = matchMedia(SHORT_LAYOUT);
     const onNarrow = (event: MediaQueryListEvent) => setNarrowMatches(event.matches);
     const onMedium = (event: MediaQueryListEvent) => setMediumMatches(event.matches);
+    const onShort = (event: MediaQueryListEvent) => setShortMatches(event.matches);
     narrow.addEventListener('change', onNarrow);
     medium.addEventListener('change', onMedium);
+    short.addEventListener('change', onShort);
     return () => {
       narrow.removeEventListener('change', onNarrow);
       medium.removeEventListener('change', onMedium);
+      short.removeEventListener('change', onShort);
     };
   }, []);
 
@@ -1607,6 +1619,7 @@ function RemoteApp() {
 
   const tapScreen = useCallback((point: Point, treeScreen: Size) => inputRef.current?.tapAt(point, treeScreen) ?? false, []);
 
+  const endedHere = useEndedHere(selectedDevice?.id);
   // Stage overlay message.
   const stageMessage = useMemo<StageMessage>(() => {
     if (fatalError) {
@@ -1615,17 +1628,23 @@ function RemoteApp() {
     let title = '';
     let text = '';
     let button: StageMessage['button'] = null;
+    let link: StageMessage['link'];
+    let secondary: StageMessage['secondary'];
     // Like the Mac's canvas, a selected device without its picture is drawn, with the message on
     // its screen.
     let device: Device | null = null;
     let style: StageMessage['style'];
     const hold = selectedDevice ? sessionsSnapshot.byDevice.get(selectedDevice.id) : undefined;
     const cover = selectedDevice ? heldCover(selectedDevice.name, hold, sessionNow) : null;
+    const fleetCover = fleetConnectionCover(connectionState);
     if (!connected && !(selectedDevice && mirrorView.status === 'live')) {
       title = connectionState.name === 'needsPairing' ? 'Pair This Browser' : 'Not Connected';
       text = connectionState.name === 'needsPairing'
         ? 'Enter the code shown in Tether’s Settings ▸ Remote.'
         : connectionState.message;
+      if (fleetCover) {
+        ({ title, text, link } = fleetCover);
+      }
       if (connectionState.name === 'needsPairing') {
         button = { label: 'Pair…', action: () => setPairDialogRequested(true) };
       }
@@ -1633,7 +1652,10 @@ function RemoteApp() {
         button = { label: 'Try Now', action: () => connectionRef.current?.retryNow() };
       }
       if (connectionState.name === 'failed' && connectionRef.current?.resumeTarget) {
-        button = { label: 'Open Sessions', action: () => location.assign('/#sessions') };
+        // An ended session leads to its device, which starts a new one, rather than to a list
+        // that no longer shows it.
+        link = deviceAgainLink(location.href, connectionRef.current.resumeTarget);
+        title = 'Session Ended';
       }
     } else if (devicesReady && linkedDevice && selectedId === linkedDevice && !selectedDevice) {
       title = 'Device Unavailable';
@@ -1693,17 +1715,26 @@ function RemoteApp() {
       } else if (mirrorView.status === 'starting') {
         style = 'busy';
         text = 'Starting the picture…';
+      } else if (mirrorView.status === 'ended' && endedHere) {
+        // The person's own choice, not a failure: Devices is the way on, and the device can be
+        // taken again from there or from here.
+        ({ title, text } = sessionEndedCover(selectedDevice.name));
+        const again = { label: 'Use Again', action: () => selectDevice(selectedDevice.id) };
+        if (fleet) {
+          button = { label: DEVICES_LINK.label, action: () => location.assign(DEVICES_LINK.href) };
+          secondary = again;
+        } else button = again;
       } else if (mirrorView.status === 'ended') {
         title = selectedDevice.name;
         text = mirrorView.reason;
         button = { label: 'Try Again', action: () => selectDevice(selectedDevice.id) };
       }
     }
-    return { visible: Boolean(title || text || button), title, text, button, device, style };
+    return { visible: Boolean(title || text || button || link), title, text, button, secondary, link, device, style };
   }, [
     fatalError, connected, fleet, devicesReady, selectedId, selectedDevice, mirrorView.status, mirrorView.reason,
     connectionState, devices.length, bootingIds, bootDevice, selectDevice, stoppedMirrorId, cycles, putCycle,
-    sessionsSnapshot, sessionNow,
+    sessionsSnapshot, sessionNow, endedHere,
   ]);
 
   const toggleTools = useCallback(() => {
@@ -1768,8 +1799,8 @@ function RemoteApp() {
           const pending = listed.find((p) => p.deviceId === devId) ?? listed[0];
           if (!pending) return;
           setReviewPending(pending);
+          // Opened for the person, not by them: it is not remembered as their choice.
           setToolsOpen(true);
-          try { localStorage.setItem(TOOLS_OPEN_KEY, 'true'); } catch { /* ignore */ }
           setToolsTabRequest({ id: 'review' });
         } catch {
           // The Review tab's own refresh still finds the request.
@@ -2838,6 +2869,7 @@ function RemoteApp() {
             inspectorShown={inspectorShown}
             onToggleInspector={toggleTools}
             onOpenSettings={() => setSettingsOpen(true)}
+            fleetHome={fleet ? { label: 'Back to Devices', href: FLEET_DEVICES_URL } : undefined}
           />
 
           <SessionBar device={gridActive ? null : selectedDevice} onEnd={() => {

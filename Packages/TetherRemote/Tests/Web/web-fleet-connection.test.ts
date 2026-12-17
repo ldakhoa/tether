@@ -291,11 +291,12 @@ test('a Mac under a fleet hub that claims another Mac’s host id reaches only i
   connection.on('state', (state: { name: string }) => states.push(state.name));
   const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise((done) => setTimeout(done, 0)); };
 
-  // Studio Mac's pairing is not offered to it: it is asked to pair.
+  // Studio Mac's pairing is not offered to it, and under a hub the page does not ask the person
+  // for a pairing code of their own: the link is no longer available.
   connection.start();
   await settle();
   assert.deepEqual(opened, []);
-  assert.equal(states.at(-1), 'needsPairing');
+  assert.equal(states.at(-1), 'unavailable');
 
   // Pairing files it under its own folder, whatever host id it gives.
   connection.pair('123456');

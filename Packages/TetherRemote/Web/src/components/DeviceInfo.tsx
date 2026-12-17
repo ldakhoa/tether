@@ -4,12 +4,14 @@
 import { Check, Copy, Play, Power, RefreshCw } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { describeState } from '../lib/devices.ts';
+import { SESSION_ENDED_LABEL } from '../lib/fleetPage.ts';
 import { postureAngle } from '../lib/frame.ts';
 import type { StatisticsStore } from '../lib/liveStore.ts';
 import { displayPixels, formatScreen, pngSize } from '../lib/screenInfo.ts';
 import type { Device, MirrorView, Size } from '../types.ts';
 import { MacSection } from '../ui/MacControls.tsx';
 import { MacTooltip } from '../ui/MacTooltip.tsx';
+import { useEndedHere } from './Sessions.tsx';
 
 interface DeviceInfoProps {
   device: Device | null;
@@ -145,6 +147,7 @@ export function DeviceInfo({
   const info = device && mirrorView.deviceId === device.id ? mirrorView.info : null;
   const points = info?.pointWidth && info.pointHeight ? { width: info.pointWidth, height: info.pointHeight } : null;
   const pixels = useDisplayPixels(device?.id, points, readScreenshot);
+  const endedHere = useEndedHere(device?.id);
 
   if (!device) {
     return (
@@ -228,7 +231,7 @@ export function DeviceInfo({
           <InfoRow
             label="Status"
             value={device.state === 'booted' && isSelectedMirror
-              ? MIRROR_STATUS_LABELS[mirrorView.status]
+              ? mirrorView.status === 'ended' && endedHere ? SESSION_ENDED_LABEL : MIRROR_STATUS_LABELS[mirrorView.status]
               : describeState(device)}
           />
           {device.state === 'booted' && isSelectedMirror && (

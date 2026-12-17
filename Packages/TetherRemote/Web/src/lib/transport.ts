@@ -2,6 +2,7 @@
 // place. The server side is `WebClientServer` and `RemoteControlServer` in TetherRemoteHost.
 
 import type { Device } from '../types.ts';
+import { fleetRoute } from './deviceLink.ts';
 
 const sizeKeys = ['all', 'ios', 'android', 'lan', 'external'] as const;
 type StreamSizes = Partial<Record<typeof sizeKeys[number], number>>;
@@ -53,6 +54,9 @@ function pageAddress(): string {
 /** Why the page cannot reach Tether, in the words of the server that answered in its place. */
 export class HostUnreachable extends Error {}
 
+/** The fleet hub no longer knows this browser's person: signed out, or removed from the team. */
+export class SignedOut extends Error {}
+
 function streamSizes(values: unknown): StreamSizes | undefined {
   if (!values || typeof values !== 'object' || Array.isArray(values)) return undefined;
   const sizes: StreamSizes = {};
@@ -82,6 +86,8 @@ export function streamLongSide(config: HostConfig | null, platform: Device['plat
  */
 export async function loadConfig(page: string = pageAddress(), signal?: AbortSignal): Promise<HostConfig> {
   const response = await fetch(new URL('config.json', page), { cache: 'no-store', signal });
+  // Under a fleet hub, every address below /h/<id>/ answers a browser it does not know with 401.
+  if (response.status === 401 && fleetRoute(new URL(page, 'http://page.invalid').pathname)) throw new SignedOut('You’re signed out.');
   if (!response.ok) {
     // A fleet hub says why in a sentence, such as that the Mac is not connected to it now.
     const said = await response.json().then((body: { error?: unknown }) => body?.error, () => undefined);

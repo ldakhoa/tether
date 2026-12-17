@@ -23,6 +23,8 @@ export class PageSessions {
   readonly book = new SessionBook();
   readonly notices = new LiveStore<readonly SessionEndedMessage[]>([]);
   readonly question = new LiveStore<Question | null>(null);
+  /** The devices whose session this person ended here, until a session starts on them again. */
+  readonly endedHere = new LiveStore<ReadonlySet<string>>(new Set());
   #connection: SessionLink | null = null;
   #listed: Set<string> | null = null;
   #sender: ShownDevicesSender | null = null;
@@ -45,6 +47,7 @@ export class PageSessions {
       connection.on('deviceSessions', ({ sessions }: { sessions: DeviceSessionMessage[] }) => {
         if (!connection.isConnected) return;
         this.book.apply(sessions, Date.now(), connection.protocolVersion);
+        this.#forgetEnded(sessions.map(session => session.deviceId));
         const pending = this.question.getSnapshot();
         if (pending && !this.#current(pending.deviceId, pending.hold)) this.question.set(null);
       }),
@@ -78,10 +81,18 @@ export class PageSessions {
   }
 
   async endSession(deviceId: string): Promise<void> {
-    await this.#ask((requestId) => ({ type: 'endSession', requestId, deviceId }));
+    const done = await this.#ask((requestId) => ({ type: 'endSession', requestId, deviceId }));
+    if (done) this.endedHere.set(new Set(this.endedHere.getSnapshot()).add(deviceId));
+  }
+
+  #forgetEnded(deviceIds: readonly string[]): void {
+    const ended = this.endedHere.getSnapshot();
+    if (!deviceIds.some(id => ended.has(id))) return;
+    this.endedHere.set(new Set([...ended].filter(id => !deviceIds.includes(id))));
   }
 
   #clear(): void {
+    if (this.endedHere.getSnapshot().size) this.endedHere.set(new Set());
     this.#listed = null;
     this.question.set(null);
     this.book.clear();
@@ -116,14 +127,20 @@ export class PageSessions {
     this.notices.set(this.notices.getSnapshot().filter((entry) => entry !== ended));
   }
 
-  async #ask(build: (requestId: number) => object): Promise<void> {
+  /** Whether the host did what was asked; a refusal or a lost connection says why and is false. */
+  async #ask(build: (requestId: number) => object): Promise<boolean> {
     const connection = this.#connection;
-    if (!connection) return;
+    if (!connection) return false;
     try {
       const result = await connection.request(build);
-      if (result?.type === 'failed') this.#toast(result.message);
+      if (result?.type === 'failed') {
+        this.#toast(result.message);
+        return false;
+      }
+      return true;
     } catch (error) {
       this.#toast(error instanceof Error ? error.message : String(error));
+      return false;
     }
   }
 }

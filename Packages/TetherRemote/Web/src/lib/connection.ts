@@ -1,7 +1,7 @@
 // One session with Tether: the WebSocket, the protocol client on top of it, requests and their
 // replies, the ping and feedback timer, and reconnecting when the connection drops.
 
-import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, loadConfig, openSocket, writeBytes } from './transport.ts';
+import { HANDSHAKE_TIMEOUT_MS, HostUnreachable, SignedOut, loadConfig, openSocket, writeBytes } from './transport.ts';
 import type { HostConfig } from './transport.ts';
 import type { SessionTarget } from './deviceLink.ts';
 import { nowUs } from './protocol.ts';
@@ -27,6 +27,8 @@ const MESSAGES = {
   revoked: 'This browser was removed from Tether’s paired devices. Pair it again to reconnect.',
   lost: 'The connection to Tether was lost.',
   stopped: 'Remote control was turned off in Tether.',
+  signedOut: 'You’re signed out. Sign in to the fleet to open this device again.',
+  unavailable: 'This link is no longer available. Open Devices and choose the device again.',
 } as const;
 
 /** Whether a request failed because the connection dropped, so its answer can never come. */
@@ -203,7 +205,10 @@ export class Connection {
     try {
       config = await loadConfig(undefined, request.signal);
     } catch (error) {
-      if (attempt === this.#attempt) {
+      if (attempt === this.#attempt && error instanceof SignedOut) {
+        // Trying again cannot help: the person has to sign in.
+        this.#setState('signedOut', { message: MESSAGES.signedOut });
+      } else if (attempt === this.#attempt) {
         this.#scheduleRetry(error instanceof TypeError
           ? 'Tether is not reachable. Is it running, with browser access on?'
           : error instanceof HostUnreachable ? sentence(error.message)
@@ -242,8 +247,18 @@ export class Connection {
       this.#fallbackCode = null;
       this.#open({ kind: 'pair', code });
     } else {
-      this.#setState('needsPairing', { message: '' });
+      this.#needsPairing('');
     }
+  }
+
+  /**
+   * This browser has no way in. On its own address that asks for the Mac's pairing code. A fleet
+   * member has no such code and never needs one: the hub lets them in to every Mac of the fleet, so
+   * what is missing is a device or session link the fleet still offers, and the page says so.
+   */
+  #needsPairing(message: string, details: Omit<ConnectionState, 'name' | 'message'> = {}): void {
+    if (this.config?.fleetHub) this.#setState('unavailable', { message: MESSAGES.unavailable });
+    else this.#setState('needsPairing', { message, ...details });
   }
 
   #open(mode: ConnectionMode): void {
@@ -256,7 +271,7 @@ export class Connection {
           credentials.privateKey, credentials.publicKey, mode.host.hostId, mode.host.hostName,
           mode.host.hostPublicKey);
     } catch (error) {
-      this.#setState('needsPairing', { message: `This browser’s keys could not be used (${errorMessage(error)}). Pair again.` });
+      this.#needsPairing(`This browser’s keys could not be used (${errorMessage(error)}). Pair again.`);
       return;
     }
     this.#mode = mode;
@@ -379,7 +394,7 @@ export class Connection {
           this.#resuming = null;
           if (event.result?.type !== 'done') {
             this.#teardown();
-            this.#setState('failed', { message: 'This session has ended or is not yours. Open Sessions in Fleet.' });
+            this.#setState('failed', { message: 'This session has ended or is not yours. Open the device to start a new one.' });
             break;
           }
           pending.ready();
@@ -414,7 +429,7 @@ export class Connection {
         if (event.reason === 'revoked') {
           if (this.config) this.#credentials.forgetHost(this.config.storageKey);
           this.#teardown();
-          this.#setState('needsPairing', { message: MESSAGES.revoked });
+          this.#needsPairing(MESSAGES.revoked);
         } else if (event.reason === 'serverStopping') {
           this.#teardown();
           this.#scheduleRetry(MESSAGES.stopped);
@@ -455,29 +470,26 @@ export class Connection {
             void this.#begin(code);
             return;
           }
-          this.#setState('needsPairing', { message: MESSAGES.forgotten });
+          this.#needsPairing(MESSAGES.forgotten);
           return;
         }
-        this.#setState('needsPairing', { message: event.message });
+        this.#needsPairing(event.message);
         return;
       case 'wrongCode':
-        this.#setState('needsPairing', { message: MESSAGES.wrongCode });
+        this.#needsPairing(MESSAGES.wrongCode);
         return;
       case 'rateLimited':
-        this.#setState('needsPairing', {
-          message: 'Too many wrong codes. Wait a moment, then try again.',
-          retryAfterMs: event.retryAfterMs,
-        });
+        this.#needsPairing('Too many wrong codes. Wait a moment, then try again.', { retryAfterMs: event.retryAfterMs });
         return;
       case 'pairingNotOpen':
-        this.#setState('needsPairing', { message: MESSAGES.pairingNotOpen });
+        this.#needsPairing(MESSAGES.pairingNotOpen);
         return;
       case 'pairingBusy':
-        this.#setState('needsPairing', { message: MESSAGES.pairingBusy });
+        this.#needsPairing(MESSAGES.pairingBusy);
         return;
       default:
         if (pairing) {
-          this.#setState('needsPairing', { message: sentence(event.message) });
+          this.#needsPairing(sentence(event.message));
         } else {
           this.#scheduleRetry(sentence(event.message));
         }
@@ -489,7 +501,7 @@ export class Connection {
     const wasEstablished = this.#established;
     this.#teardown();
     if (pairing) {
-      this.#setState('needsPairing', { message: `Pairing did not finish. ${reason}` });
+      this.#needsPairing(`Pairing did not finish. ${reason}`);
     } else {
       this.#scheduleRetry(wasEstablished ? MESSAGES.lost : reason, wasEstablished);
     }

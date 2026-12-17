@@ -15,7 +15,11 @@ export interface Device {
 }
 
 export interface ConnectionState {
-  name: 'connecting' | 'pairing' | 'connected' | 'waiting' | 'needsPairing' | 'failed';
+  name: 'connecting' | 'pairing' | 'connected' | 'waiting' | 'needsPairing' | 'failed'
+    /** A fleet member's page the hub no longer serves: signed out or removed. Nothing is retried. */
+    | 'signedOut'
+    /** A fleet member's link to a device or session this browser cannot open. */
+    | 'unavailable';
   message: string;
   hostName?: string;
   retryAt?: number;
@@ -309,6 +313,10 @@ export interface StageMessage {
   text: string;
   /** `help` is the button's tooltip. */
   button: { label: string; action: () => void; help?: string } | null;
+  /** A second button, for the way on that is not the main one. */
+  secondary?: { label: string; action: () => void };
+  /** A link beside the button, such as the way back to the fleet's Devices. */
+  link?: { label: string; href: string };
   /** The device to draw behind the message while it shows no picture, as the Mac's canvas does. */
   device?: Device | null;
   /**

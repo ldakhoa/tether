@@ -36,6 +36,12 @@ export function useSessions(): SessionsSnapshot {
   return useSyncExternalStore(pageSessions.book.subscribe, pageSessions.book.getSnapshot);
 }
 
+/** Whether this person ended their session on the device here, so the page does not call it a failure. */
+export function useEndedHere(deviceId: string | undefined): boolean {
+  const ended = useSyncExternalStore(pageSessions.endedHere.subscribe, pageSessions.endedHere.getSnapshot);
+  return deviceId !== undefined && ended.has(deviceId);
+}
+
 /** The time now, redrawn every 15 seconds while a session waits, so minutes left stay true. */
 export function useSessionClock(snapshot: SessionsSnapshot): number {
   const [now, setNow] = useState(() => Date.now());
