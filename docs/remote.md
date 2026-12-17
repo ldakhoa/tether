@@ -412,6 +412,9 @@ person at a time. Without either, nothing here shows and every browser can use e
   settings are put back. A call that already reached the device is waited for, up to its own time
   limit and ten seconds more; meanwhile the device says it is being cleaned up. If that cleanup
   fails or does not finish, the Mac refuses the device until remote access restarts.
+- **Ending a session or taking a device over** answers at once when nothing needs cleaning up,
+  and otherwise after at most ten seconds; the page stays responsive meanwhile. Asking again
+  after that wait gives you the device once it is free.
 - **Reloading or closing the page** stops waiting for its calls but does not cancel them: a call
   under way finishes on the device. Only the end of the session withdraws it.
 - **Watching an agent**: the picture stays while the agent lets the device go and nobody else

@@ -531,7 +531,8 @@ public actor DeviceSessions {
         settle()
     }
 
-    /// The person ends their session: the device is free at once.
+    /// The person ends their session: the device is free at once, once what the session left
+    /// running is cleaned up (`finishCleanup` waits for that).
     public func endSession(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
         guard let entry = activeConnection(connection), let hold = holds[deviceID], hold.holder.key == entry.person.key,
               entry.accepts(deviceID, hold: hold, now: clock.now) else {
@@ -545,29 +546,32 @@ public actor DeviceSessions {
         end(deviceID, reason: nil)
         await tellLost(deviceID, to: showing, reason: "You ended your session on \(name(of: deviceID)).")
         settle()
-        // The page asks for the device again once this answers: by then it should be clean.
-        await finishCleanup(deviceID)
         return nil
     }
 
     /// Takes a device over: from a person whose session waits, or from an agent. A person who is
-    /// connected and shows the device keeps it.
+    /// connected and shows the device keeps it. Returns once the previous session is cleaned up
+    /// and the device is the caller's to use, or why not.
     public func takeOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
-        await takeOver(connection, deviceID, matching: nil)
+        if let refusal = await takeOver(connection, deviceID, matching: nil) { return refusal }
+        return await handedOver(connection, deviceID)
     }
 
-    /// A remote confirmation must still target the same agent or period of absence.
-    /// Only an immediate, in-process request can omit the offer.
+    /// Hands the device to the connection's person. A remote confirmation must still target the
+    /// same agent or period of absence; only an immediate, in-process request can omit the offer.
+    /// Taking a device the person already holds succeeds: it is how a page asks again after it was
+    /// told the device was still being cleaned up. The device is theirs to use only once
+    /// `handedOver` says so.
     func takeOver(_ connection: UUID, _ deviceID: String, matching offer: String?) async -> SessionRefusal? {
         guard !fleetAgentsOnly, acceptsDevice(deviceID), !Task.isCancelled else { return .notHeld }
         guard var entry = activeConnection(connection) else { return .notHeld }
         guard entry.accepts(deviceID, hold: holds[deviceID], now: clock.now) else { return .notHeld }
-        if let refusal = cleanupRefusal(deviceID) { return refusal }
         let me = SessionHolder.person(entry.person)
         let now = clock.now
-        if let offer {
-            guard let hold = holds[deviceID], hold.holder.key != me.key, !hold.isExpired(at: now),
-                  hold.offer?.uuidString == offer else { return .notHeld }
+        let alreadyMine = holds[deviceID]?.holder.key == me.key
+        if !alreadyMine, let refusal = cleanupRefusal(deviceID) { return refusal }
+        if let offer, !alreadyMine {
+            guard let hold = holds[deviceID], !hold.isExpired(at: now), hold.offer?.uuidString == offer else { return .notHeld }
         }
         var displaced: [Connection] = []
         switch holds[deviceID] {
@@ -603,14 +607,19 @@ public actor DeviceSessions {
         entry.touched.insert(deviceID)
         connections[connection] = entry
         settle()
-        guard let hold = holds[deviceID] else { return .notHeld }
+        guard holds[deviceID] != nil else { return .notHeld }
         if !displaced.isEmpty {
             await tellLost(deviceID, to: displaced, reason: "\(entry.person.name) took control of \(name(of: deviceID)).")
         }
-        // The previous session's calls and recordings stop before this one may use the device.
+        return nil
+    }
+
+    /// Whether the device the connection's person just took over is theirs to use: the previous
+    /// session's calls and recordings stop first, waited for at most `handoverWait`.
+    func handedOver(_ connection: UUID, _ deviceID: String) async -> SessionRefusal? {
         await finishCleanup(deviceID)
         if let refusal = cleanupRefusal(deviceID) { return refusal }
-        guard await confirmedAccess(connection, deviceID, hold: hold) != nil else { return .notHeld }
+        guard let hold = holds[deviceID], await confirmedAccess(connection, deviceID, hold: hold) != nil else { return .notHeld }
         return nil
     }
 

@@ -332,6 +332,73 @@ struct SessionHandoverTests {
         call.cancel()
     }
 
+    /// Ending a session waits up to ten seconds for its cleanup. Meanwhile the page's other
+    /// messages, its pings among them, must still be answered: the page gives up on a host that
+    /// answers no ping for eight seconds.
+    @Test func endingASessionDoesNotStallThePagesOtherMessages() async throws {
+        let pair = try await Pair()
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        let ending = Task { try await ana.endSession(on: Self.phone) }
+        try await Task.sleep(for: .milliseconds(300))
+        let start = ContinuousClock.now
+        _ = try? await ana.callTool("network_status", on: Self.phone)
+        let waited = ContinuousClock.now - start
+        #expect(waited < .seconds(2), "The page's next message waited \(waited) behind End Session")
+        pair.runner.release()
+        _ = try? await ending.value
+        _ = await call.result
+    }
+
+    /// Taking a device over answers that it is still being cleaned up when the last session's call
+    /// outlasts the wait. Asking again, the person gets the device once the call returns.
+    @Test func takingOverAgainAfterTheCleanupWaitGetsTheDevice() async throws {
+        let clock = ManualSessionClock()
+        let pair = try await Pair(clock: clock)
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        // Ana's page looks away: her session waits, and Ben may take the phone over.
+        ana.show([])
+        try await eventually("an offer") { pair.ben.takeoverOffer(for: Self.phone) != nil }
+        let offer = try #require(pair.ben.takeoverOffer(for: Self.phone))
+        let ben = pair.ben
+        let answered = Shared(false)
+        let first = Task {
+            defer { answered.withLock { $0 = true } }
+            try await ben.takeOver(offer)
+        }
+        try await HostSessionsTests.eventuallyAsync("Ben to hold the phone") {
+            await pair.sessions.state(of: Self.phone)?.holder.person?.memberID == Self.ben.id
+        }
+        // Past the wait for the cleanup, well before Ana's call has had its time.
+        var waited: TimeInterval = 0
+        while waited < 30, !answered.withLock({ $0 }) {
+            clock.advance(by: 1)
+            waited += 1
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let refusal = await HostSessionsTests.failure { try await first.value }
+        #expect(refusal?.message.contains("being cleaned up") == true, "\(refusal?.message ?? "taken over")")
+
+        let again = Task { try await ben.takeOver(offer) }
+        try await Task.sleep(for: .milliseconds(200))
+        pair.runner.release()
+        try await again.value
+        _ = await call.result
+    }
+
     /// A page that reloads or closes only stops waiting for its calls: one under way goes on, on
     /// a Mac with device sessions or without. Only the end of the session withdraws it.
     @Test(arguments: [false, true])
