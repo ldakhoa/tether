@@ -14,10 +14,10 @@ const names = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo'];
 final counts = <String, int>{};
 int sequence = 0;
 
-// The app's container is the simulator's HOME, so the log lands in Documents/bench.events like the
-// native fixtures' log, and the runner reads it the same way.
+// The log lands in Documents/bench.events like the native fixtures' log, and the runner reads it the
+// same way. Dart has no environment on iOS, so the container is found from its temporary folder.
 final logFile = () {
-  final file = File('${Platform.environment['HOME']}/Documents/bench.events');
+  final file = File('${Directory.systemTemp.absolute.parent.path}/Documents/bench.events');
   file.parent.createSync(recursive: true);
   return file;
 }();
