@@ -61,6 +61,7 @@ jobs:
       - name: Run both CLIs, the hub and MCP clients against demo hosts
         run: |
           /usr/bin/python3 -B Scripts/fixtures/test_check_fleet_slots.py
+          /usr/bin/python3 -B Scripts/fixtures/test_report_stuck.py
           make test-flow-fleet
       - name: Test the packages behind a fleet's Mac
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -72,7 +73,8 @@ jobs:
             # cannot keep up with. `make test-packages` runs them.
             skip=()
             [[ $package == TetherCore ]] && skip=(--skip FakeDisplayAnimationTests)
-            Scripts/heavy.sh swift test --package-path "Packages/$package" -j "$JOBS" -Xswiftc -warnings-as-errors "${skip[@]}" || {
+            Scripts/report-stuck.py Scripts/heavy.sh swift test --package-path "Packages/$package" -j "$JOBS" \
+              -Xswiftc -warnings-as-errors "${skip[@]}" || {
               echo "::error::$package tests failed"
               status=1
             }
