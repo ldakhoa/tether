@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::device::{DeviceSession, pause};
 use crate::model::DeviceResult;
+use crate::trace;
 
 /// Longest pause between two reads of a screen that does not change.
 pub(super) const RHYTHM: Duration = Duration::from_millis(250);
@@ -48,6 +49,7 @@ impl Look {
         session: &dyn DeviceSession,
         deadline: Instant,
     ) -> DeviceResult<()> {
+        let _waiting = trace::span("waiting");
         let now = Instant::now();
         let end = deadline.min(now + RHYTHM);
         let Some(mut frame) = self.frame else {
@@ -88,7 +90,7 @@ impl Look {
             if still >= REST {
                 return Ok(true);
             }
-            pause(STEP.max(REST - still)).await?;
+            trace::during("waiting", pause(STEP.max(REST - still))).await?;
         }
     }
 }

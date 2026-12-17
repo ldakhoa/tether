@@ -1399,7 +1399,8 @@ pub(super) async fn check_at_rest(
         if look.rests(session).await? {
             return Ok((tree, true));
         }
-        pause(REST_PAUSE.saturating_sub(read.elapsed())).await?;
+        let left = REST_PAUSE.saturating_sub(read.elapsed());
+        crate::trace::during("waiting", pause(left)).await?;
         look = Look::begin(session);
         tree = session.ui_tree_for_target().await?;
         let now = resolve_clear_of_keyboard(query, &tree)

@@ -209,6 +209,7 @@ impl ToolSession {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<ToolOutput, ToolFailure> {
+        let _span = crate::trace::call(name);
         let mut recorder = ActivityRecorder::new(self.host.observer.clone(), self.client(), name);
         let Some(tool) = Tool::from_name(name) else {
             recorder.begin(format!("Unknown tool {name}"), None);

@@ -329,6 +329,16 @@ Every `tools/call` in [`Core/crates/tether-core/src/tools/`](../Core/crates/teth
 
 ---
 
+### Where the time of a call goes
+
+With `TETHER_TRACE_FILE` set to a path, the process that runs the tools appends one JSON object per
+line and stage ([`trace.rs`](../Core/crates/tether-core/src/trace.rs)):
+`{"stage": "hit_testing", "start_ns": 1, "end_ns": 2, "detail": {}}`, in nanoseconds of the Mac's
+uptime clock. `tool_call` holds a whole call and names its tool; inside it are `input_dispatch`,
+`waiting`, `ui_discovery` and `serialization`, and inside one discovery of a simulator's screen
+`accessibility_traversal` and `hit_testing`. Stages nest, so their times must not be added up. No
+text from the screen is written.
+
 ## 7. Supporting subsystems
 
 - **Network capture ([`tether-net`](../Core/crates/tether-net/src/lib.rs))**: Pure-Rust MITM HTTP/HTTPS proxy on its own Tokio runtime, one listener per device. It creates a per-state-directory root CA (`rcgen`) and signs leaf certificates per host. For pinned or refused hosts, it falls back to raw TCP pass-through. It exports HAR/cURL and shapes latency, bandwidth, and failures.

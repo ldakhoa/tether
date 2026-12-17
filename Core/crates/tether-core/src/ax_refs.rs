@@ -46,6 +46,7 @@ pub(crate) struct ScreenSize {
 
 impl Snapshot {
     pub fn text(&self) -> String {
+        let _span = crate::trace::span("serialization");
         let mut lines = vec![format!(
             "Screen {}×{} points, origin top-left.",
             format::number(self.screen.width),
@@ -169,6 +170,7 @@ impl UiDiff {
     }
 
     pub fn text(&self) -> String {
+        let _span = crate::trace::span("serialization");
         let mut lines = vec![format!(
             "+{} added, -{} removed, ~{} changed.",
             self.added.len(),

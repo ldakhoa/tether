@@ -941,6 +941,7 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
         // A native-only lookup always checks the current layout and recipient.
         // It does not use a frame comparison to qualify for the no-grid path.
         uint64_t version = nativeOnly ? 0 : plan.currentVersion;
+        uint64_t traced = TSBTraceBegin();
         @try {
             id application = TSBAXFrontmost(translator, dispatcher, device, token, context, &error);
             if (getenv("TETHER_SIM_DEBUG")) NSLog(@"[tether-sim] frontmost application after %.2f s%@", CFAbsoluteTimeGetCurrent() - readStart, application ? @"" : @": none");
@@ -964,11 +965,13 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
             root = nil;
             error = TSBErrorFromException(exception, @"Reading the accessibility tree");
         }
+        TSBTraceEnd("accessibility_traversal", traced);
         NSArray<TSBAXNode *> *extras = @[];
         if (root && !context.timedOut && sampleSize.width > 0 && sampleSize.height > 0) {
             // The application element spans the screen in its interface's orientation, which is
             // the space hit tests use; a landscape app is wide although the display is not.
             CGSize size = root.frame.size.width > 0 && root.frame.size.height > 0 ? root.frame.size : sampleSize;
+            traced = TSBTraceBegin();
             @try {
                 TSBAXNode *visible = root;
                 extras = TSBAXSampleUncovered(translator, token, &visible, size, context, plan, walk.truncated ? 0 : version, recheck, nativeOnly);
@@ -978,6 +981,7 @@ static TSBAXNode *TSBAXSampleRoot(CGSize size) {
                 context.samplingIncomplete = YES;
                 extras = @[];  // sampling only adds to a tree that was already read
             }
+            TSBTraceEnd("hit_testing", traced);
         } else {
             plan.version = 0;
         }

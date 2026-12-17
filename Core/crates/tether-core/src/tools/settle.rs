@@ -60,6 +60,7 @@ pub(super) struct Settled {
 
 impl Settled {
     pub fn render(&self, json: bool, gesture: Option<&str>) -> String {
+        let _span = crate::trace::span("serialization");
         if json {
             return match gesture {
                 Some(action) => json!({
@@ -136,7 +137,8 @@ pub(super) async fn run(
         }
         // The time the display has already been still counts. One that cannot tell gets all of it.
         let left = QUIET_INTERVAL.saturating_sub(session.display_still_for().unwrap_or_default());
-        pause_until((Instant::now() + left).min(deadline)).await?;
+        let rested = (Instant::now() + left).min(deadline);
+        crate::trace::during("waiting", pause_until(rested)).await?;
         if Instant::now() >= deadline {
             break Reason::Timeout;
         }

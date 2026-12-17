@@ -57,6 +57,7 @@ pub mod statefile;
 pub mod temporary;
 pub mod terminal;
 pub mod tools;
+pub mod trace;
 pub mod ui;
 pub mod upright;
 pub mod user_defaults;

@@ -368,4 +368,9 @@ NS_SWIFT_SENDABLE
                              completion:(void (NS_SWIFT_SENDABLE ^)(int pid, NSArray<NSNumber *> *sampledPIDs, NSError *_Nullable error))completion;
 @end
 
+/// Times one stage of a read for `TETHER_TRACE_FILE`. `TSBTraceBegin` returns 0 when nothing is traced,
+/// and `TSBTraceEnd` then does nothing.
+FOUNDATION_EXPORT uint64_t TSBTraceBegin(void);
+FOUNDATION_EXPORT void TSBTraceEnd(const char *stage, uint64_t begun);
+
 NS_ASSUME_NONNULL_END

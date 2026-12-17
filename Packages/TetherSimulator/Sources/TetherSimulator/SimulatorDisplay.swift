@@ -249,6 +249,8 @@ public final class SimulatorDisplay: DeviceDisplay {
     func waitForTouchResponse(_ read: TouchResponse.Read = .tree) async throws -> UInt64? {
         guard let ended = state.withLock({ $0.touch?.ended }),
               ContinuousClock.now - ended < TouchResponse.rescanTimeout else { return nil }
+        let traced = TSBTraceBegin()
+        defer { TSBTraceEnd("waiting", traced) }
         let plan = read == .tree ? state.withLock { $0.samplingPlan } : nil
         var outside = TouchResponse.OutsideButton()
         while let touch = state.withLock({ $0.touch }), touch.ended == ended {
