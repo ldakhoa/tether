@@ -49,7 +49,7 @@ import { addRefusal, canvasSubtitle, selectionAfterRemoval, selectionOnEntering 
 import { NewSimulatorDialog } from './components/NewSimulatorDialog.tsx';
 import { FleetDeviceDialog } from './components/FleetDeviceDialog.tsx';
 import { linkedManagement } from './lib/deviceLink.ts';
-import { DEVICES_LINK, FLEET_DEVICES_URL, SMALL_WINDOW, deviceAgainLink, fleetConnectionCover, sessionEndedCover, toolsOpenByDefault } from './lib/fleetPage.ts';
+import { DEVICES_LINK, FLEET_DEVICES_URL, SHORT_WINDOW, SMALL_WINDOW, fleetConnectionCover, resumeFailedCover, sessionEndedCover, toolsOpenByDefault } from './lib/fleetPage.ts';
 import { DuplicateEmulatorDialog, EditEmulatorDialog } from './components/EmulatorEditDialogs.tsx';
 import {
   BOOT_TOOL,
@@ -218,8 +218,8 @@ const COMPACT_LAYOUT = '(max-width: 699px)';
  * by side: while the tools show, the sidebar opens over the canvas as in a narrow window.
  */
 const MEDIUM_LAYOUT = '(max-width: 959px)';
-/** A phone on its side: too short for the sidebar to stay beside the canvas, whatever the width. */
-const SHORT_LAYOUT = '(max-height: 500px)';
+/** Too short for the sidebar to stay beside the canvas, whatever the width. */
+const SHORT_LAYOUT = SHORT_WINDOW;
 
 const management = globalThis.location ? linkedManagement(location) : null;
 const linkedBuildId = globalThis.location ? linkedBuild(location) : null;
@@ -1652,10 +1652,7 @@ function RemoteApp() {
         button = { label: 'Try Now', action: () => connectionRef.current?.retryNow() };
       }
       if (connectionState.name === 'failed' && connectionRef.current?.resumeTarget) {
-        // An ended session leads to its device, which starts a new one, rather than to a list
-        // that no longer shows it.
-        link = deviceAgainLink(location.href, connectionRef.current.resumeTarget);
-        title = 'Session Ended';
+        ({ title, text, link } = resumeFailedCover(connectionState, location.href, connectionRef.current.resumeTarget));
       }
     } else if (devicesReady && linkedDevice && selectedId === linkedDevice && !selectedDevice) {
       title = 'Device Unavailable';

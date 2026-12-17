@@ -8,9 +8,12 @@ import { Connection } from '../../Web/src/lib/connection.ts';
 import {
   DEVICES_LINK,
   SESSION_ENDED_LABEL,
+  SHORT_WINDOW,
   SIGN_IN_LINK,
+  SMALL_WINDOW,
   deviceAgainLink,
   fleetConnectionCover,
+  resumeFailedCover,
   sessionEndedCover,
   toolsOpenByDefault,
 } from '../../Web/src/lib/fleetPage.ts';
@@ -130,4 +133,23 @@ test('a person who ended their own session sees it until a session starts on the
   await page.endSession('B');
   listeners.get('disconnected')?.({});
   assert.equal(page.endedHere.getSnapshot().size, 0, 'a lost connection clears it');
+});
+
+test('only a session that is over reads as ended; a link or version that cannot be used leads to Devices', () => {
+  const address = 'https://fleet.example.com/h/studio-mac/';
+  const target = { deviceId: 'DEVICE-A', sessionId: 'S' };
+  const ended = resumeFailedCover({ name: 'failed', message: 'This session has ended.', sessionEnded: true }, address, target);
+  assert.equal(ended.title, 'Session Ended');
+  assert.equal(ended.link?.label, 'Open Device');
+  for (const unusable of [target, 'invalid'] as const) {
+    const cover = resumeFailedCover({ name: 'failed', message: 'Update the Mac and Fleet.' }, address, unusable);
+    assert.equal(cover.title, 'Can’t Open Session');
+    assert.equal(cover.text, 'Update the Mac and Fleet.');
+    assert.deepEqual(cover.link, DEVICES_LINK);
+  }
+});
+
+test('a short window counts as a phone only on a touch screen', () => {
+  assert.match(SHORT_WINDOW, /max-height: 500px\) and \(pointer: coarse\)/);
+  assert.ok(SMALL_WINDOW.endsWith(SHORT_WINDOW));
 });

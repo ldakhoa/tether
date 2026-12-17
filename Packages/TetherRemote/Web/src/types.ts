@@ -21,6 +21,8 @@ export interface ConnectionState {
     /** A fleet member's link to a device or session this browser cannot open. */
     | 'unavailable';
   message: string;
+  /** With `failed`: the session in the page's link is over, or is another person's. */
+  sessionEnded?: boolean;
   hostName?: string;
   retryAt?: number;
   retryAfterMs?: number;

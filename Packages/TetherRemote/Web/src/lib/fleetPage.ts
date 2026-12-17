@@ -18,11 +18,13 @@ export type PageLink = NonNullable<StageMessage['link']>;
 export const DEVICES_LINK: PageLink = { label: 'Back to Devices', href: FLEET_DEVICES_URL };
 export const SIGN_IN_LINK: PageLink = { label: 'Sign In', href: FLEET_SIGN_IN_URL };
 
+/** A phone on its side. A short window on a computer has the width, and a mouse, for the usual layout. */
+export const SHORT_WINDOW = '(max-height: 500px) and (pointer: coarse)';
 /**
  * The windows where the device screen is the main content: a phone held upright (narrow) or on its
  * side (short). Here the inspector starts closed, and the sidebar opens over the picture.
  */
-export const SMALL_WINDOW = '(max-width: 699px), (max-height: 500px)';
+export const SMALL_WINDOW = `(max-width: 699px), ${SHORT_WINDOW}`;
 
 /**
  * Whether the inspector is open: as the person left it (`true` or `false` as stored), and where
@@ -55,6 +57,19 @@ export function fleetConnectionCover(state: ConnectionState): Pick<StageMessage,
     default:
       return null;
   }
+}
+
+/**
+ * What the stage says over a session link that could not be opened. Only a session that is over
+ * leads to its device, which starts a new one; an incomplete link or a version that cannot resume
+ * a session leads to the fleet's Devices.
+ */
+export function resumeFailedCover(
+  state: ConnectionState, pageAddress: string, target: SessionTarget | 'invalid',
+): Pick<StageMessage, 'title' | 'text' | 'link'> {
+  return state.sessionEnded
+    ? { title: 'Session Ended', text: state.message, link: deviceAgainLink(pageAddress, target) }
+    : { title: 'Can’t Open Session', text: state.message, link: DEVICES_LINK };
 }
 
 /**

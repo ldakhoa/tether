@@ -229,7 +229,7 @@ export class Connection {
     this.config = config;
     const version = this.#protocol.protocolVersion();
     if (this.resumeTarget && (this.resumeTarget === 'invalid' || !config.fleetHub || Math.min(version, config.versions.max) < 13)) {
-      this.#setState('failed', { message: this.resumeTarget === 'invalid' ? 'Invalid session link. Open Sessions in Fleet.'
+      this.#setState('failed', { message: this.resumeTarget === 'invalid' ? 'This session link is not complete. Open Devices and choose the device again.'
         : 'Update the Mac and Fleet to resume this session safely.' });
       return;
     }
@@ -376,7 +376,7 @@ export class Connection {
         if (!this.resumeTarget) ready();
         else if (this.resumeTarget === 'invalid' || !(event.version >= 13)) {
           this.#teardown();
-          this.#setState('failed', { message: 'This Mac cannot resume this session safely. Return to Fleet.' });
+          this.#setState('failed', { message: 'This Mac cannot resume this session safely. Open Devices and choose the device again.' });
         } else {
           this.#mode = null;
           this.#resuming = { ready, reports: new Map() };
@@ -394,7 +394,9 @@ export class Connection {
           this.#resuming = null;
           if (event.result?.type !== 'done') {
             this.#teardown();
-            this.#setState('failed', { message: 'This session has ended or is not yours. Open the device to start a new one.' });
+            this.#setState('failed', {
+              message: 'This session has ended or is not yours. Open the device to start a new one.', sessionEnded: true,
+            });
             break;
           }
           pending.ready();

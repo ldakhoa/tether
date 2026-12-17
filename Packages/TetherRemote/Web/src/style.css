@@ -1136,6 +1136,12 @@
       inset: -6px;
       content: "";
     }
+
+    /* Side by side in a capsule, 2 px apart: the ring grows up and down only, or it would take the
+       edge of the button beside it. */
+    .capsule .capsule-button::after {
+      inset: -7px -1px;
+    }
   }
 
   .status-dot {
@@ -1406,7 +1412,7 @@
   }
 
   /* A phone on its side has little height: the device screen gets what the bar's padding took. */
-  @media (max-height: 500px) {
+  @media (max-height: 500px) and (pointer: coarse) {
     #toolbar {
       padding-top: 2px;
       padding-bottom: 6px;
