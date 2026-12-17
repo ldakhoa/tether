@@ -42,6 +42,10 @@ let dashboard = null;
 let dashboardFeatures = {};
 
 const SVG = 'http://www.w3.org/2000/svg';
+/** What the page says when a request got no answer; the dashboard's banner says the rest. */
+const NO_ANSWER = 'The hub did not answer.';
+/** The same, for an action that may have reached the hub before the connection was lost. */
+const NO_ANSWER_CHANGE = `${NO_ANSWER} The change may not have been saved. Check before trying again.`;
 
 function say(text) {
   message.textContent = text;
@@ -161,7 +165,7 @@ async function open(host, device, buildId, sessionId, automatic = false, action 
     if (automatic) location.replace(`${base}${query}${fragment}`);
     else location.assign(`${base}${query}${fragment}`);
   } catch {
-    say('The hub did not answer.');
+    say(NO_ANSWER);
   } finally {
     busy = false;
   }
@@ -523,7 +527,7 @@ function deviceViews(fleet) {
         const response = await post('/api/account', { ...edit, member });
         return response.ok ? null : await errorText(response, 'The hub could not save this change.');
       } catch {
-        return 'The hub did not answer. Check your changes before retrying.';
+        return NO_ANSWER_CHANGE;
       } finally {
         busy = false;
         await refresh();
@@ -614,7 +618,7 @@ async function updateDevice(host, device, changes) {
     const response = await post('/api/account', { host: host.id, device: device.id, ...changes });
     say(response.ok ? '' : await errorText(response, 'The hub could not save this change.'));
   } catch {
-    say('The hub did not answer.');
+    say(NO_ANSWER_CHANGE);
   } finally {
     busy = false;
   }
@@ -860,7 +864,7 @@ async function endSession(host, device, control) {
     say(response.ok ? `${owner} session on ${device.name} has ended, and the device is free.`
       : await errorText(response, `${host.name} did not end the session.`));
   } catch {
-    say('The hub did not answer.');
+    say(NO_ANSWER_CHANGE);
   } finally {
     busy = false;
   }
@@ -911,7 +915,7 @@ function rescanControl(fleet, host) {
       }
       if (current()) await refresh();
     } catch {
-      if (current()) say('The hub did not answer.');
+      if (current()) say(NO_ANSWER_CHANGE);
     } finally {
       rescanRequests.delete(key);
       if (current()) publishDashboard();
@@ -1427,10 +1431,11 @@ async function refresh() {
       say(await errorText(response, 'The hub did not answer.'));
       return;
     }
-    if (message.textContent === 'The hub did not answer.') say('');
+    if (message.textContent.startsWith(NO_ANSWER)) say('');
     render(await response.json());
   } catch {
-    say('The hub did not answer.');
+    // The dashboard's banner says so, on every page; without it the page says it itself.
+    if (!dashboard) say(NO_ANSWER);
   }
 }
 
@@ -1451,7 +1456,7 @@ async function refreshResources() {
     const data = await response.json();
     if (request === resourceRequest) renderResources(data);
   } catch {
-    if (request === resourceRequest) say('The hub did not answer.');
+    if (request === resourceRequest && !dashboard) say(NO_ANSWER);
   }
 }
 
@@ -1509,7 +1514,7 @@ renderRanges();
 readFinding();
 
 joinFromLink().finally(() => {
-  refresh();
+  refresh().finally(() => { document.getElementById('loading').hidden = true; });
   showView();
   setInterval(refresh, 5000);
   setInterval(refreshResources, 60000);

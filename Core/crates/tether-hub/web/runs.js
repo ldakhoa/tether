@@ -21,6 +21,8 @@ runHistory = (() => {
   let member;
   let previous = '';
   let snapshot = null;
+  /** Whether the first answer is still to come, which the page says in place of an empty list. */
+  let loading = false;
   let address = '';
   let closeVideo;
   let active = false;
@@ -354,6 +356,8 @@ runHistory = (() => {
     const run = query.get('run');
     const build = query.get('build');
     syncAddress();
+    loading = !snapshot;
+    if (loading) publishDashboard();
     get('run-filters').hidden = !!run;
     const all = get('all-runs');
     const state = history.state;
@@ -374,6 +378,7 @@ runHistory = (() => {
       if (serial !== generation) return;
       request = null;
       retry = 0;
+      loading = false;
       message.textContent = '';
       const signature = JSON.stringify(result);
       const updating = run ? result.status === 'running' || result.flows.some(flow => flow.video?.ended === false)
@@ -409,7 +414,7 @@ runHistory = (() => {
     } catch (error) {
       if (serial !== generation) return;
       request = null;
-      const transient = error instanceof TypeError || error.status === 429 || error.status >= 500;
+      const transient = error instanceof TypeError || error.name === 'HubUnreachable' || error.status === 429 || error.status >= 500;
       schedule(transient ? Math.min(60000, 5000 * 2 ** retry++) : 0, run);
       if (!transient) {
         snapshot = null;
@@ -418,6 +423,8 @@ runHistory = (() => {
         pages.replaceChildren();
         publishDashboard();
       }
+      loading = false;
+      publishDashboard();
       message.textContent = error.message + (polling ? ' Retrying automatically.' : '');
     }
   }
@@ -463,7 +470,7 @@ runHistory = (() => {
     for (const [key, control] of Object.entries(filters)) control.value = params.get(key) || '';
     load();
   }
-  return { show, snapshot: () => snapshot };
+  return { show, snapshot: () => snapshot ?? (loading ? { loading: true } : null) };
 })();
 
 if (joined) showSections();

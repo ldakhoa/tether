@@ -23,7 +23,7 @@ function ConfirmSession({ row, transfer, close, confirm }: { row: ActiveSession;
       : 'This disconnects all browsers using this session. If the session started the device, it will shut down.'}</p>
     <div className="mt-5 flex justify-end gap-2">
       <Button variant="outline" onClick={close}>Cancel</Button>
-      <Button className={transfer ? undefined : 'bg-destructive text-white hover:bg-destructive/90'} onClick={confirm}>{transfer ? 'Take over' : 'End session'}</Button>
+      <Button hub className={transfer ? undefined : 'bg-destructive text-white hover:bg-destructive/90'} onClick={confirm}>{transfer ? 'Take over' : 'End session'}</Button>
     </div>
   </dialog>;
 }
@@ -73,9 +73,9 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
     </div>
     {!expired && (share || row.end || row.transfer || visit) && <div className="flex min-w-0 flex-wrap items-center gap-2">
       {share && <CopyLink kind="session" url={share} name={row.name} />}
-      {row.end && <Button ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
+      {row.end && <Button hub ref={trigger} variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
         aria-label={`End ${row.mine ? 'your' : `${row.holder}’s`} session on ${row.name}`} onClick={() => setConfirming('end')}>End…</Button>}
-      {row.transfer && <Button variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
+      {row.transfer && <Button hub variant="outline" size="sm" disabled={pending} aria-haspopup="dialog"
         aria-label={`Take over ${row.holder}’s session on ${row.name}`} onClick={() => setConfirming('transfer')}>Take over…</Button>}
       {confirming && row[confirming] && <ConfirmSession row={row} transfer={confirming === 'transfer'} close={() => setConfirming(null)} confirm={async () => {
           setConfirming(null);
@@ -85,7 +85,7 @@ function Session({ row, context, now }: { row: ActiveSession; context: SessionCo
             else if (trigger.current) await row.end?.(trigger.current);
           } finally { setPending(false); }
         }} />}
-      {visit && <Button size="sm" variant={row.resume ? 'default' : 'outline'} disabled={pending}
+      {visit && <Button hub size="sm" variant={row.resume ? 'default' : 'outline'} disabled={pending}
         aria-label={row.resume ? `Resume ${row.name}` : `Review takeover of ${row.name}`} onClick={async () => {
         setPending(true);
         try { await visit(); } finally { setPending(false); }

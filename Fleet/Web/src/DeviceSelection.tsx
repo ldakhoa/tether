@@ -42,7 +42,7 @@ function ConfirmVisibility({ change, selected, pending, cancel, confirm }: {
     {stale && !pending && <p role="alert" className="text-error">The device list changed. Cancel and review your selection.</p>}
     <div className="flex justify-end gap-2">
       <Button variant="outline" disabled={pending} onClick={cancel}>Cancel</Button>
-      <Button disabled={pending || stale} onClick={confirm}>{pending ? 'Saving…' : action}</Button>
+      <Button hub disabled={pending || stale} onClick={confirm}>{pending ? 'Saving…' : action}</Button>
     </div>
   </dialog>;
 }
@@ -119,7 +119,7 @@ export function useDeviceSelection(fleet: FleetView) {
     if (!affected.length) return null;
     const Icon = hidden ? EyeOff : Eye;
     const label = hidden ? 'Hide…' : 'Show…';
-    return <Tooltip label={label} side="top"><Button size="sm" variant="ghost" aria-label={label}
+    return <Tooltip label={label} side="top"><Button hub size="sm" variant="ghost" aria-label={label}
       className="max-sm:size-8 max-sm:p-0" aria-haspopup="dialog" disabled={pending}
       onClick={() => {
         setError(null);
@@ -160,11 +160,11 @@ export function useDeviceSelection(fleet: FleetView) {
         <span role="status" className="tabular-nums">{pending ? 'Saving…' : `${selected.length} selected`}</span>
       </div>
       {!pending && selected.length === 1 && <span className="hidden pr-2 text-muted-foreground xl:inline">Shift-click to select a range</span>}
-      <Tooltip label="Favorite" side="top"><Button size="sm" variant="ghost" aria-label="Favorite" className="max-sm:size-8 max-sm:p-0"
+      <Tooltip label="Favorite" side="top"><Button hub size="sm" variant="ghost" aria-label="Favorite" className="max-sm:size-8 max-sm:p-0"
         disabled={pending || !selected.some(device => !device.favorite)} onClick={() => save({ favorite: true })}>
         <Star size={15} aria-hidden /><span className="max-sm:hidden">Favorite</span>
       </Button></Tooltip>
-      <Tooltip label="Unfavorite" side="top"><Button size="sm" variant="ghost" aria-label="Unfavorite" className="max-sm:size-8 max-sm:p-0"
+      <Tooltip label="Unfavorite" side="top"><Button hub size="sm" variant="ghost" aria-label="Unfavorite" className="max-sm:size-8 max-sm:p-0"
         disabled={pending || !selected.some(device => device.favorite)} onClick={() => save({ favorite: false })}>
         <StarOff size={15} aria-hidden /><span className="max-sm:hidden">Unfavorite</span>
       </Button></Tooltip>

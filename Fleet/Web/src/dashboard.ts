@@ -212,6 +212,8 @@ export type BuildLibrary = { review: BuildRow; back: () => void; panel?: boolean
   apps: { id: number; name: string }[];
   selected: number | null;
   selectApp: (id: number) => void;
+  /** The library is being read again: what is listed is from before, and an empty list is not yet an answer. */
+  loading?: boolean;
 } & ({ items: null } | {
   items: BuildRow[];
   preview?: (id: number, signal: AbortSignal) => Promise<BuildPreview>;
@@ -309,7 +311,7 @@ export interface RunList {
   preview?: (id: string, signal: AbortSignal) => Promise<RunDetails>;
 }
 
-export type RunResults = { run: RunDetails; returning?: boolean } | RunList;
+export type RunResults = { run: RunDetails; returning?: boolean } | RunList | { loading: true };
 
 const runID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 

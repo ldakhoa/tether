@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { setTheme, theme } from './theme.ts';
 import { Badge } from './components/ui/badge.tsx';
+import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { displayNameError, passwordError, type ProfileChange, type ProfileSettings } from './profileSettings.ts';
@@ -101,6 +102,7 @@ export function Profile({ settings }: { settings: ProfileSettings }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  useNoAnswerCleared(error, setError);
   const trigger = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     if (!editor && !saving && trigger.current) {

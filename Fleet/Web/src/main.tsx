@@ -30,10 +30,15 @@ import { Tokens } from './Tokens.tsx';
 import { Webhooks } from './Webhooks.tsx';
 import { Profile } from './Profile.tsx';
 import { mountActivity } from './WatchActivity.tsx';
+import { installHubLink } from './hubLink.ts';
+import { HubBanner } from './HubStatus.tsx';
 
 type Draw = (model: Dashboard) => void;
 declare function connectFleetDashboard(draw: Draw, features: { buildReview: boolean; buildPicker: boolean }): void;
 declare function connectSettingsDashboard(draw: Draw, features: { profile: boolean; invitations: boolean; disconnectGrace: boolean; members: boolean; tokens: boolean; hooks: boolean }): void;
+
+// Every request below tells the pages, in one place, when the hub does not answer.
+installHubLink();
 
 const current = new LiveStore<Dashboard>({ view: 'welcome', title: 'Tether fleet' });
 const navigationIcons: Record<string, LucideIcon> = {
@@ -147,7 +152,7 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
   }, []);
   const label = compact ? 'Expand Sidebar' : 'Collapse Sidebar';
   return (
-    <div data-compact={compact} className="flex h-full min-w-0 flex-col gap-3">
+    <aside aria-label="Fleet" data-compact={compact} className="flex h-full min-w-0 flex-col gap-3">
       <button type="button" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-10 focus:rounded-lg focus:bg-popover focus:p-2"
         onClick={() => {
           const main = document.querySelector('main');
@@ -189,7 +194,7 @@ function Sidebar({ model, enabled, toggle }: { model: FleetView | SettingsView; 
           {model.view === 'settings' ? <Identity model={model} /> : <AccountMenu model={model} />}
         </div>
       </div>
-    </div>
+    </aside>
   );
 }
 
@@ -427,13 +432,15 @@ function DashboardApp() {
     document.body.dataset.dashboard = entry ? 'entry' : 'workspace';
     return () => { delete document.body.dataset.dashboard; };
   }, [entry]);
-  if (entry) return <div className="flex flex-col items-center gap-3">
+  if (entry) return <section aria-label="Tether fleet" className="flex flex-col items-center gap-3">
     <img src="/fleet-icon.png" width={36} height={36} alt="" />
     <h1 className="text-center text-xl font-semibold">{model.title}</h1>
     {model.view === 'access' && <a href="/" className="text-xs text-accent-text">Back to Fleet</a>}
-  </div>;
+    <HubBanner />
+  </section>;
   return <TooltipProvider delay={400}>
     <Sidebar model={model} enabled={enabled} toggle={toggle} />
+    <HubBanner />
     {model.view === 'settings' && model.profile && <Profile key={model.profile.id} settings={model.profile} />}
     {model.view === 'settings' && model.grace && <DisconnectGrace key={`${model.grace.seconds}:${model.grace.custom}`} policy={model.grace} />}
     {model.view === 'settings' && !!model.invitations?.length && <Invitations items={model.invitations} />}

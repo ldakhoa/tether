@@ -1,6 +1,7 @@
 import { Button as ButtonPrimitive } from '@base-ui/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@fleet/lib/utils';
+import { HUB_DOWN_HINT, useHubReachable } from '../../hubHooks.ts';
 
 export const buttonVariants = cva(
   'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md border text-xs font-medium whitespace-nowrap no-underline outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0',
@@ -23,7 +24,14 @@ export const buttonVariants = cva(
   },
 );
 
-export function Button({ className, variant, size, ...props }: Omit<ButtonPrimitive.Props, 'className'> &
-  VariantProps<typeof buttonVariants> & { className?: string }) {
-  return <ButtonPrimitive type="button" data-slot="button" className={cn(buttonVariants({ variant, size }), className)} {...props} />;
+/**
+ * `hub` marks a button whose action goes to the hub: it is off, with the reason, while the hub is
+ * not answering, instead of failing when pressed.
+ */
+export function Button({ className, variant, size, hub, disabled, title, ...props }: Omit<ButtonPrimitive.Props, 'className'> &
+  VariantProps<typeof buttonVariants> & { className?: string; hub?: boolean }) {
+  const reachable = useHubReachable();
+  const off = !!hub && !reachable;
+  return <ButtonPrimitive type="button" data-slot="button" className={cn(buttonVariants({ variant, size }), className)}
+    disabled={disabled || off} focusableWhenDisabled={off || props.focusableWhenDisabled} title={off ? HUB_DOWN_HINT : title} {...props} />;
 }

@@ -2,6 +2,7 @@ import { Plus, Webhook } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Badge } from './components/ui/badge.tsx';
+import { useNoAnswerCleared } from './hubHooks.ts';
 import { Button } from './components/ui/button.tsx';
 import { Input } from './components/ui/input.tsx';
 import { Choice, SearchField } from './Filters.tsx';
@@ -70,6 +71,7 @@ export function Webhooks({ request }: Pick<HookSettings, 'request'>) {
   const [action, setAction] = useState<Action | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  useNoAnswerCleared(error, setError, items ? undefined : () => setRetry(value => value + 1));
   const heading = useRef<HTMLHeadingElement>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
