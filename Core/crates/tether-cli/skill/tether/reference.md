@@ -161,8 +161,8 @@ Tether may offer more tools than this file lists.
   `return_ui` or `return_diff` and no `wait_for` or `settle`, `timeout_ms` is the longest wait for the screen
   to rest (up to 600000). `return_ui` with `return_diff`, and `wait_for` with `settle`, are refused.
   Choose `return_ui` for a ref snapshot (optionally `interactive_only`), or `return_diff`
-  for changes from the last snapshot or diff. On a simulator both wait up to about a second for the
-  screen to stop moving, and the condition must still hold then. Without a
+  for changes from the last snapshot or diff. On a simulator or an Android emulator both wait up to
+  about a second for the screen to stop moving, and the condition must still hold then. Without a
   condition they return a fresh read, which can still show a page loading. Format defaults
   to JSON. Use `settle` separately. A failed post-action check means input was sent: never repeat
   it blindly. With `return_ui` or `return_diff`, a timed-out `wait_for` is an error reply shaped like

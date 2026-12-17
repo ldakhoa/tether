@@ -1297,6 +1297,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
     // MARK: Keys
 
     public func sendKey(_ key: HIDKey, phase: KeyPhase) async throws {
+        defer { if phase == .down { inputSent() } }
         if let injectedKeys {
             guard let keyCode = AndroidHIDKeyMap.androidKeyCode(for: key) else {
                 throw DeviceError.unsupported("sending key usage \(key.rawValue) on Android")
@@ -1399,6 +1400,7 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
             }
             current.discardTouchMap()
         }
+        defer { inputSent() }
         try await hierarchyReader.withUiAutomation {
             try await AndroidAgentClient.perform(action, apiLevel: apiLevel, dexURL: dexURL, over: adb)
         }
