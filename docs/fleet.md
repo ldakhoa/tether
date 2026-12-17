@@ -569,6 +569,9 @@ what the hub removes first and why a recording might end early.
 
 ### Read reports from an agent
 
+For the steps and a client configuration to copy, see
+[Connect agents and CI to a fleet](fleet-agents.md).
+
 Configure a separate stdio MCP server with command `tether` and arguments
 `["mcp", "fleet", "https://hub.example.com"]`, substituting your hub's origin. Give this process
 a **view-only** `TETHER_HUB_API_TOKEN` through the client's secret environment, not a device
@@ -669,7 +672,7 @@ the MCP client each opt in separately:
    requires browser debugging tools and resets when you pause fleet access or quit. For a
    standalone host, add `--fleet-agent-access` to `tether serve --hub <origin>` or
    `tether hub serve --join`. The flag cannot be combined with `--real-devices`.
-2. In the hub's **Settings → Tokens**, choose **View the fleet and control virtual devices**.
+2. In the hub's **Settings → Tokens**, choose **Device control**.
    This token can read reports, but cannot write builds or run records. Neither view nor
    build-write tokens can control devices. Viewers cannot issue device control tokens.
 3. Set `TETHER_HUB_API_TOKEN` in the MCP client's private environment and run

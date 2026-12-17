@@ -425,6 +425,7 @@ machine.
   and test a build in a browser.
 - [Operating a fleet](docs/fleet-operations.md): run the hub as a service, set up HTTPS, back up,
   upgrade and remove.
+- [Connect agents and CI to a fleet](docs/fleet-agents.md): tokens, MCP configuration, a CI recipe.
 - [Tether without the Mac app](docs/standalone.md): the standalone host, CLI and MCP server.
 - [URLSession metrics](Packages/TetherNetworkMetrics/README.md): an app's requests in the Network
   tab without a proxy.

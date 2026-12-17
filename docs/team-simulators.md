@@ -136,4 +136,4 @@ Administrators, developers, and QA members can upload builds. Use a build from a
 
 To keep the hub running after you close the terminal, [start it at login](fleet-operations.md#start-at-login).
 To expand the fleet, [connect another Mac](fleet.md#adding-macs) or
-[upload builds from CI](fleet.md#uploading-from-ci).
+[connect agents and CI](fleet-agents.md).

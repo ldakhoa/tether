@@ -1,0 +1,111 @@
+# Connect agents and CI to a fleet
+
+A short path from a working [fleet](team-simulators.md) to an agent or a CI job that uses its
+devices. [A fleet](fleet.md#flow-runs) and [Flows](flows.md) have the details and the security
+limits behind each step.
+
+## 1. Let agents use a Mac
+
+Fleet agents are off until the person running the Mac turns them on. In the app, enable
+**Settings ▸ Remote ▸ Allow Fleet Agents**. For a standalone host, choose the line that fits:
+
+| The Mac is for | Add to `tether serve --hub …` or `tether hub serve --join` |
+| --- | --- |
+| People and agents together, with someone at the Mac to approve | `--fleet-agent-access` |
+| People and agents, nobody at the Mac | `--fleet-agent-access --detached --allow install_app` |
+| Automation only | `--fleet-agent-access --fleet-agents-only --detached --allow install_app` |
+
+Without `--allow install_app`, a CI run with a build stops with "Build installation failed. Check
+Mac approval and device compatibility", because nobody is there to approve.
+
+On all three, a device keeps its apps, accounts and data after a session. For CI that must start
+clean every time, use [disposable workers](fleet.md#disposable-workers).
+
+## 2. Create a token
+
+Choose a token in the hub's **Settings ▸ Tokens**. Give each agent and each CI job its own, so you
+can revoke one without stopping the others.
+
+| To | Access | Who can create it |
+| --- | --- | --- |
+| Read builds and run reports | Read only | Everyone |
+| Control devices and run flows | Device control | Administrators, developers and QA |
+| Upload builds and record runs | Build write | Administrators, developers and QA |
+
+CI needs two: one to control devices and one to write. Neither can do the other's work.
+
+## 3. Connect an agent
+
+The MCP server runs beside the agent and talks to the hub over HTTPS. It works on any computer:
+no Mac, simulator or Tether app needed. `tether-fleet mcp` and `tether mcp fleet` are the same
+server. Use [`tether-fleet`](fleet-cli.md) on Linux or where nothing else of Tether is installed.
+
+Start with reports only, with a read-only token:
+
+```json
+{
+  "mcpServers": {
+    "tether-fleet": {
+      "command": "tether-fleet",
+      "args": ["mcp", "--hub", "https://fleet.example.com"],
+      "env": { "TETHER_HUB_API_TOKEN": "${TETHER_HUB_API_TOKEN}" }
+    }
+  }
+}
+```
+
+For Claude Code, save it as `.mcp.json` in the project. It fills in `${TETHER_HUB_API_TOKEN}` from
+the environment it was started in, so the file holds no secret. For another client, check how it
+passes secrets before you put the token in a file, and never commit one.
+
+For Codex, in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.tether-fleet]
+command = "tether-fleet"
+args = ["mcp", "--hub", "https://fleet.example.com"]
+env_vars = ["TETHER_HUB_API_TOKEN"]
+```
+
+To let the agent control devices, use a device control token and add switches to `args`:
+
+| Switch | The agent can |
+| --- | --- |
+| `--allow-devices` | Read the screen's elements, tap, type and run flows on a device it holds |
+| `--allow-screenshots` | See the screen as an image, which goes to its model provider |
+| `--allow-installs` | Ask to install a build from the library |
+| `--share-live` | Give teammates a link to watch |
+
+Try it with "List the devices of the fleet, connect to a free one, open Settings and tell me the
+OS version." The device is free again when the agent disconnects or its client quits.
+
+## 4. Run flows from CI
+
+On GitHub, use the [fleet-flow action](flows.md#reusable-github-action). Anywhere else, build the
+app, then:
+
+```sh
+export TETHER_HUB_URL=https://fleet.example.com
+# From the job's secrets: TETHER_HUB_API_TOKEN (device control) and TETHER_HUB_RUN_TOKEN (build write).
+build=$(TETHER_HUB_API_TOKEN="$TETHER_HUB_RUN_TOKEN" tether-fleet builds upload MyApp.app.zip --json | jq -er .id)
+tether-fleet flow run tests/mobile --build "$build" --parallel 2 --queue-seconds 120
+```
+
+| Exit code | Means |
+| --- | --- |
+| 0 | Every flow passed |
+| 1 | The app failed a check |
+| 2 | The run could not be done: no free device, a refused token, a refused install, no connection |
+
+Treat 2 as a problem with the fleet, not the app.
+
+## When it doesn't work
+
+| What you see | What to check |
+| --- | --- |
+| `unexpected HTTP status 401` | The token was revoked or has expired, or it is a Mac's token. Create a new one in **Settings ▸ Tokens**. |
+| `unexpected HTTP status 403` | A read-only or build-write token was used to control devices. |
+| No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet.md#restrict-device-control-by-pool) leaves this token out. |
+| "Build installation failed" | The Mac needs `--allow install_app`, and the build has to match the platform. |
+| TLS or connection failure | Run `tether-fleet doctor hub --hub https://fleet.example.com`. For your own certificate authority, see [Operating a fleet](fleet-operations.md#a-private-certificate-authority). |
+| A passing run is missing from **Runs** | `TETHER_HUB_RUN_TOKEN` is missing or was refused. The result of the flows still counts. |

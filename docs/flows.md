@@ -291,6 +291,10 @@ hub, use a runner on its network. A hosted runner can use a reachable
 [HTTPS endpoint](fleet.md#over-https) instead. See [trusted proxies](fleet-proxy.md) if a
 proxy terminates TLS. The runner and Mac each connect to the hub, not to one another.
 
+The Mac has to allow this: start it with `--fleet-agent-access --detached --allow install_app`, or
+the first install waits for an approval nobody gives.
+[Connect agents and CI to a fleet](fleet-agents.md) has the tokens and exit codes.
+
 ```text
 CI runner                       Fleet hub                   Mac
 upload archive ───────────────► build library
