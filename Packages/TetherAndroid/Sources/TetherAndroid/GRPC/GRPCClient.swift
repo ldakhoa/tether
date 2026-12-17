@@ -122,8 +122,10 @@ final class GRPCClient: Sendable {
                     result.resolve(.failure(DeviceError.operationFailed("The emulator's gRPC service refused \(method).")))
                 }
             })
-        return try await result.value(timeout: timeout, operation: "the emulator to answer \(method)") { [weak self] in
-            self?.cancel(streamID)
+        // The call keeps its client until it ends. With a weak reference the optimizer may see the
+        // caller's last use before the reply, and a release build then rejects the capture.
+        return try await result.value(timeout: timeout, operation: "the emulator to answer \(method)") {
+            self.cancel(streamID)
         }
     }
 
