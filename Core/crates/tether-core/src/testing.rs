@@ -382,6 +382,7 @@ struct SessionState {
     tap_decision: crate::device::TapDecision,
     decisions: Vec<Vec<String>>,
     display_change_tokens: VecDeque<u64>,
+    display_still_since: Option<tokio::time::Instant>,
     apps: Vec<AppInfo>,
     foreground: Option<String>,
     orientation: DeviceOrientation,
@@ -527,6 +528,7 @@ impl FakeSession {
                 tap_decision: crate::device::TapDecision::Disabled,
                 decisions: Vec::new(),
                 display_change_tokens: VecDeque::new(),
+                display_still_since: None,
                 apps: sample_apps(),
                 foreground: None,
                 orientation: DeviceOrientation::Portrait,
@@ -600,6 +602,11 @@ impl FakeSession {
     /// Each display token read advances the sequence until it reaches the last token.
     pub fn set_display_change_tokens(&self, tokens: &[u64]) {
         self.state().display_change_tokens = tokens.iter().copied().collect();
+    }
+
+    /// The display drew its last frame `ago`, and draws none until this is called again.
+    pub fn set_display_still(&self, ago: Duration) {
+        self.state().display_still_since = tokio::time::Instant::now().checked_sub(ago);
     }
 
     /// Puts text on the pasteboard as if something on the device had copied it.
@@ -902,6 +909,12 @@ impl DeviceSession for FakeSession {
         } else {
             tokens.front().copied()
         }
+    }
+
+    fn display_still_for(&self) -> Option<Duration> {
+        self.state()
+            .display_still_since
+            .map(|since| since.elapsed())
     }
 
     fn orientation(&self) -> DeviceOrientation {

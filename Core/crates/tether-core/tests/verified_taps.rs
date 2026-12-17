@@ -2,6 +2,7 @@
 mod common;
 use common::Harness;
 use serde_json::{Value, json};
+use std::time::Duration;
 use tether_core::model::{Rect, UiElement};
 
 fn button(y: f64) -> UiElement {
@@ -379,4 +380,65 @@ async fn picker_stops_on_missing_or_moved_wheels_and_stuck_values() {
     phone.set_hit_test(Some(wheel("7 o’clock")));
     assert!(h.call("set_picker_value", args).await.is_err());
     assert_eq!(phone.touches().len(), 2);
+}
+
+/// Reads of the screen and time one tap by label takes on a display that last drew `ago`.
+async fn tap_on_a_display_still_for(ago: Option<Duration>) -> (usize, Duration) {
+    let h = fixture(screen("Ready")).await;
+    let phone = h.phone();
+    if let Some(ago) = ago {
+        phone.set_display_still(ago);
+    }
+    phone.set_hit_test(Some(button(180.)));
+    let start = tokio::time::Instant::now();
+    h.text("tap", json!({"label":"Send"})).await;
+    assert_eq!(phone.touches().len(), 2);
+    (phone.target_reads(), start.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_element_on_a_display_that_stayed_still_is_at_rest_after_one_read() {
+    let (reads, at_once) = tap_on_a_display_still_for(Some(Duration::from_secs(4))).await;
+    assert_eq!(reads, 1);
+    // A display that drew a moment ago only has to stay still for the rest of the time.
+    let (reads, soon) = tap_on_a_display_still_for(Some(Duration::from_millis(150))).await;
+    assert_eq!(reads, 1);
+    let remaining = soon - at_once;
+    assert!(
+        (45..=70).contains(&remaining.as_millis()),
+        "waited {remaining:?}"
+    );
+    // One that cannot tell still needs two reads that agree.
+    let (reads, unknown) = tap_on_a_display_still_for(None).await;
+    assert_eq!(reads, 2);
+    assert_eq!(unknown - at_once, Duration::from_millis(200));
+}
+
+/// How long a wait for "Done" takes when the second read shows it and the display reports `frames`.
+async fn wait_with_frames(frames: &[u64]) -> Duration {
+    let h = fixture(screen("Pending")).await;
+    let phone = h.phone();
+    phone.show_ui_trees_first(vec![screen("Pending")]);
+    phone.set_ui_tree(screen("Done"));
+    if !frames.is_empty() {
+        phone.set_display_change_tokens(frames);
+    }
+    let start = tokio::time::Instant::now();
+    h.text("wait_for", json!({"label":"Done","timeout_ms":3000}))
+        .await;
+    start.elapsed()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_reads_again_when_the_display_has_drawn_and_rests() {
+    let within = |time: Duration, range: std::ops::RangeInclusive<u128>| {
+        assert!(range.contains(&time.as_millis()), "waited {time:?}");
+    };
+    within(wait_with_frames(&[1, 2]).await, 60..=80);
+    // A display that never rests is read while it moves.
+    let moving: Vec<u64> = (1..=100).collect();
+    within(wait_with_frames(&moving).await, 150..=170);
+    // Nothing drawn proves nothing: the tree can change behind the same picture.
+    within(wait_with_frames(&[1]).await, 250..=260);
+    within(wait_with_frames(&[]).await, 250..=260);
 }

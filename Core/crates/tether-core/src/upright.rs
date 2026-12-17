@@ -99,6 +99,10 @@ impl DeviceSession for UprightSession {
         self.inner.display_change_token()
     }
 
+    fn display_still_for(&self) -> Option<Duration> {
+        self.inner.display_still_for()
+    }
+
     /// Already upright.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait

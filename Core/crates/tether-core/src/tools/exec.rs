@@ -10,6 +10,7 @@ use super::call::{
     ActionObservation, FillField, Motion, ReportChoice, ScrollDirection, SettleOptions, TapTarget,
     ToolCall, last_component,
 };
+use super::look::Look;
 use super::navigation::{self, NavigationCall};
 use super::session::unless_cancelled;
 use super::{Content, ToolFailure, ToolHost, ToolOutput, settle};
@@ -1228,10 +1229,8 @@ pub(crate) fn resolve_clear_of_keyboard<'a>(
     Ok(element)
 }
 
-/// How long `launch_app` and `build_and_run` wait for the launched app to draw its first
-/// screen, and the pause between looks.
+/// How long `launch_app` and `build_and_run` wait for the launched app to draw its first screen.
 const DRAW_WAIT: Duration = Duration::from_secs(5);
-const DRAW_PAUSE: Duration = Duration::from_millis(250);
 
 /// The band at the top of the screen that the status bar takes; an element below it is the
 /// app's own.
@@ -1282,6 +1281,7 @@ async fn wait_until_drawn(
 ) -> Result<Drawn, ToolFailure> {
     let deadline = tokio::time::Instant::now() + DRAW_WAIT;
     loop {
+        let look = Look::begin(session);
         let in_front = match session.foreground_app().await {
             Ok(app) => app.is_some_and(|app| app.bundle_id == bundle_id),
             Err(DeviceError::Unsupported(_)) => true,
@@ -1297,11 +1297,10 @@ async fn wait_until_drawn(
             Err(DeviceError::Cancelled) => return Err(ToolFailure::Cancelled),
             _ => {}
         }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             return Ok(Drawn::NotYet);
         }
-        pause(DRAW_PAUSE.min(deadline - now)).await?;
+        look.next(session, deadline).await?;
     }
 }
 
@@ -1321,11 +1320,9 @@ fn element_name(element: &UiElement, query: &ElementQuery) -> String {
     }
 }
 
-/// How long a tool that acts on an element keeps looking for it, and the wait between looks.
-/// `launch_app` returns before the first screen is drawn, so the element a call names may not
-/// exist yet.
+/// How long a tool that acts on an element keeps looking for it. `launch_app` returns before the
+/// first screen is drawn, so the element a call names may not exist yet.
 const APPEAR_WAIT: Duration = Duration::from_secs(3);
-const APPEAR_PAUSE: Duration = Duration::from_millis(250);
 /// On a simulator WebKit can take longer to answer than the native page takes to draw.
 const TRANSITION_GRACE: Duration = Duration::from_secs(2);
 
@@ -1333,14 +1330,15 @@ const TRANSITION_GRACE: Duration = Duration::from_secs(2);
 async fn tree_with_match(
     session: &dyn DeviceSession,
     query: &ElementQuery,
-) -> Result<UiElement, ToolFailure> {
+) -> Result<(UiElement, Look), ToolFailure> {
     let mut deadline = tokio::time::Instant::now() + APPEAR_WAIT;
     let mut initial_frame = session.display_change_token();
+    let mut look = Look::begin(session);
     let mut tree = session.ui_tree_for_target().await?;
     loop {
         let now = tokio::time::Instant::now();
         if !ui::matches(query, &tree).is_empty() {
-            return Ok(tree);
+            return Ok((tree, look));
         }
         if now >= deadline {
             // Extend a miss only once, and only if the simulator redrew while we
@@ -1357,16 +1355,17 @@ async fn tree_with_match(
                     DevicePlatform::Ios | DevicePlatform::IpadOs
                 )
             {
-                return Ok(tree);
+                return Ok((tree, look));
             }
             deadline += TRANSITION_GRACE;
             if now >= deadline {
-                return Ok(tree);
+                return Ok((tree, look));
             }
         }
-        pause(APPEAR_PAUSE.min(deadline - now)).await?;
+        look.next(session, deadline).await?;
         // WebKit can start answering hit tests after it has drawn the last frame.
         // A miss must reopen the whole search, even when the picture is unchanged.
+        look = Look::begin(session);
         tree = session.ui_tree().await?;
     }
 }
@@ -1375,26 +1374,33 @@ async fn tree_with_match(
 ///
 /// A screen that has just appeared can still shift its content: a list that gains a row a moment
 /// after it opens moves every row below it, and a touch at the place read before that lands on a
-/// neighbour. So the tree is read until two reads in a row put the element in the same place. An
-/// element that never rests (it is animated) is used where the last read found it.
+/// neighbour. A display that has not drawn for a moment before and since the read answers that by
+/// itself. Otherwise the tree is read until two reads in a row put the element in the same place.
+/// An element that never rests (it is animated) is used where the last read found it.
 async fn tree_with_element_at_rest(
     session: &dyn DeviceSession,
     query: &ElementQuery,
 ) -> Result<(UiElement, bool), ToolFailure> {
-    let tree = tree_with_match(session, query).await?;
-    check_at_rest(session, query, tree).await
+    let (tree, look) = tree_with_match(session, query).await?;
+    check_at_rest(session, query, tree, look).await
 }
 
 pub(super) async fn check_at_rest(
     session: &dyn DeviceSession,
     query: &ElementQuery,
     mut tree: UiElement,
+    mut look: Look,
 ) -> Result<(UiElement, bool), ToolFailure> {
     let mut frame = resolve_clear_of_keyboard(query, &tree)
         .map_err(ToolFailure::Failed)?
         .frame;
     for _ in 1..REST_READS {
-        pause(REST_PAUSE).await?;
+        let read = tokio::time::Instant::now();
+        if look.rests(session).await? {
+            return Ok((tree, true));
+        }
+        pause(REST_PAUSE.saturating_sub(read.elapsed())).await?;
+        look = Look::begin(session);
         tree = session.ui_tree_for_target().await?;
         let now = resolve_clear_of_keyboard(query, &tree)
             .map_err(ToolFailure::Failed)?
@@ -1612,6 +1618,7 @@ async fn wait_for(
     let start = tokio::time::Instant::now();
     let deadline = start + Duration::from_millis(timeout_ms);
     loop {
+        let look = Look::begin(session);
         let tree = match after.take() {
             Some(tree) => tree,
             None => unless_cancelled(session.ui_tree()).await??,
@@ -1628,11 +1635,10 @@ async fn wait_for(
                 tree,
             ));
         }
-        let now = tokio::time::Instant::now();
-        if now >= deadline {
+        if tokio::time::Instant::now() >= deadline {
             break;
         }
-        pause((deadline - now).min(Duration::from_millis(250))).await?;
+        look.next(session, deadline).await?;
     }
     let what = if gone { "to disappear" } else { "to appear" };
     Err(ToolFailure::Failed(format!(

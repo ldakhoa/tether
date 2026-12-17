@@ -3,6 +3,7 @@
 
 use super::call::{ActionObservation, TapTarget, WaitCondition};
 use super::exec::{resolve_clear_of_keyboard, same_place};
+use super::look::Look;
 use super::session::unless_cancelled;
 use super::{ToolFailure, ToolHost, settings};
 use crate::ax_refs;
@@ -42,11 +43,12 @@ pub(super) async fn known_button(
     if ui::role_key(&role) != "button" {
         return Ok(None);
     }
+    let look = Look::begin(session);
     let (tree, version) = if matches!(query, ElementQuery::Label(_)) {
-        let Some(token) = session.display_change_token() else {
+        let Some(frame) = look.frame else {
             return Ok(None);
         };
-        (unless_cancelled(session.ui_tree()).await??, Some(token))
+        (unless_cancelled(session.ui_tree()).await??, Some(frame))
     } else {
         let Ok(Some(tree)) = unless_cancelled(session.native_tap_tree()).await? else {
             return Ok(None);
@@ -85,7 +87,7 @@ pub(super) async fn known_button(
     if version.is_some() {
         // An unsuccessful label check still produced the first full read. Reuse
         // only that starting position and require the regular second live walk.
-        return super::exec::check_at_rest(session, query, tree)
+        return super::exec::check_at_rest(session, query, tree, look)
             .await
             .map(Some);
     }

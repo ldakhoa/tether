@@ -61,6 +61,10 @@ public protocol DeviceDisplay: AnyObject, Sendable {
     /// Most recent frame, if one has arrived.
     var latestFrame: DisplayFrame? { get }
 
+    /// How long the picture has not changed, when the display can tell. Nothing on it can have moved
+    /// for that long.
+    var stillness: Duration? { get }
+
     /// Yields the latest frame immediately (when there is one), then every later frame.
     /// Slow consumers skip to the newest frame; frames are never queued.
     func frames() -> AsyncStream<DisplayFrame>
@@ -75,6 +79,7 @@ public protocol DeviceDisplay: AnyObject, Sendable {
 
 extension DeviceDisplay {
     public var standInFrame: DisplayFrame? { nil }
+    public var stillness: Duration? { nil }
 }
 
 /// A still image of a device display.

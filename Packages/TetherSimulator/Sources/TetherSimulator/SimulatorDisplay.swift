@@ -70,6 +70,8 @@ public final class SimulatorDisplay: DeviceDisplay {
         var sequence: UInt64?
         var info: DisplayInfo
         var version: UInt64 = 1
+        /// When the last frame was drawn, or the display opened.
+        var changed = ContinuousClock.now
         var samplingPlan: TSBAXSamplingPlan?
         var touch: TouchResponse?
 
@@ -90,7 +92,8 @@ public final class SimulatorDisplay: DeviceDisplay {
             seed = currentSeed
             sequence = next
             version &+= 1
-            touch?.lastFrame = .now
+            changed = .now
+            touch?.lastFrame = changed
             return DisplayFrame(surface: surface, sequence: next)
         }
     }
@@ -156,6 +159,14 @@ public final class SimulatorDisplay: DeviceDisplay {
     /// Also check the live seed in case a write reached the surface before its callback.
     var frameVersion: UInt64 {
         state.withLock { $0.sequence != nil && $0.seed == $0.surface.seed ? $0.version : 0 }
+    }
+
+    public var stillness: Duration? {
+        state.withLock { state in
+            guard state.sequence != nil else { return nil }
+            // A write the callback has not reported yet is a change too.
+            return state.seed == state.surface.seed ? ContinuousClock.now - state.changed : .zero
+        }
     }
 
     var samplingPlan: TSBAXSamplingPlan {

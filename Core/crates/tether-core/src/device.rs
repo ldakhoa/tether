@@ -149,6 +149,12 @@ pub trait DeviceSession: Send + Sync {
         None
     }
 
+    /// How long the display has shown the same picture, when the backend can tell. Nothing on
+    /// it can have moved for that long.
+    fn display_still_for(&self) -> Option<Duration> {
+        None
+    }
+
     /// How the device is held. Coordinates stay in the native orientation regardless.
     fn orientation(&self) -> DeviceOrientation {
         DeviceOrientation::Portrait

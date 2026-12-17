@@ -1,9 +1,10 @@
 //! Wait for a quiet display and publish the final accessibility diff.
 //!
 //! The UI is quiet when two reads in a row give the same tree and no frame was drawn between
-//! them. A screen that keeps redrawing text, such as a price ticker or a clock, never gets there,
-//! so an opt-in mode accepts a stable layout for [`LAYOUT_QUIET`] over at
-//! least three reads with repeated changes to a passive text leaf. Gestures keep strict semantics.
+//! them, the second one after the display has been still for [`QUIET_INTERVAL`]. A screen that
+//! keeps redrawing text, such as a price ticker or a clock, never gets there, so an opt-in mode
+//! accepts a stable layout for [`LAYOUT_QUIET`] over at least three reads with repeated changes to
+//! a passive text leaf. Gestures keep strict semantics.
 
 use std::time::Duration;
 
@@ -133,7 +134,9 @@ pub(super) async fn run(
         if layout_quiet {
             break Reason::LayoutQuiet;
         }
-        pause_until((Instant::now() + QUIET_INTERVAL).min(deadline)).await?;
+        // The time the display has already been still counts. One that cannot tell gets all of it.
+        let left = QUIET_INTERVAL.saturating_sub(session.display_still_for().unwrap_or_default());
+        pause_until((Instant::now() + left).min(deadline)).await?;
         if Instant::now() >= deadline {
             break Reason::Timeout;
         }

@@ -86,6 +86,10 @@ final class SessionAdapter: FfiSessionHost {
 
     func displayChangeToken() -> UInt64? { session.display?.latestFrame?.sequence }
 
+    func displayStillMs() -> UInt64? {
+        session.display?.stillness.map { UInt64(max(0, $0 / .milliseconds(1))) }
+    }
+
     func pasteText(text: String, insert: Bool) async throws {
         if insert { try await prepareScreen() }
         try await bridging { try await session.pasteText(text, insert: insert) }

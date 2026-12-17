@@ -238,6 +238,8 @@ pub trait FfiSessionHost: Send + Sync {
     fn capabilities(&self) -> u32;
     fn display_info(&self) -> Option<FfiDisplayInfo>;
     fn display_change_token(&self) -> Option<u64>;
+    /// Milliseconds since the display last drew something new, when it can tell.
+    fn display_still_ms(&self) -> Option<u64>;
     fn orientation(&self) -> FfiOrientation;
     /// The orientation read from the device now, which can differ from `orientation` when
     /// nobody is watching it.
@@ -584,6 +586,10 @@ impl DeviceSession for SessionAdapter {
 
     fn display_change_token(&self) -> Option<u64> {
         self.0.display_change_token()
+    }
+
+    fn display_still_for(&self) -> Option<Duration> {
+        self.0.display_still_ms().map(Duration::from_millis)
     }
 
     fn orientation(&self) -> DeviceOrientation {
