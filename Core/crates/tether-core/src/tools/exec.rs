@@ -1222,11 +1222,11 @@ impl Executor<'_> {
                 } else {
                     super::tap::known_ref(self.host, session, id).await?
                 };
-                let (point, verified, name) = if let Some((element, clip)) = known {
+                let (point, verified, name, note) = if let Some((element, clip)) = known {
                     let rest = reach::Rest::Proven;
                     let (point, verified) =
                         reach::touch(session, &element, clip, element.tap_point(), rest).await?;
-                    (point, verified, ui::display_name(&element))
+                    (point, verified, ui::display_name(&element), String::new())
                 } else {
                     let tree = unless_cancelled(session.ui_tree_for_target()).await??;
                     let keyboard = navigation::keyboard_top(&tree);
@@ -1247,6 +1247,7 @@ impl Executor<'_> {
                     if !element.is_enabled {
                         return Err(ToolFailure::Failed(reach::DISABLED.into()));
                     }
+                    super::targeting::check_bar(&tree, element, wanted)?;
                     let unmoved = target
                         .previous
                         .is_some_and(|frame| same_place(element.frame, frame));
@@ -1254,10 +1255,11 @@ impl Executor<'_> {
                     let (point, verified) =
                         reach::touch(session, element, target.clip, wanted, rest).await?;
                     super::targeting::check_point(session, &tree, element, point).await?;
-                    (point, verified, ui::display_name(element))
+                    let note = super::targeting::bar_note(&tree, element, point);
+                    (point, verified, ui::display_name(element), note)
                 };
                 let at = format!("{reference} {} at {}", name, format::point(point));
-                (point, at, String::new(), verified)
+                (point, at, note, verified)
             }
             TapTarget::Element(query) => {
                 let (tree, at_rest) = match proof {
@@ -1283,9 +1285,11 @@ impl Executor<'_> {
                 } else {
                     reach::Rest::confirmed(at_rest)
                 };
-                let (point, verified) =
-                    reach::touch(session, element, clip, element.tap_point(), rest).await?;
+                let wanted = element.tap_point();
+                super::targeting::check_bar(&tree, element, wanted)?;
+                let (point, verified) = reach::touch(session, element, clip, wanted, rest).await?;
                 super::targeting::check_point(session, &tree, element, point).await?;
+                note.push_str(&super::targeting::bar_note(&tree, element, point));
                 let at = format!(
                     "{} at {}",
                     element_name(element, query),

@@ -169,6 +169,7 @@ pub(super) async fn resolve(
             "Hide the keyboard and inspect fresh refs.",
         ));
     }
+    targeting::check_bar(&tree, element, wanted)?;
     // Reachable points are confirmed against a second full tree and hit.
     let (point, verified) =
         super::reach::touch(session, element, target.clip, wanted, Rest::Unmoved).await?;
@@ -180,5 +181,6 @@ pub(super) async fn resolve(
         Route::Local => " Route: local.",
         Route::Jev => " Route: Jev.",
     };
-    Ok((point, ui::display_name(element), note.to_owned(), verified))
+    let note = format!("{note}{}", targeting::bar_note(&tree, element, point));
+    Ok((point, ui::display_name(element), note, verified))
 }
