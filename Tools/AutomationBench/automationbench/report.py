@@ -35,6 +35,8 @@ def table(rows, compare=None):
         label = row["server"]
         if row["equivalent"] is False:
             label += "*"
+        if row.get("android_reader", "agent") != "agent":
+            label += "!"
         lines.append([
             row["app"], row["workload"], label, str(row["n"]),
             _ms(row["all"]["p50"]), _ms(row["all"]["p95"]), _ms(row["all"]["mean"]), f"{row['calls']:.1f}",
@@ -50,6 +52,9 @@ def table(rows, compare=None):
         out.append("  ".join(cells))
         if number == 0:
             out.append("  ".join("-" * w for w in widths))
+    slow = sorted({f"{r['server']}: {r['android_reader']}" for r in rows if r.get("android_reader", "agent") != "agent"})
+    if slow:
+        out.append("! not read by the on-device Android reader (" + "; ".join(slow) + ")")
     if any(r["equivalent"] is False for r in rows):
         out.append("* the WebDriver work is not equivalent to the MCP work; see the note in the JSON")
     return "\n".join(out)

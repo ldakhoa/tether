@@ -3,6 +3,7 @@
 
     python3 Tools/AutomationBench/build_fixtures.py ios [--install UDID] [--only swiftui,uikit,web]
     python3 Tools/AutomationBench/build_fixtures.py android [--install SERIAL] [--only compose,views,webview]
+    python3 Tools/AutomationBench/build_fixtures.py server NAME
 
 Everything is written to `Tools/AutomationBench/build/` (ignored by git). The native iOS fixtures
 are compiled with `swiftc` into bare `.app` bundles, as `Tools/TapTiming` does.
@@ -307,6 +308,26 @@ def android(args):
             run("adb", "-s", args.install, "install", "-r", "-t", apk)
 
 
+def server(args):
+    """Build this checkout's standalone server and keep its whole `bin` folder as build/servers/NAME.
+    The host finds its helpers (the Android agent above all) beside its executable, so a server
+    copied file by file measures the fallbacks instead."""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", args.name):
+        sys.exit("give the server a plain name, such as before or after")
+    root = HERE.parent.parent
+    run(root / "Scripts" / "build-standalone.sh", "--cli-only", cwd=root, env=dict(os.environ, JOBS=os.environ.get("JOBS", "8")))
+    source = root / "build" / "standalone" / "bin"
+    out = BUILD / "servers" / args.name
+    if out.exists():
+        shutil.rmtree(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, out, symlinks=True)
+    if not (out / "TetherAndroidAgent.dex").is_file():
+        sys.exit(f"{out} has no TetherAndroidAgent.dex (it needs an Android SDK and a JDK): "
+                 "Android runs would measure uiautomator, so bench.py refuses them")
+    print(f"server at {out}: --mcp {args.name}={out / 'tether-mcp'} --daemon {args.name}={out / 'tether-daemon'}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="platform", required=True)
@@ -315,6 +336,9 @@ def main():
         p.add_argument("--install", metavar="DEVICE", help="simulator UDID or adb serial to install onto")
         p.add_argument("--only", help="comma-separated fixture ids")
         p.set_defaults(fn=fn)
+    p = sub.add_parser("server", help="build this checkout's server into build/servers/NAME")
+    p.add_argument("name")
+    p.set_defaults(fn=server)
     args = parser.parse_args()
     args.fn(args)
 

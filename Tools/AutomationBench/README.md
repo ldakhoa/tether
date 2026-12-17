@@ -77,6 +77,20 @@ launcher from `$GRADLE`, the PATH or `~/.gradle/wrapper/dists`) with its caches 
 
 Lakeside has its own script: `Tools/LakesideDemo/build-ios.sh`.
 
+## Build a server
+
+```sh
+Scripts/heavy.sh python3 Tools/AutomationBench/build_fixtures.py server after
+```
+
+This builds the checkout's standalone server and copies its whole `bin` folder to
+`Tools/AutomationBench/build/servers/after`, then prints the `--mcp` and `--daemon` arguments for
+it. Keep the folder whole: the host finds its helpers beside its executable, and without
+`TetherAndroidAgent.dex` it reads Android screens with `uiautomator dump`, about two seconds a read
+against tens of milliseconds. For Android, `bench.py run` names the reader each server will use and
+refuses a host that lacks the file, unless `--allow-slow-android-reader` is given; then the rows
+of that server are marked `!` in the table and carry `android_reader` in the JSON.
+
 ## Run A/B
 
 Use a dedicated simulator named `TetherTest-...` (the runner refuses any other), booted through
