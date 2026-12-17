@@ -117,9 +117,10 @@ body[data-dashboard] > main {
   padding: 24px clamp(20px, 3vw, 44px) 48px;
 }
 
-body.account[data-dashboard] > main { max-width: 780px; }
+body.account[data-dashboard="workspace"] > main { max-width: 780px; }
 body[data-dashboard="entry"] { padding: min(15vh, 110px) 16px 32px; }
-body[data-dashboard="entry"] > main { max-width: 396px; padding: 20px 0; }
+body[data-dashboard="entry"] > main { max-width: 396px; margin-inline: auto; padding: 20px 0; }
+body[data-dashboard="entry"] > #fleet-shell > section { padding: 0; border: 0; background: none; box-shadow: none; }
 body[data-dashboard="entry"] #message, #account-link { text-align: center; }
 body.account[data-dashboard] #access { margin: 0; padding: 22px; box-shadow: 0 6px 24px #00000008; }
 
