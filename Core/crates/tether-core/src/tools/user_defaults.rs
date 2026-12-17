@@ -139,7 +139,13 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
             );
             properties.insert(
                 "value".into(),
-                json!({"description": "The new value: a string, a number, true or false, an array or an object. 42 saves an integer and 2.0 a real. For a date or data, give the text and set type. Dates and data inside an array or object are {\"$date\": \"2024-05-06T07:08:09Z\"} and {\"$data\": \"<base64>\"}."}),
+                json!({"anyOf": [
+                    {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "object"},
+                    {"type": "array", "items": {"anyOf": [
+                        {"type": "string"}, {"type": "number"}, {"type": "boolean"}, {"type": "object"},
+                        {"type": "array", "items": {"type": "string"}}
+                    ]}}
+                ], "description": "The new value: a string, a number, true or false, an array or an object. 42 saves an integer and 2.0 a real. For a date or data, give the text and set type. Dates and data inside an array or object are {\"$date\": \"2024-05-06T07:08:09Z\"} and {\"$data\": \"<base64>\"}."}),
             );
             properties.insert(
                 "type".into(),

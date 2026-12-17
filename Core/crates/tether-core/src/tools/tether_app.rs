@@ -100,7 +100,7 @@ pub fn input_schema(tool: Tool) -> Map<String, Value> {
                 .collect();
             properties.insert(
                 "value".into(),
-                json!({"description": format!("The new value. {}.", accepted.join("; "))}),
+                json!({"anyOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}], "description": format!("The new value. {}.", accepted.join("; "))}),
             );
         }
         Tool::ExportDiagnostics => {

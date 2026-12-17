@@ -1364,7 +1364,7 @@ impl Tool {
         ]);
         let endpoint = json!({
             "description": "Label, #identifier, @eN ref, or a selector object. Combine fields for an exact match.",
-            "oneOf": [
+            "anyOf": [
                 {"type": "string"},
                 {"type": "object", "properties": {
                     "label":{"type":"string"}, "identifier":{"type":"string"}, "ref":{"type":"string"},
@@ -1990,9 +1990,9 @@ impl Tool {
                         "arguments",
                         json!({
                             "description":"Argument strings, or named launch options without leading dashes. Named options restart the app and become Android intent extras or Apple -key value pairs.",
-                            "oneOf":[
+                            "anyOf":[
                                 {"type":"array","items":{"type":"string"}},
-                                {"type":"object","additionalProperties":{"oneOf":[
+                                {"type":"object","additionalProperties":{"anyOf":[
                                     {"type":"string"},{"type":"integer"},{"type":"boolean"},
                                     {"type":"array","items":{"type":"string"},"minItems":1}
                                 ]}}
@@ -2159,7 +2159,13 @@ impl Tool {
                     ),
                     (
                         "value",
-                        json!({"description": "The new value: true or false, a number, a string, a colour as \"#RRGGBB\" or \"#RRGGBBAA\", a frame as {\"x\", \"y\", \"width\", \"height\"} or a point as {\"x\", \"y\"}, in points."}),
+                        json!({"anyOf": [
+                            {"type": "string"}, {"type": "number"}, {"type": "boolean"},
+                            {"type": "object", "properties": {
+                                "x": {"type": "number"}, "y": {"type": "number"},
+                                "width": {"type": "number"}, "height": {"type": "number"}
+                            }}
+                        ], "description": "The new value: true or false, a number, a string, a colour as \"#RRGGBB\" or \"#RRGGBBAA\", a frame as {\"x\", \"y\", \"width\", \"height\"} or a point as {\"x\", \"y\"}, in points."}),
                     ),
                 ])),
                 &["id", "attribute", "value"],
@@ -3137,6 +3143,48 @@ mod tests {
                 );
             }
             assert!(!tool.description().is_empty());
+        }
+    }
+
+    /// Model providers read a definition more strictly than MCP asks: some refuse a list that does
+    /// not say what it holds, a value without a type, `oneOf`, or a description over 1,024
+    /// characters, and one refused definition fails the whole request.
+    #[test]
+    fn every_definition_is_one_other_model_providers_accept() {
+        fn check(schema: &Value, at: &str) {
+            let schema = schema.as_object().unwrap_or_else(|| panic!("{at}"));
+            assert!(!schema.contains_key("oneOf"), "{at}: use anyOf");
+            let options = schema.get("anyOf").and_then(Value::as_array);
+            assert!(
+                schema.contains_key("type") || options.is_some(),
+                "{at} has no type"
+            );
+            if schema.get("type") == Some(&json!("array")) {
+                let items = schema
+                    .get("items")
+                    .unwrap_or_else(|| panic!("{at} does not say what it holds"));
+                check(items, &format!("{at}[]"));
+            }
+            if let Some(Value::Object(properties)) = schema.get("properties") {
+                for (name, property) in properties {
+                    check(property, &format!("{at}.{name}"));
+                }
+            }
+            if let Some(values @ Value::Object(_)) = schema.get("additionalProperties") {
+                check(values, &format!("{at}.*"));
+            }
+            // Beside a type, the options only say which fields must be there.
+            if !schema.contains_key("type") {
+                for option in options.into_iter().flatten() {
+                    check(option, &format!("{at}|"));
+                }
+            }
+        }
+        for tool in Tool::ALL {
+            let name = tool.name();
+            check(&Value::Object(tool.input_schema()), name);
+            let length = tool.description().chars().count();
+            assert!(length <= 1024, "{name}: {length} characters");
         }
     }
 
