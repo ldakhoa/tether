@@ -548,7 +548,7 @@ func run(_ arguments: [String]) async throws {
     case "diagnostics":
         try await withSession(try argument(1, arguments)) { session in
             let diagnostics = await session.diagnostics()
-            print("engine: \(diagnostics.engine ?? "")\nmirror: \(diagnostics.mirror ?? "")\nquality: \(diagnostics.quality ?? "")\ninput: \(diagnostics.input ?? "")")
+            print("engine: \(diagnostics.engine ?? "")\nmirror: \(diagnostics.mirror ?? "")\nquality: \(diagnostics.quality ?? "")\ninput: \(diagnostics.input ?? "")\nui reader: \(diagnostics.uiReader ?? "")")
         }
     default:
         throw UsageError()

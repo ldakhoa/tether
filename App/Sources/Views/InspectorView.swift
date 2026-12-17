@@ -415,6 +415,7 @@ struct SessionCard: View {
             } else {
                 InspectorRow("Input", diagnostics?.input ?? (mirror.isConnected ? "Ready" : "–"))
             }
+            if let reader = diagnostics?.uiReader { InspectorRow("UI reader", reader) }
             InspectorRow("Status", Self.status(of: mirror.phase))
         }
         .task(id: DiagnosticsTaskKey(

@@ -1,6 +1,50 @@
 import Foundation
+import OSLog
 import Synchronization
 import TetherCore
+
+/// Which way Tether reads an emulator's screen, for the session's diagnostics. The fast reader
+/// runs `TetherAndroidAgent.dex` on the device and answers in tens of milliseconds; the fallback,
+/// `uiautomator dump`, takes about two seconds a read.
+enum AndroidUIReaderStatus: Sendable, Equatable {
+    /// The fast reader is set up but has not read yet.
+    case ready
+    /// The last read came from the fast reader.
+    case agent
+    /// The fast reader failed on the last read, for this reason, and `uiautomator dump` answered.
+    case fellBack(String)
+    /// The fast reader is not used, for this reason; every read is a `uiautomator dump`.
+    case off(String)
+
+    var summary: String {
+        switch self {
+        case .ready: "On-device reader (\(AndroidAgentLibrary.fileName))"
+        case .agent: "On-device reader (\(AndroidAgentLibrary.fileName))"
+        case .fellBack(let reason): "uiautomator dump (the on-device reader failed: \(reason))"
+        case .off(let reason): "uiautomator dump (\(reason))"
+        }
+    }
+}
+
+/// Warnings about the screen reader, in the unified log and on standard error, where the person
+/// who started `tether serve` sees them.
+enum AndroidUIReaderLog {
+    private static let logger = Logger(subsystem: Tether.identity.loggerSubsystem, category: "AndroidUIReader")
+    private static let warnedMissing = Atomic<Bool>(false)
+
+    static func warn(_ message: String) {
+        logger.warning("\(message, privacy: .public)")
+        FileHandle.standardError.write(Data("warning: \(message)\n".utf8))
+    }
+
+    /// Once per process: every emulator session would say the same.
+    static func missingAgent() {
+        guard !warnedMissing.exchange(true, ordering: .relaxed) else { return }
+        warn(
+            "\(AndroidAgentLibrary.fileName) was not found beside the executable or in the app, so Android emulator "
+                + "screens are read with uiautomator dump (about 2 s a read). Set TETHER_ANDROID_AGENT_DEX to its path.")
+    }
+}
 
 /// A successful input request can precede both the next frame and the accessibility
 /// update. Only a subsequent fast UI read needs to wait. A tap in empty space must
@@ -23,6 +67,10 @@ struct AndroidTouchResponse: Sendable {
 actor AndroidHierarchyReader {
     private let dexURL: URL?
     nonisolated var isEnabled: Bool { dexURL != nil }
+    private let currentStatus: Mutex<AndroidUIReaderStatus>
+    /// Which reader served the last read, or why the fast one is off.
+    nonisolated var status: AndroidUIReaderStatus { currentStatus.withLock { $0 } }
+    private var warnedFallback = false
     private let idleTime: Duration
     private let timeout: Duration
     private var installed = false
@@ -32,8 +80,13 @@ actor AndroidHierarchyReader {
     private var busy = false
     private var queue: [CheckedContinuation<Void, Never>] = []
 
-    init(dexURL: URL?, idleTime: Duration = .milliseconds(1800), timeout: Duration = .seconds(3)) {
+    /// - Parameter offReason: why there is no `dexURL`, for the diagnostics.
+    init(
+        dexURL: URL?, offReason: String = "the on-device reader is not used here",
+        idleTime: Duration = .milliseconds(1800), timeout: Duration = .seconds(3)
+    ) {
         self.dexURL = dexURL
+        self.currentStatus = Mutex(dexURL == nil ? .off(offReason) : .ready)
         self.idleTime = idleTime
         self.timeout = timeout
     }
@@ -97,6 +150,7 @@ actor AndroidHierarchyReader {
                     try checkActive()
                     let result = try AndroidAccessibility.tree(fromDump: xml, geometry: geometry)
                     guard !result.children.isEmpty else { throw DeviceError.operationFailed("Empty Android hierarchy.") }
+                    currentStatus.withLock { $0 = .agent }
                     expiry = Task { [weak self, idleTime] in
                         do { try await Task.sleep(for: idleTime) } catch { return }
                         await self?.expire()
@@ -110,6 +164,14 @@ actor AndroidHierarchyReader {
                 installed = false
                 try checkActive()
                 try await checkAvailability(adb)
+                let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                currentStatus.withLock { $0 = .fellBack(reason) }
+                if !warnedFallback {
+                    warnedFallback = true
+                    AndroidUIReaderLog.warn(
+                        "The on-device Android UI reader failed (\(reason)); reading the screen with uiautomator dump "
+                            + "instead, which takes about 2 s. It is tried again on the next read.")
+                }
             }
         }
         return try await dump(over: adb, geometry: geometry)

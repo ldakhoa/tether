@@ -374,12 +374,19 @@ public struct SessionDiagnostics: Hashable, Sendable, Codable {
     public var quality: String?
     /// "Ready", or the reason touches and keys cannot be sent right now.
     public var input: String?
+    /// How the screen's elements are read, when a device has more than one way, e.g.
+    /// "uiautomator dump (TetherAndroidAgent.dex not found)".
+    public var uiReader: String?
 
-    public init(engine: String? = nil, mirror: String? = nil, quality: String? = nil, input: String? = nil) {
+    public init(
+        engine: String? = nil, mirror: String? = nil, quality: String? = nil, input: String? = nil,
+        uiReader: String? = nil
+    ) {
         self.engine = engine
         self.mirror = mirror
         self.quality = quality
         self.input = input
+        self.uiReader = uiReader
     }
 }
 

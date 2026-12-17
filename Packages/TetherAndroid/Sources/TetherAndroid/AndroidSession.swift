@@ -154,9 +154,11 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         self.supportsDeviceStateOverride = supportsDeviceStateOverride
         self.emulatorVersion = emulatorVersion
         self.apiLevel = apiLevel
-        let useReader = emulator != nil && apiLevel >= 33 && foldableSpec == nil
-            && ProcessInfo.processInfo.environment["TETHER_ANDROID_UI_READER"] != "0"
-        self.hierarchyReader = AndroidHierarchyReader(dexURL: useReader ? AndroidAgentLibrary.locate() : nil)
+        let choice = Self.uiReader(
+            isEmulator: emulator != nil, apiLevel: apiLevel, isFoldable: foldableSpec != nil,
+            environment: ProcessInfo.processInfo.environment, locate: { AndroidAgentLibrary.locate() })
+        if choice.missingAgent { AndroidUIReaderLog.missingAgent() }
+        self.hierarchyReader = AndroidHierarchyReader(dexURL: choice.dexURL, offReason: choice.offReason)
 
         let initialDisplay: (any DeviceDisplay)? = androidDisplay ?? agent?.display ?? pollingDisplay
         let initialName = foldableSpec == nil ? "Display" : (initialIsCover ? "Cover" : "Inner")
@@ -607,7 +609,27 @@ public final class AndroidSession: DeviceSession, AppProcessReporting {
         return (result.output, result.errorText, result.exitStatus)
     }
 
+    /// Whether the fast screen reader serves this session: on API 33 and later emulators that are
+    /// not foldable, unless `TETHER_ANDROID_UI_READER=0`, and only with `TetherAndroidAgent.dex`.
+    /// `missingAgent` is set when the file alone is what keeps it off.
+    static func uiReader(
+        isEmulator: Bool, apiLevel: Int, isFoldable: Bool, environment: [String: String], locate: () -> URL?
+    ) -> (dexURL: URL?, offReason: String, missingAgent: Bool) {
+        if !isEmulator { return (nil, "real devices are read with uiautomator", false) }
+        if apiLevel < 33 { return (nil, "Android API \(apiLevel) is older than 33", false) }
+        if isFoldable { return (nil, "foldable emulators are read with uiautomator", false) }
+        if environment["TETHER_ANDROID_UI_READER"] == "0" { return (nil, "TETHER_ANDROID_UI_READER=0", false) }
+        guard let url = locate() else { return (nil, "\(AndroidAgentLibrary.fileName) not found", true) }
+        return (url, "", false)
+    }
+
     public func diagnostics() async -> SessionDiagnostics {
+        var diagnostics = streamDiagnostics()
+        diagnostics.uiReader = hierarchyReader.status.summary
+        return diagnostics
+    }
+
+    private func streamDiagnostics() -> SessionDiagnostics {
         let engine: String
         if isPhysicalDevice {
             let link = device.connection == .wifi ? "Wi-Fi" : "USB"

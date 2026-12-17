@@ -218,7 +218,10 @@ Every backend sends frames and takes coordinates in **display points, top-left o
   screen check, which runs a separate dump. Android allows a single UiAutomation connection.
   If another tool owns it, finish that session and retry. For clients that need
   the original per-call dump, set `TETHER_ANDROID_UI_READER=0` in the host process. Physical
-  devices, older emulators and installations without the dex file use the per-call dump.
+  devices, older emulators and installations without the dex file use the per-call dump. A
+  missing dex file is warned about once on the host's standard error and in its log; a reader
+  that fails falls back to the dump for that read and is warned about too. The session's
+  diagnostics (the inspector's Info card, `tether-android diagnostics`) name the reader in use.
 - **Fallback**: Without gRPC or the agent, [`AndroidSession.swift`](../Packages/TetherAndroid/Sources/TetherAndroid/AndroidSession.swift) falls back to `AdbPollingDisplay` (`adb screencap` and `adb input`).
 
 ---
