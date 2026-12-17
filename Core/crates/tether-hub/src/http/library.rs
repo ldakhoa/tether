@@ -1,9 +1,11 @@
 use std::io::{Read, Write};
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::TryStreamExt;
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt, TryStreamExt};
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
@@ -25,6 +27,10 @@ mod video;
 
 const MIB: u64 = 1024 * 1024;
 const FORM_BYTES: u64 = 64 * 1024;
+/// How often a download made with a token checks that the token still works. A session ends its
+/// downloads the moment it ends; a token has nothing to cancel, so this bounds how much more of a
+/// file a deleted or expired token receives.
+const TOKEN_CHECK: Duration = Duration::from_secs(1);
 
 pub(super) fn build_limit() -> u64 {
     setting("TETHER_MAX_BUILD_BYTES", 500 * MIB)
@@ -48,12 +54,6 @@ fn authenticate_with_team(
 ) -> Result<(Actor, Team)> {
     let reading = *method == Method::GET;
     let webhooks = route.split('/').next() == Some("webhooks");
-    let unauthorized = || {
-        Error(
-            StatusCode::UNAUTHORIZED,
-            "Sign in to use the build library.".into(),
-        )
-    };
     let team;
     let actor = if headers.contains_key(header::AUTHORIZATION) {
         shared.refresh();
@@ -93,6 +93,59 @@ fn authenticate_with_team(
         return Err(denied());
     }
     Ok((actor, team))
+}
+
+fn unauthorized() -> Error {
+    Error(
+        StatusCode::UNAUTHORIZED,
+        "Sign in to use the build library.".into(),
+    )
+}
+
+/// Resolves when whoever sent `headers` can no longer read the library: their session ended,
+/// they were removed, or their token was deleted or expired.
+pub(super) type Revoked = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+pub(super) fn revoked(shared: &Arc<Shared>, headers: &HeaderMap) -> Result<Revoked> {
+    if headers.contains_key(header::AUTHORIZATION) {
+        let hash = crate::secrets::hash(bearer(headers).ok_or_else(unauthorized)?);
+        let shared = shared.clone();
+        return Ok(Box::pin(async move {
+            let mut check = tokio::time::interval(TOKEN_CHECK);
+            loop {
+                // Read `hub.json` again if it changed, so that a token taken out of it by another
+                // process ends its downloads at this check, not at the hub's next reading.
+                shared.refresh();
+                if !shared.allows_api_key(&hash) {
+                    return;
+                }
+                check.tick().await;
+            }
+        }));
+    }
+    let user = member(shared, headers).ok_or_else(unauthorized)?;
+    Ok(Box::pin(user.cancel.cancelled_owned()))
+}
+
+/// A response body that sends `file` until `revoked` resolves, then fails, so that the
+/// connection closes short of the length the response stated and the client cannot take what it
+/// has for the whole file.
+pub(super) fn until_revoked<S>(file: S, revoked: Revoked) -> Body
+where
+    S: Stream<Item = std::io::Result<Bytes>> + Send + Unpin + 'static,
+{
+    let chunks = futures_util::stream::unfold(Some((file, revoked)), |state| async move {
+        let (mut file, mut revoked) = state?;
+        tokio::select! {
+            biased;
+            () = &mut revoked => Some((
+                Err(std::io::Error::other("the reader lost access to the library")),
+                None,
+            )),
+            chunk = file.next() => chunk.map(|chunk| (chunk, Some((file, revoked)))),
+        }
+    });
+    StreamBody::new(chunks.map_ok(Frame::data)).boxed_unsync()
 }
 
 pub(super) async fn handle(
@@ -195,6 +248,12 @@ async fn execute(
             upload: None,
         }
     };
+    // Files go out only to GET requests; each ends when its reader loses access.
+    let revoked = if method == Method::GET {
+        Some(revoked(&shared, &headers)?)
+    } else {
+        None
+    };
     let worker = shared.clone();
     let route = route.to_owned();
     let reply = tokio::task::spawn_blocking(move || {
@@ -294,7 +353,7 @@ async fn execute(
     .map_err(|_| unavailable())??;
     match reply {
         Reply::Json(status, value) => Ok(json_response(&shared, status, value)),
-        Reply::File(asset) => stream(&shared, asset).await,
+        Reply::File(asset) => stream(&shared, asset, revoked.ok_or_else(missing)?).await,
     }
 }
 
@@ -688,13 +747,17 @@ fn package_digest(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
-async fn stream(shared: &Shared, asset: library::Download) -> Result<Response<Body>> {
+async fn stream(
+    shared: &Shared,
+    asset: library::Download,
+    revoked: Revoked,
+) -> Result<Response<Body>> {
     let file = tokio::fs::File::open(library::folder(&shared.history).join(asset.file))
         .await
         .map_err(|_| missing())?;
     let length = file.metadata().await?.len();
-    let stream = ReaderStream::with_capacity(file, 64 * 1024).map_ok(Frame::data);
-    let mut response = Response::new(StreamBody::new(stream).boxed_unsync());
+    let file = ReaderStream::with_capacity(file, 64 * 1024);
+    let mut response = Response::new(until_revoked(file, revoked));
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_LENGTH, length.into());
     headers.insert(
@@ -709,4 +772,90 @@ async fn stream(shared: &Shared, asset: library::Download) -> Result<Response<Bo
         headers.insert(header::CONTENT_DISPOSITION, attachment(Some(&name)));
     }
     Ok(secure(shared, response))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+    use crate::accounts::{self, Action, Client, Reply};
+    use crate::fleet::FleetRules;
+    use crate::history::History;
+    use crate::origin::OriginPolicy;
+    use crate::store::StateDir;
+
+    fn hub(folder: &Path) -> Arc<Shared> {
+        Arc::new(
+            Shared::new(
+                StateDir::open(folder).unwrap(),
+                History::open(folder, crate::fleet::now()).unwrap(),
+                OriginPolicy::new(None),
+                HashSet::new(),
+                None,
+                FleetRules::default(),
+            )
+            .unwrap(),
+        )
+    }
+
+    fn change(shared: &Shared, cookie: &str, action: Action) -> Value {
+        match accounts::apply(shared, action, Some(cookie), false, Client::Unknown) {
+            Ok(Reply::Changed(value)) => value,
+            _ => panic!("the change was refused"),
+        }
+    }
+
+    /// A token that another process takes out of `hub.json`, such as a second hub on the same
+    /// folder, ends its downloads at the next token check, a second later at most.
+    #[tokio::test(start_paused = true)]
+    async fn a_token_removed_from_the_fleet_file_ends_its_downloads_within_a_second() {
+        let folder = tempfile::tempdir().unwrap();
+        let state = StateDir::open(folder.path()).unwrap();
+        let key = accounts::initialize(
+            &state,
+            "Test Admin",
+            "admin@example.com",
+            "correct horse battery staple",
+        )
+        .unwrap();
+        let reader = hub(folder.path());
+        let cookie = reader.open_session(key.clone(), accounts::LIFETIME, 4);
+        let action = Action::Token {
+            name: "Downloads".into(),
+            days: None,
+            host: false,
+            write: false,
+            devices: false,
+        };
+        let token = change(&reader, &cookie, action)["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut headers = HeaderMap::new();
+        let bearer = HeaderValue::from_str(&format!("Bearer {token}")).unwrap();
+        headers.insert(header::AUTHORIZATION, bearer);
+        let mut revoked = revoked(&reader, &headers).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), &mut revoked)
+                .await
+                .is_err(),
+            "a working token counted as revoked"
+        );
+
+        let other = hub(folder.path());
+        let cookie = other.open_session(key.clone(), accounts::LIFETIME, 4);
+        let id = other.fleet().team.settings(&key).unwrap()["tokens"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        change(&other, &cookie, Action::Revoke { id });
+
+        assert!(
+            tokio::time::timeout(TOKEN_CHECK + Duration::from_millis(100), &mut revoked)
+                .await
+                .is_ok(),
+            "a download went on after its token left hub.json"
+        );
+    }
 }

@@ -3,13 +3,22 @@
 
 mod support;
 
+use std::io::Write;
 use std::time::{Duration, Instant};
 
+use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
+use rawzip::{CompressionMethod, ZipArchiveWriter};
 use serde_json::{Value, json};
-use support::{Answer, Fleet};
+use support::{Answer, Fleet, PageServer, StandIn, WAIT};
+use tether_hub_link::protocol::{CONTROL_PATH, HostMessage, PROTOCOL_VERSION};
+use tether_hub_link::{HubAddress, LinkStatus, dial::Dialer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
 
 const PASSWORD: &str = "correct horse passing";
+const FORM: &str = "multipart/form-data; boundary=TestBoundary";
 
 async fn post(fleet: &Fleet, cookie: &str, path: &str, fields: Value) -> Answer {
     fleet
@@ -30,6 +39,11 @@ async fn account(fleet: &Fleet, cookie: &str, fields: Value) -> Answer {
     post(fleet, cookie, "/api/account", fields).await
 }
 
+fn ok(answer: Answer) -> Value {
+    assert!(answer.status.is_success(), "{}", answer.text());
+    answer.json()
+}
+
 fn cookie(answer: &Answer) -> String {
     assert!(answer.status.is_success(), "{}", answer.text());
     let header = answer.header("set-cookie").unwrap();
@@ -40,6 +54,117 @@ async fn admin(fleet: &Fleet) -> String {
     let fields =
         json!({"action":"setup","name":"Admin","email":"admin@example.com","password":PASSWORD});
     cookie(&account(fleet, "", fields).await)
+}
+
+async fn member(fleet: &Fleet, admin: &str, role: &str) -> String {
+    let email = format!("{role}@example.com");
+    let link = ok(account(
+        fleet,
+        admin,
+        json!({"action":"invite","role":role,"email":email}),
+    )
+    .await);
+    let secret = link["link"].as_str().unwrap().split_once('#').unwrap().1;
+    let fields = json!({"action":"accept","name":role,"secret":secret,"password":PASSWORD});
+    cookie(&account(fleet, "", fields).await)
+}
+
+/// A small valid Android package with `padding` bytes that do not compress.
+fn apk(padding: usize) -> Vec<u8> {
+    let mut archive = ZipArchiveWriter::new(Vec::new());
+    let manifest = br#"<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.notes" android:versionCode="9" android:versionName="1.2"><application android:label="Notes"/></manifest>"#;
+    let mut state = 1_u64;
+    let filler = (0..padding)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect::<Vec<_>>();
+    for (name, bytes) in [
+        ("AndroidManifest.xml", manifest.as_slice()),
+        ("assets/data.bin", &filler),
+    ] {
+        let (mut entry, config) = archive
+            .new_file(name)
+            .compression_method(CompressionMethod::STORE)
+            .start()
+            .unwrap();
+        let mut writer = config.wrap(&mut entry);
+        writer.write_all(bytes).unwrap();
+        let (_, description) = writer.finish().unwrap();
+        entry.finish(description).unwrap();
+    }
+    archive.finish().unwrap()
+}
+
+fn form(name: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut data = format!("--TestBoundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+    data.extend_from_slice(bytes);
+    data.extend_from_slice(b"\r\n--TestBoundary--\r\n");
+    data
+}
+
+async fn upload_build(fleet: &Fleet, cookie: &str, bytes: &[u8]) -> Answer {
+    fleet
+        .send(
+            "POST",
+            "/api/v1/builds",
+            &[
+                ("origin", &fleet.origin()),
+                ("cookie", cookie),
+                ("content-type", FORM),
+            ],
+            form("sample.apk", bytes),
+        )
+        .await
+}
+
+/// The size of the build the download tests fetch: well past what the operating system buffers
+/// on a local connection, so a download the hub ends cannot arrive whole.
+const LARGE_BUILD: usize = 48 << 20;
+
+/// Starts downloading `path` with the request header `credential` and reads only the first
+/// piece, so that the rest waits in the hub.
+async fn start_download(fleet: &Fleet, path: &str, credential: &str) -> (TcpStream, usize) {
+    let mut stream = TcpStream::connect(fleet.address).await.unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: {}\r\n{credential}\r\nConnection: close\r\n\r\n",
+        fleet.host()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut piece = vec![0; 64 * 1024];
+    let first = stream.read(&mut piece).await.unwrap();
+    assert!(
+        piece[..first].starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&piece[..first.min(400)])
+    );
+    (stream, first)
+}
+
+/// Reads the rest of a download started with [`start_download`], and returns how many bytes
+/// came in all.
+async fn finish_download((mut stream, first): (TcpStream, usize)) -> usize {
+    let mut piece = vec![0; 64 * 1024];
+    let mut received = first;
+    while let Ok(Ok(read)) = tokio::time::timeout(WAIT, stream.read(&mut piece)).await {
+        if read == 0 {
+            break;
+        }
+        received += read;
+    }
+    received
+}
+
+fn hello() -> Message {
+    let hello = HostMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        tether_version: "0.0.0".into(),
+        features: Vec::new(),
+    };
+    Message::text(serde_json::to_string(&hello).unwrap())
 }
 
 fn stored_sessions(fleet: &Fleet) -> usize {
@@ -359,6 +484,135 @@ async fn a_password_stored_with_less_work_is_stored_again_at_sign_in() {
     assert_eq!(
         account(&fleet, "", wrong).await.status,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+/// The token is read when the socket opens, and the Mac joins the fleet when it says hello, up to
+/// ten seconds later. Removing the Mac in between must not leave it connected.
+#[tokio::test]
+async fn a_mac_removed_before_its_hello_never_joins_the_fleet() {
+    let mut fleet = Fleet::start("late-hello").await;
+    let token = fleet.add_mac("Studio Mac");
+    let cookie = fleet.join().await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut control = dial.open(CONTROL_PATH, &token).await.unwrap();
+
+    tether_hub::admin::remove_host(&fleet.state, "Studio Mac").unwrap();
+    support::eventually("the Mac is off the list", async || {
+        fleet.get("/api/fleet", &cookie).await.json()["hosts"] == json!([])
+    })
+    .await;
+    // The same token is refused by now, so the one connection left is the one made earlier.
+    assert!(dial.open(CONTROL_PATH, &token).await.is_err());
+    let _ = control.send(hello()).await;
+
+    // The hub looks at every connected Mac's token once a second: give it several turns.
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut heard = Vec::new();
+    while let Ok(message) = tokio::time::timeout_at(deadline.into(), control.next()).await {
+        match message {
+            Some(Ok(Message::Text(text))) => heard.push(text.to_string()),
+            Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                fleet.stop().await;
+                assert!(heard.is_empty(), "a removed Mac was welcomed: {heard:?}");
+                return;
+            }
+            Some(Ok(_)) => {}
+        }
+    }
+    panic!("the removed Mac is still connected after 6 s and was sent {heard:?}");
+}
+
+/// An administrator replaces a Mac's token by removing the Mac and adding it again under its name.
+/// Whoever still has the old token must not be able to push the Mac with the new one out.
+#[tokio::test]
+async fn a_replaced_token_cannot_push_out_the_mac_with_the_new_one() {
+    let mut fleet = Fleet::start("replaced-token").await;
+    let old = fleet.add_mac("Studio Mac");
+    let cookie = fleet.join().await;
+    let dial = Dialer::new(HubAddress::parse(&fleet.origin()).unwrap()).unwrap();
+    let mut waiting = dial.open(CONTROL_PATH, &old).await.unwrap();
+
+    tether_hub::admin::remove_host(&fleet.state, "Studio Mac").unwrap();
+    let new = fleet.add_mac("Studio Mac");
+    let page = PageServer::start("host-a").await;
+    let mac = fleet
+        .connect(&new, &page, StandIn::new("Test iPhone"))
+        .await;
+    let devices = async || fleet.get("/api/fleet", &cookie).await.json()["hosts"][0].clone();
+    support::eventually("the new connection lists its device", async || {
+        devices().await["devices"][0]["name"] == "Test iPhone"
+    })
+    .await;
+    assert!(dial.open(CONTROL_PATH, &old).await.is_err());
+
+    let _ = waiting.send(hello()).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    let status = mac.status();
+    let shown = devices().await;
+    mac.stop().await;
+    fleet.stop().await;
+    assert!(
+        matches!(status, LinkStatus::Connected { .. }),
+        "the Mac with the new token is {status:?}, and the fleet shows {shown}"
+    );
+}
+
+/// A person removed part way through a download gets no more of it.
+#[tokio::test]
+async fn a_build_download_stops_when_its_member_is_removed() {
+    let fleet = Fleet::start("download-removal").await;
+    let admin = admin(&fleet).await;
+    let build = ok(upload_build(&fleet, &admin, &apk(LARGE_BUILD)).await);
+    let viewer = member(&fleet, &admin, "viewer").await;
+    let path = format!("/api/v1/builds/{}/file", build["id"]);
+    let download = start_download(&fleet, &path, &format!("Cookie: {viewer}")).await;
+
+    let people = ok(fleet.get("/api/account", &admin).await);
+    let id = people["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|person| person["role"] == "viewer")
+        .unwrap()["id"]
+        .clone();
+    ok(account(&fleet, &admin, json!({"action":"remove","id":id})).await);
+    assert_eq!(
+        fleet.get(&path, &viewer).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let received = finish_download(download).await;
+    assert!(
+        received < LARGE_BUILD,
+        "the removed viewer still received the whole build, {received} bytes"
+    );
+}
+
+/// A token revoked part way through a download gets no more of it, within about a second.
+#[tokio::test]
+async fn a_build_download_stops_when_its_token_is_revoked() {
+    let fleet = Fleet::start("download-revoked").await;
+    let admin = admin(&fleet).await;
+    let build = ok(upload_build(&fleet, &admin, &apk(LARGE_BUILD)).await);
+    let fields = json!({"action":"token","name":"Downloads","host":false,"write":false});
+    let token = ok(account(&fleet, &admin, fields).await)["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let path = format!("/api/v1/builds/{}/file", build["id"]);
+    let download = start_download(&fleet, &path, &format!("Authorization: Bearer {token}")).await;
+
+    let id = ok(fleet.get("/api/account", &admin).await)["tokens"][0]["id"].clone();
+    ok(account(&fleet, &admin, json!({"action":"revoke","id":id})).await);
+    // Tokens are checked again once a second while their downloads run.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let received = finish_download(download).await;
+    assert!(
+        received < LARGE_BUILD,
+        "the revoked token still received the whole build, {received} bytes"
     );
 }
 

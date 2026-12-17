@@ -644,6 +644,16 @@ pub fn round1(value: f64) -> f64 {
     (value * 10.0).round() / 10.0
 }
 
+/// Whether Mac `id`, connected with the token whose hash is `hash`, may stay connected: its record
+/// is still in the fleet with that token, and the token is still allowed.
+fn host_current(fleet: &Fleet, id: &str, hash: &str) -> bool {
+    fleet.team.host_allowed(hash)
+        && fleet
+            .hosts
+            .iter()
+            .any(|record| record.id == id && record.token_hash == hash)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
@@ -756,12 +766,7 @@ impl Shared {
         let fleet = self.fleet();
         self.watches.enforce(&fleet.team);
         for (id, host) in lock(&self.hosts).iter() {
-            let allowed = fleet.team.host_allowed(&host.token_hash)
-                && fleet
-                    .hosts
-                    .iter()
-                    .any(|record| record.id == *id && record.token_hash == host.token_hash);
-            if !allowed {
+            if !host_current(&fleet, id, &host.token_hash) {
                 log(&format!("Mac {id} was removed; disconnecting it"));
                 *lock(&host.close) = Some((
                     tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
@@ -828,6 +833,16 @@ impl Shared {
         lock(&self.registry).fleet.clone()
     }
 
+    /// Whether a library token, by its SHA-256, still works: its owner is in the fleet and the
+    /// token is neither deleted nor expired.
+    pub(crate) fn allows_api_key(&self, hash: &str) -> bool {
+        lock(&self.registry)
+            .fleet
+            .team
+            .api_key_hash(hash, false)
+            .is_some()
+    }
+
     pub fn allows_device_agent(&self, hash: &str) -> bool {
         lock(&self.registry).fleet.team.device_key(hash).is_some()
     }
@@ -862,8 +877,31 @@ impl Shared {
     }
 
     /// Records a newly connected Mac, replacing (and disconnecting) an earlier connection of the
-    /// same Mac. Returns the new connection's number.
+    /// same Mac, and returns the new connection's number. A Mac's token is checked when its socket
+    /// opens and the Mac says hello up to ten seconds later: if the Mac was removed or given a new
+    /// token in between, it is refused here and the connection it would replace stays.
     pub fn connect_host(
+        &self,
+        record: &HostRecord,
+        sender: mpsc::Sender<HubMessage>,
+        tether_version: String,
+        features: HostFeatures,
+        cancel: CancellationToken,
+        close: Arc<Mutex<Option<(u16, String)>>>,
+    ) -> Option<u64> {
+        self.refresh();
+        // Held while the Mac is added, so that a change to the fleet either comes first and is
+        // seen here, or comes after and finds the Mac connected when it is enforced.
+        let registry = lock(&self.registry);
+        if !host_current(&registry.fleet, &record.id, &record.token_hash) {
+            return None;
+        }
+        let connection = self.attach_host(record, sender, tether_version, features, cancel, close);
+        drop(registry);
+        Some(connection)
+    }
+
+    fn attach_host(
         &self,
         record: &HostRecord,
         sender: mpsc::Sender<HubMessage>,
@@ -1099,12 +1137,7 @@ impl Shared {
             || host.cancel.is_cancelled()
             || !host.sessions
             || host.browser_disabled
-            || !registry.fleet.team.host_allowed(&host.token_hash)
-            || !registry
-                .fleet
-                .hosts
-                .iter()
-                .any(|record| record.id == id && record.token_hash == host.token_hash)
+            || !host_current(&registry.fleet, id, &host.token_hash)
         {
             return None;
         }
@@ -1788,11 +1821,16 @@ impl Shared {
             // Token expiry does not change hub.json. An idle publisher or a
             // linked run writer may never send another authenticated request.
             self.watches.enforce(&registry.fleet.team);
-            for host in lock(&self.hosts).values() {
-                if !registry.fleet.team.host_allowed(&host.token_hash) {
+            for (id, host) in lock(&self.hosts).iter() {
+                if !host_current(&registry.fleet, id, &host.token_hash) {
+                    let reason = if registry.fleet.team.host_allowed(&host.token_hash) {
+                        "This Mac was removed from the fleet."
+                    } else {
+                        "This Mac's token expired."
+                    };
                     *lock(&host.close) = Some((
                         tether_hub_link::protocol::CLOSE_TOKEN_REVOKED,
-                        "This Mac's token expired.".into(),
+                        reason.into(),
                     ));
                     host.cancel.cancel();
                 }

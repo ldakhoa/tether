@@ -301,7 +301,9 @@ The Mac's devices reach the fleet page as they change: a device that boots, shut
 goes away shows there without a reload.
 
 `tether-hub host list` lists the Macs; `tether-hub host remove "Studio Mac"` removes one,
-disconnects it at once and stops its token from working.
+disconnects it at once and stops its token from working. A connection opened with the old token
+before the removal is refused when it says hello, so it can neither join nor push out the Mac
+added again under the same name with a new token.
 
 ### Real devices
 
@@ -394,6 +396,8 @@ wait for all of them.
   with their email and role, then send them the one-time link privately. It expires in seven days.
   A password reset link lasts two hours. Using it ends the person's sessions and revokes their tokens.
   Removing a member also revokes their tokens. Role changes close existing connections.
+  Downloads of builds, recordings and videos end when their member is removed or signs out, and
+  within a second when the token they use is revoked or expires.
   Removing or demoting an administrator invalidates links attributed to them.
   Older installations did not record who issued a link. Review pending invitations
   and resets after an upgrade. Revoke any unverified links and issue new ones as needed.

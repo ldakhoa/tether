@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, StreamExt};
 use tether_hub_link::protocol::{
-    CLOSE_PROTOCOL_ERROR, CLOSE_UNSUPPORTED_PROTOCOL, FEATURE_ADMISSION, FEATURE_DEVICE_AGENT,
-    FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD, FEATURE_RUNTIMES,
-    FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL, HEARTBEAT_TIMEOUT, HostMessage,
-    HubMessage, PROTOCOL_VERSION, truncate,
+    CLOSE_PROTOCOL_ERROR, CLOSE_TOKEN_REVOKED, CLOSE_UNSUPPORTED_PROTOCOL, FEATURE_ADMISSION,
+    FEATURE_DEVICE_AGENT, FEATURE_DISCONNECT_GRACE, FEATURE_END_SESSION, FEATURE_LOAD,
+    FEATURE_RUNTIMES, FEATURE_SESSIONS, FEATURE_TRANSFER_SESSION, HEARTBEAT_INTERVAL,
+    HEARTBEAT_TIMEOUT, HostMessage, HubMessage, PROTOCOL_VERSION, truncate,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
@@ -125,14 +125,26 @@ pub async fn run(
     let (sender, mut outgoing) = mpsc::channel::<HubMessage>(64);
     let cancel = shared.shutdown.child_token();
     let close = Arc::new(Mutex::new(None));
-    let connection = shared.connect_host(
+    let Some(connection) = shared.connect_host(
         &record,
         sender,
         tether_version,
         features,
         cancel.clone(),
         close.clone(),
-    );
+    ) else {
+        log(&format!(
+            "Mac {} was removed or given a new token before it said hello; refused it",
+            record.id
+        ));
+        send(
+            &mut socket,
+            &shared.shutdown,
+            close_frame(CLOSE_TOKEN_REVOKED, "The hub no longer accepts this token."),
+        )
+        .await;
+        return;
+    };
     log(&format!("Mac {} connected", record.id));
     let mut supported = vec![
         FEATURE_LOAD.to_owned(),
