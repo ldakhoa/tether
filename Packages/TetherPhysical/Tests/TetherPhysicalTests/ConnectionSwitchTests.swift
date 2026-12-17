@@ -19,6 +19,8 @@ struct ConnectionSwitchTests {
         private let listings = Mutex(0)
         let lockQueries = Mutex(0)
         let lockUnavailable = Mutex(false)
+        let lockDelay = Mutex(Duration.zero)
+        let unlockedSinceBoot = Mutex(true)
         let listingDelay = Mutex(Duration.zero)
         let activePanel = Mutex<String?>(nil)
         let awake = Mutex(false)
@@ -27,14 +29,14 @@ struct ConnectionSwitchTests {
         /// The features the phone is listed with.
         let features: [String]
         /// The phone's address on its CoreDevice tunnel, when it has one.
-        let tunnelAddress: String?
+        let tunnelAddress: Mutex<String?>
 
         init(
             transport: String, features: [String] = ["com.apple.coredevice.feature.capturescreenshot"], tunnelAddress: String? = nil
         ) {
             self.transport = Mutex(transport)
             self.features = features
-            self.tunnelAddress = tunnelAddress
+            self.tunnelAddress = Mutex(tunnelAddress)
         }
 
         var listCount: Int { listings.withLock { $0 } }
@@ -50,11 +52,15 @@ struct ConnectionSwitchTests {
                 if command.starts(with: ["list", "devices"]) {
                     listings.withLock { $0 += 1 }
                     try await Task.sleep(for: listingDelay.withLock { $0 })
-                    body = try Self.listing(transport: transport.withLock { $0 }, features: features, tunnelAddress: tunnelAddress)
+                    body = try Self.listing(transport: transport.withLock { $0 }, features: features, tunnelAddress: tunnelAddress.withLock { $0 })
                 } else if command.starts(with: ["device", "info", "lockState"]) {
                     lockQueries.withLock { $0 += 1 }
-                    if lockUnavailable.withLock({ $0 }) { throw DeviceError.operationFailed("lock state unavailable") }
-                    if passcodeRequired.withLock({ $0 }) {
+                    try await Task.sleep(for: lockDelay.withLock { $0 })
+                    if !unlockedSinceBoot.withLock({ $0 }) {
+                        body = Data(#"{"info":{"outcome":"success"},"result":{"unlockedSinceBoot":false,"passcodeRequired":true}}"#.utf8)
+                    } else if lockUnavailable.withLock({ $0 }) {
+                        throw DeviceError.operationFailed("lock state unavailable")
+                    } else if passcodeRequired.withLock({ $0 }) {
                         body = try Fixture.data("lockState")
                     } else {
                         body = Data(#"{"info":{"outcome":"success"},"result":{"unlockedSinceBoot":true,"passcodeRequired":false}}"#.utf8)
@@ -224,7 +230,62 @@ struct ConnectionSwitchTests {
         let backend = PhysicalDeviceBackend(deviceCtl: DeviceCtl(runner: fake.runner), timing: timing)
         _ = try await backend.devices()
         _ = try await backend.devices()
+        let start = ContinuousClock.now
+        while fake.lockQueries.withLock({ $0 }) < 2, ContinuousClock.now - start < .seconds(5) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(fake.lockQueries.withLock { $0 } == 2)
+    }
+
+    @Test("A device slow to give its lock state holds up the first list briefly and later ones not at all")
+    func slowLockRead() async throws {
+        let fake = FakeDeviceCtl(transport: "localNetwork")
+        fake.lockDelay.withLock { $0 = .seconds(60) }
+        var timing = Self.fastTiming
+        timing.firstLockWait = .milliseconds(100)
+        let backend = PhysicalDeviceBackend(deviceCtl: DeviceCtl(runner: fake.runner), timing: timing)
+        let start = ContinuousClock.now
+        for _ in 0..<3 {
+            #expect(try await backend.devices().first?.state == .booted)
+        }
+        #expect(ContinuousClock.now - start < .seconds(30))
+        // One question is enough while the device has not answered it.
+        #expect(fake.lockQueries.withLock { $0 } == 1)
+    }
+
+    @Test("The connection a lock read opens does not make the next list ask again")
+    func lockReadOpensAConnection() async throws {
+        let fake = FakeDeviceCtl(transport: "localNetwork")
+        let backend = backend(fake, capture: FakeCaptureSource())
+        _ = try await backend.devices()
+        for address in ["fd00::1", nil] {
+            fake.tunnelAddress.withLock { $0 = address }
+            _ = try await backend.devices()
+        }
+        #expect(await backend.isLocked(Self.phone) == true)
+        #expect(fake.lockQueries.withLock { $0 } == 1)
+
+        // A connection made since the last answer: the device may have restarted.
+        fake.tunnelAddress.withLock { $0 = "fd00::2" }
+        _ = try await backend.devices()
+        #expect(await backend.isLocked(Self.phone) == true)
+        #expect(fake.lockQueries.withLock { $0 } == 2)
+    }
+
+    @Test("A list that did not wait for the lock state is corrected when the state arrives")
+    func lateLockRead() async throws {
+        let fake = FakeDeviceCtl(transport: "localNetwork")
+        fake.unlockedSinceBoot.withLock { $0 = false }
+        fake.lockDelay.withLock { $0 = .milliseconds(300) }
+        var timing = Self.fastTiming
+        timing.firstLockWait = .zero
+        let backend = PhysicalDeviceBackend(
+            options: PhysicalBackendOptions(pollInterval: .seconds(3600)), deviceCtl: DeviceCtl(runner: fake.runner), timing: timing)
+        var states: [DeviceState] = []
+        for await devices in backend.deviceChanges() {
+            guard let state = devices.first?.state else { continue }
+            states.append(state)
+            if state == .unavailable { break }
+        }
+        #expect(states == [.booted, .unavailable])
     }
 
     private func picture(width: Int, height: Int) throws -> IOSurface {

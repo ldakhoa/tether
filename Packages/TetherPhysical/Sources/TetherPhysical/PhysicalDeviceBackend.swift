@@ -112,13 +112,26 @@ public final class PhysicalDeviceBackend: DeviceBackend {
 
     private struct State {
         var records: [DeviceID: PhysicalMapping.DeviceRecord] = [:]
+        /// When the listing that gave `records` began.
+        var recordsAt: ContinuousClock.Instant?
         /// A failed read leaves the lock state unknown.
         var lockStates: [DeviceID: (value: LockStateResult?, at: ContinuousClock.Instant)] = [:]
+        /// Lock states being read. `token` tells a read that was given up on (its device changed
+        /// connection meanwhile) from the one that replaced it.
+        var lockReads: [DeviceID: (token: UUID, task: Task<LockStateResult?, Never>)] = [:]
+        /// Set when a lock state read behind a listing would change what that listing said.
+        var relistRequested = false
         var listing: Task<[PhysicalMapping.DeviceRecord], Error>?
         var watcher: Task<Void, Never>?
         var monitor: USBDeviceMonitor?
         var subscribers = 0
         var refreshRequested = false
+
+        mutating func forgetLockState(of id: DeviceID) {
+            lockStates[id] = nil
+            lockReads[id] = nil
+        }
+
         /// Sessions this backend opened, so they can follow their device between Wi-Fi and USB.
         var sessions: [DeviceID: WeakSession] = [:]
         /// Devices just unpaired, so a list that still shows them as paired for a moment (or no
@@ -139,6 +152,9 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var firstListingDelay: Duration = .seconds(1)
         /// Avoid retrying an unavailable service on every inventory read.
         var lockFailureLifetime: Duration = .seconds(5)
+        /// How long one listing waits in all for lock states it knows nothing about yet. A device
+        /// nearby on Wi-Fi can take seconds to answer, or never do.
+        var firstLockWait: Duration = .seconds(1)
         var settleInterval: Duration = .milliseconds(1500)
         var settleWindow: Duration = .seconds(15)
         /// How often the loop checks for a USB notification.
@@ -264,24 +280,39 @@ public final class PhysicalDeviceBackend: DeviceBackend {
     }
 
     private func readRecords() async throws -> [PhysicalMapping.DeviceRecord] {
+        let started = ContinuousClock.now
         let list = try await deviceCtl.run(["list", "devices"], as: DeviceListResult.self, operation: "list devices", timeout: .seconds(30))
-        var records: [PhysicalMapping.DeviceRecord] = []
+        var listed: [(device: DCDevice, record: PhysicalMapping.DeviceRecord)] = []
         for device in list.devices {
-            guard var record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
+            guard let record = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators) else { continue }
             if let only = options.onlyUDIDs, !only.contains(record.udid?.uppercased() ?? "") { continue }
             let id = record.descriptor.id
             state.withLock { state in
                 let previous = state.records[id]
                 if record.descriptor.state != .booted || previous?.transportType != record.transportType
-                    || previous?.tunnelAddress != record.tunnelAddress || previous?.udid != record.udid
+                    || previous?.udid != record.udid
                 {
-                    state.lockStates[id] = nil
+                    state.forgetLockState(of: id)
+                } else if let address = record.tunnelAddress, previous?.tunnelAddress != address,
+                    let entry = state.lockStates[id], let previousListing = state.recordsAt, entry.at < previousListing
+                {
+                    // On a new connection the device may have restarted, so it is asked again.
+                    // Asking opens a connection of its own, which CoreDevice closes after some
+                    // idle seconds: an answer newer than the previous listing came over this one.
+                    state.lockStates[id]?.at = entry.at - Self.lockStateLifetime
                 }
             }
+            if record.descriptor.state == .booted && !record.isSimulator { refreshListedLockState(of: id) }
+            listed.append((device, record))
+        }
+        let lockDeadline = ContinuousClock.now + timing.firstLockWait
+        var records: [PhysicalMapping.DeviceRecord] = []
+        for (device, listedRecord) in listed {
+            var record = listedRecord
             // A device that is otherwise usable is unusable while locked since its restart:
             // CoreDevice cannot reach its services until the passcode is entered once.
             if record.descriptor.state == .booted && !record.isSimulator,
-                let lock = await lockState(for: id, listing: true),
+                let lock = await listedLockState(of: record.descriptor.id, until: lockDeadline),
                 let remapped = PhysicalMapping.record(for: device, includeSimulators: options.includeSimulators, lockState: lock)
             {
                 record = remapped
@@ -291,6 +322,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         records = applyingRecentUnpairings(to: records)
         let sorted = records.sorted { $0.descriptor.name.localizedStandardCompare($1.descriptor.name) == .orderedAscending }
         let sessions = state.withLock { state -> [DeviceID: PhysicalDeviceSession] in
+            state.recordsAt = started
             state.records = Dictionary(sorted.map { ($0.descriptor.id, $0) }, uniquingKeysWith: { $1 })
             let present = state.records.keys
             state.lockStates = state.lockStates.filter { present.contains($0.key) }
@@ -332,21 +364,57 @@ public final class PhysicalDeviceBackend: DeviceBackend {
 
     /// The device's lock state, cached for a while; nil when it cannot be read (simulators,
     /// devices that are not reachable).
-    private func lockState(for id: DeviceID, listing: Bool = false) async -> LockStateResult? {
+    private func lockState(for id: DeviceID) async -> LockStateResult? {
+        if let entry = state.withLock({ $0.lockStates[id] }), let value = entry.value,
+            ContinuousClock.now - entry.at < Self.lockStateLifetime
+        {
+            return value
+        }
+        return await readLockState(of: id).value
+    }
+
+    /// Reads the lock state again when the one a listing would use is missing or old. The listing
+    /// does not wait for it: the list is read again if the answer changes it.
+    private func refreshListedLockState(of id: DeviceID) {
         if let entry = state.withLock({ $0.lockStates[id] }) {
-            let age = ContinuousClock.now - entry.at
-            if let value = entry.value, age < Self.lockStateLifetime { return value }
-            // A direct check or opening a session always retries an earlier failure.
-            if listing && entry.value == nil && age < timing.lockFailureLifetime { return nil }
+            let lifetime = entry.value == nil ? timing.lockFailureLifetime : Self.lockStateLifetime
+            if ContinuousClock.now - entry.at < lifetime { return }
         }
-        let value = try? await deviceCtl.run(
-            ["device", "info", "lockState", "--device", id.rawValue],
-            as: LockStateResult.self, operation: "read the lock state", timeout: .seconds(15)
-        )
-        if !Task.isCancelled {
-            state.withLock { $0.lockStates[id] = (value, .now) }
+        readLockState(of: id)
+    }
+
+    /// The last known lock state, however old. Waits until `deadline` only when there is none.
+    private func listedLockState(of id: DeviceID, until deadline: ContinuousClock.Instant) async -> LockStateResult? {
+        while true {
+            if let entry = state.withLock({ $0.lockStates[id] }) { return entry.value }
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { return nil }
+            try? await Task.sleep(for: .milliseconds(20))
         }
-        return value
+    }
+
+    /// Asks the device for its lock state, or joins the read that is already asking.
+    @discardableResult
+    private func readLockState(of id: DeviceID) -> Task<LockStateResult?, Never> {
+        state.withLock { state in
+            if let read = state.lockReads[id] { return read.task }
+            let token = UUID()
+            let task = Task { [weak self, deviceCtl] in
+                let value = try? await deviceCtl.run(
+                    ["device", "info", "lockState", "--device", id.rawValue],
+                    as: LockStateResult.self, operation: "read the lock state", timeout: .seconds(15)
+                )
+                self?.state.withLock { state in
+                    guard state.lockReads[id]?.token == token else { return }
+                    state.lockReads[id] = nil
+                    let wasUsable = state.lockStates[id]?.value?.unlockedSinceBoot != false
+                    if wasUsable != (value?.unlockedSinceBoot != false) { state.relistRequested = true }
+                    state.lockStates[id] = (value, .now)
+                }
+                return value
+            }
+            state.lockReads[id] = (token, task)
+            return task
+        }
     }
 
     /// The features `devicectl list devices` gives for a device a command has just connected, and
@@ -431,18 +499,24 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         var lastList = ContinuousClock.now - options.pollInterval
         var settling: Settling?
         while !Task.isCancelled {
-            let requested = state.withLock { state -> Bool in
-                defer { state.refreshRequested = false }
-                return state.refreshRequested
+            let (requested, relist) = state.withLock { state -> (Bool, Bool) in
+                defer {
+                    state.refreshRequested = false
+                    state.relistRequested = false
+                }
+                return (state.refreshRequested, state.relistRequested)
             }
             if requested {
                 // A USB device takes a moment to show up in CoreDevice after it is plugged in.
-                state.withLock { $0.lockStates.removeAll() }
+                state.withLock {
+                    $0.lockStates.removeAll()
+                    $0.lockReads.removeAll()
+                }
                 settling = Settling(until: .now + timing.settleWindow)
                 try? await Task.sleep(for: timing.firstListingDelay)
             }
             let interval = settling == nil ? options.pollInterval : timing.settleInterval
-            if requested || ContinuousClock.now - lastList >= interval {
+            if requested || relist || ContinuousClock.now - lastList >= interval {
                 lastList = .now
                 if let devices = try? await devices() {
                     let changed = devices != last
@@ -557,7 +631,7 @@ public final class PhysicalDeviceBackend: DeviceBackend {
         let devices = state.withLock { state -> [DeviceDescriptor] in
             state.recentlyUnpaired[id] = (unpaired, .now)
             state.records[id] = unpaired
-            state.lockStates[id] = nil
+            state.forgetLockState(of: id)
             return state.records.values.map(\.descriptor)
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         }
