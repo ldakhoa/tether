@@ -21,6 +21,11 @@ pub const IDLE: Duration = Duration::from_secs(300);
 /// Exact public refusal from DeviceSessions. Keep other host errors private.
 pub const START_STORAGE_FAILURE: &str =
     "The Mac could not record this start. Check Fleet storage before retrying.";
+/// The Mac's answer to `install_app` when nobody there could approve the install. The fleet client
+/// matches it to say which option or setting on the Mac allows installs.
+pub const INSTALL_NEEDS_APPROVAL: &str = "Nobody at the Mac could approve the install.";
+/// The Mac's answer to `install_app` when the person there declined it, or the hold ended.
+pub const INSTALL_DECLINED: &str = "The Mac denied the install or the hold ended.";
 pub const SHARE: &str = "share_live";
 pub const FRAME: &str = "watch_frame";
 pub const ACTIVITY: &str = "watch_activity";

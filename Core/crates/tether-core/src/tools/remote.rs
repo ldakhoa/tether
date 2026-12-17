@@ -1478,16 +1478,17 @@ fn install_answer(
             "The install was declined on the host Mac.".into(),
         )),
         Err(ToolFailure::Failed(message)) if message.starts_with(NOBODY_HERE_PREFIX) => {
-            Err(ToolFailure::Failed(
-                "Nobody at the host Mac could be asked, so the app was not installed. Run `tether serve` in a terminal you watch, or start it with `--allow install_app`."
-                    .into(),
-            ))
+            Err(ToolFailure::Failed(INSTALL_NOBODY_TO_ASK.into()))
         }
         Err(ToolFailure::Failed(message)) => Err(ToolFailure::Failed(scrub(message))),
         Err(ToolFailure::Invalid(message)) => Err(ToolFailure::Invalid(scrub(message))),
         Err(ToolFailure::Cancelled) => Err(ToolFailure::Cancelled),
     }
 }
+
+/// Why a remote install did not run when nobody at the host Mac could approve it. A fleet Mac
+/// matches it to tell the fleet client so.
+pub const INSTALL_NOBODY_TO_ASK: &str = "Nobody at the host Mac could be asked, so the app was not installed. Run `tether serve` in a terminal you watch, or start it with `--allow install_app`.";
 
 /// What the answer to a restart or an erase that outlived its call ends with. The browser page
 /// matches this, not the sentence before it, which may be reworded.
@@ -1520,6 +1521,20 @@ mod tests {
         let stopped = timed_out(Tool::ReadLogs, "read_logs", "60 seconds");
         assert!(!stopped.contains(STILL_RUNNING_CODE), "{stopped}");
         assert!(stopped.contains("was stopped"), "{stopped}");
+    }
+
+    #[test]
+    fn an_install_nobody_could_approve_gives_the_sentence_a_fleet_mac_matches() {
+        let answer = install_answer(
+            Err(ToolFailure::Failed(format!(
+                "{NOBODY_HERE_PREFIX} at /var/folders/x/TetherApp-1/Sample.apk"
+            ))),
+            "/var/folders/x/TetherApp-1/Sample.apk",
+        );
+        assert_eq!(
+            answer,
+            Err(ToolFailure::Failed(INSTALL_NOBODY_TO_ASK.into()))
+        );
     }
 
     #[test]

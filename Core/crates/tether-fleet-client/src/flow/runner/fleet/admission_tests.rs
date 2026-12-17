@@ -148,3 +148,29 @@ fn zero_budget_permits_one_attempt_without_replay() {
     assert_eq!(result, Err(EXPIRED));
     assert_eq!(actions, ["boot_device", "disconnect_device"]);
 }
+
+#[test]
+fn a_refused_install_names_the_option_or_setting_that_allows_it() {
+    let failed = |message: &str| Reply::Failed {
+        message: message.into(),
+    };
+    assert_eq!(
+        install_problem(&Reply::Done {
+            text: "Build installed.".into()
+        }),
+        None
+    );
+    let approval = install_problem(&failed(agent::INSTALL_NEEDS_APPROVAL)).unwrap();
+    assert!(approval.contains("--allow install_app") && approval.contains("--detached"));
+    assert!(approval.contains("approve the install in Tether"));
+    let declined = install_problem(&failed(agent::INSTALL_DECLINED)).unwrap();
+    assert!(declined.contains("declined"));
+    // An older Mac's general answer, or anything else, still says where installs are allowed.
+    for other in [
+        "Install failed. Check the build, device and approval on the Mac.",
+        "private-response",
+    ] {
+        let problem = install_problem(&failed(other)).unwrap();
+        assert!(problem.contains("--allow install_app") && !problem.contains("private"));
+    }
+}

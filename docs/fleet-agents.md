@@ -15,8 +15,9 @@ Fleet agents are off until the person running the Mac turns them on. In the app,
 | People and agents, nobody at the Mac | `--fleet-agent-access --detached --allow install_app` |
 | Automation only | `--fleet-agent-access --fleet-agents-only --detached --allow install_app` |
 
-Without `--allow install_app`, a CI run with a build stops with "Build installation failed. Check
-Mac approval and device compatibility", because nobody is there to approve.
+Without `--allow install_app`, a CI run with a build stops with "Build installation needs
+approval on the Mac, and nobody there could give it", followed by the option to add. Someone at
+the Mac can also approve the install in Tether and choose **Always**.
 
 On all three, a device keeps its apps, accounts and data after a session. For CI that must start
 clean every time, use [disposable workers](fleet.md#disposable-workers).
@@ -106,6 +107,8 @@ Treat 2 as a problem with the fleet, not the app.
 | `unexpected HTTP status 401` | The token was revoked or has expired, or it is a Mac's token. Create a new one in **Settings ▸ Tokens**. |
 | `unexpected HTTP status 403` | A read-only or build-write token was used to control devices. |
 | No devices listed | The Mac doesn't allow fleet agents, or a [device pool](fleet.md#restrict-device-control-by-pool) leaves this token out. |
-| "Build installation failed" | The Mac needs `--allow install_app`, and the build has to match the platform. |
+| "Build installation needs approval on the Mac" | Start the Mac's host with `--allow install_app`, or approve the install at the Mac and choose **Always**. |
+| "The Mac declined the build installation" | Someone at the Mac declined it, or the device hold ended. |
+| "Build installation failed on the Mac" | The build has to match the device's platform, architecture and minimum OS. An approval that nobody at the Mac answered in time ends this way too. |
 | TLS or connection failure | Run `tether-fleet doctor hub --hub https://fleet.example.com`. For your own certificate authority, see [Operating a fleet](fleet-operations.md#a-private-certificate-authority). |
 | A passing run is missing from **Runs** | `TETHER_HUB_RUN_TOKEN` is missing or was refused. The result of the flows still counts. |
