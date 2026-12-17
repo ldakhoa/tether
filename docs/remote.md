@@ -410,8 +410,10 @@ person at a time. Without either, nothing here shows and every browser can use e
   never run. A recording it started on the Mac stops, and the movie stays on the Mac, offered to
   no one. A network capture it started stops, its requests are cleared and the device's network
   settings are put back. A call that already reached the device is waited for, up to its own time
-  limit and ten seconds more; meanwhile the device says it is being cleaned up. If that cleanup
-  fails or does not finish, the Mac refuses the device until remote access restarts.
+  limit and ten seconds more; meanwhile the device says it is being cleaned up. A call that takes
+  longer still keeps the device refused until it returns, and what it left running is stopped
+  then. If stopping a recording or capture fails, the Mac refuses the device until remote access
+  restarts.
 - **Ending a session or taking a device over** answers at once when nothing needs cleaning up,
   and otherwise after at most ten seconds; the page stays responsive meanwhile. Asking again
   after that wait gives you the device once it is free.

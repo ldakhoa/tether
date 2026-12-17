@@ -1322,9 +1322,10 @@ drive one phone by accident. A Mac that is not joined does the same with `tether
   it started on the Mac stops (the movie stays on the Mac, offered to no one), and a network
   capture it started stops, with its requests cleared and the device's network settings put back.
   A call that already reached the device is waited for, up to its own time limit and ten seconds
-  more. Until then the device is refused as being cleaned up. If the cleanup fails or does not
-  finish in time, the Mac keeps refusing the device for the lifetime of its session manager, as
-  after a failed shutdown.
+  more. Until then the device is refused as being cleaned up. A call that outlives that wait keeps
+  the device refused until it returns. If stopping a recording or capture fails, the Mac keeps
+  refusing the device for the lifetime of its session manager, as after a failed shutdown. When
+  the daemon stops, calls still under way are waited for at most ten seconds.
 - **During shutdown** the Mac refuses new holds, takeover, starts and removal for that
   device. Fleet reports it as unavailable. Other devices continue working. If shutdown
   fails, the Mac keeps refusing requests for that device for the lifetime of its session

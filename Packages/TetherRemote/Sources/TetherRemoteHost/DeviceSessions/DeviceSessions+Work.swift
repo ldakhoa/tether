@@ -62,17 +62,20 @@ final class SessionWithdrawal: Sendable {
 ///    put back. Each cleanup has `cleanupLimit`.
 ///
 /// Until both are done the device is refused with `.cleaningUp`, and its new holder (after a
-/// takeover) is let in only then. A call that outlives its wait, or a cleanup that fails or does
-/// not finish, leaves the device refused with `.cleanupFailed` until remote access restarts, as a
-/// failed shutdown does: the next person never gets a device that may still be acting for the
-/// last one, or still recording or capturing for them.
+/// takeover) is let in only then. A call that outlives its wait leaves the device refused with
+/// `.cleanupFailed` while it still runs; once it returns, what it left running is stopped too and
+/// the device is free again. A cleanup that fails or does not finish leaves the device refused
+/// with `.cleanupFailed` until remote access restarts, as a failed shutdown does: the next person
+/// never gets a device that may still be acting for the last one, or still recording or capturing
+/// for them.
 extension DeviceSessions {
     /// How long past its own time limit a withdrawn call that reached the device is waited for.
     static let callSlack: TimeInterval = 10
     /// How long each cleanup may take.
     static let cleanupLimit: TimeInterval = 30
     /// How long ending or taking over a session waits for the cleanup before it answers. The
-    /// device stays refused after that until the cleanup is done.
+    /// device stays refused after that until the cleanup is done. Also how long calls are waited
+    /// for once remote access stops (`endAll`).
     static let handoverWait: TimeInterval = 10
 
     struct SessionWork {
@@ -86,6 +89,15 @@ extension DeviceSessions {
         var cleanups: [String: SessionCleanup] = [:]
 
         var isEmpty: Bool { calls.isEmpty && cleanups.isEmpty }
+    }
+
+    /// Withdrawn calls that outlived the wait for them, on one device. The device stays refused
+    /// while one still runs; when the last returns, what they left running is cleaned up as after
+    /// their sessions, and the device is free again once that succeeds.
+    struct LateWork {
+        var sessions: Set<UUID> = []
+        var calls: Set<UUID> = []
+        var cleanups: [SessionCleanup] = []
     }
 
     /// The cleanup after one or more sessions that ended on a device.
@@ -121,10 +133,22 @@ extension DeviceSessions {
 
     /// The call `ticket` stands for has returned.
     func endWork(_ ticket: SessionWorkTicket) {
-        if holds[ticket.deviceID]?.sessionID == ticket.sessionID {
-            holds[ticket.deviceID]?.work.calls[ticket.id] = nil
-        } else if let drain = drains[ticket.deviceID], drain.sessions.contains(ticket.sessionID) {
-            drains[ticket.deviceID]?.calls.remove(ticket.id)
+        let deviceID = ticket.deviceID
+        if holds[deviceID]?.sessionID == ticket.sessionID {
+            holds[deviceID]?.work.calls[ticket.id] = nil
+        } else if var late = lateWork[deviceID], late.calls.contains(ticket.id) {
+            late.calls.remove(ticket.id)
+            guard late.calls.isEmpty else {
+                lateWork[deviceID] = late
+                return
+            }
+            // The last late call returned: what they left running is stopped, then the device is
+            // free.
+            lateWork[deviceID] = nil
+            startDrain(deviceID, sessions: late.sessions, calls: [:], cleanups: late.cleanups)
+            publishCleanup()
+        } else if let drain = drains[deviceID], drain.sessions.contains(ticket.sessionID) {
+            drains[deviceID]?.calls.remove(ticket.id)
             drain.wake.yield()
         }
     }
@@ -132,13 +156,19 @@ extension DeviceSessions {
     /// Leaves `cleanup` to run when the session of `ticket`, a call still under way, ends. It
     /// replaces the session's earlier cleanup for the same `kind`.
     func leaveCleanup(_ kind: String, for ticket: SessionWorkTicket, _ cleanup: @escaping SessionCleanup) {
-        if holds[ticket.deviceID]?.sessionID == ticket.sessionID {
-            holds[ticket.deviceID]?.work.cleanups[kind] = cleanup
-        } else if drains[ticket.deviceID]?.sessions.contains(ticket.sessionID) == true {
-            // The session ended while the call ran: its cleanup waits for the call.
-            drains[ticket.deviceID]?.cleanups.append(cleanup)
+        let deviceID = ticket.deviceID
+        if holds[deviceID]?.sessionID == ticket.sessionID {
+            holds[deviceID]?.work.cleanups[kind] = cleanup
+        } else if drains[deviceID]?.sessions.contains(ticket.sessionID) == true {
+            // The session ended while the call ran: its cleanup runs once the calls are done.
+            drains[deviceID]?.cleanups.append(cleanup)
+        } else if lateWork[deviceID]?.sessions.contains(ticket.sessionID) == true {
+            // The call outlived the wait after its session ended: its cleanup runs once the late
+            // calls have returned.
+            lateWork[deviceID]?.cleanups.append(cleanup)
         } else {
-            // Not reached while the call's ticket is open, which keeps the session or its drain.
+            // A call's session stays in `holds`, a drain or `lateWork` until the call returns, so
+            // this is not expected. What the call left is stopped all the same.
             Task.detached { try? await cleanup() }
         }
     }
@@ -155,12 +185,21 @@ extension DeviceSessions {
         let work = hold.work
         guard !work.isEmpty else { return }
         for call in work.calls.values { call.withdraw() }
-        let longest = work.calls.values.map(\.limit).max() ?? 0
-        let deadline = clock.now.addingTimeInterval(longest + Self.callSlack)
-        let cleanups = work.cleanups.sorted { $0.key < $1.key }.map(\.value)
+        startDrain(
+            deviceID, sessions: [hold.sessionID], calls: work.calls.mapValues(\.limit),
+            cleanups: work.cleanups.sorted { $0.key < $1.key }.map(\.value)
+        )
+    }
+
+    /// Waits for `calls`, each up to its time limit and `callSlack` more, then runs `cleanups`,
+    /// joining the cleanup already under way on the device if there is one.
+    private func startDrain(
+        _ deviceID: String, sessions: Set<UUID>, calls: [UUID: TimeInterval], cleanups: [SessionCleanup]
+    ) {
+        let deadline = clock.now.addingTimeInterval((calls.values.max() ?? 0) + Self.callSlack)
         if var drain = drains[deviceID] {
-            drain.sessions.insert(hold.sessionID)
-            drain.calls.formUnion(work.calls.keys)
+            drain.sessions.formUnion(sessions)
+            drain.calls.formUnion(calls.keys)
             drain.cleanups += cleanups
             drain.deadline = max(drain.deadline, deadline)
             drain.timers.append(wake(drain.wake, at: deadline))
@@ -170,13 +209,25 @@ extension DeviceSessions {
         }
         let (wakes, wake) = AsyncStream<Void>.makeStream()
         var drain = SessionDrain(
-            sessions: [hold.sessionID], calls: Set(work.calls.keys), cleanups: cleanups, deadline: deadline, wake: wake
+            sessions: sessions, calls: Set(calls.keys), cleanups: cleanups, deadline: deadline, wake: wake
         )
         drain.timers = [self.wake(wake, at: deadline)]
         // The task starts once this actor turn ends, with the drain in place.
         drain.task = Task { await runDrain(deviceID, wakes) }
         drains[deviceID] = drain
         publishCleanup()
+    }
+
+    /// Remote access stopped: the calls the cleanups wait for, which their connections' closing
+    /// withdrew, are waited for at most `handoverWait` more, so stopping never waits on a call
+    /// for long. Those that outlive it keep their devices refused, as any late call does.
+    func hurryDrains() {
+        let deadline = clock.now.addingTimeInterval(Self.handoverWait)
+        for (deviceID, drain) in drains where drain.deadline > deadline {
+            drains[deviceID]?.deadline = deadline
+            drains[deviceID]?.timers.append(wake(drain.wake, at: deadline))
+            drain.wake.yield()
+        }
     }
 
     /// Waits for the cleanup after sessions that ended on the device, at most `limit` seconds.
@@ -214,9 +265,10 @@ extension DeviceSessions {
                     if await iterator.next(isolation: #isolation) == nil { break }
                     continue
                 }
-                // The calls outlived their wait. The device is not handed on, but what the session
-                // left running is still stopped.
-                clean = false
+                // The calls outlived their wait: the device stays refused until they return (see
+                // `endWork`), and what the sessions left running is stopped meanwhile.
+                lateWork[deviceID, default: LateWork()].sessions.formUnion(drain.sessions)
+                lateWork[deviceID, default: LateWork()].calls.formUnion(drain.calls)
                 drains[deviceID]?.calls.removeAll()
                 continue
             }

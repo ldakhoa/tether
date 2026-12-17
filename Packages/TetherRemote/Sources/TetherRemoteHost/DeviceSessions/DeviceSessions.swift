@@ -198,6 +198,9 @@ public actor DeviceSessions {
     /// Devices whose cleanup failed or did not finish. Like a failed shutdown, it lasts until
     /// remote access restarts.
     var failedCleanups: Set<String> = []
+    /// Calls that outlived the wait after their session ended, by device: see
+    /// `DeviceSessions+Work.swift`.
+    var lateWork: [String: LateWork] = [:]
     /// The people who watched an agent's session that ended with nobody taking the device, by
     /// device, then by connection: the person, and the access they watch with. They watch on
     /// until someone takes the device (`newHold`).
@@ -205,7 +208,7 @@ public actor DeviceSessions {
 
     func cleanupRefusal(_ deviceID: String) -> SessionRefusal? {
         if drains[deviceID] != nil { return .cleaningUp }
-        if failedCleanups.contains(deviceID) { return .cleanupFailed }
+        if failedCleanups.contains(deviceID) || lateWork[deviceID] != nil { return .cleanupFailed }
         if shutdowns[deviceID] != nil { return .shuttingDown }
         if failedShutdowns.contains(deviceID) { return .shutdownFailed }
         if holds[deviceID] == nil, devices[deviceID]?.isReal != true, shutdownStore?.pending(deviceID) == true {
@@ -251,7 +254,7 @@ public actor DeviceSessions {
     /// Snapshot retirement alongside holds so release cannot look like fresh capacity.
     public func fleetInventory() -> (held: [DeviceSessionState], unavailable: [String: String], retiring: Bool) {
         var unavailable: [String: String] = [:]
-        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups).union(drains.keys) {
+        for id in failedShutdowns.union(shutdowns.keys).union(failedCleanups).union(drains.keys).union(lateWork.keys) {
             guard let refusal = cleanupRefusal(id) else { continue }
             unavailable[id] = SessionWording.refusal(refusal, deviceName: name(of: id), canTakeOver: false, now: clock.now)
         }
@@ -298,7 +301,7 @@ public actor DeviceSessions {
         guard let entry = activeConnection(connection), entry.shows(deviceID),
               entry.accepts(deviceID, hold: holds[deviceID], now: clock.now),
               let hold = holds[deviceID], !needsConfirmation(hold), case .person(let owner) = hold.holder, owner.key == entry.person.key,
-              drains[deviceID] == nil, !failedCleanups.contains(deviceID)
+              drains[deviceID] == nil, !failedCleanups.contains(deviceID), lateWork[deviceID] == nil
         else { return nil }
         return hold.accessGrant
     }
@@ -842,12 +845,14 @@ public actor DeviceSessions {
         }, reason: .revoked)
     }
 
-    /// Ends every session, as Tether stopping does, and waits for the devices those sessions
-    /// started to shut down.
+    /// Ends every session, as Tether stopping does, and waits for the cleanup after them and for
+    /// the devices those sessions started to shut down. Calls still under way are waited for at
+    /// most `handoverWait` (`hurryDrains`).
     public func endAll(reason: SessionNotice.Reason = .stopped) async {
         unusedDeadline = nil
         if afterSingleUse != nil { spent = true }
         await endSessions(where: { _ in true }, reason: reason)
+        hurryDrains()
         for deviceID in Array(formerWatchers.keys) { dropFormerWatchers(of: deviceID) }
         following?.cancel()
         timer?.cancel()

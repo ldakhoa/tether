@@ -325,11 +325,76 @@ struct SessionHandoverTests {
         // Past the call's own minute and the time a withdrawn call is given on top.
         clock.advance(by: 60 + DeviceSessions.callSlack + 1)
         try await ending.value
-        let unavailable = await pair.sessions.fleetInventory().unavailable[Self.phone]
-        #expect(unavailable?.contains("could not finish cleaning up") == true, "\(unavailable ?? "available")")
+        try await HostSessionsTests.eventuallyAsync("the phone to be refused") {
+            await pair.sessions.fleetInventory().unavailable[Self.phone]?.contains("could not finish cleaning up") == true
+        }
         #expect(try await !pair.gets(pair.ben, as: Self.ben), "Ben got a phone Ana's call may still act on")
         #expect(try await !pair.gets(pair.ana, as: Self.ana))
         call.cancel()
+    }
+
+    /// The device is refused only while something of the last session still runs: once the call
+    /// that outlived its wait returns, the next person gets the device.
+    @Test func aCallThatReturnsLateGivesTheDeviceBack() async throws {
+        let clock = ManualSessionClock()
+        let pair = try await Pair(clock: clock)
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        let ending = Task { try await ana.endSession(on: Self.phone) }
+        try await HostSessionsTests.eventuallyAsync("the phone to be cleaned up") {
+            await pair.sessions.fleetInventory().unavailable[Self.phone] != nil
+        }
+        clock.advance(by: 60 + DeviceSessions.callSlack + 1)
+        try await ending.value
+        try await HostSessionsTests.eventuallyAsync("the phone to be refused") {
+            await pair.sessions.fleetInventory().unavailable[Self.phone]?.contains("could not finish cleaning up") == true
+        }
+
+        pair.runner.release()
+        _ = await call.result
+        try await HostSessionsTests.eventuallyAsync("the phone to be free again") {
+            await pair.sessions.fleetInventory().unavailable[Self.phone] == nil
+        }
+        try await pair.hold(pair.ben, as: Self.ben)
+    }
+
+    /// Remote access stopping waits only briefly for calls still under way, so quitting is not
+    /// held up by one that is slow to notice.
+    @Test func endingEverySessionWaitsBrieflyForCallsUnderWay() async throws {
+        let clock = ManualSessionClock()
+        let pair = try await Pair(clock: clock)
+        defer {
+            pair.runner.release()
+            pair.close()
+        }
+        try await pair.hold(pair.ana, as: Self.ana)
+        let ana = pair.ana
+        let call = Task { try await ana.callTool("set_location", on: Self.phone, argumentsJSON: #"{"latitude":0,"longitude":0}"#) }
+        defer { call.cancel() }
+        try await eventually("the call to reach the phone") { pair.runner.started("set_location") }
+        let sessions = pair.sessions
+        let ended = Shared(false)
+        let ending = Task {
+            await sessions.endAll()
+            ended.withLock { $0 = true }
+        }
+        try await HostSessionsTests.eventuallyAsync("the phone to be cleaned up") {
+            await sessions.fleetInventory().unavailable[Self.phone] != nil
+        }
+        var waited: TimeInterval = 0
+        while !ended.withLock({ $0 }), waited < 120 {
+            clock.advance(by: 1)
+            waited += 1
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await ending.value
+        #expect(waited <= DeviceSessions.handoverWait + 2, "Stopping waited \(waited) seconds for a call")
     }
 
     /// Ending a session waits up to ten seconds for its cleanup. Meanwhile the page's other
