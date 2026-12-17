@@ -214,6 +214,71 @@ async fn dashboard_retains_the_builtin_page_without_a_complete_bundle() {
 }
 
 #[tokio::test]
+async fn a_browser_that_opens_a_missing_address_gets_a_page_and_other_callers_get_json() {
+    let fleet = Fleet::start("missing-address").await;
+    let cookie = fleet.join().await;
+    let browser = [
+        ("cookie", cookie.as_str()),
+        ("accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"),
+    ];
+
+    // A browser opening a Mac that is not in the fleet, or a path that is not here, sees a page
+    // that leads back to Devices, under the hub's policy.
+    for (path, title) in [
+        ("/h/nobody/", "No such Mac"),
+        ("/h/nobody/index.html", "No such Mac"),
+        ("/h/", "Page not found"),
+        ("/nothing/here", "Page not found"),
+    ] {
+        let answer = fleet.send("GET", path, &browser, Bytes::new()).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(
+            answer
+                .header("content-type")
+                .unwrap()
+                .starts_with("text/html"),
+            "{path}"
+        );
+        let html = answer.text();
+        assert!(html.contains(title), "{path}: {html}");
+        assert!(html.contains("href=\"/#macs\""), "{path}");
+        assert!(!html.contains("<script"), "{path}");
+        only_hub_headers(&answer, &[]);
+    }
+
+    // Without a request for a page, the answer stays JSON with the same sentence.
+    for (path, accept) in [
+        ("/h/nobody/", None),
+        ("/h/nobody/", Some("application/json")),
+        ("/nothing/here", None),
+        ("/nothing/here", Some("*/*")),
+    ] {
+        let mut headers = vec![("cookie", cookie.as_str())];
+        headers.extend(accept.map(|accept| ("accept", accept)));
+        let answer = fleet.send("GET", path, &headers, Bytes::new()).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{path}");
+        assert!(answer.json()["error"].is_string(), "{path}");
+        only_hub_headers(&answer, &[]);
+    }
+
+    // A request that changes something never gets a page.
+    let post = fleet
+        .send(
+            "POST",
+            "/nothing/here",
+            &[
+                ("accept", "text/html"),
+                ("cookie", &cookie),
+                ("origin", &fleet.origin()),
+            ],
+            Bytes::new(),
+        )
+        .await;
+    assert_eq!(post.status, StatusCode::NOT_FOUND);
+    assert!(post.json()["error"].is_string());
+}
+
+#[tokio::test]
 async fn serves_its_own_page_whatever_the_mac_sends() {
     let fleet = Fleet::start("own-page").await;
     let page = PageServer::start("host-a").await;
